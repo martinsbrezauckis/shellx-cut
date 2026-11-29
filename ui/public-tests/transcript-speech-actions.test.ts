@@ -17,7 +17,9 @@ import { createDiarizationPoller } from '../src/panels/Transcript/useSpeechServi
 import { AGENT_PROMPT_LIBRARY } from '../src/panels/AgentChat/promptLibrary'
 
 const root = resolve(import.meta.dirname, '..')
-const transcript = readFileSync(resolve(root, 'src/panels/Transcript/index.tsx'), 'utf8')
+const transcript = ['index.tsx', 'TranscriptToolsMenu.tsx']
+  .map((file) => readFileSync(resolve(root, 'src/panels/Transcript', file), 'utf8'))
+  .join('\n')
 const phraseList = readFileSync(resolve(root, 'src/panels/Transcript/TranscriptPhraseList.tsx'), 'utf8')
 const serviceRuntime = readFileSync(resolve(root, 'src/panels/Environment/ServiceRuntime.tsx'), 'utf8')
 const feedback = readFileSync(resolve(root, 'src/lib/userActionFeedback.ts'), 'utf8')

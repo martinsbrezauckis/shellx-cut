@@ -3,10 +3,17 @@ name: shellx-cut
 description: Use when editing video with ShellX Cut or its cutd server — video edit, cut video, trim footage, remove pauses, remove filler words, transcript editing, text-based video editing, captions/SRT, talking-head or screen-demo cleanup, render receipt, verify a render, export FCPXML, shellx cut, cutd. Covers driving the verb API (REST + MCP) headless and verifying results with receipts.
 ---
 
-# ShellX Cut — agent-first video editing
+# ShellX Cut — agent-native video editing
 
 When speaking to a person, use the person-facing names below. Keep verb names,
 argument names and stored values exact in calls and code.
+
+On Windows, a stored path in a reply can start with `\\?\` or `\\?\UNC\`. It is valid as returned; send it back unchanged. When showing it to a person, show a drive path without `\\?\`, and show `\\?\UNC\server\share` as `\\server\share`, as the interface does.
+
+A locked track refuses many clip edits and placements from agents as well as the
+page. If refused, use `edit.track_lock {"track":"v1","on":false}` with the
+actual track id, or choose a clip on another track. Some combined operations
+can still affect locked clips; check the timeline after those operations.
 
 Still-picture admission (`media.import`, Library import, `assets.fetch`, generated
 media import, `import.otio` replace, `media.relink`, `media.relink_apply`) includes
@@ -55,25 +62,25 @@ When `readable` is absent, the picture is not checked yet; ask again later.
 | Slide up / Slide down / Slide left / Slide right | `shape.update` animation values `slide_up` / `slide_down` / `slide_left` / `slide_right` |
 
 **Downloading or installing a tool.** Before you download or install a tool,
-tell the person what it is and under which licence, and ask whether you may
-download it and accept the licence; if the person asked for the download
+tell the person what it is and under which license, and ask whether you may
+download it and accept the license; if the person asked for the download
 themselves ("download FFmpeg", "set up captions"), that is the go-ahead: do it,
-and say in your reply which licence applied. Four entries of `system.doctor`'s
-`requirements.tools` name a licence (`license`): FFmpeg and ffprobe (GNU GPL
+and say in your reply which license applied. Four entries of `system.doctor`'s
+`requirements.tools` name a license (`license`): FFmpeg and ffprobe (GNU GPL
 version 3, with a link), Microsoft's Visual C++ runtime on Windows (Microsoft's
-own licence terms, linked on its card; its installer runs with progress only and
+own license terms, linked on its card; its installer runs with progress only and
 Windows asks for administrator permission), and premium background removal
 (non-commercial use only; `accept_noncommercial:true` states the person's yes).
 Example: "FFmpeg is missing. It is free software under the GNU GPL version 3
 (https://www.gnu.org/licenses/gpl-3.0.html). May I download it and accept that
-licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
+license?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
-> **Engine v0.6.122 published.** v0.6.122 is the latest published release.
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
+> **Engine v0.6.200 published.** v0.6.200 is the latest published release.
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
-> the file): **333 verbs across 34 domains** under the public verb contract.
-> **`reference.md` is the full 333-verb table —
+> the file): **336 verbs across 34 domains** under the public verb contract.
+> **`reference.md` is the full 336-verb table —
 > consult it for any verb not detailed below.** A
 > capability-grouped public-safe feature inventory lives in
 > `docs/public/FEATURES.md`.
@@ -140,6 +147,21 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   launches a CLI turn by itself. A speech-service, render, delivery, or
 >   verification request must navigate the human to Transcript Tools, Clips, or
 >   Review > Quality checks rather than claiming Chat can perform that denied work.
+>   **Conversation history.** Every Agent Chat turn is kept in the open project, so
+>   an agent can find earlier work instead of asking again: `agent.chat_list{}`
+>   lists the project's conversations (`id`, `title`, `origin` agent or human,
+>   `running`, `turn_count`, `last_preview`; an unreadable file stays listed with
+>   its plain `unreadable_reason`); `agent.chat_get{conversation_id}` reads one with
+>   its turns and, while a turn runs, its live actions; continue one by passing
+>   `conversation_id` to `agent.chat`. `agent.chat_patch{conversation_id, op}`
+>   changes it: `mark_reverted` (needs `turn_id`; `already_reverted:true` means it
+>   was already marked, nothing changed), `set_title` (needs `title`) or `delete`
+>   (refused with `conflict` while a turn runs: wait for it to finish). An unknown
+>   id is `not_found` and the action says to call `agent.chat_list`.
+>   `agent.chat_migrate{legacy_key, conversations}` copies an older browser-kept
+>   history into the project once (calling it again changes nothing); an agent
+>   rarely needs it. The restricted chat policy keeps these four out of an Agent
+>   Chat turn's own tool surface.
 > - **Scoped plugins (agent-only)** — `plugins.list`, `plugins.enable`, and
 >   `plugins.call` expose the built-in Openverse-assets and matte-runtime scopes
 >   as a permission fence over the SAME verb registry. A disabled, out-of-scope,
@@ -369,9 +391,20 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   exact capture state outside Record; native icon/badge presentation needs
 >   installed-host proof.
 >   Read the desktop hotkey capability and its observed callback state before
->   claiming global behavior. On GNOME Wayland, Cut attempts its owned custom
->   shortcut on first launch. The Record view has no global F9 enable checkbox;
->   its transport reports observed scope or failure passively.
+>   claiming global behavior. On GNOME under Wayland, Cut attempts its owned custom
+>   shortcut at every launch unless a person switched it off in Cut. The Record
+>   page there has a switch, "Record key works in every app"
+>   (`[data-cut-action="record-global-key"]`), drawn only while the shell can change
+>   GNOME's key settings and hidden while a finished take's result is shown.
+>   Switching on adds Cut's own entry to GNOME's custom shortcuts and remembers
+>   the choice; switching off removes that entry and remembers that Cut must not
+>   add it again at launch. After switching on, the state is `configured` until Cut
+>   sees its first forwarded F9 press from another app, then `observed`/`global`.
+>   The switch is a person's action: no verb sets it. Read the outcome in
+>   `ui.state` `record_hotkey {state, scope, reason, problem}`; no field reports
+>   the switch itself, and `disabled` also appears when setup failed or the
+>   listener stopped, so read `reason`. The transport reports observed scope or
+>   failure passively.
 >   `configured` remains focused-only until Cut
 >   observes its forwarded callback as `observed`/`global`. Disabled or
 >   unavailable capability keeps focused F9 and exposes its reason. Never infer
@@ -390,7 +423,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   admitted even when it delivered frames earlier. Its `source_lifecycle` is
 >   narrow evidence: `source_lost` means an armed exact native selected-source
 >   close won before Cut's own close, not that Stop, duration expiry, permission,
->   encoder, or disk failure was relabelled. `controller_placement` reports the
+>   encoder, or disk failure was relabeled. `controller_placement` reports the
 >   observed presence or coverage of Cut on the selected display; inspect real
 >   frames and output before claiming what appeared in the recording. Its
 >   `audio_meters` read only the already-admitted mic/system
@@ -413,9 +446,12 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   `jobs.status{job_id}` with a deadline of at most 15 minutes. Use saved paths
 >   only after `state:"done"` and a full Stop `VerbResult` envelope in the job's
 >   `result` with `ok:true` and the same `capture_id`; when `mux_raw:true`, require
->   a nonempty `raw_path`. Failed, cancelled, missing or timed-out jobs do not
->   confirm a saved file. Saving cannot be cancelled or abandoned by Quit.
+>   a nonempty `raw_path`. Failed, canceled, missing or timed-out jobs do not
+>   confirm a saved file. Saving cannot be canceled or abandoned by Quit.
 >   Linux, macOS and `reason:"app_exit"` wait for the completed Stop result.
+>   On Linux, `screen_share_cancelled` means the screen sharing question was
+>   closed without a choice. Start again, choose a screen or window, and press
+>   Share. No recording was made.
 >   A non-successful `screen_record.stop` leaves that capture unresolved: do not
 >   start a replacement. Check `screen_record.status{capture_id}`. Offer Retry
 >   Stop only when the same capture is still live (`terminal:false`); classify
@@ -485,7 +521,8 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   lists interrupted or close-saved recordings with a `message` for the person and
 >   a `suggested_action`; with the recording's project open,
 >   `screen_record.recover{capture_id}` adds what was saved to the end of the
->   timeline, and `pending_dismiss{capture_id}` forgets a notice and keeps files.
+>   timeline (`clip_markers_added` counts the take markers kept as clip markers,
+>   `clip_markers_notice` names those that could not be), and `pending_dismiss{capture_id}` forgets a notice and keeps files.
 >   If the window does not answer a close within 6 seconds the desktop shell
 >   stops the recording itself; an engine that shuts down finishes a running
 >   recording first. Save points come every 15 seconds, so a crash loses the
@@ -499,7 +536,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   refuses with "this recording is still being prepared" until it ends.
 >   `screen_record.polish` is a `screen_record_polish` job with frame progress;
 >   its clip goes only into the recording's own project (`placed:false` with
->   `waiting_in_project` when another project is open).
+>   `waiting_in_project` when another project is open). Its result also says how many of the recording's take markers became clip markers on the polished clip (`clip_markers_added`) and, when some could not be added, why (`clip_markers_notice`, also the warning `clip_markers_skipped`); `camera_look` is the editable camera look given to a separate camera clip (`null` for raw or baked), and `camera_note` a plain sentence when a shape change during the recording could not be kept.
 >   A Stop before the first frame returns `nothing was recorded` and leaves no
 >   stuck capture. Start refuses a window absent from the Doctor window list
 >   (`not_found`). While a microphone or system-audio test runs, every start is
@@ -585,7 +622,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   minimized without checking its encoder. Ask the person to restore it and
 >   check again. Only explicit recording Start may restore that window.
 > - **Director / reframe / delivery** — `render.reframe` (subject-tracked moving
->   crop to a platform aspect — the HONEST alternative to a static centre-crop),
+>   crop to a platform aspect — the HONEST alternative to a static center-crop),
 >   `render.direct` (director-model pass: a per-scene contact sheet the foundation
 >   model reads to choose WHICH subject each shot is about, fed back into
 >   `render.reframe{direction}`), `render.queue` (batch delivery), `render.bundle`
@@ -609,7 +646,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 >   background removal/replace, RVM auto default or premium target-assigned
 >   MatAnyone2 (SAM2 click-to-pick subject).
 >   Premium UI readiness requires confirmed NVIDIA/CUDA hardware and consent
->   to its non-commercial model licence. Setup uses platform-selected PyTorch;
+>   to its non-commercial model license. Setup uses platform-selected PyTorch;
 >   installation or a slow CPU API attempt does not qualify usable Mac Premium.
 >   Use Standard RVM on Mac.
 >   Subject seeds use integer source pixels and source time in milliseconds.
@@ -683,7 +720,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
     LOSSY crop. Prefer this when the framing should track a person/subject.
   - **`render.final{aspect:"9:16"}`** (or `"1:1"`/`"4:5"`/explicit `width`+`height`,
     defaults `fit:contain`) keeps the whole picture with bars, matching preview.
-    Pass `fit:cover` for a STATIC centre-crop without subject tracking.
+    Pass `fit:cover` for a STATIC center-crop without subject tracking.
     Rectangle camera overlays keep their source aspect and saved width in both
     preview and export, without internal bars or crop; circles stay square. `render.final{dry_run:true}` returns the plan (geometry,
     duration, checks) before a slow encode. Text deliverables: `export.vtt` (web
@@ -708,7 +745,7 @@ licence?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 
 ## Overview
 
-ShellX Cut is an agent-first NLE: the **verb API is the primary surface**, the
+ShellX Cut is an agent-native NLE: the **verb API is the primary surface**, the
 UI is just another client. Every mutation goes through a verb; every verb
 appends an immutable operation record (`ops.jsonl`); renders end in a
 **RenderReceipt** with measured checks. Your job as the editing agent:
@@ -772,7 +809,7 @@ Register that same proxy with the exact packaged executable reported by
   `--dangerously-skip-permissions` just to test Cut.
 
 For every client, call `system.mcp_test {}` through the configured MCP server as
-the final proof of protocol negotiation, ping, all 333 tools, and same-engine
+the final proof of protocol negotiation, ping, all 336 tools, and same-engine
 resolution. Client-specific configuration commands never change Cut's verb or
 argument contract.
 
@@ -817,7 +854,7 @@ read `GET /api/verbs` and correct the JSON value/type rather than retrying with
 string coercions. Handler semantic checks still run after structural validation.
 
 Live events: WebSocket `GET /api/events` →
-`{type: op_applied | job_progress | render_done | receipt_ready | project_changed | ui_state | doctor_updated | output_folder_changed | chat_updated, ...}`. `job_progress` carries `{job_id, kind, progress, message?, terminal?}`: `terminal:true` marks the event that ENDS the job (done, failed or cancelled), and an ended job keeps the progress it really reached, because progress 1.0 means finished work. Decide that a job ended from `terminal` or the job's `state`, never from the progress value. `op_applied` additionally carries `{revision, from_revision, delta:{kind:"op",count:1}}`; treat events as best effort and pull `project.state{since_revision:last_applied}`. The server returns a bounded applicable delta or an explicit snapshot fallback, so reconnects and missed frames do not require replaying an unbounded log.
+`{type: op_applied | job_progress | render_done | receipt_ready | project_changed | ui_state | doctor_updated | output_folder_changed | chat_updated, ...}`. `job_progress` carries `{job_id, kind, progress, message?, terminal?}`: `terminal:true` marks the event that ENDS the job (done, failed or canceled), and an ended job keeps the progress it really reached, because progress 1.0 means finished work. Decide that a job ended from `terminal` or the job's `state`, never from the progress value. `op_applied` additionally carries `{revision, from_revision, delta:{kind:"op",count:1}}`; treat events as best effort and pull `project.state{since_revision:last_applied}`. The server returns a bounded applicable delta or an explicit snapshot fallback, so reconnects and missed frames do not require replaying an unbounded log.
 `project_changed` means a REST, CLI, MCP, or UI client created, opened, or
 closed the active project; visible clients refresh their workspace from it.
 After a reconnect, `project.state` returning `no_project` is authoritative
@@ -835,7 +872,7 @@ memory before encoding and return `out_of_memory` with a cause and suggested
 action when the plan cannot fit. Read `resources` for estimates, warnings and
 any slower encoder-thread choice; GIF/reframe also report `post_pass`, and bundle
 reports each delivery separately. macOS keeps final export's physical-memory
-ceiling. The renderer measures source kind, size and colour from the actual file,
+ceiling. The renderer measures source kind, size and color from the actual file,
 not received project metadata, including on reopen and after a file changes.
 
 Runtime knobs (env vars on the `cutd` process — not verb args). Sensible
@@ -936,7 +973,7 @@ follow-ups `import_chain`, `proxy`, `enrich`, the open-time `proxy_check` and
 with `jobs_running` and changes
 nothing; the cause lists the jobs. Ask the person, then wait, cancel them with
 `jobs.cancel`, or repeat the call with `cancel_running_jobs:true`. Running
-import follow-ups and cache purges are cancelled by a project change and listed
+import follow-ups and cache purges are canceled by a project change and listed
 in the result's `cancelled_jobs`. `project.open` refuses a folder that is not a
 project (`invalid_args`, nothing written); use `project.create` for a new one.
 
@@ -997,8 +1034,11 @@ entry; `project.delete {id|path}` PERMANENTLY removes the `.cutproj` directory o
 forgets it (guardrailed: only a `*.cutproj` dir, never the open project). To remove a
 single imported file from the open project, `media.remove {asset}` — the inverse of
 `media.import`: drops the asset + its regenerable proxy/thumbnails (the SOURCE file is
-kept), replay-safe, and refuses while any timeline clip still uses it (delete those clips
-first — that delete is undoable; the asset removal is not).
+kept), replay-safe, and refuses while clips, replacement backgrounds, recordings or ignored
+transcript ranges still refer to it. Keep the media or remove those uses before retrying;
+the asset removal itself is not undoable. Both relink replies list at most 200 affected
+locked tracks and report the omitted count as `locked_tracks_affected_more`. Track IDs
+are project data; display names are cleaned.
 
 ### Offline-media bulk recovery (B5)
 
@@ -1039,7 +1079,17 @@ receipt themselves. The plan returns the exact
 digest. Pass the B5 receipt only when recovery repaired media; it must be the
 immutable result from the matching source revision. A plan refuses
 offline/symlinked sources, unsafe destinations, stale B5 evidence, and
-unsupported Motion-linked provenance.
+unsupported Motion-linked provenance. It also refuses (`conflict`) a media file
+outside the project folder that no longer matches the record made when it was
+added, or that has no record Cut can check on this computer. The refusal names
+the file, and its `suggested_action` tells to relink it or add it to the
+project again (a problem with Cut's own approval record names that repair
+first). A file inside the project folder is not compared, and a record of only
+a file's size, beginning and end does not notice a change in the middle of the
+file; the threat model (`docs/public/shellx-cut-threat-model.md`) says what the
+check does not notice. `library.add {asset}`, `library.add` with a path to the same source file as an asset in
+the open project (even under another name), and `assets.generate` references take their file by the same
+check, including when `library.add` links instead of copies.
 
 Then call `project.package_create {destination,name,plan_hash,b5_receipt?}` and
 wait on its `portable_package` job. It creates a new Cut-native `.cutproj` in a
@@ -1140,7 +1190,7 @@ job_kind}`, `failed_jobs_more {count}`).
 For a project-owned UI job, include the immutable
 `expected_origin_path_sha256` from `project.state.project_identity` in
 `jobs.status` and `jobs.cancel`; a changed project returns `conflict` before a
-possibly reused job ID is read or cancelled. Existing unscoped calls remain
+possibly reused job ID is read or canceled. Existing unscoped calls remain
 supported.
 The app also passes this digest when admitting `render.queue`,
 `screen_record.export`, or `screen_record.copy_raw` so a project switch cannot
@@ -1333,7 +1383,7 @@ the same notice; `export.frame` refuses a still beyond the limit. A variable-fra
 (`probe.variable_frame_rate`, `probe.nominal_fps`) gives the timeline its
 nominal standard rate (a phone's 60, not its 58.59 average), and renders place
 its frames by their real timestamps.
-Colour: default exports are SDR BT.709 processed in 8 bits, while
+Color: default exports are SDR BT.709 processed in 8 bits, while
 `color:"keep_hdr"` exports 10-bit `yuv420p10le` BT.2020 (HLG `arib-std-b67` or
 PQ `smpte2084` taken from the first active timeline HDR clip; defaults to `hevc`
 Main 10 and also supports `av1` 10-bit). `render.final` (and `render.queue`,
@@ -1413,7 +1463,7 @@ doctor card `vc-runtime` (Windows only; `details`: `installed`, `version`,
 is missing, `system.setup_perception` and the premium `system.setup_matte` are
 refused at once (code `tool_missing`, no job) with the entry and the verb in
 `suggested_action`. Ask the person before downloading it and accepting
-Microsoft's licence (`details.license_name`, `details.license_url`), then call
+Microsoft's license (`details.license_name`, `details.license_url`), then call
 `system.fetch_tool {tool:"vc-runtime"}` (no `accept_license`). The job downloads
 Microsoft's installer from aka.ms/vc14 (listed on
 learn.microsoft.com/cpp/windows/latest-supported-vc-redist), runs it only after
@@ -1421,7 +1471,7 @@ Windows' signature check accepts it as Microsoft Corporation's, and Windows then
 asks the PERSON for administrator permission: tell them to approve it; you cannot.
 The job fails with the reason when the prompt was declined, the account cannot
 approve it (ask an administrator), the download or the signature check failed;
-the result says `restart_needed`. Then `system.setup_perception` works without
+the result says `restart_needed` (an already installed runtime answers `already_installed:true` at once). Then `system.setup_perception` works without
 restarting Cut. Uninstalling Cut keeps the runtime.
 The human Render button and FFmpeg-backed export choices also run
 `verify.pregate {}` before starting output. All quality predictions show a concise
@@ -1434,7 +1484,7 @@ start output. The stable online manual remains available while the compiled
 real-frontend manual is staged separately for interactive review.
 
 `verify.pregate` and the finished receipt (`verify.checks`) also carry
-`export_checks`: every check Cut knows with its state. `checked` ran and found
+`export_checks`: every check Cut knows with its state (`state`, and `reason_code` as its machine-readable reason; an `error` entry also carries `report_details`, the check, tools, versions and error a person sends when reporting it). `checked` ran and found
 nothing; `found` has the finding and, when it has a place, a `seek` action;
 `not_checked` is a quiet suggestion (`optional_tool_missing`: the optional
 captions tools are not installed, action `open_tools`; `not_run_yet` or
@@ -1469,7 +1519,7 @@ playback keeps the previous zooms until the update finishes. Old polished clips
 and Raw MP4s do not gain editable recording zooms.
 
 A separate camera track is on by default. Select the Camera track clip for the
-Inspector Camera section: corners/centre, size, Circle / Rounded / Rectangle,
+Inspector Camera section: corners/center, size, Circle / Rounded / Rectangle,
 ring, and Back to as recorded. Drag the bubble on the preview; split at both ends
 and delete a piece to hide it for a stretch. Before recording, turn off Edit the
 camera later (own track) on the Record page to bake the bubble in instead.
@@ -1493,7 +1543,7 @@ reverse. Do not copy that mapping into clients.
 | `screen_record.zoom_auto` | `{clip,keep_manual?=true,config?}` | `{segments,stale}`; autoedit config, keeps manual segments |
 | `screen_record.make_editable` | `{clip,rationale?}` | `{clip,take,stale,segments,camera_clip,camera_asset}`; explicit opt-in for 0.6.116–0.6.118 polished recordings when capture files exist (one Undo reverts) |
 | `screen_record.take_refresh` | `{clip}` | `{job_id,clip,asset,baked,cached,applied_plan,earlier_render?}`; initial asset may be null, poll jobs.status (`earlier_render` reports `{status,bytes?,reason?,message}`) |
-| `screen_record.render_cache_preview` | `{}` | `{files:[{name,bytes,size_is_recorded?,reason,removable}],bytes,plan_id,removable_files,legacy:{files,bytes,reveal_asset,reason}}` — list old recording renders (project-relative names, never absolute paths) and older or unrecorded files before removal; a render recorded for another project at the same folder is kept |
+| `screen_record.render_cache_preview` | `{}` | `{files:[{name,bytes,size_is_recorded?,reason,removable}],bytes,plan_id,removable_files,legacy:{files,bytes,reveal_asset,reason}}` (`size_is_recorded:true` = the file could not be measured now, `bytes` is the size noted when it was rendered; `reveal_asset` = a project asset in the older renders' folder, or `null`) — list old recording renders (project-relative names, never absolute paths) and older or unrecorded files before removal; a render recorded for another project at the same folder is kept |
 | `screen_record.render_cache_remove` | `{plan_id,confirm:true}` | `{results:[{status,bytes?,reason?,message}],warning?}` — remove only the independently owned unreferenced renders in the previewed `plan_id` |
 | `screen_record.take_link` | Internal only | Polish provenance op; direct calls refuse |
 
@@ -1504,7 +1554,7 @@ outside the clip refuse (move inside or use at_ms), and frozen stretches refuse
 The default add is a two-second, 2× pointer-target zoom.
 
 `screen_record.zoom_update{clip,id,target:"pointer"}` resets cx/cy to the last
-recorded pointer sample at start_ms (centre fallback), normalized and clamped at
+recorded pointer sample at start_ms (center fallback), normalized and clamped at
 the chosen scale. It overrides explicit cx/cy and pins the segment as manual.
 Editing any automatic zoom pins it as Mine; automatic redo keeps manual zooms by
 default and accepts the same config as autoedit. Empty zoom_set disables zoom.
@@ -1710,7 +1760,7 @@ an offset from a selected clip or range; honor an exact time in the request.
   points between adjacent timestamps, fail closed without a current revision,
   and explain locked-track, no-duration, and speed-ramp refusal. Inspector is
   the accessible exact-value/interpolation alternative. This surface has no
-  Record/Arm/Stop or `screen_record` behaviour.
+  Record/Arm/Stop or `screen_record` behavior.
 
 ### 4. Review discipline
 
@@ -1729,7 +1779,9 @@ an offset from a selected clip or range; honor an exact time in the request.
   error naming the dependents** if any later op references an id the target
   created (e.g. a `split` whose right-half a later `gain` addresses). Both modes
   APPEND, never rewrite. For a full rollback to a point, use
-  `project.revert {to: checkpoint-or-op}`.
+  `project.revert {to: checkpoint-or-op}`: the restore is one history step
+  ("Restored an earlier point"), so one `project.undo` right after it gives
+  back the timeline from immediately before the restore and `project.redo` restores again.
 - For one existing linked/compound action, first call
   `project.group_preview {op_id}`. Only a `reject.status:"ready"` preview may
   be sent unchanged to `project.group_reject` with a fresh `request_id` and
@@ -1761,6 +1813,13 @@ an offset from a selected clip or range; honor an exact time in the request.
   comment/preset/name metadata does not stale unchanged rendered bytes; a later
   render-affecting edit is rejected by default and requires `allow_stale:true`
   plus a recorded `rationale`.
+
+`comment.list`, `media.index_status`, and `library.use` are agent-only calls.
+The Comments panel already shows project comments; Find moment shows search
+coverage through `media.intelligence_status`. Adding an item from the Library
+updates its use count; `library.use {id}` records an explicit use separately.
+`screen_record.autoedit` is an agent-only standalone call; the recording
+workflow requests its plan through `screen_record.stop`.
 
 ### 5. Render + receipts (the doctrine)
 
@@ -1963,8 +2022,15 @@ marked ruler span or selected clips and plays it back with full audio — the
   reused). The result names `rendered[]` / `reused[]`. DERIVED state — never a
   receipt; the render receipt still comes only from `render.final`. Window mode
   remains available as `render.preview {at_ms, duration_ms?}` for a fast low-res clip.
-- `ui.screenshot {}` — the connected UI client captures its own DOM and returns
-  a PNG: your eyes on the *app*. Errors `no_ui_client` if no UI is connected
+
+With the app window open, these `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` requires the app window.
+
+- `ui.screenshot {}` — the connected UI client returns a PNG of the app. On
+  Windows and Linux the desktop app can capture its painted view; otherwise the page
+  makes the picture. Read `notes` for the route and any fallback or missing
+  content. If the Mac window is covered, hidden, or minimized, run `open -b lv.shellx.cut` in a
+  terminal to bring it forward, then retry `ui.screenshot`, `ui.highlight`, or
+  `ui.preview`. Errors `no_ui_client` if no UI is connected
   (headless is fine — call `system.doctor {}` for the live loopback address and
   open that URL when you need the UI).
 - `ui.state {}`, `ui.open {panel}`, `ui.playhead {at_ms}`, `ui.select {clip_ids}`
@@ -1982,18 +2048,26 @@ marked ruler span or selected clips and plays it back with full audio — the
   already-current no-ops, disconnects, and timeouts fail explicitly.
   `ui.state` returns `shellx-cut/ui-state/2` with active workspace/tabs,
   overlays/dialogs, available surface ids, selection, playhead, and path-safe
-  project identity. It also says what the person faces outside the panels:
+  project identity. `desktop_connected` says whether a desktop window is registered.
+  If `ui.update` says the desktop window is not registered, wait a moment and
+  call it again; the app's About page works meanwhile. It also says what the person faces outside the panels:
   `overlays.native_dialogs` (an OS Save/Open/confirm dialog the app waits
   behind, with `opened_by` and `title`: you cannot press it, so use the verb
   that takes the path or the answer), `record_hotkey` (why global F9 is not
-  registered), `export_folder {destination, usable, folder}` (where exports go,
+  registered: `reason` is the shell's sentence (cleaned, at most 160 characters), `problem {cause, next_step, detail}` the same in plain words with what to do), `export_folder {destination, usable, folder}` (where exports go,
   as the status bar shows it; `folder` is a name, `project.get_output_dir` has
   the path), `preview.media_problem` (the monitor cannot decode the video;
   its message names the package), and `notices` (what the person is being told right now:
   `action_feedback` with the `source` verb and `code` of a refusal they saw,
   `odd_project_size`, `recording_recovery`, `failed_job`). Read the wording
   from the verb or record an entry names, and say it to the person in your
-  own words.
+  own words. `controls` lists what is grayed on screen right now, with the
+  person's sentence: `{id, scope, state:"not-now"|"busy", rule, reason,
+  next?}` (`id` = the control's `data-cut-action`; `next.verb` or
+  `next.surface` is the step that resolves it; `busy` = wait). A grayed
+  button never stops a verb: call the verb, it answers for itself. A `ui.*`
+  command whose person-equivalent control is grayed fails with that reason
+  and next step; an already-applied one says "nothing to do".
 - `ui.preview {composed}` sets the preview monitor's COMPOSED mode (the
   COMPOSED button; ON by default): `true` draws the exact composed frame
   (titles, effects, fades, grades) over the paused live preview, `false` shows
@@ -2005,6 +2079,9 @@ marked ruler span or selected clips and plays it back with full audio — the
   `composed_frame` (`state` off | waiting | pending | shown | failed, `at_ms`,
   `reason`, `latency_ms`, `requests`).
   Read it before judging a `ui.screenshot` of the preview.
+- `ui.theme {theme:"dark"|"light"}` applies the selected window's appearance. Its reply has `window`; read `ui.state.theme` and `ui.state.state_window`. A current choice succeeds with `changed:false`.
+- `ui.keymap` reads and changes shortcuts in the selected window, applies presets, and transfers profile JSON without file paths. Its reply has `window`.
+- `ui.update` reads update status or asks the update server for the latest release. A check is rate-limited and never downloads or installs; changing update settings and installing need the person.
 - `ui.highlight {selector|clip|panel|clear:true}` confirms that a registered
   target is visibly highlighted. Give the human a stable selector, clip, or
   panel; `duration_ms:0` leaves the dismissible overlay open for guidance.
@@ -2125,7 +2202,7 @@ Full verb table (args, returns, op emission, job behavior): see `reference.md`.
 
 Every verb needs only what the requirements registry lists for it (an open project follows the verb's
 `project_state`). Before a verb, `system.doctor {feature:"<verb>"}` says whether it can run and what blocks it;
-a refusal for something missing carries `error.requirement {id, name, get}`. A person's licence, sign-in or
+a refusal for something missing carries `error.requirement {id, name, get}`. A person's license, sign-in or
 system permission is theirs: tell them what `get.person` says and never do it for them.
 
 The full `system.doctor` report also includes fixed `availability` booleans: `pause`, `camera`,
@@ -2135,8 +2212,8 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 
 | Tool or condition | Needed for | Get it |
 |---|---|---|
-| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that licence; if the person asked for the download themselves, that is the go-ahead, and your reply says which licence applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}; licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
-| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download, licence and question as FFmpeg; licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download, license and question as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Stabilization in FFmpeg (vid.stab) `ffmpeg_vidstab` | Stabilize | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed (on a Mac: Homebrew's ffmpeg-full); the steps are in system.doctor's ffmpeg card, details.setup |
 | Caption burn-in in FFmpeg (libass) `ffmpeg_libass` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
 | Color management in FFmpeg (zimg) `ffmpeg_zimg` | Project color management (optional); Preview frames, comparisons, timeline contact sheets and scopes (optional); Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
@@ -2144,14 +2221,14 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | GPU render path (CUDA) `cuda_render` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); needs an NVIDIA GPU with its driver and an FFmpeg with CUDA filters |
 | Captions and transcription `captions_runtime` | Transcription; Silences, scenes, beats and loudness; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and the visual search index; Smart reframe and directed cuts; Output checks; Import and relink media (optional); Redaction (blur or cover a region, faces, text) (optional); Visual search (optional); Export and render (optional) | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); a download of several hundred MB that needs no Python of the person's own. On macOS and Linux it needs no administrator permission; on Windows Microsoft's Visual C++ runtime must be installed first (its own Install in the same Settings page), and Windows asks for administrator permission for that step. Tools that were already set up but could not run need repair; read the original reason in the tools report instead of treating them as a missing optional install |
 | Speech-to-text model `speech_model` | Transcription | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); comes with Install captions; system.set_stt_model chooses the model |
-| Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and the visual search index; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; licence: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
+| Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and the visual search index; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; license: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
 | Background removal `matte_runtime` | Remove background | `system.setup_matte`; Install (`ui.open {panel:"settings-ai-transcription"}`) |
-| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone","accept_noncommercial":true}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); the premium model is licensed for non-commercial use only (NTU S-Lab License 1.0): tell the person and ask before installing; accept_noncommercial:true states their yes. It needs an NVIDIA GPU; licence: NTU S-Lab License 1.0 (non-commercial) |
+| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone","accept_noncommercial":true}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); the premium model is licensed for non-commercial use only (NTU S-Lab License 1.0): tell the person and ask before installing; accept_noncommercial:true states their yes. It needs an NVIDIA GPU; license: NTU S-Lab License 1.0 (non-commercial) |
 | Render review (a signed-in agent CLI) `review_judge` | Render review | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Agent CLI for chat and translation `chat_cli` | Translation of captions and transcripts; Agent Chat | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Media generation provider `generation_provider` | Generated media; Generate templates, previews and plans (optional) | the person installs the provider's CLI and signs in themselves; Cut never signs in for anyone |
 | Dubbing service `dub_service` | Dubbing | start the dubbing service and set its address (CUT_DUB_ENDPOINT); see system.doctor's dub card |
-| Speaker labelling service `diarize_service` | Speaker labels | start the speaker labelling service and set its address (CUT_DIARIZE_ENDPOINT); see system.doctor's diarize card |
+| Speaker labeling service `diarize_service` | Speaker labels | start the speaker labeling service and set its address (CUT_DIARIZE_ENDPOINT); see system.doctor's diarize card |
 | ShellX Motion `motion_runtime` | ShellX Motion templates and tracking | `system.motion_status`; ShellX Motion is installed separately |
 | An open project `open_project` | Project, sequences, history and timeline edits; Project color management; Import and relink media; Transcription; Silences, scenes, beats and loudness; Edits from the analysis (scenes, beats, silences, emphasis, speaker energy); Word edits, transcript search, chapters and generated captions; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and the visual search index; Redaction (blur or cover a region, faces, text); Visual search; Remove background; Color match, auto balance and multicam audio sync; Stabilize; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Agent Chat conversation history; Stock media and b-roll; ShellX Motion templates and tracking; Screen recording; Recording results and recovery; Voiceover | `project.open`; open or create a project (project.open {path} or project.create {name}) |
 | A usable export folder `export_folder` | Export and render; Recording results and recovery | `project.set_output_dir`; choose another export folder, or clear the choice to use the project's exports folder |
@@ -2164,3 +2241,13 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | The editor window `ui_client` | Driving the editor window | open the app; system.doctor gives the local address to open in a browser |
 | Internet connection `network` | Stock media and b-roll; Setup and environment; Visual search (optional) | connect to the internet and retry |
 <!-- generated:requirements:end -->
+
+For the screen recording permission on a Mac, the Record page's capture-readiness card (shown when the check says permission is needed) has a button, "Ask and open privacy settings". It asks macOS for screen recording access once per run of Cut, and only when access is not already granted, then opens System Settings > Privacy & Security > Screen & System Audio Recording. The grant itself is always the person's: no verb presses the button or grants access. On Windows the same button reads "Open privacy settings" and only opens the page; on Linux it is not offered. After the person allows Cut, Cut must be quit and reopened, and the check run again (`screen_record.doctor {mode:"status"}` reads the result).
+
+When `generate.from_prompt` or `generate.storyboard` returns `status:error` after a refused preview or insertion, read `code`, `cause`, and `suggested_action` for the reason and next step. Storyboard results also list any earlier inserted scenes and their restore hint.
+
+For `assets.generate`, a known missing or signed-out provider is refused before a job starts; read the refusal cause and suggested action. An expired session after starting appears in the failed job. If generated media cannot be imported, inspect the failed job for its cause and suggested action.
+
+When every delivery in `render.queue` fails, the queue job keeps the first refusal code, cause, and suggested action; inspect its delivery results for the others.
+
+When scene markers or capture markers cannot be added, inspect their `errors` for the cause and suggested action. If system audio import fails during `screen_record.polish`, the refusal keeps the import error details.

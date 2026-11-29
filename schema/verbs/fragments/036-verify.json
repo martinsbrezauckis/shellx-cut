@@ -266,7 +266,7 @@
     {
       "name": "verify.scopes",
       "domain": "verify",
-      "description": "VIDEO-SCOPES evidence for ONE frame — objective signal data measured with ffmpeg signalstats, so the agent reads NUMBERS instead of guessing colour from a thumbnail (the verify.* philosophy applied to the picture; complements render.qc). Reports luma min/avg/max, highlight/shadow CLIPPING, BROADCAST-range legality (Rec.709 limited [16,235]), saturation avg/max, white-balance CAST (from the Cb/Cr means), and hue. Source: the COMPOSED timeline frame at at_ms (default 0), or a source `asset`'s frame at at_ms. The analysis never changes project history, but it materializes a fenced exports/scopes/frame_<at_ms>ms.jpg; scope_images:true ALSO writes the classic scope PNGs (vectorscope/waveform/histogram — `kinds` filters which) for a human/VLM to eyeball. The receipt's `flags` (clipped_highlights/crushed_shadows/illegal_levels/colour_cast/over_saturated) + `pass` drive a grade fix (edit.grade). ffmpeg-only, no perception venv.",
+      "description": "VIDEO-SCOPES evidence for ONE frame — objective signal data measured with ffmpeg signalstats, so the agent reads NUMBERS instead of guessing color from a thumbnail (the verify.* philosophy applied to the picture; complements render.qc). Reports luma min/avg/max, highlight/shadow CLIPPING, BROADCAST-range legality (Rec.709 limited [16,235]), saturation avg/max, white-balance CAST (from the Cb/Cr means), and hue. Source: the COMPOSED timeline frame at at_ms (default 0), or a source `asset`'s frame at at_ms. The analysis never changes project history, but it materializes a fenced exports/scopes/frame_<at_ms>ms.jpg; scope_images:true ALSO writes the classic scope PNGs (vectorscope/waveform/histogram — `kinds` filters which) for a human/VLM to eyeball. The receipt's `flags` (clipped_highlights/crushed_shadows/illegal_levels/colour_cast/over_saturated) + `pass` drive a grade fix (edit.grade). ffmpeg-only, no perception venv.",
       "args": {
         "type": "object",
         "required": [],
@@ -325,7 +325,7 @@
     {
       "name": "verify.brand",
       "domain": "verify",
-      "description": "Brand-constraint receipt: prove the project's stored caption styles + output geometry conform to brand constraints. With no args, uses the durable project.brand kit; explicit fields form a validated one-call override. Checks font allow-list, colour palette (text+bg), caption position, font-size bounds, and output aspect. Read-only; pass=true only when every pinned constraint is satisfied.",
+      "description": "Brand-constraint receipt: prove the project's stored caption styles + output geometry conform to brand constraints. With no args, uses the durable project.brand kit; explicit fields form a validated one-call override. Checks font allow-list, color palette (text+bg), caption position, font-size bounds, and output aspect. Read-only; pass=true only when every pinned constraint is satisfied.",
       "args": {
         "type": "object",
         "required": [],
@@ -350,7 +350,7 @@
               "type": "string",
               "pattern": "^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
             },
-            "description": "Allowed colours for caption text+bg, hex (#rgb/#rgba/#rrggbb/#rrggbbaa)."
+            "description": "Allowed colors for caption text+bg, hex (#rgb/#rgba/#rrggbb/#rrggbbaa)."
           },
           "position": {
             "type": "string",

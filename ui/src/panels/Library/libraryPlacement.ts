@@ -1,5 +1,6 @@
 import { callVerb, type LibItem, type Project } from '../../lib/client'
 import { placeLinkedAV } from '../../lib/placement'
+import { notAddedToProjectSentence, notPlacedSentence } from './model'
 
 export interface LibraryPlacementRequest {
   item: LibItem
@@ -11,6 +12,8 @@ export interface LibraryPlacementResult {
   ok: boolean
   projectChanged: boolean
   message: string
+  /** The engine's code and words, for a data attribute: never shown to a person. */
+  detail?: string
 }
 
 async function currentProject(fallback: Project | null): Promise<Project | null> {
@@ -41,7 +44,8 @@ export async function insertLibraryItemAtPlayhead({
     return {
       ok: false,
       projectChanged: false,
-      message: `${imported.error?.code ?? 'failed'}: ${imported.error?.message ?? 'could not add to project'}`,
+      message: notAddedToProjectSentence(item.name),
+      detail: `${imported.error?.code ?? 'failed'}: ${imported.error?.message ?? 'could not add to project'}`,
     }
   }
 
@@ -49,7 +53,7 @@ export async function insertLibraryItemAtPlayhead({
     return {
       ok: true,
       projectChanged: true,
-      message: `"${item.name}" is becoming the first timeline clip`,
+      message: `"${item.name}" is becoming the first timeline clip.`,
     }
   }
 
@@ -64,7 +68,7 @@ export async function insertLibraryItemAtPlayhead({
     return {
       ok: false,
       projectChanged: true,
-      message: `"${item.name}" was added to Project Assets, but media analysis did not finish. Try Insert from Assets.`,
+      message: `"${item.name}" was added to Project Assets, but its analysis did not finish. Insert it from Assets.`,
     }
   }
 
@@ -81,11 +85,12 @@ export async function insertLibraryItemAtPlayhead({
     ? {
         ok: true,
         projectChanged: true,
-        message: `Inserted "${item.name}" at the playhead`,
+        message: `Inserted "${item.name}" at the playhead.`,
       }
     : {
         ok: false,
         projectChanged: true,
-        message: `Insert failed: ${placement.error ?? 'unknown error'}`,
+        message: notPlacedSentence(item.name),
+        detail: placement.error ?? undefined,
       }
 }

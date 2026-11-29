@@ -79,8 +79,51 @@ export function problemsText(job: JobRecord): string {
   const result = (job.result ?? {}) as { checks?: { summary?: unknown; action?: unknown } }
   const summary = typeof result.checks?.summary === 'string' ? result.checks.summary.trim() : ''
   const action = typeof result.checks?.action === 'string' ? result.checks.action.trim() : ''
-  const text = [summary, action].filter(Boolean).join(' ')
-  return text || 'The file was written but did not pass its checks. Open the receipt for details.'
+  const verdict = [summary, action].filter(Boolean).join(' ')
+  if (verdict) return verdict
+  return PROBLEM_WORDS[job.kind]?.(job) ?? OTHER_PROBLEMS
+}
+
+/** The job kinds that can end "done, but not as asked" (`checks_failed`), read from the engine: the render job (a file written whose receipt checks
+ * failed), the render queue (deliveries with problems), autopilot (the checks still fail after its fixes) and the preparation of interrupted
+ * recordings (a capture the scan could not finish safely). Each says what really happened; a kind that is not listed here gets the neutral
+ * sentence, never the claim of a written file and a receipt. `failed-job-notices.test.ts` walks every kind the status bar knows. */
+export const PROBLEM_KINDS = ['render', 'render_queue', 'autopilot', 'recording_recovery'] as const
+
+const OTHER_PROBLEMS = 'It finished, but not everything went as asked. Open Details to see what.'
+
+function count(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+const PROBLEM_WORDS: Record<string, (job: JobRecord) => string> = {
+  // A render whose receipt has no verdict: the file was written, its receipt holds the checks.
+  render: () => 'The file was written but did not pass its checks. Open the receipt for details.',
+  render_queue: (job) => {
+    const result = (job.result ?? {}) as { count?: unknown; with_problems?: unknown }
+    const problems = count(result.with_problems)
+    const total = count(result.count)
+    const lead = problems !== null && problems > 0 && total !== null && total >= problems
+      ? `${problems} of ${total} deliveries ${problems === 1 ? 'was' : 'were'} written but did not pass their checks.`
+      : 'Some deliveries were written but did not pass their checks.'
+    return `${lead} Open each delivery's receipt to see which checks.`
+  },
+  autopilot: () => 'Some checks still do not pass after the automatic fixes. Open Inspect to see which.',
+  recording_recovery: (job) => {
+    // `failed_closed`: one "<recording>: <reason>" entry per saved recording the scan could not finish safely; entries named capture-... are
+    // problems of the scan itself (too many saved recordings, an unreadable entry), not of one recording.
+    const closed = ((job.result ?? {}) as { failed_closed?: unknown }).failed_closed
+    const entries = Array.isArray(closed) ? closed.filter((entry): entry is string => typeof entry === 'string') : []
+    const recordings = entries.filter((entry) => !entry.startsWith('capture-')).length
+    const scan = entries.length - recordings
+    const parts: string[] = []
+    if (recordings > 0) {
+      parts.push(`${recordings === 1 ? 'An earlier recording that was interrupted' : `${recordings} earlier recordings that were interrupted`} could not be finished safely. ${recordings === 1 ? 'Its' : 'Their'} files were not deleted.`)
+    }
+    if (scan > 0) parts.push('There are too many saved recordings to check them all, or one could not be read.')
+    if (parts.length === 0) parts.push('Some earlier recordings could not be checked.')
+    return `${parts.join(' ')} Open Details to see what can still be recovered.`
+  },
 }
 
 export function failedJobNotices(

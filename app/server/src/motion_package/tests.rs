@@ -49,6 +49,10 @@ fn refuses_package_relative_escape_and_missing_identity() {
     .unwrap();
     let error = document(package.path()).expect_err("escape rejected");
     assert_eq!(error.code, error_codes::GUARDRAIL);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Export the editable package again from Motion and retry the import.")
+    );
 
     write_package(package.path(), r#"{"layers":[]}"#);
     let error = identity(package.path()).expect_err("identity required");

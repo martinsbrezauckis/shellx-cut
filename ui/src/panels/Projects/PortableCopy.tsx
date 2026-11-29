@@ -1,6 +1,14 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
 import NativeFolderPicker from '../../components/NativeFolderPicker'
+import { Availability, AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Checkbox } from '../../ds/controls'
+import { TextField } from '../../ds/inputs'
+import { Notice, Progress } from '../../ds/feedback'
+import { Dialog } from '../../ds/overlays'
+import { Card } from '../../ds/containers'
+import { toast } from '../../ds/feedback'
 import { callVerb, type JobRecord, type PortableB5RelinkReceipt } from '../../lib/client'
 import type { PortablePackagePlan } from '../../lib/clientResults'
 import {
@@ -23,7 +31,6 @@ interface PortableCopyDialogProps {
 }
 
 function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyDialogProps) {
-  const overlay = useBlockingOverlay<HTMLDivElement>(onClose)
   const [name, setName] = useState(() => portableNameForProject(projectName))
   const [destination, setDestination] = useState<string | null>(null)
   const [phase, setPhase] = useState<PortableCopyPhase>('form')
@@ -45,7 +52,6 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
     && plan.assets.length === plan.source_file_count
     && plan.assets.every((asset) => typeof asset.asset === 'string' && asset.asset.length > 0
       && typeof asset.source_path === 'string' && asset.source_path.length > 0)
-  const canPreview = !!destination && !nameError && phase === 'form'
   const b5ReceiptIdentity = b5Receipt
     ? `${b5Receipt.grouped_op_id}:${b5Receipt.post_revision}:${b5Receipt.plan_hash}`
     : ''
@@ -177,7 +183,11 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
   }, [jobId, resetPreview])
 
   const cancel = async () => {
-    if (!jobId) return
+    // The job number arrives a moment after Create: say so instead of a click that does nothing.
+    if (!jobId) {
+      toast.show({ tone: 'info', text: 'The copy is still starting. Try again in a moment.', key: 'portable-copy-starting' })
+      return
+    }
     setCancelPending(true)
     setError(null)
     try {
@@ -201,128 +211,156 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
 
   const duplicateReferences = plan ? plan.source_file_count - plan.unique_media_count : 0
   const savedBytes = plan ? plan.total_source_bytes - plan.total_package_bytes : 0
+  // The form gives way to the progress and then to the result; it is drawn while the copy is being set up.
+  const showForm = phase === 'form' || phase === 'previewing' || phase === 'ready' || phase === 'confirming'
 
   return (
-    <div className="pj-portable-scrim" data-cut-portable-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <div ref={overlay.dialogRef} className="pj-portable-dialog" data-cut-portable-copy data-cut-portable-state={phase} data-cut-blocking-overlay role="dialog" aria-modal="true" aria-label="Make a portable copy" tabIndex={-1} onKeyDown={overlay.onDialogKeyDown}>
-        <header className="pj-portable-head">
-          <div>
-            <p className="pj-portable-eyebrow">Project copy</p>
-            <h2>Take this project with you</h2>
-            <p>Collect used media and available recording editing files. Originals stay where they are.</p>
-          </div>
-          <button type="button" className="pj-portable-close" data-cut-action="portable-copy" data-cut-portable-close onClick={onClose} aria-label="Close portable copy">×</button>
-        </header>
-
-        <div className="pj-portable-body">
-          <label className="pj-portable-name">
-            <span>Copy name</span>
-            <input data-cut-action="portable-copy" data-cut-portable-name value={name} disabled={phase === 'previewing' || phase === 'creating' || phase === 'complete'} onChange={(event) => updateName(event.target.value)} aria-invalid={!!nameError} />
-            <small>{nameError ?? `${PORTABLE_NAME_HINT}. Cut adds .cutproj.`}</small>
-          </label>
-          <NativeFolderPicker
-            kind="portable"
-            label="Destination folder"
-            dialogTitle="Choose a folder for the portable copy — ShellX Cut"
-            value={destination ?? ''}
-            disabled={phase === 'previewing' || phase === 'creating' || phase === 'complete'}
-            onChooseStart={() => setError(null)}
-            onDesktopRequired={() => setError('Portable copies need the desktop app to choose a local destination folder.')}
-            onSelected={updateDestination}
-          />
-          {error && <p className="pj-portable-error" data-cut-portable-error role="alert">{error}</p>}
-
-          {plan && (
-            <section className="pj-portable-preview" data-cut-portable-preview>
-              <div className="pj-portable-preview-title"><strong>Copy preview</strong><span>{plan.name}.cutproj</span></div>
-              <dl>
-                <div><dt>Files to carry</dt><dd data-cut-portable-source-files>{plan.source_file_count}</dd></div>
-                <div><dt>Unique files to copy</dt><dd data-cut-portable-unique-files>{plan.unique_media_count}</dd></div>
-                <div><dt>Copy size</dt><dd data-cut-portable-size>{formatPortableBytes(plan.total_package_bytes)}</dd></div>
-                <div><dt>Duplicates avoided</dt><dd>{duplicateReferences > 0 ? `${duplicateReferences} · ${formatPortableBytes(savedBytes)} saved` : 'None'}</dd></div>
-              </dl>
-              <div className="pj-portable-sources" data-cut-portable-source-list>
-                <strong>Source files included</strong>
-                {plan.assets.length === 0 ? <p>No media files are referenced by this project.</p> : (
-                  <ul>{plan.assets.map((asset, index) => (
-                    <li key={`${asset.package_path}:${index}`}><span>{asset.asset}</span><code>{asset.source_path}</code></li>
-                  ))}</ul>
-                )}
-              </div>
-              {plan.recordings_not_carried.length > 0 && (
-                <div className="pj-portable-omissions" data-cut-portable-recordings-not-carried role="status">
-                  <strong>Some recordings will lose editing controls in this copy</strong>
-                  <p>Their rendered clips will still play.</p>
-                  <ul>{plan.recordings_not_carried.map(({ take, reason }) => (
-                    <li key={take}>{take}: {reason}</li>
-                  ))}</ul>
-                </div>
-              )}
-              <ul className="pj-portable-policy" aria-label="Copy safeguards">
-                <li>Timeline media and available recording editing files are included.</li>
-                <li>Offline timeline media refuses the copy; unavailable recording editing files are listed above.</li>
-                <li>Rebuildable caches are excluded; original files are never changed.</li>
-                <li>{targetOccupied ? 'That copy name already exists in this folder.' : 'The name is free now; Cut checks it again before saving and never replaces an existing folder.'}</li>
-              </ul>
-            </section>
-          )}
-
-          {phase === 'confirming' && plan && !targetOccupied && (
-            <section className="pj-portable-confirm" data-cut-portable-confirm>
-              <strong>Ready to create this copy?</strong>
-              <p>Cut will copy {plan.unique_media_count} used media file{plan.unique_media_count === 1 ? '' : 's'}, check the used media, then save the new project copy as {plan.name}.cutproj. Your open project will not change.</p>
-              {plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} will have rendered clips only.</p>}
-              <label className="pj-portable-source-review"><input type="checkbox" data-cut-action="portable-copy" data-cut-portable-source-reviewed checked={reviewedSources} onChange={(event) => setReviewedSources(event.target.checked)} /> I reviewed the source files listed above.</label>
-            </section>
-          )}
-
-          {phase === 'creating' && (
-            <section className="pj-portable-progress" data-cut-portable-job data-cut-portable-job-state={job?.state ?? 'queued'} aria-live="polite">
-              <strong>{job?.message ?? 'Copy is queued.'}</strong>
-              <span>{job ? `${Math.round(job.progress * 100)}%` : 'Waiting to start'}</span>
-              <p>You can close this window and keep editing; the copy continues in the job indicator.</p>
-              <button type="button" className="pj-portable-secondary" data-cut-action="portable-copy" data-cut-portable-cancel disabled={cancelPending} onClick={() => void cancel()}>{cancelPending ? 'Cancelling…' : 'Cancel copy'}</button>
-            </section>
-          )}
-
-          {phase === 'complete' && (
-            <section className="pj-portable-success" data-cut-portable-success role="status">
-              <strong>Portable copy is ready.</strong>
-              <p>{plan?.name}.cutproj was published in the selected folder. The original project and media were not changed.</p>
-              {plan && plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} kept rendered clips without recording edit controls.</p>}
-            </section>
-          )}
-        </div>
-
-        <footer className="pj-portable-actions">
-          {phase === 'form' && <button type="button" className="pj-portable-primary" data-cut-action="portable-copy" data-cut-portable-preview disabled={!canPreview} onClick={() => void preview()}>{error ? 'Try preview again' : 'Preview copy'}</button>}
+    <Dialog
+      title="Take this project with you"
+      description="Collect used media and available recording editing files. Originals stay where they are."
+      size="lg"
+      className="pj-portable-dialog"
+      data-cut-portable-copy
+      data-cut-portable-state={phase}
+      aria-label="Make a portable copy"
+      closeLabel="Close portable copy"
+      closeProps={{ 'data-cut-action': 'portable-copy', 'data-cut-portable-close': '' }}
+      scrimProps={{ 'data-cut-portable-scrim': '' }}
+      onClose={() => onClose()}
+      footer={(
+        <>
+          {phase === 'form' && <PreviewButton destination={destination} nameError={nameError} failed={!!error} onClick={() => void preview()} />}
           {phase === 'previewing' && <span className="pj-portable-wait" aria-live="polite">Checking used media…</span>}
           {phase === 'ready' && <>
-            <button type="button" className="pj-portable-secondary" data-cut-action="portable-copy" data-cut-portable-edit onClick={resetPreview}>Edit copy</button>
-            <button type="button" className="pj-portable-primary" data-cut-action="portable-copy" data-cut-portable-review disabled={targetOccupied} onClick={() => setPhase('confirming')}>{targetOccupied ? 'Choose another name' : 'Review copy'}</button>
+            <Button data-cut-action="portable-copy" data-cut-portable-edit onClick={resetPreview}>Edit copy</Button>
+            <ReviewButton taken={targetOccupied} onClick={() => setPhase('confirming')} />
           </>}
           {phase === 'confirming' && <>
-            <button type="button" className="pj-portable-secondary" data-cut-action="portable-copy" data-cut-portable-confirm-cancel onClick={() => setPhase('ready')}>Back</button>
-            <button type="button" className="pj-portable-primary" data-cut-action="portable-copy" data-cut-portable-create disabled={!reviewedSources || !sourceInventoryComplete} onClick={() => void create()}>Create portable copy</button>
+            <Button data-cut-action="portable-copy" data-cut-portable-confirm-cancel onClick={() => setPhase('ready')}>Back</Button>
+            <CreateButton reviewed={reviewedSources} onClick={() => void create()} />
           </>}
-          {phase === 'creating' && <button type="button" className="pj-portable-secondary" data-cut-action="portable-copy" data-cut-portable-background onClick={onClose}>Continue in background</button>}
-          {phase === 'complete' && <button type="button" className="pj-portable-primary" data-cut-action="portable-copy" data-cut-portable-done onClick={onClose}>Done</button>}
-        </footer>
+          {phase === 'creating' && <Button data-cut-action="portable-copy" data-cut-portable-background onClick={onClose}>Continue in background</Button>}
+          {phase === 'complete' && <Button variant="primary" data-cut-action="portable-copy" data-cut-portable-done onClick={onClose}>Done</Button>}
+        </>
+      )}
+    >
+      <div className="pj-portable-body">
+        {showForm && (
+          <AvailabilityGroup id="portable-copy-checking" conditions={{ 'operation.running': phase === 'previewing' }} blocked="grey">
+            <TextField
+              label="Copy name"
+              className="pj-portable-name"
+              data-cut-action="portable-copy"
+              data-cut-portable-name
+              value={name}
+              invalid={!!nameError}
+              errorText={nameError ?? undefined}
+              help={nameError ? undefined : `${PORTABLE_NAME_HINT}. Cut adds .cutproj.`}
+              onChange={(event) => updateName(event.target.value)}
+            />
+            <NativeFolderPicker
+              kind="portable"
+              label="Destination folder"
+              dialogTitle="Choose a folder for the portable copy — ShellX Cut"
+              value={destination ?? ''}
+              onChooseStart={() => setError(null)}
+              onDesktopRequired={() => setError('Portable copies need the desktop app to choose a local destination folder.')}
+              onSelected={updateDestination}
+            />
+          </AvailabilityGroup>
+        )}
+        {error && <Notice tone="error" data-cut-portable-error>{error}</Notice>}
+
+        {plan && showForm && (
+          <section className="pj-portable-preview" data-cut-portable-preview>
+            <div className="pj-portable-preview-title"><strong>Copy preview</strong><span>{plan.name}.cutproj</span></div>
+            <dl>
+              <div><dt>Files to carry</dt><dd data-cut-portable-source-files>{plan.source_file_count}</dd></div>
+              <div><dt>Unique files to copy</dt><dd data-cut-portable-unique-files>{plan.unique_media_count}</dd></div>
+              <div><dt>Copy size</dt><dd data-cut-portable-size>{formatPortableBytes(plan.total_package_bytes)}</dd></div>
+              <div><dt>Duplicates avoided</dt><dd>{duplicateReferences > 0 ? `${duplicateReferences} · ${formatPortableBytes(savedBytes)} saved` : 'None'}</dd></div>
+            </dl>
+            <div className="pj-portable-sources" data-cut-portable-source-list>
+              <strong>Source files included</strong>
+              {plan.assets.length === 0 ? <p>No media files are referenced by this project.</p> : (
+                <ul>{plan.assets.map((asset, index) => (
+                  <li key={`${asset.package_path}:${index}`}><span>{asset.asset}</span><code>{displayMediaPath(asset.source_path)}</code></li>
+                ))}</ul>
+              )}
+            </div>
+            {plan.recordings_not_carried.length > 0 && (
+              <Notice tone="warning" title="Some recordings will lose editing controls in this copy" data-cut-portable-recordings-not-carried>
+                <p>Their rendered clips will still play.</p>
+                <ul>{plan.recordings_not_carried.map(({ take, reason }) => (
+                  <li key={take}>{take}: {reason}</li>
+                ))}</ul>
+              </Notice>
+            )}
+            <ul className="pj-portable-policy" aria-label="Copy safeguards">
+              <li>Timeline media and available recording editing files are included.</li>
+              <li>Offline timeline media refuses the copy; unavailable recording editing files are listed above.</li>
+              <li>Rebuildable caches are excluded; original files are never changed.</li>
+              <li>{targetOccupied ? 'That copy name already exists in this folder.' : 'The name is free now; Cut checks it again before saving and never replaces an existing folder.'}</li>
+            </ul>
+          </section>
+        )}
+
+        {phase === 'confirming' && plan && !targetOccupied && (
+          <section className="pj-portable-confirm" data-cut-portable-confirm>
+            <strong>Ready to create this copy?</strong>
+            <p>Cut will copy {plan.unique_media_count} used media file{plan.unique_media_count === 1 ? '' : 's'}, check the used media, then save the new project copy as {plan.name}.cutproj. Your open project will not change.</p>
+            {plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} will have rendered clips only.</p>}
+            <Checkbox data-cut-action="portable-copy" data-cut-portable-source-reviewed checked={reviewedSources} onChange={(event) => setReviewedSources(event.target.checked)} label="I reviewed the source files listed above." />
+          </section>
+        )}
+
+        {phase === 'creating' && (
+          <section className="pj-portable-progress" data-cut-portable-job data-cut-portable-job-state={job?.state ?? 'queued'} aria-live="polite">
+            {job
+              ? <Progress value={Math.round(job.progress * 100)} label={job.message ?? 'Copying'} cancelLabel="Cancel copy" cancelBusy={cancelPending} onCancel={() => void cancel()} cancelProps={{ 'data-cut-action': 'portable-copy', 'data-cut-portable-cancel': true }} />
+              : <Progress label="Copy is queued." cancelLabel="Cancel copy" cancelBusy={cancelPending} onCancel={() => void cancel()} cancelProps={{ 'data-cut-action': 'portable-copy', 'data-cut-portable-cancel': true }} />}
+            <p>You can close this window and keep editing; the copy continues in the job indicator.</p>
+          </section>
+        )}
+
+        {phase === 'complete' && (
+          <Notice tone="success" title="Portable copy is ready." data-cut-portable-success>
+            <p>{plan?.name}.cutproj was published in the selected folder. The original project and media were not changed.</p>
+            {plan && plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} kept rendered clips without recording edit controls.</p>}
+          </Notice>
+        )}
       </div>
-    </div>
+    </Dialog>
   )
 }
 
-/** Discoverable Projects route for the verified, non-destructive package flow. */
+function PreviewButton({ destination, nameError, failed, onClick }: { destination: string | null; nameError: string | null; failed: boolean; onClick: () => void }) {
+  const answer = useControl('portable-copy-preview', { 'library.projects-no-destination': !destination, 'library.projects-copy-name-invalid': !!nameError })
+  return <Button variant="primary" data-cut-action="portable-copy-preview" data-cut-portable-preview availability={answer} onClick={onClick}>{failed ? 'Try preview again' : 'Preview copy'}</Button>
+}
+
+function ReviewButton({ taken, onClick }: { taken: boolean; onClick: () => void }) {
+  const answer = useControl('portable-copy-review', { 'library.projects-copy-name-taken': taken })
+  return <Button variant="primary" data-cut-action="portable-copy-review" data-cut-portable-review availability={answer} onClick={onClick}>Review copy</Button>
+}
+
+function CreateButton({ reviewed, onClick }: { reviewed: boolean; onClick: () => void }) {
+  const answer = useControl('portable-copy-create', { 'library.projects-sources-not-reviewed': !reviewed })
+  return <Button variant="primary" data-cut-action="portable-copy-create" data-cut-portable-create availability={answer} onClick={onClick}>Create portable copy</Button>
+}
+
+/** Discoverable Projects route for the verified, non-destructive package flow. The card is drawn only with an open
+ * project, and only where a folder can be chosen (the desktop app). */
 export default function PortableCopy({ projectName, b5Receipt, scopeKey }: { projectName: string | null; b5Receipt: PortableB5RelinkReceipt | null; scopeKey: string }) {
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(false), [scopeKey])
   if (!projectName) return null
   return (
-    <section className="pj-portable-launch" data-cut-portable-launch>
-      <div><strong>Take this project with you</strong><span>Collect the media this project uses into a new copy.</span></div>
-      <button type="button" className="pj-portable-launch-btn" data-cut-action="portable-copy" data-cut-portable-open onClick={() => setOpen(true)}>Make a copy…</button>
-      {open && <CopyDialog projectName={projectName} b5Receipt={b5Receipt} scopeKey={scopeKey} onClose={() => setOpen(false)} />}
-    </section>
+    <Availability rule="shell.desktop">
+      <Card className="pj-portable-launch" data-cut-portable-launch title="Take this project with you" footer={<Button variant="secondary" data-cut-action="portable-copy" data-cut-portable-open onClick={() => setOpen(true)}>Make a copy…</Button>}>
+        <span>Collect the media this project uses into a new copy.</span>
+        {open && <CopyDialog projectName={projectName} b5Receipt={b5Receipt} scopeKey={scopeKey} onClose={() => setOpen(false)} />}
+      </Card>
+    </Availability>
   )
 }

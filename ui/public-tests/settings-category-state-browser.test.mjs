@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { chooseFromSelect } from './lib/settingsSelect.mjs'
 
 const uiRoot = resolve(import.meta.dirname, '..')
 const requireFromUi = createRequire(join(uiRoot, 'package.json'))
@@ -74,12 +75,12 @@ test('ordinary Settings navigation reports the rendered category to its parent w
     await page.locator('[data-cut-settings-category="ai-transcription"]').click()
     await agrees('ai-transcription')
     await page.setViewportSize({ width: 1100, height: 980 })
-    await page.locator('[data-cut-settings-category-select]').selectOption('overview')
+    await chooseFromSelect(page, page.locator('[data-cut-settings-category-select]'), 'overview')
     await agrees('overview')
     await page.locator('[data-cut-settings-search]').fill('keyboard')
     await page.locator('[data-cut-settings-search-result="editing"]').click()
     await agrees('editing')
-    await page.locator('[data-cut-settings-category-select]').selectOption('overview')
+    await chooseFromSelect(page, page.locator('[data-cut-settings-category-select]'), 'overview')
     await agrees('overview')
     await page.locator('[data-cut-settings-overview-row="ai"] button').click()
     await agrees('ai-transcription')

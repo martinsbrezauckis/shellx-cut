@@ -38,6 +38,18 @@ pub fn is_exact_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// An imported asset may carry a full hash or the bounded hash used for large
+/// files. Both forms must be complete, lowercase SHA-256 values.
+pub fn is_usable_asset_hash(value: &str) -> bool {
+    is_exact_sha256(value)
+        || value.strip_prefix("sha256s:").is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
 impl ProjectStore {
     /// Commit one all-or-nothing project-local relink metadata operation.
     ///
@@ -56,15 +68,15 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "bulk relink requires at least one accepted asset",
-                "preview exact-hash candidates and select one or more eligible assets",
-            ));
+                "the accepted asset list is empty",
+            ).with_suggested_action("call media.relink_preview and select at least one eligible asset for media.relink_apply"));
         }
         if !is_exact_sha256(plan_hash) {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "bulk relink plan hash is not a full SHA-256 value",
-                "refresh the preview and use its exact plan_hash",
-            ));
+                "the supplied plan_hash does not identify a complete relink preview",
+            ).with_suggested_action("call media.relink_preview again and pass its exact plan_hash to media.relink_apply"));
         }
         let mut seen = BTreeSet::new();
         let mut next = self.project.clone();
@@ -73,21 +85,25 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("bulk relink repeats asset '{}'", change.asset_id),
-                    "each asset may be accepted at most once",
-                ));
+                    "the same file is listed more than once",
+                )
+                .with_suggested_action("Include each file only once in the relink request."));
             }
             if !is_exact_sha256(&change.expected_hash) {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("asset '{}' has no full SHA-256 identity", change.asset_id),
-                    "sampled and missing hashes are diagnostic-only; re-import to establish an exact hash",
-                ));
+                    "this asset has only a sampled or missing source identity",
+                ).with_suggested_action("re-import the source with media.import to establish a full hash, then preview the relink again"));
             }
             let asset = next.assets.get_mut(&change.asset_id).ok_or_else(|| {
                 CutError::new(
                     codes::NOT_FOUND,
                     format!("no asset '{}'", change.asset_id),
-                    "refresh the preview before applying a relink",
+                    "this asset is no longer in the open project",
+                )
+                .with_suggested_action(
+                    "call media.relink_preview again and accept only current project assets",
                 )
             })?;
             if asset.hash != change.expected_hash || asset.path != change.old_path {
@@ -97,8 +113,8 @@ impl ProjectStore {
                         "asset '{}' changed since bulk-relink preview",
                         change.asset_id
                     ),
-                    "refresh the preview; no selected assets were changed",
-                ));
+                    "the asset path or saved identity no longer matches the preview",
+                ).with_suggested_action("call media.relink_preview again and review the new candidates before media.relink_apply"));
             }
             asset.path = change.chosen_path.clone();
         }
@@ -270,6 +286,44 @@ mod tests {
 
     fn exact() -> String {
         format!("sha256:{}", "a".repeat(64))
+    }
+
+    #[test]
+    fn repeated_relink_explains_how_to_fix_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::create(dir.path(), "demo", None).unwrap();
+        let change = RelinkGroupChange {
+            asset_id: "a1".into(),
+            expected_hash: exact(),
+            old_path: "/gone.mov".into(),
+            chosen_path: "/found.mov".into(),
+        };
+        // The first item must be a known asset for the duplicate check to be reached.
+        store.project.assets.insert(
+            "a1".into(),
+            Asset {
+                path: "/gone.mov".into(),
+                hash: exact(),
+                probe: None,
+                transcript: None,
+                perception: None,
+                proxy: None,
+                filmstrip: None,
+            },
+        );
+        let error = store
+            .record_relink_group(
+                vec![change.clone(), change],
+                &format!("sha256:{}", "b".repeat(64)),
+                json!({"schema": "shellx-cut/project-identity/1", "id": "test"}),
+                Actor::system(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Include each file only once in the relink request.")
+        );
     }
 
     #[test]

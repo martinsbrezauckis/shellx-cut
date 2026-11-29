@@ -64,7 +64,7 @@ test('caption size, hex and preset colors send their selected styles through the
   await page.waitForFunction(() => document.querySelector('[data-cut-caption-note]')?.textContent?.includes('Style set'))
   await page.locator('[data-cut-caption-save-name]').fill('typed size')
   await page.locator('[data-cut-action="caption-style-save"]').click()
-  await page.waitForFunction(() => document.querySelector('[data-cut-caption-note]')?.textContent?.includes('Saved look'))
+  await page.waitForFunction(() => document.querySelector('[data-cut-caption-note]')?.textContent?.includes('Saved the look'))
   assert.equal(requests.find(request => request.name === 'captions.set_style')?.args.style.size, 105)
   assert.equal(requests.find(request => request.name === 'captions.set_style')?.args.style.color, '#33cc88')
   assert.equal(requests.find(request => request.name === 'captions.save_style')?.args.style.size, 105)
@@ -81,6 +81,9 @@ test('caption size, hex and preset colors send their selected styles through the
   assert.equal(await yellow.getAttribute('aria-pressed'), 'true')
   assert.equal(await hex.inputValue(), '#ffe14d')
   assert.equal(await page.locator('[data-cut-caption-color]').inputValue(), '#ffe14d')
+  const yellowStyleRequest = page.waitForRequest(request =>
+    new URL(request.url()).pathname.endsWith('/captions.set_style') &&
+    request.postDataJSON()?.style?.color === '#ffe14d', { timeout: 30_000 })
   await page.locator('[data-cut-caption-style]').click()
-  assert.equal(requests.filter(request => request.name === 'captions.set_style').at(-1)?.args.style.color, '#ffe14d')
+  assert.equal((await yellowStyleRequest).postDataJSON().style.color, '#ffe14d')
 })

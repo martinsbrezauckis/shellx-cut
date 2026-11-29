@@ -348,13 +348,6 @@ mod windows_wgc_surface;
 // a future server owner must make that ownership hand-off explicit.
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_camera;
-// The only cross-crate shape for the reviewed Windows Camera Capture Engine.
-// It is doc-hidden and server-only: no generic runtime, enumeration, device
-// label, verb, Doctor card, or UI registration is exported from this crate.
-#[cfg(all(windows, feature = "capture-windows"))]
-#[doc(hidden)]
-pub mod private_windows_camera_owner;
-
 // Public Recorder wiring consumes only this explicit-use, opaque-device owner.
 // The module name is hidden from generated docs; native identities stay inside
 // the platform adapters and camera permission is never requested by Doctor.

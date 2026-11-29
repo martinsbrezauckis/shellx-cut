@@ -2,9 +2,10 @@ import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'r
 import type { Project } from '../../lib/client'
 import { ASSET_DRAG_DROP, ASSET_DRAG_MOVE, type AssetDragDetail } from '../../lib/dnd'
 import { assetHasAudio, placeLinkedAV, planTimelineAssetDrop, resolvePlacementTargets } from '../../lib/placement'
-import { publishUserActionMessage } from '../../lib/userActionFeedback'
+import { humanFailureReason, publishUserActionMessage } from '../../lib/userActionFeedback'
 import { laidToLinkedPlacementPosition, trackRows, type TrackRow } from './layout'
 import type { AssetDropState } from './TimelineOverlays'
+import { SENTENCES, ruleSentence, unlockTrackStep } from './timelineSentences'
 
 function assetDragDetailFrom(v: unknown): AssetDragDetail | null {
   if (!v || typeof v !== 'object') return null
@@ -36,7 +37,7 @@ export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYT
       const plan = planTimelineAssetDrop({ asset: d.asset, kind, at_ms: 0,
         duration_ms: kind === 'image' ? durationMs : undefined,
         hasAudio: assetHasAudio(project, d.asset), target: row, alt: d.alt })
-      if (!plan) return { error: 'This track is locked. Unlock it before dropping a clip.' }
+      if (!plan) return { error: ruleSentence('track.locked-target'), unlockTrackId: row?.id }
       const targets = resolvePlacementTargets(project, plan)
       const createsLinkedTarget = kind === 'video' && assetHasAudio(project, d.asset)
         && (plan.newVideoTrack || plan.newAudioTrack || !targets.videoTrack || !targets.audioTrack)
@@ -59,10 +60,10 @@ export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYT
       const resolved = resolve(e)
       setAssetDnd(null)
       if (!resolved) return
-      if (resolved.error) { publishUserActionMessage(resolved.error); return }
+      if (resolved.error) { publishUserActionMessage(resolved.error, resolved.unlockTrackId ? { source: 'app', step: unlockTrackStep(resolved.unlockTrackId) } : undefined); return }
       if (!resolved.plan) return
       const result = await placeLinkedAV({ ...resolved.plan, project })
-      if (!result.ok) publishUserActionMessage(`Could not place this asset: ${result.error ?? 'the editor rejected the drop'}`)
+      if (!result.ok) publishUserActionMessage(humanFailureReason(result.error, SENTENCES.mediaNotPlaced))
     }
     document.addEventListener(ASSET_DRAG_MOVE, onMove)
     document.addEventListener(ASSET_DRAG_DROP, onDrop)

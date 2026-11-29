@@ -95,7 +95,38 @@ test('Recorder presents a selectable camera and preserves a separate editable ta
   assert.match(session, /if \(preset\.cameraId && !preset\.raw && !preset\.pause\) args\.camera_id = preset\.cameraId/)
   assert.match(panel, /screen_record\.studio_event/)
   assert.match(preview, /data-cut-rec-camera-layout-preview/)
-  assert.match(placement, /ensure_camera_track/)
-  assert.match(placement, /edit\.insert/)
+  // The whole recording (screen clip and its sound, clip markers, camera track and clip, take link,
+  // system sound) enters the project as ONE history step: the server's landing stages every part on
+  // one copy of the project and commits it with one store call, so one Undo removes all of it.
+  const landing = read('app/server/src/dispatch/screen_record_handlers/landing.rs')
+  const polish = read('app/server/src/dispatch/screen_record_handlers.rs')
+  const store = read('app/core/src/store/recording_landing.rs')
+  const live = (source) => source
+    .replace(/#\[cfg\(test\)\]\nmod placement_window_tests \{[\s\S]*?\n\}\n/, '')
+    .split('#[cfg(test)]\nmod tests')[0]
+  const stage = landing.indexOf('cut_core::RecordingLanding::new(&store.project)')
+  const commit = landing.indexOf('store.commit_recording_landing(landing,')
+  assert.ok(stage > 0 && commit > stage, 'the landing stages on one copy of the project, then commits it')
+  assert.equal(landing.match(/commit_recording_landing\(/g)?.length, 1, 'the landing commits exactly once')
+  for (const part of [/stage_screen\(&mut landing,/, /camera_foundation::stage_camera\(\s*&mut landing,/,
+    /take_edit::stage_polished_link\(\s*&mut landing,/, /stage_system_audio\(\s*&mut landing,/]) {
+    const at = landing.search(part)
+    assert.ok(at > stage && at < commit, `${part} is staged inside the one landing`)
+  }
+  // The landing records no timeline step of its own: track and insert verbs are staged steps of the
+  // one record (landing.apply), files are registered off the timeline (media_import, auto_place:false).
+  assert.equal(landing.match(/"edit\.add_track"/g)?.length, landing.match(/\.apply\(\s*"edit\.add_track"/g)?.length)
+  assert.doesNotMatch(landing, /"edit\.insert"|dispatch\([^)]*"edit\.|store\.apply\(|apply_lowered\(|commit_staged\(|commit_insert_dispatch\(/)
+  assert.match(landing, /"auto_place": false/)
+  // The polish verb hands the placement to the landing and places nothing itself.
+  assert.match(polish, /landing::land\(/)
+  assert.doesNotMatch(live(polish), /"edit\.add_track"|"edit\.insert"|"screen_record\.take_link"|place_camera_artifact/)
+  // The camera part is staged inside that landing; its file only registers its asset off the timeline.
+  assert.match(placement, /landing\s*\.place_camera\(cut_core::CameraStaging \{/)
+  assert.doesNotMatch(live(placement), /"edit\.add_track"|"edit\.insert"|commit_recording_landing\(|apply_atomic_camera_placement|store\.apply\(/)
   assert.match(placement, /camera_track_id/)
+  // The core commits all staged steps as one replayable journal record.
+  assert.match(store, /pub fn commit_recording_landing\(/)
+  assert.equal(live(store).match(/self\.commit_staged\(/g)?.length, 1, 'one journal record per landing')
+  assert.match(store, /pub fn place_camera\(&mut self, camera: CameraStaging\)/)
 })

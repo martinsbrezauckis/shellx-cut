@@ -1,8 +1,14 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import { useEffect, useState } from 'react'
-import { applyExportOutputDir, folderTail, refreshOutputFolder } from '../../lib/exportDestination'
+import { applyExportOutputDirResult, folderTail, refreshOutputFolder } from '../../lib/exportDestination'
 import { useOutputFolderStatus } from '../../lib/useOutputFolder'
 import { pickFolder } from '../../lib/tauri'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Card } from '../../ds/containers'
+import { Notice } from '../../ds/feedback'
+import { exportClearConditions } from './settingsConditions'
+import { Hint } from '../../components/Hint'
 
 export default function ExportDestination() {
   // The engine holds the destination; this panel only shows it and changes it.
@@ -10,6 +16,7 @@ export default function ExportDestination() {
   const status = useOutputFolderStatus()
   const dir = status?.dir ?? null
   const [note, setNote] = useState('')
+  const clearAnswer = useControl('export-default-clear', exportClearConditions({ loaded: status !== null, hasFolder: Boolean(dir) }))
 
   useEffect(() => { void refreshOutputFolder() }, [])
 
@@ -21,55 +28,57 @@ export default function ExportDestination() {
     }
     const picked = await pickFolder()
     if (!picked) return
-    if (await applyExportOutputDir(picked)) {
+    const result = await applyExportOutputDirResult(picked)
+    if (result.ok) {
       await refreshOutputFolder()
       setNote('Default export folder updated.')
     } else {
-      setNote('Could not use that folder.')
+      setNote(result.message)
     }
   }
 
   const clear = async () => {
-    if (await applyExportOutputDir(null)) {
+    const result = await applyExportOutputDirResult(null)
+    if (result.ok) {
       await refreshOutputFolder()
       setNote('Using each project exports folder.')
     } else {
-      setNote('Could not switch to the project exports folder.')
+      setNote(result.message)
     }
   }
 
   return (
-    <section className="env-export-destination" data-cut-export-default-folder data-cut-output-dir={dir ?? ''}>
-      <div className="env-export-main">
-        <div className="env-export-title" data-cut-export-default-heading>Default save folder</div>
-        <div className="env-export-role">Exports and recordings use this by default. Save As can override one file.</div>
-        <code className="env-export-path" title={dir ?? undefined}>
-          {dir ? folderTail(dir) : 'Each project /exports folder'}
-        </code>
-        {status && !status.usable && (
-          <div className="env-export-note" data-cut-export-default-problem role="alert">
-            {status.problem} {status.suggested_action}
-          </div>
-        )}
-      </div>
+    <Card
+      as="article"
+      className="env-export-destination"
+      data-cut-export-default-folder
+      data-cut-output-dir={dir ?? ''}
+      title={<span data-cut-export-default-heading>Default save folder</span>}
+    >
+      <p className="env-export-role">Exports and recordings use this by default. Save As can override one file.</p>
+      <Hint as="code" className="env-export-path" tip={dir ? displayMediaPath(dir) : undefined}>
+        {dir ? folderTail(displayMediaPath(dir)) : 'Each project’s exports folder'}
+      </Hint>
       <div className="env-export-actions">
-        <button
-          type="button"
-          className="env-btn env-btn--ghost"
-          data-cut-export-default-clear
-          disabled={!dir}
-          title={dir ? 'Use each project exports folder' : 'Already using each project exports folder'}
+        <Button
+          data-cut-action="export-default-clear" data-cut-export-default-clear
+          availability={clearAnswer}
           onClick={() => void clear()}
         >
           Clear
-        </button>
-        <Availability rule="shell.desktop">
-          <button type="button" className="env-btn env-btn--secondary" data-cut-action="settings-export-folder" data-cut-export-default-pick onClick={() => void choose()}>
+        </Button>
+        <Availability rule="shell.desktop" replacement={<p data-cut-export-default-desktop-only>Choosing a folder needs the desktop app.</p>}>
+          <Button data-cut-action="settings-export-folder" data-cut-export-default-pick onClick={() => void choose()}>
             Choose export folder
-          </button>
+          </Button>
         </Availability>
       </div>
-      {note && <div className="env-export-note" data-cut-export-default-note>{note}</div>}
-    </section>
+      {status && !status.usable && (
+        <Notice tone="warning" form="inline" data-cut-export-default-problem>
+          {status.problem} {status.suggested_action}
+        </Notice>
+      )}
+      {note && <p className="env-export-note" data-cut-export-default-note role="status">{note}</p>}
+    </Card>
   )
 }

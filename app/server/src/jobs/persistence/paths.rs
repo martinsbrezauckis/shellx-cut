@@ -8,8 +8,9 @@ pub(super) fn validate_jobs_dir(jobs_dir: &Path) -> Result<(), CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "job directory has no project parent",
-            "an attached project directory is required",
+            "the job folder has no parent project folder",
         )
+        .with_suggested_action("Open the project from its project folder and try again.")
     })?;
     cut_core::store::validate_job_output_roots(project_dir)
 }

@@ -1,0 +1,12 @@
+import { installCspForwarder } from './cspForwarder.mjs'
+import { events } from './events'
+
+installCspForwarder(document, payload => {
+  if (events.reportCspViolation(payload)) return
+  void fetch('/api/internal/csp-violation', {
+    method: 'POST',
+    keepalive: true,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {})
+})

@@ -39,8 +39,12 @@ test('clip markers render in dark/light themes, follow trim/split, and do not st
       const m2 = page.locator('[data-cut-clip-marker="cm2"]')
       await m1.waitFor()
       await m2.waitFor()
-      assert.equal(await m1.getAttribute('title'), 'Intro highlight')
-      assert.equal(await m2.getAttribute('title'), 'Key takeaway')
+      // The name is the marker's accessible name; the words on hover come from the shared tooltip.
+      assert.equal(await m1.getAttribute('aria-label'), 'Intro highlight')
+      assert.equal(await m2.getAttribute('aria-label'), 'Key takeaway')
+      await m1.hover()
+      await page.locator('[role="tooltip"]').filter({ hasText: 'Intro highlight' }).waitFor({ state: 'visible', timeout: 10_000 })
+      await page.mouse.move(0, 0)
 
       // Check tick visibility & contrast color resolved (not transparent).
       const bg = await m1.evaluate((el) => getComputedStyle(el, '::after').backgroundColor)

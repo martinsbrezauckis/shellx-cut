@@ -4141,6 +4141,19 @@ mod replace_tests {
         p
     }
 
+    #[test]
+    fn replacement_without_known_length_explains_what_to_do() {
+        for probe in [None, Some(json!({"kind": "image"}))] {
+            let mut p = fixture();
+            p.assets.get_mut("a2").unwrap().probe = probe;
+            let error = replace(&mut p, "c1", "a2", None, None).unwrap_err();
+            assert_eq!(error.message, "The replacement file's length is unknown. Wait for it to finish loading, check that it is available, or choose another video or audio file.");
+            assert_eq!(error.cause, "The replacement file has no known length.");
+            assert_eq!(error.suggested_action.as_deref(), Some("Wait for the file to finish loading, check that it is available, or choose another video or audio file. For a still picture, specify its desired length with source_out_ms."));
+            assert!(replace(&mut p, "c1", "a2", None, Some(2500)).is_ok());
+        }
+    }
+
     /// Replace preserves the slot (id + position + duration) and the look, swaps
     /// the source onto the new asset at normal speed, and resets the source-timing
     /// fields (speed→1, speed_ramp→None, freeze→None). The source is long enough

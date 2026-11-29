@@ -54,12 +54,13 @@ fn only_regular_source_mp4_inside_the_owned_root_is_playable() {
             .code,
         error_codes::IO
     );
-    assert_eq!(
-        owner::media_relative_in_root(root.path(), std::path::Path::new("source.mp4"))
-            .unwrap_err()
-            .code,
-        error_codes::IO
-    );
+    let error =
+        owner::media_relative_in_root(root.path(), std::path::Path::new("source.mp4")).unwrap_err();
+    assert_eq!(error.code, error_codes::IO);
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("Record a new rehearsal"));
 }
 
 #[test]

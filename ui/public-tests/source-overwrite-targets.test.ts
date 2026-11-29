@@ -13,12 +13,12 @@ import { laidToSharedEditorialPosition } from '../src/panels/Timeline/layout'
 const sourceMonitor = readFileSync(new URL('../src/panels/Assets/SourceMonitor.tsx', import.meta.url), 'utf8')
 assert.match(
   sourceMonitor,
-  /<button\s+ref=\{overwriteButtonRef\}[\s\S]{0,240}data-cut-action="source-overwrite"/,
+  /<Button\s+ref=\{overwriteButtonRef\}[\s\S]{0,240}data-cut-action="source-overwrite"/,
   'the async overwrite route returns focus to Overwrite itself so Escape remains keyboard-reachable',
 )
 assert.doesNotMatch(
   sourceMonitor,
-  /<button\s+ref=\{overwriteButtonRef\}[\s\S]{0,240}data-cut-source-insert/,
+  /<Button\s+ref=\{overwriteButtonRef\}[\s\S]{0,240}data-cut-source-insert/,
   'the overwrite focus ref cannot drift onto Insert',
 )
 assert.match(
@@ -45,9 +45,9 @@ assert.match(sourceMonitor, /kind: 'video' \| 'audio' \| 'image'/, 'Source Monit
 assert.match(sourceMonitor, /data-cut-source-still-preview/, 'still sources render an image preview rather than timed media')
 assert.match(sourceMonitor, /!isStill && <div className="source-monitor__marks">/, 'still sources do not invent In and Out marks')
 assert.match(sourceMonitor, /data-cut-source-still-duration/, 'still overwrite exposes an editable duration control')
-assert.match(sourceMonitor, /!isStill && <label className="source-monitor__target-control">/, 'still sources do not expose an audio destination')
+assert.match(sourceMonitor, /!isStill && <span className="source-monitor__target-control">/, 'still sources do not expose an audio destination')
 assert.match(sourceMonitor, /data-cut-source-video-target-state=\{!sourceHasVideo \? 'source-unavailable' : videoTargets\.length === 0 \? 'unavailable'/, 'a still tells the truth when no unlocked video target exists')
-assert.match(sourceMonitor, /source-monitor__duration-error/, 'invalid still duration has explicit visible feedback')
+assert.match(sourceMonitor, /errorText=\{stillDurationValid \? undefined : 'Enter a length from 0\.1 to 3,600 seconds\.'\}/, 'invalid still duration has explicit visible feedback (the field error)')
 assert.equal(STILL_OVERWRITE_DEFAULT_DURATION_MS, 3_000)
 assert.equal(STILL_OVERWRITE_MIN_DURATION_MS, 100)
 assert.equal(STILL_OVERWRITE_MAX_DURATION_MS, 3_600_000)

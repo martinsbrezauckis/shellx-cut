@@ -1,10 +1,15 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import { folderTail } from '../../lib/exportDestination'
 import { useOutputFolderStatus } from '../../lib/useOutputFolder'
 import { cardLabel, type DoctorReport } from '../../lib/doctor'
+import { Badge, Button } from '../../ds/controls'
+import { List, Row } from '../../ds/containers'
 import type { SettingsCategoryId } from './settingsModel'
 
 interface SettingsOverviewProps {
   report: DoctorReport | null
+  scanFailed?: boolean
+  onRescan?: () => void
   onNavigate: (category: SettingsCategoryId) => void
   onOpenRecording: () => void
 }
@@ -20,7 +25,9 @@ function statusFor(report: DoctorReport | null, ids: string[]) {
   return { tone: 'ok', label: 'Ready' }
 }
 
-export default function SettingsOverview({ report, onNavigate, onOpenRecording }: SettingsOverviewProps) {
+const TONE_BADGE: Record<string, 'success' | 'review' | 'error' | 'neutral'> = { ok: 'success', degraded: 'review', missing: 'error', unknown: 'neutral' }
+
+export default function SettingsOverview({ report, scanFailed = false, onRescan, onNavigate, onOpenRecording }: SettingsOverviewProps) {
   const outputFolder = useOutputFolderStatus()
   const outputDir = outputFolder?.dir ?? null
   // Keep the overview focused on required capabilities. Optional accelerators
@@ -42,7 +49,7 @@ export default function SettingsOverview({ report, onNavigate, onOpenRecording }
     {
       id: 'destination',
       label: 'Default save folder',
-      detail: outputDir ? `${folderTail(outputDir)}${outputFolder && !outputFolder.usable ? ' (unavailable: ' + (outputFolder.problem ?? 'cannot be used') + ')' : ''}` : 'Each project /exports folder',
+      detail: outputDir ? `${folderTail(displayMediaPath(outputDir))}${outputFolder && !outputFolder.usable ? ' (not usable: ' + (outputFolder.problem ?? 'Cut cannot write there') + ')' : ''}` : 'Each project’s exports folder',
       tone: 'ok',
       action: 'Change folder',
       run: () => onNavigate('general'),
@@ -80,20 +87,28 @@ export default function SettingsOverview({ report, onNavigate, onOpenRecording }
         <h3 id="settings-overview-title">Your editing setup</h3>
         <p>Start with the item that needs attention. Advanced details stay inside each destination.</p>
       </div>
-      <div className="settings-overview-list">
+      {scanFailed && !report && (
+        <div className="settings-scan-failed" role="status" data-cut-env-scan-failed>
+          <span>The machine check did not finish.</span>
+          <Button data-cut-settings-scan-retry data-cut-env-scan-retry onClick={onRescan}>Re-scan</Button>
+        </div>
+      )}
+      <List label="Setup at a glance" selection="none" className="settings-overview-list">
         {rows.map((row) => (
-          <div className="settings-overview-row" key={row.id} data-cut-settings-overview-row={row.id}>
-            <span className={`settings-status settings-status--${row.tone}`} aria-hidden="true" />
-            <span className="settings-overview-copy">
-              <strong>{row.label}</strong>
-              <span>{row.detail}</span>
-            </span>
-            <button type="button" className="env-btn env-btn--ghost" data-cut-settings-overview-action={row.id} onClick={row.run}>
-              {row.action}
-            </button>
-          </div>
+          <Row
+            key={row.id}
+            as="li"
+            role="group"
+            rowKey={row.id}
+            aria-label={row.label}
+            data-cut-settings-overview-row={row.id}
+            leading={<Badge status={TONE_BADGE[row.tone] ?? 'neutral'} dot size="sm" aria-hidden="true" className={`settings-status settings-status--${row.tone}`} />}
+            primary={row.label}
+            secondary={row.detail}
+            actions={<Button data-cut-settings-overview-action={row.id} onClick={row.run}>{row.action}</Button>}
+          />
         ))}
-      </div>
+      </List>
     </section>
   )
 }

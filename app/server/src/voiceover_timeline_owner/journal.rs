@@ -33,7 +33,7 @@ impl VoiceoverTakeIntent {
             || self.phase != VoiceoverTakePhase::AwaitingMicrophone
             || self.bridge_epoch != 0
         {
-            return Err(invalid("voiceover take intent is malformed"));
+            return Err(invalid("voiceover take intent is malformed", "Keep the project and recording intact, then report the take request id and failure details."));
         }
         Ok(())
     }
@@ -80,7 +80,7 @@ impl VoiceoverSealedArtifact {
             || self.sample_rate_hz == 0
             || self.channels == 0
         {
-            return Err(invalid("voiceover sealed artifact facts are malformed"));
+            return Err(invalid("voiceover sealed artifact facts are malformed", "Keep the project and recording intact, then report the take request id and failure details."));
         }
         Ok(())
     }
@@ -164,7 +164,7 @@ impl VoiceoverTakeJournalState {
         let Some(VoiceoverTakeJournalEntry::Intent { intent }) = entries.first() else {
             return Err(invalid(
                 "voiceover take journal is missing its immutable intent",
-            ));
+             "Keep the project and recording intact, then report the take request id and failure details."));
         };
         let mut state = Self::new(intent.clone())?;
         for entry in entries.into_iter().skip(1) {
@@ -176,7 +176,7 @@ impl VoiceoverTakeJournalState {
     pub(super) fn apply(&mut self, entry: VoiceoverTakeJournalEntry) -> Result<(), CutError> {
         match entry {
             VoiceoverTakeJournalEntry::Intent { .. } => {
-                Err(invalid("voiceover take journal has a duplicate intent"))
+                Err(invalid("voiceover take journal has a duplicate intent", "Keep the project and recording intact, then report the take request id and failure details."))
             }
             VoiceoverTakeJournalEntry::Phase {
                 phase,
@@ -184,12 +184,12 @@ impl VoiceoverTakeJournalState {
             } => self.apply_phase(phase, bridge_epoch),
             VoiceoverTakeJournalEntry::TerminalIntent { intent } => {
                 if self.terminal.is_some() || self.terminal_intent.is_some() {
-                    return Err(invalid("voiceover take has multiple terminal intents"));
+                    return Err(invalid("voiceover take has multiple terminal intents", "Keep the project and recording intact, then report the take request id and failure details."));
                 }
                 if intent == VoiceoverTerminalIntent::Out
                     && self.phase != VoiceoverTakePhase::Recording
                 {
-                    return Err(invalid("voiceover Out was not observed while recording"));
+                    return Err(invalid("voiceover Out was not observed while recording", "Keep the project and recording intact, then report the take request id and failure details."));
                 }
                 self.terminal_intent = Some(intent);
                 Ok(())
@@ -200,7 +200,7 @@ impl VoiceoverTakeJournalState {
                     || self.terminal.is_some()
                     || self.sealed.is_some()
                 {
-                    return Err(invalid("voiceover take has multiple sealed artifacts"));
+                    return Err(invalid("voiceover take has multiple sealed artifacts", "Keep the project and recording intact, then report the take request id and failure details."));
                 }
                 self.sealed = Some(artifact);
                 Ok(())
@@ -217,7 +217,7 @@ impl VoiceoverTakeJournalState {
                 {
                     return Err(invalid(
                         "voiceover take terminal result does not match its artifact",
-                    ));
+                     "Keep the project and recording intact, then report the take request id and failure details."));
                 }
                 self.phase = VoiceoverTakePhase::Finished;
                 self.terminal = Some(result);
@@ -234,17 +234,17 @@ impl VoiceoverTakeJournalState {
         if self.terminal.is_some() || bridge_epoch < self.bridge_epoch {
             return Err(invalid(
                 "voiceover take phase regressed after a durable transition",
-            ));
+             "Keep the project and recording intact, then report the take request id and failure details."));
         }
         if phase == self.phase {
             if bridge_epoch == self.bridge_epoch || bridge_epoch == self.bridge_epoch + 1 {
                 self.bridge_epoch = bridge_epoch;
                 return Ok(());
             }
-            return Err(invalid("voiceover bridge epoch skipped a durable claim"));
+            return Err(invalid("voiceover bridge epoch skipped a durable claim", "Keep the project and recording intact, then report the take request id and failure details."));
         }
         if bridge_epoch != self.bridge_epoch || !allowed_transition(self.phase, phase) {
-            return Err(invalid("voiceover take phase transition is invalid"));
+            return Err(invalid("voiceover take phase transition is invalid", "Keep the project and recording intact, then report the take request id and failure details."));
         }
         self.phase = phase;
         Ok(())
@@ -280,10 +280,34 @@ fn is_lower_hex_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-fn invalid(detail: impl Into<String>) -> CutError {
+fn invalid(detail: impl Into<String>, action: &str) -> CutError {
+    let detail = detail.into();
+    tracing::warn!(detail = %detail, "voiceover recovery detail");
     CutError::new(
         error_codes::CONFLICT,
-        "voiceover take journal is invalid",
-        detail.into(),
+        "The saved recording information is incomplete or inconsistent",
+        "the saved recording information cannot be used",
     )
+    .with_suggested_action(action)
+}
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[test]
+    fn invalid_recording_information_is_plain() {
+        let error = super::invalid("internal example", "Keep the recording.");
+        assert_eq!(
+            error.message,
+            "The saved recording information is incomplete or inconsistent"
+        );
+        assert_eq!(
+            error.cause,
+            "the saved recording information cannot be used"
+        );
+        assert!(!error.message.contains("journal"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Keep the recording.")
+        );
+    }
 }

@@ -19,13 +19,13 @@ export function formatCacheBytes(bytes: number): string {
 export function formatCacheChange(modifiedMs: number | undefined, nowMs = Date.now()): string | null {
   if (modifiedMs == null || !Number.isFinite(modifiedMs)) return null
   const ageSeconds = Math.max(0, Math.floor((nowMs - modifiedMs) / 1000))
-  if (ageSeconds < 60) return 'Latest cache change was just now.'
+  if (ageSeconds < 60) return 'The last change was just now.'
   const minutes = Math.floor(ageSeconds / 60)
-  if (minutes < 60) return `Latest cache change was ${minutes} minute${minutes === 1 ? '' : 's'} ago.`
+  if (minutes < 60) return `The last change was ${minutes} minute${minutes === 1 ? '' : 's'} ago.`
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `Latest cache change was ${hours} hour${hours === 1 ? '' : 's'} ago.`
+  if (hours < 24) return `The last change was ${hours} hour${hours === 1 ? '' : 's'} ago.`
   const days = Math.floor(hours / 24)
-  return `Latest cache change was ${days} day${days === 1 ? '' : 's'} ago.`
+  return `The last change was ${days} day${days === 1 ? '' : 's'} ago.`
 }
 
 export function editingCacheRow(
@@ -34,36 +34,37 @@ export function editingCacheRow(
   scanFailed: boolean,
   nowMs = Date.now(),
 ): HealthRow {
-  if (!hasProject) return { id: 'cache', label: 'Editing cache', state: 'unsupported', summary: 'Open a project to inspect its rebuildable editing cache.', action: null }
-  if (scanFailed) return { id: 'cache', label: 'Editing cache', state: 'attention', summary: 'The cache inventory did not complete. Check again.', action: null }
-  if (!cache) return { id: 'cache', label: 'Editing cache', state: 'attention', summary: 'This engine did not report a cache inventory.', action: null }
+  if (!hasProject) return { id: 'cache', label: 'Editing cache', state: 'unsupported', summary: 'Open a project to check its preview files.', action: null }
+  if (scanFailed) return { id: 'cache', label: 'Editing cache', state: 'attention', summary: 'The check of preview files did not finish. Check again.', action: null }
+  if (!cache) return { id: 'cache', label: 'Editing cache', state: 'attention', summary: 'The size of the preview files is not available from this version of Cut.', action: null }
   if (cache.files === 0 && cache.status === 'ready') {
-    return { id: 'cache', label: 'Editing cache', state: 'healthy', summary: 'No rebuildable proxies or thumbnails are stored.', action: null }
+    return { id: 'cache', label: 'Editing cache', state: 'healthy', summary: 'No preview files are stored.', action: null }
   }
   const size = formatCacheBytes(cache.bytes)
   const latest = formatCacheChange(cache.latest_modified_ms, nowMs)
-  const reclaimable = cache.reclaimable_files > 0
-    ? `${cache.status === 'partial' ? 'At least ' : ''}${formatCacheBytes(cache.reclaimable_bytes)} across ${cache.reclaimable_files} file${cache.reclaimable_files === 1 ? '' : 's'} appears unreferenced and rebuildable.`
-    : 'No unreferenced rebuildable cache files were found.'
+  const files = (count: number) => `${count} file${count === 1 ? '' : 's'}`
+  const unused = cache.reclaimable_files > 0
+    ? `${cache.status === 'partial' ? 'At least ' : ''}${formatCacheBytes(cache.reclaimable_bytes)} in ${files(cache.reclaimable_files)} ${cache.reclaimable_files === 1 ? 'is' : 'are'} not used by any clip and can be made again.`
+    : 'No unused preview files were found.'
   const minimumHours = Math.max(1, Math.round(cache.cleanup_preview.minimum_age_ms / 3_600_000))
-  const retention = `${minimumHours}-hour safety window`
+  const wait = `${minimumHours}-hour safety wait`
   let cleanupPreview: string
   if (cache.cleanup_preview.status === 'blocked') {
-    cleanupPreview = 'Cleanup preview is blocked until the bounded scan completes without skipped entries.'
+    cleanupPreview = 'Old files cannot be listed until the check can read every file.'
   } else if (cache.cleanup_preview.aged_unreferenced_files > 0) {
     const agedFiles = cache.cleanup_preview.aged_unreferenced_files
-    cleanupPreview = `${formatCacheBytes(cache.cleanup_preview.aged_unreferenced_bytes)} across ${agedFiles} file${agedFiles === 1 ? '' : 's'} ${agedFiles === 1 ? 'has' : 'have'} not changed for at least ${minimumHours} hours. Active work must still be rechecked before any future removal.`
+    cleanupPreview = `${formatCacheBytes(cache.cleanup_preview.aged_unreferenced_bytes)} in ${files(agedFiles)} ${agedFiles === 1 ? 'has' : 'have'} not changed for at least ${minimumHours} hours. Cut checks again before it removes anything.`
   } else if (cache.cleanup_preview.recent_unreferenced_files > 0) {
     const recentFiles = cache.cleanup_preview.recent_unreferenced_files
     cleanupPreview = recentFiles === 1
-      ? `The unreferenced file remains inside the ${retention}.`
-      : `All ${recentFiles} unreferenced files remain inside the ${retention}.`
+      ? `The unused file is still inside the ${wait}.`
+      : `All ${recentFiles} unused files are still inside the ${wait}.`
   } else {
-    cleanupPreview = `No files are waiting beyond the ${retention}.`
+    cleanupPreview = `No file is past the ${wait}.`
   }
-  const detail = `${cache.files} cached file${cache.files === 1 ? '' : 's'}. ${reclaimable} ${cleanupPreview} ${latest ?? 'No file-change time was reported.'} Nothing is removed from this page.`
+  const detail = `${files(cache.files)} stored. ${unused} ${cleanupPreview} ${latest ?? 'The time of the last change is not known.'} Nothing is removed from this page.`
   if (cache.status === 'partial') {
-    return { id: 'cache', label: 'Editing cache', state: 'attention', summary: `At least ${size} of rebuildable proxies and thumbnails was found.`, detail: `The bounded scan skipped or truncated entries. ${detail}`, action: null }
+    return { id: 'cache', label: 'Editing cache', state: 'attention', summary: `At least ${size} of preview files (proxies and thumbnails) found.`, detail: `The check stopped early, so there may be more. ${detail}`, action: null }
   }
-  return { id: 'cache', label: 'Editing cache', state: 'healthy', summary: `${size} of rebuildable proxies and thumbnails.`, detail, action: null }
+  return { id: 'cache', label: 'Editing cache', state: 'healthy', summary: `${size} of preview files (proxies and thumbnails) that Cut can make again.`, detail, action: null }
 }

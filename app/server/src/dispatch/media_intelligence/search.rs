@@ -141,15 +141,16 @@ pub(super) async fn search_value(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "query is empty",
-            "describe a moment or type spoken words",
-        ));
+            "the search text contains no words after spaces are removed",
+        )
+        .with_suggested_action("Describe a moment or type spoken words in query."));
     }
     let index = load_index(&snapshot.dir).ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
             "media intelligence index is not built",
-            "run media.intelligence_rebuild, then search again",
-        )
+            "this project's moments have not been prepared for search",
+        ).with_suggested_action("Call media.intelligence_rebuild, wait for its job to finish, then call media.intelligence_search again.")
     })?;
     let kinds: BTreeSet<String> = args
         .kinds
@@ -160,8 +161,8 @@ pub(super) async fn search_value(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "unknown evidence kind",
-            "use the kinds in schema/verbs.json",
-        ));
+            "kinds contains an unsupported evidence type",
+        ).with_suggested_action("Pass kinds drawn from transcript, visual, scene, beat, marker, or metadata to media.intelligence_search."));
     }
     let selected = args
         .asset_ids
@@ -239,7 +240,10 @@ pub(super) async fn search_value(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "unknown evidence scope",
-            "use all_project_media or this_sequence",
+            "scope is not one of the two available search areas",
+        )
+        .with_suggested_action(
+            "Pass scope:all_project_media or scope:this_sequence to media.intelligence_search.",
         ));
     }
     let selected_key = selected
@@ -268,9 +272,13 @@ pub(super) async fn search_value(
     if offset > scoped.len() {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "evidence cursor is beyond the current result set",
-            "restart this search from the first page",
-        ));
+            "The search page is beyond the available results",
+            format!(
+                "the page marker points to result {offset}, but only {} results remain",
+                scoped.len()
+            ),
+        )
+        .with_suggested_action("Start this search again from the first page."));
     }
     let total = scoped.len();
     let page = scoped

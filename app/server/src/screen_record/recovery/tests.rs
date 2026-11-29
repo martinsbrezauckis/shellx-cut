@@ -150,7 +150,7 @@ fn oversized_completion_project_does_not_seal_a_receipt() {
 fn recovery_scan_limits_capture_directory_count() {
     let temp = tempfile::tempdir().unwrap();
     for index in 0..=MAX_RECOVERY_CAPTURE_ENTRIES {
-        std::fs::create_dir(temp.path().join(format!("cap-{index}"))).unwrap();
+        std::fs::create_dir(temp.path().join(format!("cap_{index}"))).unwrap();
     }
     let result = scan(temp.path(), "missing-ffmpeg", "missing-ffprobe");
     assert!(result
@@ -329,7 +329,7 @@ fn scan_and_status_never_follow_a_manifest_symlink() {
     let capture = cache.path().join("capture");
     std::fs::create_dir(&capture).unwrap();
     symlink(&outside_manifest, capture.join(MANIFEST_FILE)).unwrap();
-    std::fs::create_dir(cache.path().join("missing")).unwrap();
+    std::fs::create_dir(cache.path().join("cap_missing")).unwrap();
 
     let scan = scan(cache.path(), "missing-ffmpeg", "missing-ffprobe");
     assert!(scan
@@ -337,7 +337,7 @@ fn scan_and_status_never_follow_a_manifest_symlink() {
         .contains(&"capture: manifest_invalid".into()));
     assert!(scan
         .failed_closed
-        .contains(&"missing: manifest_invalid".into()));
+        .contains(&"cap_missing: manifest_invalid".into()));
     let page = status_page(cache.path(), None, 10).unwrap();
     assert_eq!(page.captures.len(), 2);
     assert!(page.captures.iter().all(|item| {

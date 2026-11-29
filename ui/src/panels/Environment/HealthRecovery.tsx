@@ -3,7 +3,11 @@ import { OPEN_RECORDING_RECOVERY_EVENT } from '../../app/RecordingRecoveryNotice
 import { callVerb } from '../../lib/client'
 import type { DoctorReport } from '../../lib/doctor'
 import type { JobsListResult } from '../../lib/clientResults'
+import { Badge, Button } from '../../ds/controls'
+import { Disclosure, List, Row } from '../../ds/containers'
+import { AvailabilityGroup } from '../../lib/availability'
 import CacheLifecycle from './CacheLifecycle'
+import { healthCheckState } from './settingsConditions'
 import JobRetryRecovery from './JobRetryRecovery'
 import {
   loadCaptureRecovery,
@@ -26,6 +30,11 @@ interface HealthRecoveryProps {
   onOpenAssets: () => void
   onOpenRecording: () => void
   onOpenToolchain: () => void
+}
+
+const STATE_BADGE: Record<HealthRow['state'], 'success' | 'review' | 'error' | 'neutral' | 'running'> = {
+  healthy: 'success', attention: 'review', recoverable: 'review', 'active-recovery': 'running', unrecoverable: 'error',
+  unsupported: 'neutral', checking: 'neutral', 'not-checked': 'neutral',
 }
 
 function stateLabel(state: HealthRow['state']): string {
@@ -52,13 +61,14 @@ function actionLabel(action: HealthAction): string | null {
   }
 }
 
-export function ActionButton({ action, onRun }: { action: Exclude<HealthAction, null>; onRun: () => void }) {
+export function ActionButton({ action, onRun, busy }: { action: Exclude<HealthAction, null>; onRun: () => void; busy?: boolean }) {
   const label = actionLabel(action)
-  if (action === 'assets') return <button type="button" className="env-btn env-btn--ghost" data-cut-health-open-assets onClick={onRun}>{label}</button>
-  if (action === 'recording') return <button type="button" className="env-btn env-btn--ghost" data-cut-health-open-recording onClick={onRun}>{label}</button>
-  if (action === 'check-capture') return <button type="button" className="env-btn env-btn--ghost" data-cut-health-check-capture onClick={onRun}>{label}</button>
-  if (action === 'recover-recordings') return <button type="button" className="env-btn env-btn--ghost" data-cut-health-recover-recordings onClick={onRun}>{label}</button>
-  return <button type="button" className="env-btn env-btn--ghost" data-cut-health-open-toolchain onClick={onRun}>{label}</button>
+  // One literal id per kind of button; the row it sits on is its own attribute.
+  if (action === 'assets') return <Button data-cut-health-open-assets onClick={onRun}>{label}</Button>
+  if (action === 'recording') return <Button data-cut-health-open-recording onClick={onRun}>{label}</Button>
+  if (action === 'check-capture') return <Button data-cut-health-check-capture busy={busy} onClick={onRun}>{label}</Button>
+  if (action === 'recover-recordings') return <Button data-cut-health-recover-recordings onClick={onRun}>{label}</Button>
+  return <Button data-cut-health-open-toolchain onClick={onRun}>{label}</Button>
 }
 
 type Attempt<T> = { ok: true; value: T } | { ok: false }
@@ -236,6 +246,8 @@ export default function HealthRecovery({
     toolchain,
     toolchainScanFailed,
   })
+  // With no project the project rows give way to one sentence (project.none).
+  const shownRows = hasProject ? rows : rows.filter((row) => row.id !== 'journal' && row.id !== 'media' && row.id !== 'cache')
   // A rebuild is admitted only from the completed, revision-bound aggregate.
   // Sorting makes repeated 64-item batches deterministic without exposing the
   // underlying ids to the UI.
@@ -249,14 +261,14 @@ export default function HealthRecovery({
     <section className="settings-section" aria-labelledby="settings-health-recovery-title" data-cut-settings-section="health-recovery">
       <div className="settings-section-head">
         <p className="settings-eyebrow">Current project & machine</p>
-        <h3 id="settings-health-recovery-title">Health &amp; Recovery</h3>
-        <p>Recovery evidence is reported by the engine in this check. This page never repairs or relinks anything on its own; cache cleanup requires a separate preview and confirmation.</p>
+        <h3 id="settings-health-recovery-title">Health &amp; recovery</h3>
+        <p>Check the health of this project and this computer. Nothing is repaired or deleted until you confirm it.</p>
       </div>
       <div className="settings-health-toolbar">
-        <button type="button" className="env-btn env-btn--ghost" data-cut-health-refresh onClick={() => void refresh()} disabled={refreshing}>
+        <Button data-cut-health-refresh busy={refreshing} onClick={() => void refresh()}>
           {refreshing ? 'Checking…' : 'Check again'}
-        </button>
-        <span data-cut-health-scope>{hasProject ? 'Project checks are read in this check; journal and media pages are revision-bound.' : 'Open a project for journal, media, and capture checks.'}</span>
+        </Button>
+        <span data-cut-health-scope>{hasProject ? 'Results are from the last check.' : ''}</span>
       </div>
       <div
         className="settings-health-list"
@@ -266,24 +278,56 @@ export default function HealthRecovery({
         data-cut-health-capture-complete={hasProject ? String(captureRecovery?.complete === true) : 'not-applicable'}
         data-cut-health-capture-count={captureRecovery?.captures.length ?? 0}
       >
-        {rows.map((row) => {
-          const label = actionLabel(row.action)
-          return (
-            <article key={row.id} className="settings-health-row" data-cut-health-row={row.id} data-cut-health-state={row.state} data-cut-health-capture={row.id === 'capture' ? 'true' : undefined}>
-              <span className={`settings-health-dot settings-health-dot--${row.state}`} aria-hidden="true" />
-              <div className="settings-health-copy">
-                <div><strong>{row.label}</strong><span className={`settings-health-state settings-health-state--${row.state}`}>{stateLabel(row.state)}</span></div>
-                <p>{row.summary}</p>
-                {row.detail && <small>{row.detail}</small>}
-              </div>
-              {row.action && label && <ActionButton action={row.action} onRun={() => runAction(row.action!)} />}
-            </article>
-          )
-        })}
+        {!hasProject && (
+          <AvailabilityGroup id="settings-health-project" conditions={{ 'project.none': true }} blocked="replace" onNext="surface" />
+        )}
+        <List label="Health checks" selection="none">
+          {shownRows.map((row) => {
+            const label = actionLabel(row.action)
+            return (
+              <Row
+                key={row.id}
+                as="li"
+                className="settings-health-item"
+                role="group"
+                rowKey={row.id}
+                aria-label={row.label}
+                data-cut-health-row={row.id}
+                data-cut-health-state={row.state}
+                data-cut-health-capture={row.id === 'capture' ? 'true' : undefined}
+                leading={<Badge status={STATE_BADGE[row.state]} dot size="sm" aria-hidden="true" className={`settings-health-dot settings-health-dot--${row.state}`} />}
+                primary={<>{row.label} <Badge status={STATE_BADGE[row.state]} className={`settings-health-state settings-health-state--${row.state}`}>{stateLabel(row.state)}</Badge></>}
+                secondary={row.summary}
+                actions={row.action && label ? <ActionButton action={row.action} busy={row.id === 'capture' && row.state === 'checking'} onRun={() => runAction(row.action!)} /> : undefined}
+              >
+                {row.detail || row.engineText ? (
+                  <div className="settings-health-extra">
+                    {row.detail ? <small data-cut-health-detail>{row.detail}</small> : null}
+                    {row.engineText ? (
+                      <Disclosure variant="details" title="Details" data-cut-action="health-row-details" bodyProps={{ 'data-cut-health-engine-text': row.id }}>
+                        <p className="settings-health-engine">{row.engineText}</p>
+                      </Disclosure>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Row>
+            )
+          })}
+        </List>
       </div>
       <JobRetryRecovery jobs={jobs} projectSession={projectSession} onRefresh={refresh} />
-      <CacheLifecycle assetPaths={assetPaths} hasProject={hasProject} projectSession={projectSession} rebuildAssetIds={rebuildAssetIds} onComplete={refresh} />
-      <p className="settings-health-note" data-cut-health-confirmation>Recovery actions with ambiguous or destructive consequences stay in their owning workflow and require your confirmation.</p>
+      {hasProject && (
+        <CacheLifecycle
+          assetPaths={assetPaths}
+          hasProject={hasProject}
+          projectSession={projectSession}
+          rebuildAssetIds={rebuildAssetIds}
+          health={healthCheckState({ refreshing, hasCompleteMediaCheck: rebuildAssetIds !== null })}
+          onCheckAgain={() => void refresh()}
+          onComplete={refresh}
+        />
+      )}
+      <p className="settings-health-note" data-cut-health-confirmation>Anything that could lose work is done in its own place and asks you first.</p>
     </section>
   )
 }

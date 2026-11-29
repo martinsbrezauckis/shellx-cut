@@ -31,7 +31,10 @@ pub(super) async fn linked_source(state: &AppState, clip: &str) -> Result<Linked
             CutError::new(
                 error_codes::NOT_FOUND,
                 "linked Motion source is unavailable",
-                "relink the original package before using tracking",
+                "the linked clip has no Motion source path",
+            )
+            .with_suggested_action(
+                "Relink the clip to its original Motion package before tracking.",
             )
         })?;
     let metadata = std::fs::symlink_metadata(raw).map_err(|error| {
@@ -40,12 +43,16 @@ pub(super) async fn linked_source(state: &AppState, clip: &str) -> Result<Linked
             "linked Motion source is missing",
             error.to_string(),
         )
+        .with_suggested_action("Restore or relink the original Motion package before tracking.")
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(CutError::new(
             error_codes::GUARDRAIL,
             "linked Motion source must be a real directory",
-            "symlink package roots are refused",
+            "the selected package is a link or is not a folder",
+        )
+        .with_suggested_action(
+            "Relink the clip to the original Motion package folder, not a link.",
         ));
     }
     let package = PathBuf::from(raw).canonicalize()?;
@@ -57,8 +64,9 @@ pub(super) async fn linked_source(state: &AppState, clip: &str) -> Result<Linked
         return Err(CutError::new(
             error_codes::CONFLICT,
             "linked Motion source identity changed",
-            "relink to the original package identity before tracking",
-        ));
+            "the selected package does not match the linked clip",
+        )
+        .with_suggested_action("Relink the clip to its original Motion package before tracking."));
     }
     Ok(LinkedSource {
         project_dir,
@@ -106,8 +114,9 @@ pub(super) async fn attach_candidate(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "project changed while Motion tracking was running",
-                "the candidate package was not attached",
-            ));
+                "the project changed before the tracked result could be attached",
+            )
+            .with_suggested_action("Reopen the original project and run tracking again."));
         }
         ensure_motion_link_unchanged(
             store.log.read_all()?.as_slice(),
@@ -127,8 +136,9 @@ fn ensure_source_package_unchanged(package: &Path, expected: &str) -> Result<(),
         return Err(CutError::new(
             error_codes::CONFLICT,
             "linked Motion source changed while tracking was running",
-            "the completed candidate package was not attached",
-        ));
+            "the Motion source changed before the tracked result could be attached",
+        )
+        .with_suggested_action("Wait for Motion to finish saving, then run tracking again."));
     }
     Ok(())
 }
@@ -140,7 +150,14 @@ pub(super) fn output_package(
 ) -> Result<PathBuf, CutError> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| CutError::new(error_codes::IO, "read system clock", error.to_string()))?
+        .map_err(|error| {
+            CutError::new(
+                error_codes::IO,
+                "Could not read the system clock",
+                error.to_string(),
+            )
+            .with_suggested_action("Correct the computer date and time, then run tracking again.")
+        })?
         .as_nanos();
     let relative = format!(
         "motion-sources/{}/{}-{}",
@@ -170,6 +187,10 @@ mod tests {
             r#"{"id":"motion","layers":[]}"#,
         )
         .expect("mutated motion");
-        assert!(ensure_source_package_unchanged(root.path(), &revision).is_err());
+        let error = ensure_source_package_unchanged(root.path(), &revision).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Wait for Motion to finish saving, then run tracking again.")
+        );
     }
 }

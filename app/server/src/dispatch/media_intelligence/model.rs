@@ -140,6 +140,7 @@ pub(super) fn asset_report(
     asset_id: &str,
     pointer: Option<&str>,
     asset_hash: &str,
+    read_budget: &mut std::time::Duration,
 ) -> Option<AssetReport> {
     let single_name = !asset_id.is_empty()
         && asset_id != ".."
@@ -153,7 +154,11 @@ pub(super) fn asset_report(
         .ok()?;
     let path = project_dir.join(&expected);
     let cut_core::store::BoundedCacheRead::Bytes(bytes) =
-        cut_core::store::read_bounded_cache(&path, MAX_EVIDENCE_RECEIPT_BYTES)
+        cut_core::store::read_bounded_cache_with_budget(
+            &path,
+            MAX_EVIDENCE_RECEIPT_BYTES,
+            read_budget,
+        )
     else {
         return None;
     };
@@ -241,12 +246,13 @@ pub(super) fn current_bindings_for_visual_runtime(
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("unknown asset '{id}'"),
-                    "pass asset ids from project.state, or omit asset_ids",
-                ));
+                    "the requested asset id is not registered in this project",
+                ).with_suggested_action("Call project.state and pass a current asset id in asset_ids, or omit asset_ids."));
             }
         }
     }
     let mut bindings = Vec::new();
+    let mut read_budget = std::time::Duration::from_millis(1550);
     for (id, asset) in &snapshot.project.assets {
         if selected.as_ref().is_some_and(|ids| !ids.contains(id)) {
             continue;
@@ -278,6 +284,7 @@ pub(super) fn current_bindings_for_visual_runtime(
                 id,
                 asset.perception.as_deref(),
                 &asset.hash,
+                &mut read_budget,
             )
             .map(|report| report.sha256),
             visual_sha256: visual_index_sha256(&snapshot.dir, id, visual_runtime),

@@ -26,14 +26,14 @@ function Assert-RealOwned([string]$path) {
   $actualOwner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
   if ($actualOwner -eq $owner) { return $item }
   if ($actualOwner -ne $administrators -or -not (Is-UnderLocalAppData $root)) {
-    throw "Foreign owner: $path"
+    throw "CUT_FOREIGN_OWNER: Foreign owner: $path"
   }
   $hasFullControl = @($acl.Access | Where-Object {
     if ($_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { return $false }
     try { $identitySid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { return $false }
     $identitySid -eq $owner -and (($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)
   }).Count -gt 0
-  if (-not $hasFullControl) { throw "Foreign owner: $path" }
+  if (-not $hasFullControl) { throw "CUT_FOREIGN_OWNER: Foreign owner: $path" }
   return $item
 }
 

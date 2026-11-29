@@ -142,19 +142,6 @@ export function isRebaseOp(op: OpRecord): boolean {
   return op.verb === 'edit.restore' && args !== null && stringField(args, 'mode') === 'rebase'
 }
 
-/** The `rebased_over` op ids recorded on a rebase op (the later ops it
- * re-based OVER and KEPT intact). Lives on the op's effects detail
- * (`rebased_over`), recorded by store::rebase_out — server truth, stable under
- * replay. Empty for a tip restore or a non-restore op. */
-export function rebasedOverOf(op: OpRecord): string[] {
-  if (!isRebaseOp(op)) return []
-  for (const eff of op.effects ?? []) {
-    const v = eff.rebased_over
-    if (Array.isArray(v)) return v.filter((x) => typeof x === 'string')
-  }
-  return []
-}
-
 /**
  * Word ranges currently CUT (struck-through in the transcript): every applied
  * transcript-domain op that addresses words (args.word_range, or word_range on

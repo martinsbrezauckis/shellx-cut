@@ -84,6 +84,9 @@ async fn assets_fetch_admitted(
             .await
             .map_err(|e| {
                 CutError::new(error_codes::IO, "resolve task panicked", e.to_string())
+                    .with_suggested_action(
+                    "Retry the asset fetch; if it fails again, report the provider and asset id.",
+                )
             })??;
 
     // Determine the local source path: local_folder + stickers import in place (the
@@ -118,9 +121,9 @@ async fn assets_fetch_admitted(
         {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                "provider name is not a single directory component",
-                "the resolved provider must have a plain name",
-            ));
+                "The provider name cannot be used for a folder",
+                "the provider returned a name that cannot be used for a folder",
+            ).with_suggested_action("Choose another asset provider and retry; report this provider if it keeps returning an unusable name."));
         }
         let dest = proj_dir
             .join("assets")
@@ -135,7 +138,12 @@ async fn assets_fetch_admitted(
             crate::providers::download_vetted_to(target, &proj_dir_c, &dest_c)
         })
         .await
-        .map_err(|e| CutError::new(error_codes::IO, "download task panicked", e.to_string()))??;
+        .map_err(|e| {
+            CutError::new(error_codes::IO, "download task panicked", e.to_string())
+                .with_suggested_action(
+                "Retry the asset download; if it fails again, report the provider and asset id.",
+            )
+        })??;
         tracing::info!("assets.fetch downloaded {n} bytes for {}", hit.id);
         dest
     };
@@ -144,7 +152,10 @@ async fn assets_fetch_admitted(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("fetched asset not found: {}", src_path.display()),
-            "the provider returned a path/url that did not yield a readable file",
+            "the provider returned a location without a readable file",
+        )
+        .with_suggested_action(
+            "Choose another asset or restore access to the shown file, then fetch it again.",
         ));
     }
     let src = src_path.canonicalize()?;
@@ -279,15 +290,16 @@ fn resolve_local_folder_fetch_path(id: &str, dir: Option<&str>) -> Result<PathBu
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "local_folder fetch needs the original search dir",
-            "pass the same `dir` used for assets.search so the local hit can be fenced",
-        ));
+            "the folder used for the local search was not supplied",
+        )
+        .with_suggested_action("Pass the same dir used for assets.search to assets.fetch."));
     };
     let root = PathBuf::from(dir).canonicalize().map_err(|e| {
         CutError::new(
             error_codes::NOT_FOUND,
             format!("local_folder search dir not found: {dir}"),
             e.to_string(),
-        )
+        ).with_suggested_action("Restore the original search folder, or search an existing folder and fetch one of its results.")
     })?;
     if !root.is_dir() {
         return Err(CutError::new(
@@ -296,8 +308,8 @@ fn resolve_local_folder_fetch_path(id: &str, dir: Option<&str>) -> Result<PathBu
                 "local_folder search dir is not a folder: {}",
                 root.display()
             ),
-            "pass the folder originally used for assets.search",
-        ));
+            "the supplied search path points to a file or another non-folder entry",
+        ).with_suggested_action("Pass the original existing folder used for assets.search, or search that folder again before assets.fetch."));
     }
     let path = PathBuf::from(id).canonicalize().map_err(|e| {
         CutError::new(
@@ -305,12 +317,18 @@ fn resolve_local_folder_fetch_path(id: &str, dir: Option<&str>) -> Result<PathBu
             format!("local_folder hit not found: {id}"),
             e.to_string(),
         )
+        .with_suggested_action(
+            "Search the folder again and fetch an existing file from the new results.",
+        )
     })?;
     if !path.is_file() {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("local_folder hit is not a file: {}", path.display()),
-            "pass an id returned by assets.search",
+            "the selected local search hit is a folder or another non-file entry",
+        )
+        .with_suggested_action(
+            "Call assets.search again and pass a file hit's id to assets.fetch.",
         ));
     }
     if !path.starts_with(&root) {
@@ -318,7 +336,7 @@ fn resolve_local_folder_fetch_path(id: &str, dir: Option<&str>) -> Result<PathBu
             error_codes::INVALID_ARGS,
             "local_folder hit is outside the searched folder",
             format!("{} is not under {}", path.display(), root.display()),
-        ));
+        ).with_suggested_action("Choose a file inside the original searched folder, or search the file's own folder first."));
     }
     Ok(path)
 }

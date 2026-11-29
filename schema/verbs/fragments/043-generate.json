@@ -279,7 +279,7 @@
           }
         }
       },
-      "result": "{status, request, backend?, plan?, validation?, preview?, insert?, reason?, warnings[], next_actions[]} where policy plan mutates nothing, policy preview returns real image evidence, and policy insert returns normal generate.insert checkpoint/op/clip evidence.",
+      "result": "{status, request, backend?, plan?, validation?, preview?, insert?, reason?, warnings[], next_actions[]} where policy plan mutates nothing, policy preview returns real image evidence, and policy insert returns normal generate.insert checkpoint/op/clip evidence. When preview or insertion is refused, status:error also carries code, cause and suggested_action from the refusal.",
       "behavior": {
         "mutation_class": "timeline",
         "side_effects": {
@@ -364,7 +364,7 @@
           }
         }
       },
-      "result": "{status, request, backend?, storyboard?, questions[], validation?, evidence:{policy, mutated, skill_path, scene_count, duration_ms, template_ids, brief_fields}, preview?, insert?, reason?, warnings[], next_actions[]}. policy plan mutates nothing; policy preview returns preview:{policy:'preview',mutated:false,scenes:[{scene_id,index,status,template_id,range_ms,preview_id,path,url,mime,width,height,lowering}],unsupported[],warnings[]}; policy insert returns insert:{policy:'insert',mutated:true,scenes:[{scene_id,index,status,template_id,range_ms,checkpoint,op_ids,clips,assets,lowering,restore_hint}],checkpoints,op_ids,clips,assets,restore_hint}.",
+      "result": "{status, request, backend?, storyboard?, questions[], validation?, evidence:{policy, mutated, skill_path, scene_count, duration_ms, template_ids, brief_fields}, preview?, insert?, reason?, warnings[], next_actions[]}. policy plan mutates nothing; policy preview returns preview:{policy:'preview',mutated:false,scenes:[{scene_id,index,status,template_id,range_ms,preview_id,path,url,mime,width,height,lowering}],unsupported[],warnings[]}; policy insert returns insert:{policy:'insert',mutated:true,scenes:[{scene_id,index,status,template_id,range_ms,checkpoint,op_ids,clips,assets,lowering,restore_hint}],checkpoints,op_ids,clips,assets,restore_hint}. When preview or insertion is refused, status:error also carries code, cause and suggested_action from the refusal; any earlier inserted scenes remain listed with their restore hint.",
       "behavior": {
         "mutation_class": "timeline",
         "side_effects": {

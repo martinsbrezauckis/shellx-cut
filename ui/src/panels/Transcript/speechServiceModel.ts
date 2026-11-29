@@ -115,7 +115,7 @@ function dubbingResult(result: unknown, asset: string, targetLang: string): { tr
 function jobError(record: JobRecord): string {
   return humanFailureMessage(
     record.error,
-    record.outcome === 'cancelled' ? 'Speaker labels were cancelled' : 'Speaker labels did not finish',
+    record.outcome === 'cancelled' ? 'Speaker labels were canceled' : 'Speaker labels did not finish',
   )
 }
 

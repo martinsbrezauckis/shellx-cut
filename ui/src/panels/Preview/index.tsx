@@ -6,6 +6,7 @@ import { shouldIgnoreGlobalShortcut } from '../../lib/dom'
 import { callVerb, exportUrl, frameUrl, type ClipTransform, type Project } from '../../lib/client'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { isFfmpegMissing, type DoctorReport } from '../../lib/doctor'
+import { Button } from '../../ds/controls'
 import { TransformHandles } from './TransformHandles'
 import { MaskOverlay, type MaskShape, type MaskGeometry } from './MaskOverlay'
 import PreviewEmptyState from './PreviewEmptyState'
@@ -15,8 +16,9 @@ import PreviewMonitorOverlay from './PreviewMonitorOverlay'
 import PreviewTransport, { type Rate } from './PreviewTransport'
 import PreviewContextMenu from './PreviewContextMenu'
 import { monitorAudioResyncTarget, shouldSeekMonitorAudio } from './audioSync'
-import { activeBaseAssetId, activeVideo, canPlayPreviewVideo, previewFrameMs, RVFC_SUPPORTED, videoFrameCallbacks } from './model'
+import { activeBaseAssetId, activeVideo, baseTransformStyle, canPlayPreviewVideo, previewFrameMs, RVFC_SUPPORTED, videoFrameCallbacks } from './model'
 import { PreviewFrameError, PreviewOfflineOverlays, PreviewOfflineStage, usePreviewOfflineMedia } from './PreviewOffline'
+import { PreviewPoster, usePreviewToolRevision, type PreviewFrameFailure } from './PreviewPoster'
 import { usePreviewExportActions } from './usePreviewExportActions'
 import { usePreviewAudioMeter } from './usePreviewAudioMeter'
 import { usePreviewViewOptions } from './usePreviewViewOptions'
@@ -543,20 +545,14 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     if (rate === 0) { posterInFlight.current = false; setPosterMs(playheadMs); return }
     if (!posterInFlight.current) { posterInFlight.current = true; setPosterMs(playheadMs) }
   }, [playheadMs, rate])
-  // Bounded retry for a poster frame that errors transiently — a freshly imported
-  // asset's render pipeline can briefly 4xx before it's warm (the preview would
-  // otherwise flash broken + log a console error on import). `r` is an inert
-  // cache-bust the server ignores; retries reset whenever the frame identity moves.
-  const [posterNonce, setPosterNonce] = useState(0)
-  const [posterFailed, setPosterFailed] = useState(false)
-  const posterRetries = useRef(0)
-  useEffect(() => { posterRetries.current = 0; setPosterFailed(false) }, [posterMs, headOpId, composed])
+  const [posterFailed, setPosterFailed] = useState<PreviewFrameFailure | null>(null)
+  const posterToolRevision = usePreviewToolRevision(doctor)
+  useEffect(() => { setPosterFailed(null) }, [posterMs, headOpId, composed, posterToolRevision, projectKey])
   const posterRequestMs = previewFrameMs(posterMs, durationMs, frameMs)
-  const posterSrc = !baseOffline && !showVideo && hasAssets ? `${frameUrl(posterRequestMs, headOpId, composed)}${posterNonce ? `&r=${posterNonce}` : ''}` : null
-  const onPosterError = () => {
-    if (posterRetries.current < 2) { posterRetries.current += 1; setTimeout(() => setPosterNonce((n) => n + 1), 400); return }
-    setPosterFailed(true)
-    void refreshOfflineMedia()
+  const posterSrc = !baseOffline && !showVideo && hasAssets ? `${frameUrl(posterRequestMs, headOpId, composed)}&t=${posterToolRevision}` : null
+  const onPosterError = (failure: PreviewFrameFailure) => {
+    setPosterFailed(failure)
+    console.warn('[cut] preview frame failed', failure)
     onPosterSettled()
   }
   // Spinner timer in a ref so onLoad/onError can CANCEL it. The bug: a poster
@@ -804,40 +800,37 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
       />
       <div ref={monitorRef} className={`pv-monitor ${playing ? 'pv-monitor--playing' : ''}`} data-cut-monitor>
         {outUnconfirmed && <div className="pv-voiceover-out-warning" data-cut-voiceover-out-unconfirmed role="status">Automatic stop could not be confirmed. Use Stop or Cancel on the voiceover track.</div>}
-        {ffmpegMissing && (
+        {ffmpegMissing && posterFailed?.error.code !== 'tool_missing' && (
           <div className="pv-setup" data-cut-preview-ffmpeg-setup role="status" aria-live="polite">
             <div className="pv-setup-copy">
               <strong>Video tools needed</strong>
               <span>Install FFmpeg to preview, import, and export media.</span>
             </div>
             <div className="pv-setup-actions">
-              <button
-                type="button"
-                className="pv-setup-btn"
+              <Button
+                size="sm"
                 data-cut-preview-install-ffmpeg
                 onClick={openVideoToolsSetup}
-                title="Open Settings and install video processing"
+                tooltip="Open Settings and install video processing"
               >
                 Install FFmpeg
-              </button>
-              <button
-                type="button"
-                className="pv-setup-btn pv-setup-btn--ghost"
+              </Button>
+              <Button
+                size="sm"
                 data-cut-preview-ffmpeg-guide
                 onClick={openVideoToolsGuide}
-                title="Open the FFmpeg setup guide"
+                tooltip="Open the FFmpeg setup guide"
               >
                 Guide
-              </button>
-              <button
-                type="button"
-                className="pv-setup-btn pv-setup-btn--ghost"
+              </Button>
+              <Button
+                size="sm"
                 data-cut-preview-ffmpeg-recheck
                 onClick={recheckVideoTools}
-                title="Re-check video tools after installing FFmpeg"
+                tooltip="Re-check video tools after installing FFmpeg"
               >
                 Re-check
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -853,6 +846,9 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
             ref={stageRef}
             className="pv-stage"
             data-cut-stage
+            data-cut-preview-source-ms={showVideo && video ? video.srcMs : undefined}
+            data-cut-preview-frame-ms={frameMs}
+            data-cut-preview-rate={rate}
             data-cut-preview-surface={exactOnScreen ? 'exact-frame' : liveComposedPlayback ? 'live-composite' : showVideo ? 'live-source' : composed ? 'exact-frame' : 'scrub-frame'}
             style={{ width: stageBox.w || undefined, height: stageBox.h || undefined }}
           >
@@ -865,7 +861,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                   frontRef={videoRef}
                   frameMs={frameMs}
                   // Base clip's color grade, CSS-approximated (exact = COMPOSED / final).
-                  frontStyle={baseFilter ? { filter: baseFilter } : undefined}
+                  frontStyle={{ ...baseTransformStyle(video?.transform), ...(baseFilter ? { filter: baseFilter } : {}) }}
                   onSourceError={onSourceError}
                   decode={decodeReporter}
                 />
@@ -892,23 +888,21 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 ))}
                 {/* Exact composed frame over the paused live preview. */}
                 <ComposedFrameOverlay enabled={composedOnTop} playheadMs={playheadMs} headOpId={headOpId}
-                  durationMs={durationMs} frameMs={frameMs} onShownChange={setComposedShown} />
+                  durationMs={durationMs} frameMs={frameMs} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
               </>
-            ) : posterFailed ? (
-              <PreviewFrameError />
             ) : (
-              <img
+              <>
+              <PreviewPoster
                 src={posterSrc!}
                 alt={`frame at ${timecode(playheadMs)}`}
                 className={posterStale ? 'pv-stale' : ''}
-                onLoad={onPosterSettled}
-                // A frame that fails to load (engine error / past content) must NOT
-                // leave the spinner spinning forever. Retry up to 2× (a freshly
-                // imported asset can 4xx before its pipeline is warm); after that,
-                // settle — clear the spinner, drop the stale tint, free the slot.
+                onLoad={() => { setPosterFailed(null); onPosterSettled() }}
                 onError={onPosterError}
+                onBusy={() => { setPosterFailed(null); setShowSpinner(true); posterInFlight.current = true }}
                 data-cut-poster
               />
+              {posterFailed ? <PreviewFrameError failure={posterFailed} /> : null}
+              </>
             )}
             {/* Framing guides: thirds and safe-area overlay — pure SVG,
                 pointer-events none, tracks the letterboxed stage in %. Under the

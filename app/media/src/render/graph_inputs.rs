@@ -110,16 +110,18 @@ pub(super) fn bake_mask_png_atomic(
         let cache = parent.parent().ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "mask cache has no parent",
-                parent.display().to_string(),
+                "The mask folder cannot be used",
+                format!("{} has no parent folder", parent.display()),
             )
+            .with_suggested_action("Reopen the project and try again; if the problem persists, report the folder shown.")
         })?;
         let project = cache.parent().ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "mask cache has no project",
-                cache.display().to_string(),
+                "The mask folder is not inside a project",
+                format!("{} has no project folder", cache.display()),
             )
+            .with_suggested_action("Reopen the project and try again; if the problem persists, report the folder shown.")
         })?;
         super::ensure_plain_internal_child(project, cache)?;
         super::ensure_plain_internal_child(cache, parent)?;
@@ -153,8 +155,11 @@ pub(super) fn bake_mask_png_atomic(
         }
         Err(e) => Err(CutError::new(
             error_codes::FFMPEG,
-            "mask PNG publish failed",
+            format!("The mask image {} could not be saved", alpha_path.display()),
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Check access and free space at the reported path, then try again.",
         )),
     }
 }
@@ -210,9 +215,10 @@ fn add_graph_asset_input(
     let asset = project.assets.get(asset_id).ok_or_else(|| {
         let err = CutError::new(
             error_codes::NOT_FOUND,
-            format!("asset {asset_id} referenced by the timeline does not exist"),
-            "EDL references an asset id missing from project.assets",
-        );
+            format!("File {asset_id} referenced by the timeline is missing from the project"),
+            "the timeline refers to a file that is not listed in this project",
+        )
+        .with_suggested_action("Restore an earlier project copy or import the file again and replace the affected clip.");
         match clip_id {
             Some(clip) => err.with_clip(clip),
             None => err,
@@ -340,9 +346,10 @@ pub(super) fn collect_graph_inputs(
             let asset = project.assets.get(asset_id).ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
-                    format!("asset {asset_id} referenced by a matte segment does not exist"),
-                    "EDL references an asset id missing from project.assets",
+                    format!("File {asset_id} used by a mask is missing from the project"),
+                    "the masked clip refers to a file that is not listed in this project",
                 )
+                .with_suggested_action("Restore an earlier project copy or import the file again and replace the affected clip.")
             })?;
             let alpha_path = matte_alpha_path(project_dir, &asset.hash, m)?;
             let key = matte_input_key(&alpha_path);

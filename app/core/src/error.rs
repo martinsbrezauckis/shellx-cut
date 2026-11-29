@@ -114,6 +114,17 @@ pub struct MissingRequirement {
     pub get: Option<serde_json::Value>,
 }
 
+/// Keep received values concise and free of control characters in refusal text.
+pub fn refusal_value(value: &str, limit: usize) -> String {
+    let mut chars = value.chars().filter(|c| !c.is_control());
+    let mut result: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() && limit > 0 {
+        result.pop();
+        result.push('…');
+    }
+    result
+}
+
 impl CutError {
     /// Build an error with code + message + cause (the required trio).
     pub fn new(code: &str, message: impl Into<String>, cause: impl Into<String>) -> Self {
@@ -167,10 +178,47 @@ impl CutError {
     }
 }
 
+impl CutError {
+    /// Describe a failed file operation, keeping the operating-system detail.
+    pub fn file_operation(operation: &str, path: &std::path::Path, error: std::io::Error) -> Self {
+        let mut result = Self::from(error);
+        result.message = format!(
+            "Could not {operation} '{}': {}",
+            path.display(),
+            result.cause
+        );
+        result
+    }
+}
+
 impl From<std::io::Error> for CutError {
-    /// IO errors map to code "io" with the OS error as cause.
     fn from(e: std::io::Error) -> Self {
-        CutError::new(codes::IO, "I/O operation failed", e.to_string())
+        use std::io::ErrorKind;
+        let (kind, action) = match e.kind() {
+            ErrorKind::NotFound => (
+                "the file or folder was not found",
+                "Check that the folder exists, then try again.",
+            ),
+            ErrorKind::PermissionDenied => (
+                "access was denied",
+                "Choose a folder you can write to, then try again.",
+            ),
+            ErrorKind::StorageFull => ("the disk is full", "Free disk space, then try again."),
+            ErrorKind::Other => (
+                "an unexpected file error occurred",
+                "Try again; report the failure if it continues.",
+            ),
+            _ => {
+                return CutError::new(
+                    codes::IO,
+                    "File operation failed",
+                    format!("{}: {e}", e.kind()),
+                )
+                .with_suggested_action("Try again; report the failure if it continues.")
+            }
+        };
+        CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
+            .with_suggested_action(action)
     }
 }
 
@@ -180,9 +228,10 @@ impl From<serde_json::Error> for CutError {
     fn from(e: serde_json::Error) -> Self {
         CutError::new(
             codes::INVALID_ARGS,
-            "JSON (de)serialization failed",
+            "The project data or request could not be read",
             e.to_string(),
         )
+        .with_suggested_action("Check the request data, or restore an earlier project copy if the project file is damaged.")
     }
 }
 
@@ -251,11 +300,6 @@ impl VerbResult {
         self
     }
 
-    pub fn with_project_revision(mut self, project_revision: Option<String>) -> Self {
-        self.project_revision = project_revision;
-        self
-    }
-
     /// Failure envelope.
     pub fn err(error: CutError) -> Self {
         Self {
@@ -276,5 +320,69 @@ impl From<Result<VerbResult, CutError>> for VerbResult {
             Ok(v) => v,
             Err(e) => VerbResult::err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod conversion_action_tests {
+    use super::*;
+
+    #[test]
+    fn file_error_suggests_checking_access_and_space() {
+        let error = CutError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Choose a folder you can write to, then try again.")
+        );
+    }
+}
+
+#[cfg(test)]
+mod refusal_kind_tests {
+    use super::*;
+    #[test]
+    fn missing_file_names_kind_and_action() {
+        let e = CutError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "detail"));
+        assert_eq!(e.cause, "the file or folder was not found: detail");
+        assert_eq!(
+            e.suggested_action.as_deref(),
+            Some("Check that the folder exists, then try again.")
+        );
+    }
+    #[test]
+    fn denied_file_names_kind_and_action() {
+        let e = CutError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "detail",
+        ));
+        assert_eq!(e.cause, "access was denied: detail");
+        assert_eq!(
+            e.suggested_action.as_deref(),
+            Some("Choose a folder you can write to, then try again.")
+        );
+    }
+    #[test]
+    fn full_disk_names_kind_and_action() {
+        let e = CutError::from(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "detail",
+        ));
+        assert_eq!(e.cause, "the disk is full: detail");
+        assert_eq!(
+            e.suggested_action.as_deref(),
+            Some("Free disk space, then try again.")
+        );
+    }
+    #[test]
+    fn other_file_error_names_kind_and_action() {
+        let e = CutError::from(std::io::Error::other("detail"));
+        assert_eq!(e.cause, "an unexpected file error occurred: detail");
+        assert_eq!(
+            e.suggested_action.as_deref(),
+            Some("Try again; report the failure if it continues.")
+        );
     }
 }

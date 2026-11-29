@@ -43,8 +43,7 @@ pub fn check_with_budget(path: &Path, budget: Duration) -> Result<(), CutError> 
         "rawvideo",
         "pipe:1",
     ]);
-    let control =
-        crate::ffmpeg::OwnedProcessControl::bounded(budget.min(Duration::from_secs(10)), || false);
+    let control = crate::ffmpeg::bounded_current_control(budget.min(Duration::from_secs(10)));
     let output = crate::ffmpeg::run_owned_command(&mut command, &control, "check picture decode")?;
     if output.status.success() && output.stdout.len() == 3 {
         return Ok(());

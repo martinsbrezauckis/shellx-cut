@@ -6,8 +6,8 @@
 
 use super::project_workspace::path_free_project_identity;
 use super::*;
-use cut_core::store::{current_relink_receipt, is_exact_sha256, PORTABLE_SNAPSHOT_SCHEMA};
-use cut_core::{Clip, Project};
+use cut_core::store::{is_exact_sha256, PORTABLE_SNAPSHOT_SCHEMA};
+use cut_core::Project;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +75,7 @@ struct FileStamp {
 struct PackageSourceFile {
     asset_id: String,
     source: PathBuf,
+    recorded_path: PathBuf,
     stamp: FileStamp,
     bytes: u64,
     sha256: String,
@@ -241,7 +242,10 @@ pub(super) async fn project_package_create(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "portable package plan_hash is not a full SHA-256 value",
-            "run project.package_plan and use its unchanged plan_hash",
+            "the supplied plan_hash does not identify a full SHA-256 plan",
+        )
+        .with_suggested_action(
+            "Run project.package_plan and pass its unchanged plan_hash to project.package_create.",
         ));
     }
     // Pin snapshot, durable admission, and worker registration to one project.

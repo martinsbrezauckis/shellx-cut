@@ -7,6 +7,8 @@ use crate::dispatch::generated_assets::{
     validate_generation_references, GenerationReference,
 };
 use crate::jobs::{run_owned, ProcessControl, ProcessTermination};
+#[path = "assets_plugins/chat_review.rs"]
+mod chat_review;
 #[path = "assets_plugins/fetch.rs"]
 mod fetch;
 #[path = "assets_plugins/generation_workspace.rs"]
@@ -14,6 +16,7 @@ mod generation_workspace;
 #[path = "assets_plugins/provider_chat.rs"]
 mod provider_chat;
 
+use chat_review::agent_chat_turn_review;
 pub(in crate::dispatch) use fetch::assets_fetch;
 pub(super) use fetch::assets_fetch_under_materialization;
 #[cfg(test)]
@@ -136,14 +139,14 @@ pub(in crate::dispatch) async fn media_search(
                 error_codes::SIDECAR,
                 "text-embed task panicked",
                 e.to_string(),
-            )
+            ).with_suggested_action("Check system.doctor for the captions runtime, then retry media.search with query text or pass query_vector instead.")
         })?
         .map_err(|e| {
             CutError::new(
                 error_codes::SIDECAR,
                 "could not run the text encoder",
                 e.to_string(),
-            )
+            ).with_suggested_action("Check system.doctor for the captions runtime, then retry media.search with query text or pass query_vector instead.")
         })?;
         if !outp.status.success() {
             return Err(CutError::new(
@@ -154,7 +157,7 @@ pub(in crate::dispatch) async fn media_search(
                     .last()
                     .unwrap_or("")
                     .to_string(),
-            ));
+            ).with_suggested_action("Check system.doctor for the captions runtime, then retry media.search with query text or pass query_vector instead."));
         }
         // Wire discipline: the JSON is the LAST {…} line on stdout.
         let stdout = String::from_utf8_lossy(&outp.stdout);
@@ -168,7 +171,7 @@ pub(in crate::dispatch) async fn media_search(
                 error_codes::SIDECAR,
                 "text encoder returned non-JSON",
                 e.to_string(),
-            )
+            ).with_suggested_action("Retry media.search with query_vector, or check the captions runtime in system.doctor before searching by text again.")
         })?;
         let vector = parsed
             .get("v")
@@ -184,15 +187,16 @@ pub(in crate::dispatch) async fn media_search(
                     error_codes::SIDECAR,
                     "text encoder returned no vector",
                     "expected {\"v\":[...]}",
-                )
+                ).with_suggested_action("Retry media.search with query_vector, or check the captions runtime in system.doctor before searching by text again.")
             })?;
         (vector, Some(rt))
     } else {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "no query",
-            "pass `query` (text) or `query_vector` (a raw embedding)",
-        ));
+            "neither query nor query_vector was supplied",
+        )
+        .with_suggested_action("Pass query text or a query_vector to media.search."));
     };
 
     // When an asset is named, it MUST be a real project asset — both so the
@@ -204,8 +208,8 @@ pub(in crate::dispatch) async fn media_search(
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("unknown asset '{x}'"),
-                    "pass an imported asset id (see project.state), or omit `asset` to search all",
-                ));
+                    "the asset id is not among the open project's imported media",
+                ).with_suggested_action("Pass an asset id from project.state to media.search, or omit asset to search all imported media."));
             }
             vec![x]
         }
@@ -221,7 +225,8 @@ pub(in crate::dispatch) async fn media_search(
         };
         indexed_any = true;
         let found = crate::vissearch::search(&index, &qvec, top_k, max_gap)
-            .map_err(|e| CutError::new(error_codes::INVALID_ARGS, "visual search failed", e))?;
+            .map_err(|e| CutError::new(error_codes::INVALID_ARGS, "visual search failed", e)
+                .with_suggested_action("Call media.index_status for this asset, rebuild its index with media.index if needed, then retry media.search."))?;
         for h in found {
             hits.push(json!({
                 "asset": aid, "start_ms": h.start_ms, "end_ms": h.end_ms,
@@ -233,7 +238,10 @@ pub(in crate::dispatch) async fn media_search(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "no visual-search index for the requested asset(s)",
-            "run media.index{asset} first — it builds the per-frame SigLIP2 embeddings",
+            "none of the requested assets has been prepared for visual search",
+        )
+        .with_suggested_action(
+            "Call media.index with the asset id, then retry media.search after indexing finishes.",
         ));
     }
     // Rank across assets by score desc, keep top_k.
@@ -273,8 +281,8 @@ pub(in crate::dispatch) async fn media_index_status(
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("unknown asset '{x}'"),
-                    "pass an imported asset id (see project.state), or omit `asset` to inspect all indexes",
-                ));
+                    "the asset id is not among the open project's imported media",
+                ).with_suggested_action("Pass an asset id from project.state to media.index_status, or omit asset to inspect all indexes."));
             }
             vec![x]
         }
@@ -330,8 +338,8 @@ pub(in crate::dispatch) async fn media_index(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("unknown asset '{}'", a.asset),
-                "import the media first (media.import)",
-            )
+                "the requested asset is not imported into this project",
+            ).with_suggested_action("Pass an asset id from project.state to media.index, or import the media with media.import first.")
         })?;
         // Absolute, so the indexer never reads the path as one of its options.
         (
@@ -349,7 +357,8 @@ pub(in crate::dispatch) async fn media_index(
         .with_suggested_action(cut_perception::captions_setup_action())
     })?;
     let out = crate::vissearch::prepare_index_output_path(&proj_dir, &a.asset)
-        .map_err(|e| CutError::new(error_codes::IO, "prepare embeddings index", e.to_string()))?;
+        .map_err(|e| CutError::new(error_codes::IO, "prepare embeddings index", e.to_string())
+            .with_suggested_action("Check write access to the open project's folder, then retry media.index for this asset."))?;
     // One-shot indexer: python siglip_index.py <in> <out.json> --model M --fps F
     // --asset ID. Runs off the async runtime (frame extract + ONNX inference).
     let (in_s, out_s, asset_id) = (src_path.clone(), out.clone(), a.asset.clone());
@@ -369,12 +378,20 @@ pub(in crate::dispatch) async fn media_index(
         crate::dispatch::run_bounded_foreground_command(&mut command, "SigLIP2 indexer")
     })
     .await
-    .map_err(|e| CutError::new(error_codes::SIDECAR, "indexer task panicked", e.to_string()))?
+    .map_err(|e| {
+        CutError::new(error_codes::SIDECAR, "indexer task panicked", e.to_string())
+            .with_suggested_action(
+            "Check system.doctor for the captions runtime, then retry media.index for this asset.",
+        )
+    })?
     .map_err(|e| {
         CutError::new(
             error_codes::SIDECAR,
             "could not run the indexer",
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Check system.doctor for the captions runtime, then retry media.index for this asset.",
         )
     })?;
     if !status.status.success() {
@@ -389,7 +406,7 @@ pub(in crate::dispatch) async fn media_index(
             error_codes::SIDECAR,
             "the visual-search indexer failed",
             detail,
-        ));
+        ).with_suggested_action("Check the captions runtime in system.doctor and the source asset in project.state, then retry media.index."));
     }
     let mut index =
         crate::vissearch::load_index_checked(&proj_dir, &a.asset).map_err(|detail| {
@@ -398,6 +415,9 @@ pub(in crate::dispatch) async fn media_index(
                 "the indexer output is invalid",
                 detail,
             )
+            .with_suggested_action(
+                "Run media.index again for this asset to rebuild its visual index.",
+            )
         })?;
     if rt.is_native_context() {
         rt.stamp_index(&mut index).map_err(|error| {
@@ -405,14 +425,14 @@ pub(in crate::dispatch) async fn media_index(
                 error_codes::SIDECAR,
                 "native visual index provenance failed",
                 error,
-            )
+            ).with_suggested_action("Check the captions runtime in system.doctor, then rebuild this asset's index with media.index.")
         })?;
         crate::vissearch::save_index(&proj_dir, &index).map_err(|error| {
             CutError::new(
                 error_codes::IO,
                 "persist native visual index provenance",
                 error.to_string(),
-            )
+            ).with_suggested_action("Restore write access to the project's index folder, then run media.index again for this asset.")
         })?;
     }
     Ok(VerbResult::ok(json!({
@@ -456,7 +476,10 @@ pub(in crate::dispatch) async fn plugins_enable(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("unknown plugin '{}'", a.name),
-            "see plugins.list",
+            "the named plugin is not registered in this Cut installation",
+        )
+        .with_suggested_action(
+            "Call plugins.list and pass a listed plugin name to plugins.enable.",
         ));
     }
     let enabled = a.enabled.unwrap_or(true);
@@ -465,7 +488,7 @@ pub(in crate::dispatch) async fn plugins_enable(
             error_codes::IO,
             "could not persist the plugin state",
             e.to_string(),
-        )
+        ).with_suggested_action("Check write access to Cut's settings folder, then retry plugins.enable with this plugin name.")
     })?;
     Ok(VerbResult::ok(json!({
         "name": a.name,
@@ -499,8 +522,9 @@ pub(in crate::dispatch) async fn plugins_call(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("unknown plugin '{}'", a.plugin),
-            "see plugins.list",
+            "the named plugin is not registered in this Cut installation",
         )
+        .with_suggested_action("Call plugins.list and pass a listed plugin name to plugins.call.")
     })?;
     match crate::plugins::access(&a.plugin) {
         crate::plugins::PluginAccess::Enabled => {}
@@ -508,8 +532,8 @@ pub(in crate::dispatch) async fn plugins_call(
             return Err(CutError::new(
                 error_codes::GUARDRAIL,
                 format!("plugin '{}' is disabled", a.plugin),
-                "enable it with plugins.enable first",
-            ));
+                "the saved permission for this plugin is disabled",
+            ).with_suggested_action("Call plugins.enable with this plugin name and enabled:true, then retry plugins.call."));
         }
         crate::plugins::PluginAccess::Blocked(problem) => {
             let state = match problem {
@@ -519,11 +543,8 @@ pub(in crate::dispatch) async fn plugins_call(
             return Err(CutError::new(
                 error_codes::GUARDRAIL,
                 format!("plugin permission state is {state}; all plugins are blocked"),
-                format!(
-                    "inspect plugins.list, then repair the explicit '{}' grant with plugins.enable {{\"name\":\"{}\",\"enabled\":true}}",
-                    a.plugin, a.plugin
-                ),
-            ));
+                format!("saved plugin permissions are {state}, so no plugin is allowed"),
+            ).with_suggested_action(format!("Call plugins.list, then repair the '{}' grant with plugins.enable using name:'{}' and enabled:true.", a.plugin, a.plugin)));
         }
     }
     // A plugin can never reach the plugin-control surface (no privilege games).
@@ -531,8 +552,8 @@ pub(in crate::dispatch) async fn plugins_call(
         return Err(CutError::new(
             error_codes::GUARDRAIL,
             "plugins.* cannot be invoked through plugins.call",
-            "call the inner capability verb, not the plugin controls",
-        ));
+            "plugins.call cannot list plugins or change their permissions",
+        ).with_suggested_action("Call plugins.list or plugins.enable directly for plugin controls; use plugins.call only for scoped capability verbs."));
     }
     if !crate::plugins::in_scope(manifest, &a.verb) {
         return Err(CutError::new(
@@ -542,7 +563,7 @@ pub(in crate::dispatch) async fn plugins_call(
                 "plugin '{}' provides {:?} and consumes {:?}",
                 a.plugin, manifest.provides, manifest.consumes
             ),
-        ));
+        ).with_suggested_action("Call plugins.list and choose a verb listed for this plugin before calling plugins.call."));
     }
     // In scope + enabled → re-dispatch through the SAME registry (the inner verb
     // is fully arg-checked + routed exactly as a direct call). Box::pin breaks
@@ -613,7 +634,8 @@ pub(in crate::dispatch) async fn assets_search(
         crate::providers::search(&provider, &q, &kind_c, limit, dir.as_deref())
     })
     .await
-    .map_err(|e| CutError::new(error_codes::IO, "search task panicked", e.to_string()))??;
+    .map_err(|e| CutError::new(error_codes::IO, "search task panicked", e.to_string())
+        .with_suggested_action("Retry assets.search with this provider and query; if it fails again, choose another provider from assets.providers."))??;
     let hits_json: Vec<Value> = hits.iter().map(|h| h.to_json()).collect();
     Ok(VerbResult::ok(json!({
         "provider": a.provider,
@@ -621,88 +643,6 @@ pub(in crate::dispatch) async fn assets_search(
         "count": hits.len(),
         "hits": hits_json,
     })))
-}
-
-/// Partition the op-log tail for one Agent Chat turn and compute its review
-/// artifact. Only ops carrying this turn's unique proxy actor are claimed as
-/// actions. Any other op in the tail makes whole-turn revert unsafe because
-/// `project.revert{to}` deliberately restores the complete timeline prefix.
-async fn agent_chat_turn_review(
-    state: &AppState,
-    project_dir: &std::path::Path,
-    ops_before: usize,
-    baseline: &str,
-    turn_actor_name: &str,
-    turn_id: &str,
-    checkpoint: Option<&str>,
-) -> Result<(Vec<Value>, Value), CutError> {
-    let (project, all) = {
-        let guard = state.project.read().await;
-        let store = guard.as_ref().ok_or_else(no_project)?;
-        if store.dir != project_dir {
-            return Err(CutError::new(
-                error_codes::CONFLICT,
-                "Agent Chat project changed before review",
-                "the turn's edits cannot be reviewed against a different project",
-            ));
-        }
-        (store.project.clone(), store.log.read_all()?)
-    };
-    let tail = all.iter().skip(ops_before).collect::<Vec<_>>();
-    let is_turn_op = |op: &&OpRecord| {
-        op.actor.kind == cut_core::ActorKind::Agent
-            && op.actor.name == turn_actor_name
-            && op.actor.via == "agent.chat"
-    };
-    let actions = tail
-        .iter()
-        .filter(|op| is_turn_op(op))
-        .map(|op| json!({"op_id": op.op_id, "verb": op.verb}))
-        .collect::<Vec<_>>();
-    let concurrent_actions = tail
-        .iter()
-        .filter(|op| !is_turn_op(op))
-        .map(|op| {
-            json!({
-                "op_id": op.op_id,
-                "verb": op.verb,
-                "actor": op.actor,
-            })
-        })
-        .collect::<Vec<_>>();
-    let tip = all.last().map(|op| op.op_id.clone());
-    let baseline_ref = baseline.to_string();
-    let (diff, diff_error) = if !actions.is_empty() {
-        match tip.as_ref() {
-            Some(tip) => match cut_core::diff(&project, &all, &baseline_ref, tip) {
-                Ok(summary) => (serde_json::to_value(summary).ok(), None),
-                Err(error) => (None, Some(error.message)),
-            },
-            None => (None, Some("the turn has no history tip".to_string())),
-        }
-    } else {
-        (None, None)
-    };
-    // Preset saves are journaled off the undo cursor. project.revert restores
-    // timeline state, so it cannot undo a caption style preset replacement.
-    let has_unrevertable_preset_save = tail.iter().any(|op| op.verb == "captions.save_style");
-    let revert_safe = !actions.is_empty()
-        && concurrent_actions.is_empty()
-        && diff_error.is_none()
-        && !has_unrevertable_preset_save;
-    Ok((
-        actions,
-        json!({
-            "turn_id": turn_id,
-            "baseline": baseline,
-            "checkpoint": checkpoint,
-            "tip": tip,
-            "diff": diff,
-            "diff_error": diff_error,
-            "revert_safe": revert_safe,
-            "concurrent_actions": concurrent_actions,
-        }),
-    ))
 }
 
 #[cfg(test)]
@@ -739,7 +679,10 @@ pub(in crate::dispatch) async fn agent_chat(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "empty chat message",
-            "type what you want changed, e.g. \"add a marker at 1 second\"",
+            "the message has no text after whitespace is removed",
+        )
+        .with_suggested_action(
+            "Pass a nonempty message to agent.chat, such as 'add a marker at 1 second'.",
         ));
     }
     // A turn's attachments, baseline, MCP edits, and review must all refer to
@@ -759,6 +702,9 @@ pub(in crate::dispatch) async fn agent_chat(
                 error_codes::CONFLICT,
                 "Agent Chat project changed before the turn started",
                 "the request belongs to a different open project",
+            )
+            .with_suggested_action(
+                "Open the project where this Agent Chat turn began, then start a new turn there.",
             ));
         }
     }
@@ -1018,11 +964,12 @@ async fn agent_chat_execute(
         serde_json::to_vec(&crate::chat::mcp_config(&cutd_exe)).unwrap_or_default(),
     ) {
         let _ = std::fs::remove_dir_all(&ws);
-        return Err(CutError::new(
-            error_codes::IO,
-            "write mcp config",
-            e.to_string(),
-        ));
+        return Err(
+            CutError::new(error_codes::IO, "write mcp config", e.to_string())
+                .with_suggested_action(
+                "Check write access to Cut's temporary workspace, then retry the Agent Chat turn.",
+            ),
+        );
     }
     let agent_path = provider_child.executable().to_string_lossy().into_owned();
     if let Err(reason) =
@@ -1078,7 +1025,7 @@ async fn agent_chat_execute(
                 error_codes::IO,
                 "write agent MCP config",
                 e.to_string(),
-            ));
+            ).with_suggested_action("Check write access to Cut's temporary workspace, then retry the Agent Chat turn."));
         }
     }
     let prompt = crate::chat::build_prompt_with_history(
@@ -1105,7 +1052,7 @@ async fn agent_chat_execute(
                     error_codes::IO,
                     "write prompt file",
                     e.to_string(),
-                ));
+                ).with_suggested_action("Check write access to Cut's temporary workspace, then retry the Agent Chat turn."));
             }
         }
         let pfs = prompt_file.map(|path| path.to_string_lossy().into_owned());
@@ -1127,7 +1074,7 @@ async fn agent_chat_execute(
             error_codes::INVALID_ARGS,
             format!("cannot launch the {agent} CLI safely: {e}"),
             "the resolved Windows batch shim received an unsafe path or argument",
-        )
+        ).with_suggested_action("Move the project to a path without special shell characters, then start a new Agent Chat turn.")
     })?;
     launch_env.apply_with_admitted_environment(&mut command, provider_child.admitted_environment());
     command
@@ -1231,7 +1178,7 @@ async fn agent_chat_execute(
                 ),
                 Some(ProcessTermination::Cancelled(reason)) => (
                     "cancelled",
-                    format!("the {agent} agent was cancelled ({})", reason.label()),
+                    format!("the {agent} agent was canceled ({})", reason.label()),
                 ),
                 None => (
                     "cli_error",
@@ -1569,7 +1516,7 @@ async fn wait_for_internal_import(state: &AppState, job_id: &str) -> Result<(), 
                 error_codes::NOT_FOUND,
                 "pending placeholder import job disappeared",
                 job_id.to_string(),
-            ));
+            ).with_suggested_action("Check jobs.list for the placeholder import, then start assets.generate again if it is absent."));
         };
         match job.state {
             crate::jobs::JobState::Done => return Ok(()),
@@ -1579,7 +1526,7 @@ async fn wait_for_internal_import(state: &AppState, job_id: &str) -> Result<(), 
                         error_codes::IO,
                         "pending placeholder could not be prepared",
                         "the placeholder import failed without an error record",
-                    )
+                    ).with_suggested_action("Check jobs.status for the placeholder import job, then retry assets.generate placement in the open project.")
                 }))
             }
             crate::jobs::JobState::Queued | crate::jobs::JobState::Running => {
@@ -1592,7 +1539,7 @@ async fn wait_for_internal_import(state: &AppState, job_id: &str) -> Result<(), 
         error_codes::IO,
         "pending placeholder import timed out",
         "the local placeholder did not become editable within 10 seconds",
-    ))
+    ).with_suggested_action("Check jobs.status for the placeholder import, then retry assets.generate placement after it finishes."))
 }
 
 fn unlink_generation_placeholder(project_dir: &Path, path: &Path) -> Result<bool, String> {
@@ -1640,14 +1587,21 @@ async fn remove_generation_placeholder(
                 ),
             }
         }
-        Ok(removed) => (
-            json!({
-                "removed": false,
-                "warning": removed.error.map(|error| error.message).unwrap_or_else(|| "placeholder asset cleanup failed".into()),
-            }),
+        Ok(removed) => {
+            let warning = removed
+                .error
+                .as_ref()
+                .map(|error| error.message.as_str())
+                .unwrap_or("placeholder asset cleanup failed");
+            (
+                json!({"removed": false, "warning": warning, "error": removed.error}),
+                vec![],
+            )
+        }
+        Err(error) => (
+            json!({"removed": false, "warning": error.message, "error": error}),
             vec![],
         ),
-        Err(error) => (json!({"removed": false, "warning": error.message}), vec![]),
     }
 }
 
@@ -1714,8 +1668,8 @@ async fn prepare_generation_placement(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no replacement target clip '{target_clip}'"),
-                    "select an existing video media clip and retry",
-                )
+                    "the replacement clip id is absent from the timeline",
+                ).with_suggested_action("Choose an existing video media clip id from project.state for placement.target_clip, then retry assets.generate.")
                 .with_clip(target_clip)
             })?;
             let track = project.track(track_id).expect("find_clip track exists");
@@ -1725,22 +1679,16 @@ async fn prepare_generation_placement(
                     format!("replacement target '{target_clip}' is not on a video track"),
                     "generated image/video placement requires a video media clip",
                 )
+                .with_suggested_action("Choose a clip on a video track for placement.target_clip, then retry assets.generate.")
                 .with_clip(target_clip));
             }
-            if track.locked {
-                return Err(CutError::new(
-                    error_codes::CONFLICT,
-                    format!("track '{}' is locked", track.id),
-                    "unlock the track before replacing its selected clip",
-                )
-                .with_clip(target_clip));
-            }
+            cut_core::locked_track::require_unlocked(track)?;
             let cut_core::Clip::Media(clip) = &track.clips[index] else {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("replacement target '{target_clip}' is not a media clip"),
-                    "select a video or image clip, not a gap or caption",
-                )
+                    "the selected target is a gap or another non-media clip",
+                ).with_suggested_action("Choose a video or image media clip from project.state for placement.target_clip, then retry assets.generate.")
                 .with_clip(target_clip));
             };
             Ok(Some(PreparedGenerationPlacement::Replace {
@@ -1759,29 +1707,26 @@ async fn prepare_generation_placement(
                     error_codes::INVALID_ARGS,
                     "generated-media insertion duration must be between 1ms and 1 hour",
                     format!("duration_ms was {duration_ms}"),
+                )
+                .with_suggested_action(
+                    "Pass placement.duration_ms from 1 to 3600000 to assets.generate.",
                 ));
             }
             let target = project.track(track).ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no target track '{track}'"),
-                    "choose an existing video track from project.state",
-                )
+                    "the requested placement track is absent from this project",
+                ).with_suggested_action("Choose an existing video track id from project.state for placement.track, then retry assets.generate.")
             })?;
             if target.kind != cut_core::TrackKind::Video {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("track '{track}' is not a video track"),
                     "generated image/video placement requires a video track",
-                ));
+                ).with_suggested_action("Choose a video track id from project.state for placement.track, then retry assets.generate."));
             }
-            if target.locked {
-                return Err(CutError::new(
-                    error_codes::CONFLICT,
-                    format!("track '{track}' is locked"),
-                    "unlock the track before inserting generated media",
-                ));
-            }
+            cut_core::locked_track::require_unlocked(target)?;
 
             let placeholder_dir = crate::output_paths::ensure_plain_project_relative_dir(
                 &project_dir,
@@ -1848,7 +1793,7 @@ async fn prepare_generation_placement(
                         error_codes::IO,
                         "pending placeholder import failed",
                         "media.import returned no error detail",
-                    )
+                    ).with_suggested_action("Check jobs.list for the import job, then retry assets.generate placement if no placeholder was imported.")
                 }));
             }
             let imported_result = imported.result.unwrap_or_default();
@@ -1860,7 +1805,7 @@ async fn prepare_generation_placement(
                         error_codes::IO,
                         "pending placeholder import returned no asset id",
                         "the media.import result was incomplete",
-                    )
+                    ).with_suggested_action("Check project.state for the placeholder asset, then retry assets.generate placement if it is absent.")
                 })?
                 .to_string();
             let import_job = imported_result
@@ -1871,7 +1816,7 @@ async fn prepare_generation_placement(
                         error_codes::IO,
                         "pending placeholder import returned no job id",
                         "the media.import result was incomplete",
-                    )
+                    ).with_suggested_action("Check jobs.list for the placeholder import, then retry assets.generate placement if no import job exists.")
                 })?;
             if let Err(error) = wait_for_internal_import(state, import_job).await {
                 let _ =
@@ -1902,7 +1847,7 @@ async fn prepare_generation_placement(
                             error_codes::IO,
                             "pending placeholder could not be inserted",
                             "edit.insert returned no error detail",
-                        )
+                        ).with_suggested_action("Check project.state for the placeholder clip, then retry assets.generate placement if it is absent.")
                     }));
                 }
                 Err(error) => {
@@ -1921,7 +1866,7 @@ async fn prepare_generation_placement(
                         error_codes::IO,
                         "pending placeholder insert returned no clip id",
                         "the edit.insert result was incomplete",
-                    )
+                    ).with_suggested_action("Check project.state for the placeholder clip before retrying assets.generate placement.")
                 })?
                 .to_string();
             Ok(Some(PreparedGenerationPlacement::Insert {
@@ -2135,6 +2080,48 @@ pub(in crate::dispatch) async fn assets_generate(
         &references,
     );
     let generation_id = generation_id(&family_id, variation.as_deref());
+    let extension = if kind == "video" { "mp4" } else { "png" };
+    let reusable_candidate = project_dir
+        .join("assets/generated")
+        .join(format!("{generation_id}.{extension}"))
+        .is_file();
+    if !reusable_candidate {
+        if let Some(cli) = crate::gen::cli_for(&provider) {
+            let child = provider_chat::generation_provider(&provider, cli)?;
+            if !child.available() {
+                return Err(provider_chat::generation_provider_refusal_with_ready(
+                    state, &provider, &kind, false,
+                )
+                .await);
+            }
+            let cached_auth = state.doctor_cache.peek().await.as_ref().and_then(|report| {
+                report
+                    .cards
+                    .iter()
+                    .find(|card| card.id == format!("judge.{provider}"))
+                    .and_then(|card| card.details.get("chat"))
+                    .filter(|chat| {
+                        chat.get("resolved").and_then(Value::as_str) == child.executable().to_str()
+                    })
+                    .and_then(|chat| chat.get("authenticated"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            let probe_child = child.clone();
+            let probe_provider = provider.clone();
+            let auth = tokio::task::spawn_blocking(move || {
+                crate::doctor::generation_auth_state(&probe_provider, &probe_child)
+            })
+            .await
+            .unwrap_or("unknown");
+            if auth == "no" || (auth == "unknown" && cached_auth.as_deref() == Some("no")) {
+                return Err(provider_chat::generation_provider_refusal_with_ready(
+                    state, &provider, &kind, true,
+                )
+                .await);
+            }
+        }
+    }
     let placement =
         prepare_generation_placement(state, a.placement.as_ref(), &generation_id, actor.clone())
             .await?;
@@ -2181,7 +2168,7 @@ pub(in crate::dispatch) async fn assets_generate(
                                 "generation_failed",
                                 reason,
                                 "the provider did not produce reusable media",
-                            ),
+                            ).with_suggested_action("Check this assets.generate job's result, then revise its prompt or provider and submit a new generation."),
                         );
                     } else if result["placement"]["state"] == "failed" {
                         // Generated, but not placed: never a plain "done".
@@ -2204,7 +2191,7 @@ pub(in crate::dispatch) async fn assets_generate(
                             "generation_failed",
                             "generation failed",
                             "the generation worker returned no error detail",
-                        )
+                        ).with_suggested_action("Check jobs.status for this assets.generate job, then submit a new generation with a revised prompt or provider.")
                     }),
                 ),
                 Err(error) => task_state.jobs.fail(&task_job_id, error),
@@ -2248,6 +2235,9 @@ async fn assets_generate_run(
             error_codes::INVALID_ARGS,
             format!("unknown generation provider '{}'", a.provider),
             "provider is codex (gpt-image) | grok (grok-imagine) | antigravity (image)",
+        )
+        .with_suggested_action(
+            "Pass provider:codex, provider:grok, or provider:antigravity to assets.generate.",
         ));
     }
     if !crate::gen::supports_kind(&a.provider, &kind) {
@@ -2259,10 +2249,13 @@ async fn assets_generate_run(
     let provider_cli = crate::gen::cli_for(&a.provider).expect("provider was validated above");
     let provider_child = provider_chat::generation_provider(&a.provider, provider_cli)?;
     if !provider_child.available() {
-        return degrade(format!(
-            "the '{}' CLI is not installed/on PATH — install it (and sign in) to generate",
-            provider_cli
-        ));
+        return Err(provider_chat::generation_provider_refusal_with_ready(
+            state,
+            &a.provider,
+            &kind,
+            false,
+        )
+        .await);
     }
 
     // --- scratch workspace + exact output path under the project --------------
@@ -2289,9 +2282,12 @@ async fn assets_generate_run(
         let path_is_symlink = match std::fs::symlink_metadata(&durable_output) {
             Ok(metadata) => metadata.file_type().is_symlink(),
             Err(error) => {
-                return degrade(format!(
-                    "generated media {generation_id} metadata could not be verified: {error}"
-                ));
+                provider_chat::log_generation_detail(&a.provider, &error.to_string());
+                return Err(CutError::new(
+                    "generation_failed",
+                    "The existing generated media could not be checked. Try again or choose another provider.",
+                    "the existing generated media could not be checked",
+                ).with_suggested_action("Try again or choose another provider."));
             }
         };
         if path_is_symlink {
@@ -2399,13 +2395,15 @@ async fn assets_generate_run(
             )
             .await);
         }
+        if let Some(mut error) = import.error {
+            error.message = format!(
+                "Existing generated media {generation_id} could not be imported. {}",
+                error.message
+            );
+            return Err(error);
+        }
         return degrade(format!(
-            "existing generated media {generation_id} is not reusable: {}",
-            import
-                .error
-                .as_ref()
-                .map(|e| e.message.as_str())
-                .unwrap_or("import failed")
+            "existing generated media {generation_id} is not reusable: import failed"
         ));
     }
 
@@ -2430,6 +2428,9 @@ async fn assets_generate_run(
             "create provider working directory",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Check write access to Cut's temporary folder, then submit assets.generate again.",
+        )
     })?;
     let provider_cwd = provider_working_directory.path();
     let provider_cwd_str = provider_cwd.to_string_lossy().into_owned();
@@ -2445,8 +2446,8 @@ async fn assets_generate_run(
         CutError::new(
             error_codes::INVALID_ARGS,
             "no command for provider",
-            "codex|grok",
-        )
+            "this provider and media kind have no generation command in this build",
+        ).with_suggested_action("Choose provider:grok for image or video, or provider:codex or provider:antigravity for image, then retry assets.generate.")
     })?;
     let prompt =
         crate::gen::build_prompt(&a.provider, &kind, &a.prompt, &out_str, &reference_paths);
@@ -2470,7 +2471,8 @@ async fn assets_generate_run(
         crate::gen::PromptTransport::PromptFile => {
             let pf = ws.join("prompt.txt");
             std::fs::write(&pf, &prompt)
-                .map_err(|e| CutError::new(error_codes::IO, "write prompt file", e.to_string()))?;
+                .map_err(|e| CutError::new(error_codes::IO, "write prompt file", e.to_string())
+                    .with_suggested_action("Check write access to Cut's temporary folder, then submit assets.generate again."))?;
             let pfs = pf.to_string_lossy().into_owned();
             prompt_file = Some(pf);
             cmd.args
@@ -2520,6 +2522,7 @@ async fn assets_generate_run(
         )
         .await
         {
+            provider_chat::log_generation_detail(&a.provider, &reason.to_string());
             // The probe returns string diagnostics; the managed job retains
             // its typed cancellation reason independently of that diagnostic.
             if let Some(cancellation) = crate::jobs::current_job_cancellation().reason() {
@@ -2528,25 +2531,31 @@ async fn assets_generate_run(
                     .cancel_from_worker(generation_job_id, cancellation);
                 return Err(CutError::new(
                     "job_cancelled",
-                    format!("generation cancelled ({})", cancellation.label()),
+                    format!("generation canceled ({})", cancellation.label()),
                     "the owning background job stopped the capability probe",
-                ));
+                ).with_suggested_action("Check jobs.status for this assets.generate job; submit a new generation if you still need the media."));
             }
             if reason.timed_out() {
                 // Not a verdict on the CLI; nothing is remembered, so the next
                 // request probes again.
                 return degrade(reason.to_string());
             }
-            return degrade(format!(
-                "the 'agy' CLI does not meet ShellX Cut's safe non-interactive contract: {reason}"
-            ));
+            return Err(CutError::new(
+                "generation_failed",
+                "Antigravity is not ready to generate media on this computer. Check its installation or choose another provider.",
+                "Antigravity could not be prepared for generation",
+            ).with_suggested_action("Check its installation or choose another provider."));
         }
     }
     let mut command = provider_child.tokio_command(&resolved_args).map_err(|e| {
+        provider_chat::log_generation_detail(&a.provider, &e);
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("cannot launch the {} CLI safely: {e}", cmd.cmd),
-            "the resolved Windows batch shim received an unsafe path or argument",
+            "The selected provider could not be started safely. Check the provider installation and project location, then try again.",
+            "the selected provider could not be started safely",
+        )
+        .with_suggested_action(
+            "Check the provider installation and project location, then try again.",
         )
     })?;
     provider_child
@@ -2556,6 +2565,9 @@ async fn assets_generate_run(
                 error_codes::IO,
                 "prepare admitted provider temporary directory",
                 error,
+            )
+            .with_suggested_action(
+                "Check write access to Cut's temporary folder, then submit assets.generate again.",
             )
         })?;
     command.current_dir(provider_cwd);
@@ -2572,7 +2584,9 @@ async fn assets_generate_run(
     }
     let out = match out {
         Ok(output) => output,
-        Err(error) => match error.termination() {
+        Err(error) => {
+            provider_chat::log_generation_detail(&a.provider, &error.to_string());
+            match error.termination() {
             Some(ProcessTermination::DeadlineExceeded) => {
                 return degrade(format!(
                     "generation timed out after {}ms",
@@ -2582,14 +2596,31 @@ async fn assets_generate_run(
             Some(ProcessTermination::Cancelled(reason)) => {
                 return Err(CutError::new(
                     "job_cancelled",
-                    format!("generation cancelled ({})", reason.label()),
+                    format!("generation canceled ({})", reason.label()),
                     "the owning background job stopped this external worker",
-                ))
+                ).with_suggested_action("Check jobs.status for this assets.generate job; submit a new generation if you still need the media."))
             }
-            None => return degrade(format!("the {} CLI errored: {error}", cmd.cmd)),
-        },
+            None => return Err(provider_chat::generation_no_picture(&a.provider)),
+            }
+        }
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let parsed_failure = crate::gen::parse_output_json(&stdout).is_some_and(|result| !result.ok);
+    if !out.status.success() || !output.exists() || parsed_failure {
+        let (class, _) =
+            crate::chat::classify_failure(&a.provider, &stdout, &stderr, out.status.success(), "");
+        provider_chat::log_generation_detail(&a.provider, &format!("{stdout}\n{stderr}"));
+        if class == "auth" {
+            return Err(provider_chat::generation_provider_refusal_with_ready(
+                state,
+                &a.provider,
+                &kind,
+                true,
+            )
+            .await);
+        }
+    }
 
     // --- parse the CLI's result + validate the file ---------------------------
     if a.provider == "grok" && kind == "image" && reference_paths.is_empty() {
@@ -2600,54 +2631,37 @@ async fn assets_generate_run(
                 out.stdout_truncated,
                 out.stderr_truncated,
             );
-            return degrade(format!(
-                "Grok image_gen exited with {}; {diagnostic}",
-                out.status
-            ));
+            tracing::warn!(detail = %diagnostic, "Grok generation failed");
+            return Err(provider_chat::generation_no_picture(&a.provider));
         }
         let native_path = match crate::gen::grok_image_tool_path(&stdout) {
             Ok(path) => path,
             Err(reason) => {
-                let diagnostic = crate::gen::grok_image_exit_diagnostic(
-                    &out.stdout,
-                    &out.stderr,
-                    out.stdout_truncated,
-                    out.stderr_truncated,
-                );
-                return degrade(format!("{reason}; {diagnostic}"));
+                provider_chat::log_generation_detail(&a.provider, &reason);
+                return Err(provider_chat::generation_no_picture(&a.provider));
             }
         };
         let sessions_root =
             match crate::gen::grok_sessions_root(provider_child.admitted_environment()) {
                 Ok(root) => root,
-                Err(reason) => return degrade(reason),
+                Err(reason) => {
+                    provider_chat::log_generation_detail(&a.provider, &reason);
+                    return Err(provider_chat::generation_no_picture(&a.provider));
+                }
             };
         if let Err(reason) =
             crate::gen::copy_grok_image_tool_output(&native_path, &output, &sessions_root)
         {
-            return degrade(reason);
+            provider_chat::log_generation_detail(&a.provider, &reason);
+            return Err(provider_chat::generation_no_picture(&a.provider));
         }
     } else if let Some(parsed) = crate::gen::parse_output_json(&stdout) {
         if !parsed.ok {
-            return degrade(
-                parsed
-                    .reason
-                    .unwrap_or_else(|| "the generator reported failure".into()),
-            );
+            return Err(provider_chat::generation_no_picture(&a.provider));
         }
     }
     if !output.exists() {
-        let tail: String = stdout
-            .chars()
-            .rev()
-            .take(200)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        return degrade(format!(
-            "the generator did not write the expected file ({out_str}); CLI tail: {tail}"
-        ));
+        return Err(provider_chat::generation_no_picture(&a.provider));
     }
 
     let probe_path = output.clone();
@@ -2658,10 +2672,8 @@ async fn assets_generate_run(
     {
         Ok(probe) => probe,
         Err(error) => {
-            return degrade(format!(
-                "the generator output is not valid {kind} media: {}",
-                error.message
-            ))
+            provider_chat::log_generation_detail(&a.provider, &error.message);
+            return Err(provider_chat::generation_no_picture(&a.provider));
         }
     };
     if generated_probe.kind != kind {
@@ -2683,7 +2695,7 @@ async fn assets_generate_run(
             error_codes::CONFLICT,
             "the project changed while generated media was running",
             "return to the original project and submit the generation again",
-        ));
+        ).with_suggested_action("Open the project where assets.generate started, then submit the generation there again."));
     }
     validate_generation_references(&current_project, &references, &current_dir)?;
 
@@ -2732,13 +2744,15 @@ async fn assets_generate_run(
     if !import.ok {
         let _ = std::fs::remove_file(&durable_output);
         let _ = std::fs::remove_file(&provenance_path);
+        if let Some(mut error) = import.error {
+            error.message = format!(
+                "The generated file could not be imported. {}",
+                error.message
+            );
+            return Err(error);
+        }
         return degrade(format!(
-            "the generated file failed to import/probe (not valid {kind}): {}",
-            import
-                .error
-                .as_ref()
-                .map(|e| e.message.clone())
-                .unwrap_or_default()
+            "the generated file failed to import/probe (not valid {kind})"
         ));
     }
     let mut res = import;

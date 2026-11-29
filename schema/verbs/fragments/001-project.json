@@ -51,10 +51,10 @@
             ],
             "description": "Optional bundled project starter. first-edit installs the self-owned synthetic tutorial clip and returns starter_asset_path; it is not imported until media.import is called."
           },
-          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always cancelled and listed in the result as cancelled_jobs." }
+          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always canceled and listed in the result as cancelled_jobs." }
         }
       },
-      "result": "{path, project, starter_asset_path?} plus envelope op_ids/project_revision — absolute .cutproj path, full project.json state, initial project.create op, and optional bundled starter media path; cancelled_jobs:[{job_id,kind,progress,message?}] when the change cancelled jobs of the previous project (a running job someone asked for needs cancel_running_jobs:true, else error jobs_running)",
+      "result": "{path, project, starter_asset_path?} plus envelope op_ids/project_revision — absolute .cutproj path, full project.json state, initial project.create op, and optional bundled starter media path; cancelled_jobs:[{job_id,kind,progress,message?}] when the change canceled jobs of the previous project (a running job someone asked for needs cancel_running_jobs:true, else error jobs_running)",
       "behavior": {
         "mutation_class": "project_metadata",
         "side_effects": {
@@ -89,10 +89,10 @@
             "type": "string",
             "description": "Path to the .cutproj directory"
           },
-          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always cancelled and listed in the result as cancelled_jobs." }
+          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always canceled and listed in the result as cancelled_jobs." }
         }
       },
-      "result": "{path, project, project_revision, recovery_scan:{state:\"running\"|\"none\", job_id|null, recovered:[], deferred:[], failed_closed:[]}} — the loaded project state and latest durable op id; the preparation job's result lists recovered/deferred/failed_closed. Query screen_record.recovery_status for durable per-capture receipt/loss state. cancelled_jobs:[{job_id,kind,progress,message?}] is present when the change cancelled jobs of the previous project; a running job someone asked for is only cancelled with cancel_running_jobs:true (otherwise error jobs_running lists them and nothing changes).",
+      "result": "{path, project, project_revision, recovery_scan:{state:\"running\"|\"none\", job_id|null, recovered:[], deferred:[], failed_closed:[]}} — the loaded project state and latest durable op id; the preparation job's result lists recovered/deferred/failed_closed. Query screen_record.recovery_status for durable per-capture receipt/loss state. cancelled_jobs:[{job_id,kind,progress,message?}] is present when the change canceled jobs of the previous project; a running job someone asked for is only canceled with cancel_running_jobs:true (otherwise error jobs_running lists them and nothing changes).",
       "behavior": {
         "mutation_class": "navigation",
         "side_effects": {

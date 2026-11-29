@@ -7,11 +7,18 @@ import { callVerb, exportUrl, type Comment, type Project } from '../../lib/clien
 import { createCommentChatTimelineTarget } from '../../lib/chatTimelineTarget'
 import { resolveCommentTime, type ResolvedCommentTime } from '../../lib/commentAnchors'
 import { pickReviewFeedback } from '../../lib/tauri'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, AvailabilityGroup, availabilitySentence, explainIfUnavailable, useAvailability, useControl } from '../../lib/availability'
+import { Button, IconButton, Tabs } from '../../ds/controls'
+import { TextField } from '../../ds/inputs'
+import { Panel } from '../../ds/containers'
+import { EmptyState } from '../../ds/feedback'
+import { humanFailureMessage, publishUserActionDone, publishUserActionHint, publishUserActionMessage } from '../../lib/userActionFeedback'
+import { stepFor } from '../drawers/StartState'
 import { timecode } from '../Timeline/layout'
 import { Icon } from '../../icons'
 import { TemporalRange } from '../../components/TemporalNavigation'
 import './comments.css'
+import { Hint } from '../../components/Hint'
 
 const FILTERS = ['all', 'open', 'addressed', 'dismissed'] as const
 type Filter = (typeof FILTERS)[number]
@@ -43,8 +50,10 @@ export default function Comments({
   const [selected, setSelected] = useState<string | null>(null)
   const [handoffBusy, setHandoffBusy] = useState<'export' | 'import' | null>(null)
   const [reviewPackage, setReviewPackage] = useState<string | null>(null)
-  const [note, setNote] = useState<string | null>(null)
-  const flash = (message: string) => { setNote(message); window.setTimeout(() => setNote(null), 4500) }
+  // Done and failure notes are toasts (the app's one message place); the person is not asked to dismiss a note in the rail.
+  const flash = (message: string) => publishUserActionMessage(message, { source: 'comments' })
+  const done = (message: string) => publishUserActionDone(message, { source: 'comments' })
+  const hint = (message: string) => publishUserActionHint(message, { source: 'comments' })
 
   const counts = useMemo(() => ({
     all: comments.length,
@@ -70,12 +79,12 @@ export default function Comments({
       author: 'me',
     })
     if (response.ok) setText('')
-    else flash(`add: ${response.error?.code ?? 'failed'}`)
+    else flash('The note could not be added. Try again.')
   }, [playheadMs, project, text])
 
   const resolve = useCallback(async (id: string, status: Comment['status']) => {
     const response = await callVerb('comment.resolve', { comment_id: id, status })
-    if (!response.ok) flash(`resolve: ${response.error?.code ?? 'failed'}`)
+    if (!response.ok) flash('The change could not be saved. Try again.')
   }, [])
 
   const exportReview = useCallback(async () => {
@@ -83,29 +92,29 @@ export default function Comments({
     setHandoffBusy('export')
     const response = await callVerb('comment.export', {})
     setHandoffBusy(null)
-    if (!response.ok) return flash(`export review: ${response.error?.message ?? response.error?.code ?? 'failed'}`)
+    if (!response.ok) return flash(humanFailureMessage(response.error, 'The review package could not be made. Try again.'))
     const path = (response.result as { path?: string } | undefined)?.path
-    if (!path) return flash('export review: missing package path')
+    if (!path) return flash('The review package could not be made. Try again.')
     setReviewPackage(exportUrl(path))
-    flash('review package ready')
+    done('Review package ready.')
   }, [handoffBusy, project])
 
   const importReview = useCallback(async () => {
     if (!project || handoffBusy) return
-    if (importAvailability.state === 'absent') return flash(availabilitySentence('shell.desktop'))
+    if (importAvailability.state === 'absent') return hint(availabilitySentence('shell.desktop'))
     const path = await pickReviewFeedback()
     if (!path) return
     setHandoffBusy('import')
     const response = await callVerb('comment.import', { path })
     setHandoffBusy(null)
-    if (!response.ok) return flash(`import feedback: ${response.error?.message ?? response.error?.code ?? 'failed'}`)
+    if (!response.ok) return flash(humanFailureMessage(response.error, 'The feedback could not be imported. Try again.'))
     const count = (response.result as { count?: number } | undefined)?.count ?? 0
-    flash(`imported ${count} review ${count === 1 ? 'note' : 'notes'}`)
+    done(`Imported ${count} review ${count === 1 ? 'note' : 'notes'}.`)
   }, [handoffBusy, project, importAvailability.state])
 
   const askAgent = useCallback((comment: Comment) => {
     const target = createCommentChatTimelineTarget({ project, comment, selectedClipIds, selectedRange })
-    if (!target) return flash('open the current project before asking the agent')
+    if (!target) return hint('Open the project first.')
     document.dispatchEvent(new CustomEvent('cut:open-chat', {
       detail: {
         prompt: `Make this change: ${comment.text}`,
@@ -124,44 +133,92 @@ export default function Comments({
 
   useEffect(() => { setReviewPackage(null) }, [project?.name])
 
-  return (
-    <section className="panel cm" data-cut-panel="comments">
-      <header className="cm__head">
-        <span className="cm__title">Comments{comments.length > 0 && <span className="cm__count">{comments.length}</span>}</span>
-        <div className="cm__head-actions">
-          <button className="cm__icon" data-cut-action="comment-export-review" title="Export review package" disabled={!project || !!handoffBusy} onClick={() => void exportReview()} aria-label="Export review package">
-            <Icon name={handoffBusy === 'export' ? 'spinner' : 'share'} size={14} />
-          </button>
-          <button className="cm__icon" data-cut-action="comments-collapse" title="Hide comments (Ctrl/Cmd+Shift+C)" onClick={onCollapse} aria-label="Hide comments"><Icon name="chevronLeft" size={14} /></button>
-          <Availability rule="shell.desktop">
-            <button className="cm__icon" data-cut-action="comment-import-feedback" title="Import review feedback" disabled={!project || !!handoffBusy} onClick={() => void importReview()} aria-label="Import review feedback">
-              <Icon name={handoffBusy === 'import' ? 'spinner' : 'import'} size={14} />
-            </button>
-          </Availability>
-        </div>
-      </header>
+  const exportAnswer = useControl('comment-export-review', { 'drawers.review-transfer': handoffBusy === 'import' })
+  const importAnswer = useControl('comment-import-feedback', { 'drawers.review-transfer': handoffBusy === 'export' })
+  const addAnswer = useControl('comment-add', { 'drawers.comment-empty': !text.trim() })
+  const total = comments.length
 
+  const header = (
+    <>
+      <Availability rule="shell.desktop">
+        <IconButton
+          size="xs" label="Import review feedback" tooltip="Import review feedback" icon={<Icon name="import" size={14} />}
+          busy={handoffBusy === 'import'} availability={importAnswer}
+          data-cut-action="comment-import-feedback" onClick={() => void importReview()}
+        />
+      </Availability>
+      <IconButton
+        size="xs" label="Export review package" tooltip="Export review package" icon={<Icon name="share" size={14} />}
+        busy={handoffBusy === 'export'} availability={exportAnswer}
+        data-cut-action="comment-export-review" onClick={() => void exportReview()}
+      />
+      <IconButton size="xs" label="Hide comments" tooltip="Hide comments" shortcut="Ctrl+Shift+C" icon={<Icon name="chevronLeft" size={14} />} data-cut-action="comments-collapse" onClick={onCollapse} />
+    </>
+  )
+  const collapseOnly = (
+    <IconButton size="xs" label="Hide comments" tooltip="Hide comments" shortcut="Ctrl+Shift+C" icon={<Icon name="chevronLeft" size={14} />} data-cut-action="comments-collapse" onClick={onCollapse} />
+  )
+  const title = <>Comments{total > 0 && <span className="cm__count">{total}</span>}</>
+
+  const emptyPanel = (answer: Parameters<typeof stepFor>[0], line: { id: string; group: string }) => {
+    const step = stepFor(answer)
+    return (
+      <Panel as="section" variant="flush" className="panel cm" data-cut-panel="comments" title={title} actions={collapseOnly}
+        replacement={(
+          <EmptyState
+            form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+            action={step ? <Button variant={answer.rule === 'project.none' || answer.rule === 'project.no-media' ? 'secondary' : 'cut'} data-cut-action="comments-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+          />
+        )} />
+    )
+  }
+
+  const toolbar = (
+    <>
       {reviewPackage && <a className="cm__package" data-cut-review-package href={reviewPackage} target="_blank" rel="noreferrer"><Icon name="link" size={14} />Open review page</a>}
-
-      <div className="cm__filters" role="tablist" aria-label="Comment status filter">
-        {FILTERS.map((value) => <button key={value} role="tab" aria-selected={filter === value} className={`cm__filter ${filter === value ? 'cm__filter--on' : ''}`} data-cut-comment-filter={value} onClick={() => setFilter(value)}>{FILTER_LABEL[value]}{counts[value] > 0 && <span className="cm__fcount">{counts[value]}</span>}</button>)}
+      <div className="cm__filters">
+        <Tabs
+          label="Comment status filter"
+          variant="pill"
+          size="md"
+          value={filter}
+          onChange={(value) => setFilter(value as Filter)}
+          tabs={FILTERS.map((value) => ({ value, label: FILTER_LABEL[value], count: counts[value] > 0 ? counts[value] : undefined, props: { 'data-cut-comment-filter': value } }))}
+        />
       </div>
-
       <div className="cm__add">
-        <span className="cm__add-tc" title="The comment lands at the playhead">{timecode(playheadMs)}</span>
-        <input className="cm__add-input" data-cut-comment-input placeholder={project ? 'Add a review note…' : 'Open a project first'} value={text} disabled={!project} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void add() }} />
-        <button className="cm__add-btn" data-cut-action="comment-add" disabled={!project || !text.trim()} title="Add comment at the playhead (Enter)" onClick={() => void add()} aria-label="Add comment"><Icon name="return" size={14} /></button>
+        <Hint className="cm__add-tc" tip="The comment lands at the playhead">{timecode(playheadMs)}</Hint>
+        <TextField prose
+          aria-label="Review note" data-cut-comment-input placeholder="Add a review note…" value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Enter' && !explainIfUnavailable('comment-add')) void add() }}
+        />
+        <IconButton size="sm" variant="primary" label="Add comment" tooltip="Add comment at the playhead" shortcut="Enter" icon={<Icon name="return" size={14} />} availability={addAnswer} data-cut-action="comment-add" onClick={() => void add()} />
       </div>
-      {note && <div className="cm__note" data-cut-comment-note>{note}</div>}
+    </>
+  )
 
+  return (
+    <AvailabilityGroup id="comments-start" conditions={{ 'project.none': project === null }} blocked="replace" renderEmpty={emptyPanel}>
+    <Panel as="section" variant="flush" className="panel cm" data-cut-panel="comments" title={title} actions={header} toolbar={toolbar} padded={false}>
       <div className="cm__list">
         {shown.length === 0 ? (
-          <div className="cm__empty" data-cut-comment-empty><div className="cm__empty-t">No {filter === 'all' ? '' : `${FILTER_LABEL[filter].toLowerCase()} `}comments</div><div className="cm__empty-b">Seek to a moment and add a review note. Make changes sends its exact target to Agent Chat.</div></div>
+          <div data-cut-comment-empty>
+            {total === 0 ? (
+              <EmptyState form="rail" variant="no-content" title="No comments yet" text="Move the playhead to a moment and add a review note." />
+            ) : (
+              <EmptyState
+                form="rail" variant="no-content" title={`No ${FILTER_LABEL[filter].toLowerCase()} comments`} text="Other comments are hidden by this tab."
+                action={<Button variant="cut" data-cut-action="comments-show-all" onClick={() => setFilter('all')}>Show all comments</Button>}
+              />
+            )}
+          </div>
         ) : shown.map(({ comment, time, target }) => (
           <CommentRow key={comment.id} comment={comment} time={time} targetLabel={target?.label ?? null} selected={selected === comment.id} onToggle={() => setSelected((current) => current === comment.id ? null : comment.id)} onSeek={() => onSeek(time.atMs)} onAskAgent={() => askAgent(comment)} onDone={() => void resolve(comment.id, comment.status === 'addressed' ? 'open' : 'addressed')} onDismiss={() => void resolve(comment.id, comment.status === 'dismissed' ? 'open' : 'dismissed')} />
         ))}
       </div>
-    </section>
+    </Panel>
+    </AvailabilityGroup>
   )
 }
 
@@ -185,19 +242,19 @@ function CommentRow({ comment, time, targetLabel, selected, onToggle, onSeek, on
   return (
     <div className={`cm__row cm__row--${comment.status} ${selected ? 'cm__row--sel' : ''}`} data-cut-comment={comment.id} data-cut-comment-status={comment.status} data-cut-comment-anchor={time.status}>
       <div className="cm__row-head" onClick={onToggle}>
-        <button type="button" className="cm__row-caret" data-cut-comment-disclosure aria-label={selected ? 'Hide comment actions' : 'Show comment actions'} aria-expanded={selected} aria-controls={bodyId} onClick={(event) => { event.stopPropagation(); onToggle() }}><Icon name={selected ? 'chevronDown' : 'chevronRight'} size={14} /></button>
-        <TemporalRange rangeMs={[time.atMs, time.endMs ?? time.atMs]} format={timecode} className="cm__tc" data={{ 'data-cut-action': 'comment-seek' }} title="Jump to this moment" onClick={(event) => event.stopPropagation()} onActivate={onSeek}>{timecode(time.atMs)}{time.endMs != null ? `–${timecode(time.endMs)}` : ''}</TemporalRange>
-        <span className={`cm__dot cm__dot--${comment.status}`} title={comment.status} aria-hidden="true" />
-        {time.status === 'stale' && <span className="cm__anchor cm__anchor--stale" title="Original clip was removed; showing the saved timeline time">Stale</span>}
+        <IconButton size="xs" className="cm__row-caret" label={selected ? 'Hide comment actions' : 'Show comment actions'} icon={<Icon name={selected ? 'chevronDown' : 'chevronRight'} size={14} />} data-cut-comment-disclosure aria-expanded={selected} aria-controls={bodyId} onClick={(event) => { event.stopPropagation(); onToggle() }} />
+        <TemporalRange rangeMs={[time.atMs, time.endMs ?? time.atMs]} format={timecode} className="cm__tc" data={{ 'data-cut-action': 'comment-seek' }} tooltip="Jump to this moment" onClick={(event) => event.stopPropagation()} onActivate={onSeek}>{timecode(time.atMs)}{time.endMs != null ? `–${timecode(time.endMs)}` : ''}</TemporalRange>
+        <Hint className={`cm__dot cm__dot--${comment.status}`} tip={comment.status} aria-hidden="true" />
+        {time.status === 'stale' && <Hint className="cm__anchor cm__anchor--stale" tip="Original clip was removed; showing the saved timeline time">Stale</Hint>}
         <span className="cm__text">{comment.text}</span>
       </div>
       {selected && <div className="cm__body" id={bodyId}>
         <div className="cm__meta">{comment.author} · {comment.status}{comment.review_source && <span className="cm__source" data-cut-comment-source={comment.review_source.render_id}> · External · {comment.review_source.render_id}</span>}</div>
         <div className="cm__target" data-cut-comment-target>{targetLabel ?? fallbackTargetLabel}</div>
         <div className="cm__actions">
-          <button className="cm__act cm__act--draft" data-cut-action="comment-make-changes" title="Send this comment and its exact timeline target to Agent Chat" onClick={onAskAgent}><Icon name="agent" size={14} /> Make changes</button>
-          <button className="cm__act cm__act--done" data-cut-action="comment-done" title={comment.status === 'addressed' ? 'Reopen this comment' : 'Mark this comment done'} onClick={onDone}><Icon name={comment.status === 'addressed' ? 'rotateCw' : 'check'} size={14} /> {comment.status === 'addressed' ? 'Reopen' : 'Done'}</button>
-          <button className="cm__act cm__act--dismiss" data-cut-action="comment-dismiss" title={comment.status === 'dismissed' ? 'Reopen this comment' : 'Dismiss — won’t act on it'} onClick={onDismiss}><Icon name={comment.status === 'dismissed' ? 'rotateCw' : 'close'} size={14} /> {comment.status === 'dismissed' ? 'Reopen' : 'Dismiss'}</button>
+          <Button size="sm" variant="quiet" icon={<Icon name="agent" size={14} />} tooltip="Send this comment and its exact timeline target to Agent Chat" data-cut-action="comment-make-changes" onClick={onAskAgent}>Make changes</Button>
+          <Button size="sm" variant="quiet" icon={<Icon name={comment.status === 'addressed' ? 'rotateCw' : 'check'} size={14} />} tooltip={comment.status === 'addressed' ? 'Reopen this comment' : 'Mark this comment done'} data-cut-action="comment-done" onClick={onDone}>{comment.status === 'addressed' ? 'Reopen' : 'Done'}</Button>
+          <Button size="sm" variant="quiet" icon={<Icon name={comment.status === 'dismissed' ? 'rotateCw' : 'close'} size={14} />} tooltip={comment.status === 'dismissed' ? 'Reopen this comment' : 'Dismiss — won’t act on it'} data-cut-action="comment-dismiss" onClick={onDismiss}>{comment.status === 'dismissed' ? 'Reopen' : 'Dismiss'}</Button>
         </div>
       </div>}
     </div>

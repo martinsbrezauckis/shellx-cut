@@ -108,8 +108,9 @@ pub(super) async fn needed(state: &AppState, verb: &str, args: &Value) -> Vec<Ff
 }
 
 fn clip_tags(project: &Project) -> Vec<ColorSpace> {
-    project
-        .all_sequence_tracks()
+    cut_core::asset_references::tracks(project)
+        .into_iter()
+        .map(|(track, _)| track)
         .flat_map(|t| &t.clips)
         .filter_map(|c| match c {
             Clip::Media(m) => m.input_color_space,
@@ -125,8 +126,9 @@ fn color_needs_zimg(color: &ColorConfig, tags: &[ColorSpace]) -> bool {
 
 /// The filters a full render of `project` needs.
 pub(crate) fn project_needs(project: &Project) -> Vec<FfmpegFeature> {
-    let clips: Vec<&Clip> = project
-        .all_sequence_tracks()
+    let clips: Vec<&Clip> = cut_core::asset_references::tracks(project)
+        .into_iter()
+        .map(|(track, _)| track)
         .flat_map(|t| &t.clips)
         .collect();
     let mut needs = Vec::new();

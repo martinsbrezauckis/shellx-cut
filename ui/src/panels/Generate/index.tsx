@@ -25,12 +25,11 @@
 // Caller: GenerateTemplatesWorkspace in LeftPanel (mounted as the Generate tab).
 // This surface is deliberately embedded; the former direct-mount modal branch had
 // no product caller and exposed a Close action that users and agents could never
-// reach. Deps: lib/client (callVerb), ../drawer.css (shared cd-* styles).
+// reach. Deps: lib/client (callVerb), generate.css (its own styles).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   callVerb,
-  mediaClipTimelineDurationMs,
   type AssetsGenerateJobResult,
   type AssetsGenerateResult,
   type GeneratedAssetRecord,
@@ -40,10 +39,17 @@ import {
 } from '../../lib/client'
 import { baseVideoTrackId } from '../../lib/layerStack'
 import { Icon } from '../../icons'
-import GenerationHistory, { GenerationReferences } from './GenerationHistory'
+import { messageWithNextStep } from '../../lib/jobFailureText'
+import { AvailabilityGroup } from '../../lib/availability'
+import { Button, Segmented } from '../../ds/controls'
+import { Select, TextArea } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { renderNoProject } from '../GenerateTemplates/NoProjectState'
+import GenerationHistory from './GenerationHistory'
+import { RequestOptions, RunControls, type PlacementMode } from './GenerateControls'
+import { replacementSlotDuration } from '../../lib/replaceSource'
 import { generationHistoryMatchesScope, generationJobStorageKey, generationProjectKey, readStoredGenerationJob, type StoredGenerationJob } from './generationProjectScope'
 import { GenerateRequestScopeGuard } from '../GenerateTemplates/generateRequestScope'
-import '../drawer.css'
 import './generate.css'
 
 export interface GenerateDrawerProps {
@@ -61,14 +67,8 @@ export interface GenerateDrawerProps {
  *  constrained to what the provider supports. */
 type Provider = 'codex' | 'grok' | 'antigravity'
 type Kind = 'image' | 'video'
-type PlacementMode = 'asset' | 'insert' | 'replace'
 type RetryPlacement = { mode: 'replace'; target_clip: string }
 const GENERATION_JOB_STORED_EVENT = 'cut:generate-job-stored'
-
-function secondsLabel(ms: number): string {
-  const seconds = ms / 1000
-  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`
-}
 
 const PROVIDERS: { id: Provider; label: string; kinds: Kind[] }[] = [
   { id: 'codex', label: 'Codex — gpt-image (images)', kinds: ['image'] },
@@ -86,7 +86,7 @@ function selectedVideoMedia(project: Project | null, clipId?: string | null) {
       clipId,
       trackId: track.id,
       locked: track.locked === true,
-      durationMs: mediaClipTimelineDurationMs(clip),
+      durationMs: replacementSlotDuration(clip),
     }
   }
   return null
@@ -129,7 +129,13 @@ export default function GenerateDrawer({
   // the user's CLI). Any edit to the prompt/provider/kind disarms it again, so the
   // confirm always reflects exactly what is about to be generated.
   const [armed, setArmed] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const [errState, setErrState] = useState<{ message: string; code: string | null } | null>(null)
+  const err = errState?.message ?? null
+  const errCode = errState?.code ?? null
+  // A failure shows its message only; the engine's code stays on the notice for the agent and the tests.
+  const setErr = useCallback((message: string | null, code: string | null = null) => {
+    setErrState(message === null ? null : { message, code })
+  }, [])
   const [note, setNote] = useState<string | null>(null)
   const [jobId, setJobId] = useState<string | null>(null)
   const [jobStorageRevision, setJobStorageRevision] = useState(0)
@@ -255,9 +261,9 @@ export default function GenerateDrawer({
     const id = res.generated.generation_id ? ` · ${res.generated.generation_id}` : ''
     if (res.placement?.state === 'failed') {
       const reason = res.placement.error?.message ?? 'the timeline target changed before placement'
-      setErr(`Generated asset ${res.asset_id} is ready, but placement failed: ${reason}`)
+      setErr(`The new asset ${res.asset_id} is ready, but it was not placed: ${reason}`)
       setRetryPlacement(retry)
-      setNote(`${action} → ${res.asset_id}${id}. The imported asset was kept; retry can reuse it without another provider run.`)
+      setNote(`${action} → ${res.asset_id}${id}. It was kept in Assets; Retry reuses it without another run.`)
     } else {
       setRetryPlacement(null)
       setNote(`${action} → ${res.asset_id}${id}${res.placement?.state === 'applied' ? ' · placed on timeline' : ''}. ${res.generated.cost_note}`)
@@ -272,7 +278,7 @@ export default function GenerateDrawer({
     setReferences((current) => {
       if (current.includes(assetId)) return current.filter((id) => id !== assetId)
       if (current.length >= 4) {
-        setErr('Generation accepts at most four visual references.')
+        setErr('You can use up to four references.')
         return current
       }
       setErr(null)
@@ -292,7 +298,7 @@ export default function GenerateDrawer({
     setArmed(false)
     setRetryPlacement(null)
     setErr(null)
-    setNote('New variation prepared. Review the inputs, then use the two-step generation confirmation.')
+    setNote('New variation ready. Check the inputs, then press Generate and confirm.')
   }
 
   const pollGeneration = useCallback((id: string, ownerKey: string, delayMs = 600) => {
@@ -327,9 +333,8 @@ export default function GenerateDrawer({
         localStorage.removeItem(generationJobStorageKey(ownerKey))
         setJobId(null); setBusy(false); setPhase('')
         setRetryPlacement(retry)
-        setErr(job.error?.code === 'job_cancelled'
-          ? 'Generation cancelled.'
-          : `${job.error?.code ?? 'generation_failed'}: ${job.error?.message ?? 'generation failed'}`)
+        if (job.error?.code === 'job_cancelled') setErr('Generation canceled.')
+        else setErr(messageWithNextStep(job.error, 'The generation did not finish.'), job.error?.code ?? 'generation_failed')
         return
       }
       if (!response.ok) {
@@ -339,7 +344,7 @@ export default function GenerateDrawer({
         localStorage.removeItem(generationJobStorageKey(ownerKey))
         setJobId(null); setBusy(false); setPhase('')
         setRetryPlacement(retry)
-        setErr(`${response.error?.code ?? 'failed'}: ${response.error?.message ?? 'generation job was not found'}`)
+        setErr(messageWithNextStep(response.error, 'generation job was not found'), response.error?.code ?? 'failed')
         return
       }
       const pct = Math.round((job?.progress ?? 0) * 100)
@@ -368,8 +373,6 @@ export default function GenerateDrawer({
     }
   }, [pollGeneration, projectKey, projectScope, jobStorageRevision])
 
-  const canGenerate = !!prompt.trim() && !busy
-
   const requestedPlacement = (): VerbArgs['assets.generate']['placement'] => {
     if (retryPlacement) return retryPlacement
     if (placementMode === 'replace' && selectedReplaceReady && selectedMedia) {
@@ -390,13 +393,13 @@ export default function GenerateDrawer({
   // money gate — a real generation only fires on the explicit confirm.
   const onGenerateClick = async () => {
     if (!prompt.trim()) { setErr('Describe what to generate first.'); return }
-    if (!project) { setErr('Create or open a project first — the generated media imports into it.'); return }
+    if (!project) { setErr('Open or create a project first.'); return }
     if (!retryPlacement && placementMode === 'insert' && !insertTrackReady) {
-      setErr('Choose an unlocked video track for the pending timeline slot.')
+      setErr('Add or unlock a video track first.')
       return
     }
     if (!retryPlacement && placementMode === 'replace' && !selectedReplaceReady) {
-      setErr('Select an unlocked video media clip to replace.')
+      setErr('Select a video clip first.')
       return
     }
     if (!armed) { setErr(null); setNote(null); setArmed(true); return }
@@ -443,11 +446,11 @@ export default function GenerateDrawer({
       } else {
         if (!mountedRef.current || !generationRequestGuard.current.isCurrent(request)) return
         setBusy(false)
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'generation failed'}`)
+        setErr(messageWithNextStep(r.error, 'generation failed'), r.error?.code ?? 'failed')
       }
     } catch {
       if (!mountedRef.current || !generationRequestGuard.current.isCurrent(request)) return
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
       setBusy(false)
     }
   }
@@ -458,14 +461,14 @@ export default function GenerateDrawer({
     const ownerScope = projectScope
     if (!active || !ownerKey) return
     const retry = activeRetryRef.current
-    setPhase('Cancelling…')
+    setPhase('Canceling…')
     let response
     try {
       response = await callVerb('jobs.cancel', { job_id: active })
     } catch {
       if (!mountedRef.current || activeJobRef.current !== active || currentProjectScopeRef.current !== ownerScope) return
       setPhase('Waiting for server…')
-      setErr('Server unreachable; the generation job is still being tracked.')
+      setErr('Cut did not answer. The generation is still running; try Cancel again.')
       return
     }
     // Polling may have observed the terminal cancellation while this response
@@ -473,7 +476,7 @@ export default function GenerateDrawer({
     // target; a late cancel response must not clear that state or a newer job.
     if (!mountedRef.current || activeJobRef.current !== active || currentProjectScopeRef.current !== ownerScope) return
     if (!response.ok) {
-      setErr(`${response.error?.code ?? 'failed'}: ${response.error?.message ?? 'could not cancel generation'}`)
+      setErr(messageWithNextStep(response.error, 'could not cancel generation'), response.error?.code ?? 'failed')
       return
     }
     activeJobRef.current = null
@@ -483,14 +486,14 @@ export default function GenerateDrawer({
     setRetryPlacement(retry)
     setJobId(null); setBusy(false); setPhase('')
     setErr(retry
-      ? 'Generation cancelled. The pending timeline slot was kept for retry.'
-      : 'Generation cancelled.')
+      ? 'Generation canceled. The pending timeline slot was kept for retry.'
+      : 'Generation canceled.')
   }
 
   const prepareRetry = () => {
     if (!retryPlacement) return
     setErr(null)
-    setNote(`Retry will replace pending clip ${retryPlacement.target_clip}. Confirming the request remains a separate paid-provider action; an unchanged completed take is reused.`)
+    setNote(`Retry fills the pending slot in clip ${retryPlacement.target_clip}. Confirm to run it; an unchanged finished take is reused without a new charge.`)
     setArmed(true)
   }
 
@@ -516,56 +519,62 @@ export default function GenerateDrawer({
         })
       if (!mountedRef.current || currentProjectScopeRef.current !== ownerScope) return
       if (!response.ok) {
-        setErr(`${response.error?.code ?? 'failed'}: ${response.error?.message ?? `could not ${mode} generated media`}`)
+        setErr(messageWithNextStep(response.error, `The take was not ${mode === 'insert' ? 'inserted' : 'used as a replacement'}.`), response.error?.code ?? 'failed')
         return
       }
       setNote(`${mode === 'insert' ? 'Inserted' : 'Replaced with'} ${record.generation_id}.`)
       onGenerated?.()
     } catch {
       if (!mountedRef.current || currentProjectScopeRef.current !== ownerScope) return
-      setErr(`server unreachable while trying to ${mode} generated media`)
+      setErr('Cut did not answer. The take was not placed.')
     } finally {
       if (mountedRef.current && currentProjectScopeRef.current === ownerScope) setHistoryBusy(false)
     }
   }
 
+  const replaceTrackLocked = selectedMedia?.locked === true
   const body = (
-    <div className="cd-body" data-cut-generate-body>
-      {/* provider */}
-      <label className="cd-field">
-        <span className="cd-field-label">Generator (your own CLI)</span>
-        <select
-          className="cd-sel"
+    <div className="gen-form" data-cut-generate-body>
+      <AvailabilityGroup
+        id="generate-media-project"
+        conditions={{ 'project.none': !hasProject }}
+        blocked="replace"
+        renderEmpty={renderNoProject('rail')}
+      >
+        {/* provider */}
+        <Select
+          label="Generator (your own CLI)"
           data-cut-generate-provider
           value={provider}
-          onChange={(e) => { setProvider(providerFromInput(e.target.value, provider)); disarm() }}
-        >
-          {PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-        </select>
-      </label>
+          options={PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+          onChange={(value) => { setProvider(providerFromInput(value, provider)); disarm() }}
+        />
 
-      {/* kind toggle (image | video) — constrained to what the provider supports */}
-      <div className="cd-field">
-        <span className="cd-field-label">Kind</span>
-        <div className="cd-seg" role="tablist" data-cut-generate-kind>
-          {meta.kinds.map((k) => (
-            <button
-              key={k} role="tab" aria-selected={kind === k}
-              className={`cd-seg-btn ${kind === k ? 'cd-seg-btn--on' : ''}`}
-              data-cut-generate-kind-opt={k}
-              onClick={() => { setKind(k); disarm() }}
-            >
-              <Icon name={k === 'video' ? 'videoClip' : 'eye'} size={14} tone={k === 'video' ? 'media' : 'asset'} /> {k}
-            </button>
-          ))}
+        {/* kind (image | video) — constrained to what the generator supports */}
+        <div className="gt-field">
+          <span className="gt-field__label">Kind</span>
+          <Segmented
+            label="Kind"
+            data-cut-generate-kind
+            value={kind}
+            onChange={(value) => { setKind(value === 'video' ? 'video' : 'image'); disarm() }}
+            options={meta.kinds.map((k) => ({
+              value: k,
+              label: k.charAt(0).toUpperCase() + k.slice(1),
+              icon: <Icon name={k === 'video' ? 'videoClip' : 'eye'} size={14} tone={k === 'video' ? 'media' : 'asset'} />,
+              props: { 'data-cut-generate-kind-opt': k },
+            }))}
+          />
         </div>
-      </div>
+        {!meta.kinds.includes('video') && (
+          <p className="gt-note" data-cut-generate-provider-capability={provider}>
+            This generator makes images only.
+          </p>
+        )}
 
-      {/* prompt */}
-      <label className="cd-field">
-        <span className="cd-field-label">Describe the {kind}</span>
-        <textarea
-          className="cd-input cd-textarea"
+        {/* prompt */}
+        <TextArea prose
+          label={`Describe the ${kind}`}
           data-cut-generate-prompt
           autoFocus
           rows={4}
@@ -575,213 +584,104 @@ export default function GenerateDrawer({
           value={prompt}
           onChange={(e) => { setPrompt(e.target.value); disarm() }}
         />
-      </label>
 
-      <GenerationReferences
-        project={project}
-        selected={references}
-        disabled={busy}
-        onToggle={toggleReference}
-      />
-
-      <details className="cd-advanced" data-cut-generate-advanced>
-        <summary data-cut-generate-advanced-toggle>Advanced</summary>
-        <input
-          className="cd-input cd-input--mono"
-          data-cut-generate-model
-          value={model}
-          disabled={busy}
-          placeholder="Provider default model"
-          aria-label="Generation model override"
-          onChange={(event) => { setModel(event.target.value); disarm() }}
-        />
-        <p className="cd-note">Leave blank to use the provider default.</p>
-      </details>
-
-      {variation && (
-        <div className="gen-variant" data-cut-generate-variation={variation}>
-          <span>Variation</span>
-          <code>{variation}</code>
-          <button
-            className="cd-btn cd-btn--ghost cd-btn--sm"
-            data-cut-generate-variation-clear
-            title="Return to the reusable base take"
-            disabled={busy}
-            onClick={() => { setVariation(null); disarm() }}
-          >
-            Clear
-          </button>
+        {/* PAID-GEN GUARD — always visible cost notice + a two-step confirm button. */}
+        <Notice tone="warning" live="off" data-cut-generate-cost-notice>
+          Uses your signed-in <b>{provider} CLI</b> and may consume provider credits.
+        </Notice>
+        <div className="gen-dock" data-cut-generate-dock>
+          <RunControls
+            provider={provider}
+            kind={kind}
+            armed={armed}
+            busy={busy}
+            phase={phase}
+            jobId={jobId}
+            descriptionEmpty={!prompt.trim()}
+            placementMode={placementMode}
+            retryTarget={retryPlacement?.target_clip ?? null}
+            insertTrackReady={insertTrackReady}
+            selectedMedia={selectedMedia}
+            onGenerate={() => void onGenerateClick()}
+            onCancelJob={() => void cancelGeneration()}
+            onDisarm={() => setArmed(false)}
+          />
         </div>
-      )}
 
-      <section className="gen-placement" data-cut-generate-placement>
-        <span className="cd-field-label">Destination</span>
-        <div className="cd-seg" role="tablist" aria-label="Generated media destination">
-          {([
-            ['asset', 'Assets'],
-            ['insert', 'Insert'],
-            ['replace', 'Replace'],
-          ] as const).map(([mode, label]) => (
-            <button
-              key={mode}
-              role="tab"
-              aria-selected={placementMode === mode}
-              className={`cd-seg-btn ${placementMode === mode ? 'cd-seg-btn--on' : ''}`}
-              data-cut-generate-placement-mode={mode}
-              disabled={busy || (mode === 'replace' && !selectedReplaceReady)}
-              title={mode === 'asset'
-                ? 'Import the generated media without changing the timeline'
-                : mode === 'insert'
-                  ? 'Reserve a visible slot at the playhead, then fill it on success'
-                  : selectedReplaceReady
-                    ? 'Keep the selected clip slot and replace its source on success'
-                    : 'Select an unlocked video media clip first'}
-              onClick={() => { setPlacementMode(mode); disarm() }}
-            >
-              <Icon name={mode === 'asset' ? 'assets' : mode === 'insert' ? 'plus' : 'reset'} size={14} /> {label}
-            </button>
-          ))}
-        </div>
-        {placementMode === 'insert' && (
-          <div className="gen-placement__row" data-cut-generate-placement-insert>
-            <label>
-              Video track
-              <select
-                className="cd-sel"
-                value={insertTrack}
-                disabled={busy}
-                data-cut-generate-placement-track
-                onChange={(event) => { setInsertTrack(event.target.value); disarm() }}
-              >
-                {videoTracks.map((track) => (
-                  <option key={track.id} value={track.id} disabled={track.locked === true}>
-                    {track.id}{track.locked ? ' (locked)' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Slot seconds
-              <input
-                className="cd-input cd-input--mono"
-                type="number"
-                min={0.1}
-                max={3600}
-                step={0.1}
-                value={insertDurationMs / 1000}
-                disabled={busy}
-                data-cut-generate-placement-duration
-                onChange={(event) => {
-                  setInsertDurationMs(Math.max(100, Math.min(3600000, Math.round((Number(event.target.value) || 0.1) * 1000))))
-                  disarm()
-                }}
-              />
-            </label>
+        <AvailabilityGroup
+          id="generate-request-options"
+          conditions={{ 'generate.busy-media': busy }}
+          blocked="grey"
+        >
+          <RequestOptions
+            project={project}
+            references={references}
+            onToggleReference={toggleReference}
+            model={model}
+            onModel={(value) => { setModel(value); disarm() }}
+            variation={variation}
+            onClearVariation={() => { setVariation(null); disarm() }}
+            placementMode={placementMode}
+            onPlacementMode={(mode) => { setPlacementMode(mode); disarm() }}
+            videoTracks={videoTracks.map((track) => ({ id: track.id, locked: track.locked === true }))}
+            insertTrack={insertTrack}
+            onInsertTrack={(id) => { setInsertTrack(id); disarm() }}
+            insertDurationMs={insertDurationMs}
+            onInsertDurationMs={(ms) => { setInsertDurationMs(ms); disarm() }}
+            playheadMs={playheadMs}
+            selectedMedia={selectedMedia}
+            insertTrackReady={insertTrackReady}
+            retryTarget={retryPlacement?.target_clip ?? null}
+          />
+        </AvailabilityGroup>
+
+
+        {busy && phase && <p className="gt-note" data-cut-generate-job-state>{phase}</p>}
+
+        {err && <Notice tone="error" live="assertive" data-cut-generate-error data-cut-error-code={errCode ?? undefined}>{err}</Notice>}
+        {retryPlacement && !busy && !armed && (
+          <div className="gen-retry" data-cut-generate-retry={retryPlacement.target_clip}>
+            <span>The pending timeline slot is still available.</span>
+            <Button variant="quiet" size="sm" data-cut-generate-retry-prepare icon={<Icon name="reset" size={14} />} onClick={prepareRetry}>
+              Prepare retry
+            </Button>
           </div>
         )}
-        {placementMode === 'insert' && (
-          <p className="gen-placement__target">
-            Playhead <code>{secondsLabel(Math.max(0, Math.round(playheadMs)))}</code>. The pending slot stays on failure or cancellation.
-          </p>
-        )}
-        {placementMode === 'replace' && (
-          <p className="gen-placement__target" data-cut-generate-placement-target={selectedMedia?.clipId}>
-            Selected clip <code>{selectedMedia?.clipId ?? 'none'}</code>{selectedMedia ? ` · ${secondsLabel(selectedMedia.durationMs)}` : ''}.
-          </p>
-        )}
-        {retryPlacement && (
-          <p className="gen-placement__target" data-cut-generate-retry-target={retryPlacement.target_clip}>
-            Retry target <code>{retryPlacement.target_clip}</code> overrides the destination until inputs change.
-          </p>
-        )}
-      </section>
+        {note && <p className="gt-note" data-cut-generate-note>{note}</p>}
 
-      {/* PAID-GEN GUARD — always visible cost notice + a two-step confirm button. */}
-      <p className="cd-note cd-note--warn" data-cut-generate-cost-notice>
-        <Icon name="warning" size={14} tone="warn" /> Uses your signed-in <b>{provider} CLI</b> and
-        may consume provider credits.
-      </p>
-      {provider === 'antigravity' && (
-        <p className="cd-note" data-cut-generate-provider-capability="antigravity">
-          This provider supports images only.
+        <p className="gt-note">
+          Generated files are checked, then added to Assets.
         </p>
-      )}
 
-      <button
-        className={`cd-btn ${armed ? 'cd-btn--danger' : 'cd-btn--primary'}`}
-        data-cut-generate-run
-        data-cut-generate-armed={armed || undefined}
-        disabled={!canGenerate}
-        onClick={() => void onGenerateClick()}
-      >
-        {busy
-          ? phase || 'Generating…'
-          : armed
-            ? `Confirm — run my ${provider} CLI to generate this ${kind}`
-            : <><Icon name="effect" size={14} tone="brand" /> Generate {kind} (AI)</>}
-      </button>
-      {busy && jobId && (
-        <button
-          className="cd-btn cd-btn--ghost cd-btn--sm"
-          data-cut-generate-job-cancel={jobId}
-          disabled={phase === 'Cancelling…'}
-          onClick={() => void cancelGeneration()}
-        >
-          <Icon name="close" size={14} label="Cancel generation" /> Cancel generation
-        </button>
-      )}
-      {busy && phase && <p className="cd-note" data-cut-generate-job-state>{phase}</p>}
-      {armed && !busy && (
-        <button
-          className="cd-btn cd-btn--ghost cd-btn--sm"
-          data-cut-generate-cancel
-          onClick={() => setArmed(false)}
-        >
-          Cancel
-        </button>
-      )}
-
-      {err && <div className="cd-err" data-cut-generate-error role="alert">{err}</div>}
-      {retryPlacement && !busy && !armed && (
-        <div className="gen-retry" data-cut-generate-retry={retryPlacement.target_clip}>
-          <span>The pending timeline slot is still available.</span>
-          <button className="cd-btn cd-btn--ghost cd-btn--sm" data-cut-generate-retry-prepare onClick={prepareRetry}>
-            <Icon name="reset" size={14} /> Prepare retry
-          </button>
-        </div>
-      )}
-      {note && <p className="cd-note" data-cut-generate-note>{note}</p>}
-
-      <p className="cd-note">
-        Generated files are validated, rejected if empty or fake, and imported into Assets with the normal receipts.
-      </p>
-
-      <GenerationHistory
-        key={projectScope}
-        items={generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope) ? history : []}
-        loading={historyLoading}
-        selectedReferences={references}
-        chosenAssetId={chosenAssetId}
-        canInsert={insertTrackReady && !historyBusy}
-        canReplace={selectedReplaceReady && !historyBusy}
-        onToggleReference={(id) => {
-          if (generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) toggleReference(id)
-        }}
-        onPrepareVariation={prepareVariation}
-        onChoose={(record) => {
-          if (!generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) return
-          setChosenAssetId(record.asset_id)
-          setNote(`Chosen ${record.generation_id} for timeline placement.`)
-          setErr(null)
-        }}
-        onInsert={(record) => void placeExisting(record, 'insert')}
-        onReplace={(record) => void placeExisting(record, 'replace')}
-      />
+        <GenerationHistory
+          key={projectScope}
+          items={generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope) ? history : []}
+          loading={historyLoading}
+          selectedReferences={references}
+          chosenAssetId={chosenAssetId}
+          placing={historyBusy}
+          insertBlocked={!insertTrackReady}
+          replaceNoVideo={!selectedMedia}
+          replaceLocked={replaceTrackLocked}
+          onToggleReference={(id) => {
+            if (generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) toggleReference(id)
+          }}
+          onPrepareVariation={prepareVariation}
+          onChoose={(record) => {
+            if (!generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) return
+            setChosenAssetId(record.asset_id)
+            setNote(`Marked ${record.generation_id} as your pick.`)
+            setErr(null)
+          }}
+          onInsert={(record) => void placeExisting(record, 'insert')}
+          onReplace={(record) => void placeExisting(record, 'replace')}
+        />
+      </AvailabilityGroup>
     </div>
   )
 
   return (
-    <section className="cd-embed" data-cut-generate data-cut-generate-open="true" data-cut-generate-embed aria-label="Generate (AI)">
+    <section className="gen-embed" data-cut-generate data-cut-generate-open="true" data-cut-generate-embed aria-label="Generate (AI)">
       {body}
     </section>
   )

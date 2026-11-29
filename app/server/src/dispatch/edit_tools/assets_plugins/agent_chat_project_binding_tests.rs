@@ -84,8 +84,12 @@ async fn generated_replacement_commits_in_a_before_b_can_open() {
     let root_path = root.path().canonicalize().unwrap();
     let a = root_path.join("a.cutproj");
     let b = root_path.join("b.cutproj");
-    let source = root_path.join("source.mp4");
-    std::fs::write(&source, b"stub media").unwrap();
+    let source = root_path.join("source.png");
+    std::fs::write(
+        &source,
+        include_bytes!("../../../../../media/tests/fixtures/valid-still.png"),
+    )
+    .unwrap();
     let state = AppState::new();
     for (name, path) in [("a", &a), ("b", &b)] {
         let created = dispatch(
@@ -109,14 +113,38 @@ async fn generated_replacement_commits_in_a_before_b_can_open() {
     )
     .await;
     assert!(imported.ok, "fixture import failed: {:?}", imported.error);
-    let asset = imported.result.unwrap()["asset_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let import_result = imported.result.unwrap();
+    let import_job = import_result["job_id"].as_str().unwrap();
+    // Import schedules background probing even with proxy generation disabled.
+    // This ordering test is about placement, not cancellation of that worker.
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        loop {
+            let job = state
+                .jobs
+                .get(import_job)
+                .expect("fixture import job exists");
+            if !matches!(
+                job.state,
+                crate::jobs::JobState::Queued | crate::jobs::JobState::Running
+            ) {
+                assert_eq!(job.state, crate::jobs::JobState::Done, "{job:?}");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("fixture import did not finish");
+    // A terminal record can precede the task's final cleanup. Let the existing
+    // project-change drain wait for that cleanup, rather than testing its budget.
+    state
+        .jobs
+        .set_drain_timeout_for_test(std::time::Duration::from_secs(120));
+    let asset = import_result["asset_id"].as_str().unwrap().to_owned();
     let inserted = dispatch(
         &state,
         "edit.insert",
-        json!({"asset": asset, "track": "v1", "at_ms": 0, "src_range_ms": [0, 1000]}),
+        json!({"asset": asset, "track": "v1", "at_ms": 0, "duration_ms": 1000}),
         Actor::system(),
     )
     .await;

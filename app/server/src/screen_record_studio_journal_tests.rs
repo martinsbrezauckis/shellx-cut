@@ -89,7 +89,11 @@ fn linked_journal_leaf_is_rejected_without_touching_its_target() {
     assert!(StudioJournalOwner::default()
         .append(&path, marker(20))
         .is_err());
-    assert!(read_studio_journal(&path).is_err());
+    let error = read_studio_journal(&path).unwrap_err();
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("Keep the recording folder"));
     assert_eq!(std::fs::read(&outside).unwrap(), b"");
 
     std::fs::remove_file(&path).unwrap();

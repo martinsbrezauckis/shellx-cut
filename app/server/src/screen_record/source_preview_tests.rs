@@ -42,7 +42,13 @@ fn private_region_rejects_a_window_before_starting_native_capture() {
     };
     let region = CaptureRegion::new(0, 0, 2, 2, 2, 2).unwrap();
 
-    assert!(preview.start_with_region(request, Some(region)).is_err());
+    let error = preview
+        .start_with_region(request, Some(region))
+        .unwrap_err();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose a display before selecting an area to preview.")
+    );
     assert!(preview.region.is_none());
 }
 

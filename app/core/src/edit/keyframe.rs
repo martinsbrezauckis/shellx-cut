@@ -75,9 +75,10 @@ fn keyframe_inner(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("keyframing '{param:?}' needs {need}"),
-            "opacity → video clip, volume → audio clip",
+            format!("this clip is on a {kind:?} track"),
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action("choose a video clip for opacity, position, or scale; choose an audio clip for volume, then call edit.keyframe again"));
     }
     let track = project
         .tracks
@@ -90,7 +91,10 @@ fn keyframe_inner(
             format!("'{clip_id}' is not a media clip"),
             "keyframes apply to media clips",
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action(
+            "choose a media clip id from project.state before calling edit.keyframe",
+        ));
     };
     if enforce_bound {
         let total = c
@@ -107,10 +111,10 @@ fn keyframe_inner(
                     "clip '{clip_id}' has {total} keyframe points in total; the limit is {}",
                     crate::keyframe_limit::MAX_KEYFRAME_TOTAL_POINTS
                 ),
-                "reduce this clip's keyframe points and try again",
+                "this clip exceeds the total keyframe point limit",
             )
             .with_clip(clip_id)
-            .with_suggested_action("reduce this clip's keyframe points and try again"));
+            .with_suggested_action("remove some points from this clip with edit.keyframe, then retry the requested keyframes"));
         }
     }
     if c.speed_ramp.is_some() {
@@ -126,9 +130,10 @@ fn keyframe_inner(
                 "keyframe at {}ms is beyond '{clip_id}' timeline duration of {timeline_duration_ms}ms",
                 point.t_ms
             ),
-            "keyframe times are clip-local timeline milliseconds after retiming; move the point within the clip duration",
+            "the point is later than this clip's retimed timeline length",
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action("set this edit.keyframe point's t_ms within the clip duration, then retry"));
     }
     // Scale keyframes and edit.animate (Ken Burns) BOTH drive a `zoompan` on a base
     // clip — having both on one clip is ambiguous (two competing zooms). The keyframe
@@ -139,9 +144,10 @@ fn keyframe_inner(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' already has an edit.animate Ken Burns zoom; scale keyframes and edit.animate are mutually exclusive (the keyframe channel is the multi-point eased form)"),
-            "clear the animation first: edit.animate {clip, enabled:false}, then set the scale keyframes",
+            "the clip already has a Ken Burns zoom, which also controls its scale",
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action("call edit.animate with this clip and enabled:false, then set the scale points with edit.keyframe"));
     }
     // Sort the control points by time (the renderer's expression assumes ordered
     // points); clamp opacity values into [0,1] (volume is an open multiplier; scale

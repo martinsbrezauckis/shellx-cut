@@ -192,7 +192,8 @@ fn linked_journal_is_rejected_before_tail_recovery_touches_its_target() {
     std::fs::create_dir(&project).unwrap();
     std::os::unix::fs::symlink(&outside, project.join("ops.jsonl")).unwrap();
 
-    assert!(OpLog::open(&project.join("ops.jsonl")).is_err());
+    let error = OpLog::open(&project.join("ops.jsonl")).err().unwrap();
+    assert_eq!(error.suggested_action.as_deref(), Some("Restore the project history as a regular file from a trusted project copy, then open the project again."));
     assert_eq!(std::fs::read(&outside).unwrap(), torn);
     assert_eq!(std::fs::read_dir(&project).unwrap().count(), 1);
 }

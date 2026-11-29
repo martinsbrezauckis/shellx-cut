@@ -79,17 +79,19 @@ pub(crate) fn verify_staged_file(
         if !expected.still_ours(&symlink_meta) || !is_plain_regular_file(&symlink_meta) {
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                "the staged output was replaced while the render ran",
-                "another user changed the file this render was writing, so it was not published",
-            ));
+                "The export file changed before it could be saved",
+                "the temporary export file changed while the export was running",
+            )
+            .with_suggested_action("Choose a private output folder and export again."));
         }
     }
     if !is_plain_regular_file(&meta) {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "ffmpeg output was not a regular local file",
-            "the staged output became a symlink or reparse point",
-        ));
+            "The export file is not a regular local file",
+            "the temporary export is a link instead of a regular file",
+        )
+        .with_suggested_action("Choose a private output folder and export again."));
     }
     #[cfg(unix)]
     {
@@ -98,9 +100,10 @@ pub(crate) fn verify_staged_file(
         if meta.uid() != euid || meta.nlink() != 1 {
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                "the staged output was replaced while the render ran",
-                "staged file ownership or hard-link count did not match",
-            ));
+                "The export file changed before it could be saved",
+                "the temporary export has an unexpected owner or additional links",
+            )
+            .with_suggested_action("Choose a private output folder and export again."));
         }
     }
     #[cfg(windows)]
@@ -110,24 +113,29 @@ pub(crate) fn verify_staged_file(
         {
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                "ffmpeg output was not a regular local file",
-                "the staged output is a Windows symlink or junction",
-            ));
+                "The export file is not a regular local file",
+                "the temporary export is a Windows link instead of a regular file",
+            )
+            .with_suggested_action("Choose a private output folder and export again."));
         }
         let (_, _, nlink) = cut_core::reparse::handle_identity(&file)?;
         if nlink != 1 {
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                "the staged output was replaced while the render ran",
-                "staged file has unexpected hard links",
-            ));
+                "The export file changed before it could be saved",
+                "the temporary export has additional links",
+            )
+            .with_suggested_action("Choose a private output folder and export again."));
         }
     }
     if !allow_empty && meta.len() == 0 {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "ffmpeg completed without output bytes",
-            "the temporary final-render file was zero bytes",
+            "The export produced an empty file",
+            "the temporary export file contains no data",
+        )
+        .with_suggested_action(
+            "Try exporting again; if the file is still empty, report this message.",
         ));
     }
     Ok((file, meta))
@@ -248,8 +256,11 @@ pub(crate) fn publish_verified_stage(
     if copied != staged_len {
         return Err(CutError::new(
             error_codes::IO,
-            "cross-volume export copy ended short of staged byte count",
+            "The export could not be copied in full",
             format!("copied {copied} of {staged_len} bytes"),
+        )
+        .with_suggested_action(
+            "Check the destination drive and its free space, then export again.",
         ));
     }
     dest_tmp.flush()?;

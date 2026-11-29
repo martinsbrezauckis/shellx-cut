@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Icon } from '../icons'
-import { Availability } from '../lib/availability'
+import { useEffect, useMemo, useState, type ButtonHTMLAttributes } from 'react'
+import { Availability, useAvailability, useControl } from '../lib/availability'
+import { Button } from '../ds/controls'
+import { TextField } from '../ds/inputs'
+import { Drawer } from '../ds/overlays'
+import { List, Row } from '../ds/containers'
 import { MANUAL_FEATURES, resolveManualFeatureId, type ManualFeatureContent } from './content'
 import { CUT_MANUAL_PROTOCOL } from './protocol'
 import { manualFeatureTarget } from './targets'
@@ -66,21 +69,20 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
   }, [visible])
 
   useEffect(() => {
-    if (!open) return
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      onClose()
-    }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [onClose, open])
-
-  useEffect(() => {
     if (!open || !requestedFeatureId) return
     const featureId = resolveManualFeatureId(requestedFeatureId)
     if (featureId) setSelectedId(featureId)
   }, [open, requestedFeatureId, requestId])
+
+  // A warning that only appears after an export check has nothing to show yet: the button says why, in place.
+  // (Only while the button is drawn at all: the two hide rules below decide that, and a hidden control lists nothing.)
+  // A warning that only appears after an export check HAS a place in the editor (once a check finds a risk): it is not
+  // an article without an editor control, so the kind rule does not hide its button; it is greyed with its sentence.
+  const conditionalWarning = Boolean(selected?.id.startsWith('cut.export.preflight'))
+  const archiveRule = useAvailability('manual.archive', { article: { featureId: selected?.id } })
+  const targetRule = useAvailability('manual.editor-target', { article: { featureId: selected?.id, editorTarget: selectedTarget ? !selectedTarget.unavailable || conditionalWarning : undefined } })
+  const buttonDrawn = archiveRule.state !== 'absent' && targetRule.state !== 'absent'
+  const showAnswer = useControl('manual-show-in-editor', { 'shell.manual-conditional': buttonDrawn && conditionalWarning })
 
   if (!open || !selected) return null
 
@@ -88,7 +90,6 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
     setSelectedId(feature.id)
   }
   const showInEditor = () => {
-    if (selectedTarget?.unavailable) return
     onClose()
     // Close the manual before a real modal/drawer opens; otherwise that
     // surface's focus/scrim layer can correctly sit above this panel and make
@@ -96,29 +97,33 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
     window.requestAnimationFrame(() => revealFeature(selected.id))
   }
 
+  // Docked and not blocking: the editor stays in use while the manual is open (it shows a control, then closes).
   return (
-    <aside className="local-manual" data-cut-local-manual aria-label="ShellX Cut manual">
-      <header className="local-manual__header">
-        <div>
-          <strong>Manual</strong>
-          <span>{MANUAL_FEATURES.length} indexed features</span>
-        </div>
-        <button type="button" onClick={onClose} aria-label="Close manual" data-cut-local-manual-close>
-          <Icon name="close" size={16} />
-        </button>
-      </header>
-
-      <label className="local-manual__search">
-        <span>Find a feature</span>
-        <input
+    <Drawer
+      modal={false}
+      title="Manual"
+      description={`${MANUAL_FEATURES.length} indexed features`}
+      onClose={onClose}
+      closeLabel="Close manual"
+      closeProps={{ 'data-cut-local-manual-close': '' }}
+      data-cut-local-manual=""
+      aria-label="ShellX Cut manual"
+      className="local-manual"
+    >
+      <div className="local-manual__search">
+        <TextField
+          variant="search"
+          label="Find a feature"
           type="search"
+          onClear={() => setQuery('')}
+          clearProps={{ 'data-cut-local-manual-search-clear': '' } as ButtonHTMLAttributes<HTMLButtonElement>}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Search features, menus, or actions"
           autoFocus
           data-cut-local-manual-search
         />
-      </label>
+      </div>
 
       <article className="local-manual__detail" aria-live="polite">
         <span className="local-manual__where">{selected.where}</span>
@@ -128,21 +133,21 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
           <div><dt>Requirement</dt><dd>{selected.requirement}</dd></div>
           <div><dt>Debug/API</dt><dd>{selected.api}</dd></div>
         </dl>
-        {selectedTarget?.unavailable && (
+        {selectedTarget?.unavailable && !conditionalWarning && (
           <p className="local-manual__availability" role="status">{selectedTarget.unavailable}</p>
         )}
         <Availability rule="manual.archive" subject={{ article: { featureId: selected.id } }}>
-        <Availability rule="manual.editor-target" subject={{ article: { featureId: selected.id, editorTarget: selectedTarget ? !selectedTarget.unavailable : undefined } }}>
-        <button
-          type="button"
+        <Availability rule="manual.editor-target" subject={{ article: { featureId: selected.id, editorTarget: selectedTarget ? !selectedTarget.unavailable || conditionalWarning : undefined } }}>
+        <Button
           data-cut-action="manual-show-in-editor"
           className="local-manual__reveal"
+          availability={showAnswer.state === 'ready' ? undefined : showAnswer}
+          reasonPlace="inline"
           onClick={showInEditor}
-          disabled={Boolean(selectedTarget?.unavailable)}
           data-cut-local-manual-reveal
         >
-          {selectedTarget?.unavailable ? 'Reference only' : 'Show in Cut'}
-        </button>
+          Show in Cut
+        </Button>
         </Availability>
         </Availability>
       </article>
@@ -151,23 +156,23 @@ export default function LocalManualPanel({ open, requestedFeatureId, requestId, 
         {Array.from(groups, ([group, features]) => (
           <section key={group}>
             <h3>{GROUP_LABELS[group] ?? group}</h3>
-            {features.map((feature) => (
-              <button
-                type="button"
-                key={feature.id}
-                className={feature.id === selected.id ? 'is-selected' : undefined}
-                aria-current={feature.id === selected.id ? 'page' : undefined}
-                onClick={() => select(feature)}
-                data-cut-local-manual-feature={feature.id}
-              >
-                <span>{feature.label}</span>
-                <small>{feature.where}</small>
-              </button>
-            ))}
+            <List label={GROUP_LABELS[group] ?? group}>
+              {features.map((feature) => (
+                <Row
+                  key={feature.id}
+                  rowKey={feature.id}
+                  selected={feature.id === selected.id}
+                  primary={feature.label}
+                  secondary={feature.where}
+                  onActivate={() => select(feature)}
+                  data-cut-local-manual-feature={feature.id}
+                />
+              ))}
+            </List>
           </section>
         ))}
         {!visible.length && <p className="local-manual__empty">No manual entries match that search.</p>}
       </nav>
-    </aside>
+    </Drawer>
   )
 }

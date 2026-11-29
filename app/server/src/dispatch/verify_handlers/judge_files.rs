@@ -53,7 +53,7 @@ fn shown(project_dir: &Path, path: &Path) -> String {
 }
 
 fn delete_and_retry(shown: &str) -> String {
-    format!("delete {shown} from the project folder, then run the review again")
+    format!("Another program may be using {shown}. Wait a moment and try the review again; if it still cannot be read, check the file in the project folder.")
 }
 
 /// A regular file that does not name another entry. A Windows render in a
@@ -106,6 +106,9 @@ pub(super) fn admit_render(
             error_codes::NOT_FOUND,
             "review not run: the render file could not be resolved",
             format!("{}: {error}", declared.display()),
+        )
+        .with_suggested_action(
+            "Restore the rendered video at this path, or render again and review the new video.",
         )
     })?;
     let in_project = project_dir
@@ -172,7 +175,7 @@ pub(super) fn admit_render_report(
         return Ok(RenderReport {
             bytes: None,
             note: Some(format!(
-                "{name} was not made by this engine on this computer, so it was not given to the reviewer; the reviewer analysed the render itself. Render again on this computer to keep an analysis with the render."
+                "{name} was not made by this engine on this computer, so it was not given to the reviewer; the reviewer analyzed the render itself. Render again on this computer to keep an analysis with the render."
             )),
         });
     }
@@ -263,8 +266,12 @@ pub(super) fn save_review_copy(path: &Path, envelope: &Value) -> Result<(), CutE
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the saved review file is no longer an ordinary file",
-            path.display().to_string(),
-        ));
+            format!(
+                "{} was replaced with a link or another file type",
+                path.display()
+            ),
+        )
+        .with_suggested_action("Start a new review so Cut can create a fresh review file."));
     }
     write_output_atomic(path, serde_json::to_vec_pretty(envelope)?)
 }

@@ -34,9 +34,9 @@ function click(action: 'check-capture' | 'recover-recordings'): void {
 
 // Both buttons are real, labelled buttons.
 const check = renderToStaticMarkup(createElement(ActionButton, { action: 'check-capture', onRun: () => {} }))
-assert.match(check, /<button type="button"[^>]*data-cut-health-check-capture[^>]*>Check screen capture<\/button>/)
+assert.match(check, /<button type="button"[^>]*data-cut-health-check-capture[^>]*>(?:<span[^>]*>)?Check screen capture(?:<\/span>)?<\/button>/)
 const recover = renderToStaticMarkup(createElement(ActionButton, { action: 'recover-recordings', onRun: () => {} }))
-assert.match(recover, /<button type="button"[^>]*data-cut-health-recover-recordings[^>]*>Recover recordings<\/button>/)
+assert.match(recover, /<button type="button"[^>]*data-cut-health-recover-recordings[^>]*>(?:<span[^>]*>)?Recover recordings(?:<\/span>)?<\/button>/)
 
 // Check screen capture starts the check and goes nowhere else.
 click('check-capture')

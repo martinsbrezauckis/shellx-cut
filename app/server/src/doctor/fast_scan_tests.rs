@@ -8,6 +8,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+/// How long a test waits for an answer before it calls the wait a hang.
+///
+/// It is only a guard against a stuck test, never part of what a test proves:
+/// "the first answer does not wait for the slow check" is shown by the order of
+/// events (the slow fixture check was still held back when the answer came, see
+/// `assert_slow_probe_still_running`), so a busy machine that takes seconds for
+/// the quick checks cannot fail it.
+const HANG_GUARD: Duration = Duration::from_secs(300);
+
+/// How many 50 ms steps a held-back fixture check waits for its release file:
+/// longer than `HANG_GUARD`, so a fixture check ends only when the test releases
+/// it, never by running out of patience while the machine is slow. It also ends
+/// when the test's folder (and so its "started" marker) is gone, so a failed
+/// test leaves no waiting script behind.
+const HELD_BACK_STEPS: u32 = 12000;
+
 fn run_in_clean_subprocess(exact_test: &str, env_var: &str) -> bool {
     if std::env::var_os(env_var).is_some() {
         return false;
@@ -32,6 +48,8 @@ struct FakeTooling {
     py_calls: PathBuf,
     size_probe_started: PathBuf,
     release_size_probe: PathBuf,
+    /// Written by the held-back 4K fixture check when it ends, however it ends.
+    size_probe_finished: PathBuf,
     ffmpeg_path: PathBuf,
 }
 
@@ -59,6 +77,7 @@ fn setup_fake_env(root: &Path, auto_ffmpeg: &str) -> FakeTooling {
     let py_calls = root.join("py_calls.log");
     let size_probe_started = root.join("size_probe_started");
     let release_size_probe = root.join("release_size_probe");
+    let size_probe_finished = root.join("size_probe_finished");
 
     let ffmpeg_script = format!(
         r#"#!/bin/sh
@@ -107,10 +126,11 @@ case "$enc" in
       3840x2160)
         : > "{started}"
         i=0
-        while [ ! -f "{release}" ] && [ "$i" -lt 300 ]; do
+        while [ ! -f "{release}" ] && [ -f "{started}" ] && [ "$i" -lt {steps} ]; do
           sleep 0.05
           i=$((i + 1))
         done
+        : > "{finished}"
         [ -f "{release}" ]
         exit $?
         ;;
@@ -134,6 +154,8 @@ esac
         ffmpeg_calls = ffmpeg_calls.display(),
         started = size_probe_started.display(),
         release = release_size_probe.display(),
+        finished = size_probe_finished.display(),
+        steps = HELD_BACK_STEPS,
     );
     fs::write(&ffmpeg, ffmpeg_script).unwrap();
     fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
@@ -207,6 +229,7 @@ esac
         py_calls,
         size_probe_started,
         release_size_probe,
+        size_probe_finished,
         ffmpeg_path: ffmpeg,
     }
 }
@@ -216,6 +239,18 @@ fn find_card<'a>(cards: &'a [Card], id: &str) -> &'a Card {
         .iter()
         .find(|c| c.id == id)
         .unwrap_or_else(|| panic!("missing card {id}"))
+}
+
+/// The ordering the first-answer tests stand on: the answer arrived while a
+/// held-back fixture check was still waiting for its release file. The check
+/// ends only when the test writes that file (after this call) or after
+/// `HELD_BACK_STEPS`, so "its end marker is missing" can only mean the answer
+/// did not wait for it.
+fn assert_slow_probe_still_running(finished: &Path, what: &str) {
+    assert!(
+        !finished.exists(),
+        "{what} came back only after the slow check had ended, so it waited for that check"
+    );
 }
 
 #[tokio::test]
@@ -232,8 +267,9 @@ async fn doctor_cached_answers_fast_before_size_limits_and_deduplicates_probes()
     let mut events = state.events.subscribe();
 
     let started_wait = std::time::Instant::now();
-    // First doctor call must NOT block on multi-second size_limits 4K/8K encodes.
-    let first = match tokio::time::timeout(Duration::from_secs(6), state.doctor_cached()).await {
+    // First doctor call must NOT block on the size_limits 4K/8K encodes, which the
+    // fixture holds back until this test releases them.
+    let first = match tokio::time::timeout(HANG_GUARD, state.doctor_cached()).await {
         Ok(rep) => rep,
         Err(e) => {
             let ff_log = fs::read_to_string(&tools.ffmpeg_calls).unwrap_or_default();
@@ -247,6 +283,7 @@ async fn doctor_cached_answers_fast_before_size_limits_and_deduplicates_probes()
         }
     };
 
+    assert_slow_probe_still_running(&tools.size_probe_finished, "the first doctor_cached");
     assert!(first.essential_ok);
     let perception = find_card(&first.cards, "perception");
     assert_eq!(perception.status, CardStatus::Ok);
@@ -298,7 +335,7 @@ async fn doctor_cached_answers_fast_before_size_limits_and_deduplicates_probes()
 
     // Release size_limits and verify background enrichment pushes doctor_updated.
     fs::write(&tools.release_size_probe, b"go").unwrap();
-    let updated = tokio::time::timeout(Duration::from_secs(6), async {
+    let updated = tokio::time::timeout(HANG_GUARD, async {
         loop {
             if let crate::events::Event::DoctorUpdated { report } = events.recv().await.unwrap() {
                 let g = find_card(&report.cards, "gpu-encode");
@@ -352,19 +389,26 @@ async fn doctor_cache_invalidate_cancels_stale_background_size_limits() {
     let tools = setup_fake_env(tmp.path(), "0");
     let state = AppState::new();
 
-    let first = tokio::time::timeout(Duration::from_secs(6), state.doctor_cached())
+    let first = tokio::time::timeout(HANG_GUARD, state.doctor_cached())
         .await
-        .expect("first doctor_cached must return immediately while size_limits is pending");
+        .expect("first doctor_cached must return while size_limits is pending");
+    assert_slow_probe_still_running(&tools.size_probe_finished, "the first doctor_cached");
     assert_eq!(
         find_card(&first.cards, "gpu-encode").details["size_limits_pending"],
         true
     );
 
-    // Wait briefly so background task has actually started size_limits if spawned.
+    // Wait until the background task has actually started size_limits: the
+    // fixture marks it, so the test goes on at that event, not after a guess of
+    // how long a start takes.
     let wait_start = tokio::time::Instant::now();
-    while !tools.size_probe_started.exists() && wait_start.elapsed() < Duration::from_secs(1) {
+    while !tools.size_probe_started.exists() && wait_start.elapsed() < HANG_GUARD {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(
+        tools.size_probe_started.exists(),
+        "the background size_limits check never started"
+    );
 
     // Invalidate (just like a tool_missing refusal) and remove ffmpeg BEFORE releasing the old probe.
     fs::remove_file(&tools.ffmpeg_path).unwrap();
@@ -414,6 +458,7 @@ async fn doctor_cached_defers_matte_premium_cuda_without_claiming_ready() {
     let mat_model = mat_dir.join("matanyone2.pth");
     let cuda_started = tmp.path().join("cuda_probe_started");
     let release_cuda = tmp.path().join("release_cuda_probe");
+    let cuda_finished = tmp.path().join("cuda_probe_finished");
     fs::write(&mat_runner, b"pass\n").unwrap();
     fs::write(&mat_model, b"weights").unwrap();
     let mat_script = format!(
@@ -423,10 +468,11 @@ case " $* " in
   *torch*)
     : > "{started}"
     i=0
-    while [ ! -f "{release}" ] && [ "$i" -lt 300 ]; do
+    while [ ! -f "{release}" ] && [ -f "{started}" ] && [ "$i" -lt {steps} ]; do
       sleep 0.05
       i=$((i + 1))
     done
+    : > "{finished}"
     if [ -f "{release}" ]; then
       echo "cuda True"
       exit 0
@@ -440,6 +486,8 @@ esac
 "#,
         started = cuda_started.display(),
         release = release_cuda.display(),
+        finished = cuda_finished.display(),
+        steps = HELD_BACK_STEPS,
     );
     fs::write(&mat_py, mat_script).unwrap();
     fs::set_permissions(&mat_py, fs::Permissions::from_mode(0o755)).unwrap();
@@ -450,9 +498,10 @@ esac
     let state = AppState::new();
     let mut events = state.events.subscribe();
 
-    let first = tokio::time::timeout(Duration::from_secs(6), state.doctor_cached())
+    let first = tokio::time::timeout(HANG_GUARD, state.doctor_cached())
         .await
         .expect("first doctor_cached must not block on torch.cuda.is_available()");
+    assert_slow_probe_still_running(&cuda_finished, "the first doctor_cached");
     let premium = find_card(&first.cards, "matte_premium");
     assert_eq!(
         premium.status,
@@ -464,7 +513,7 @@ esac
     assert_eq!(premium.details["cuda_available"], serde_json::Value::Null);
 
     fs::write(&release_cuda, b"go").unwrap();
-    let updated = tokio::time::timeout(Duration::from_secs(6), async {
+    let updated = tokio::time::timeout(HANG_GUARD, async {
         loop {
             if let crate::events::Event::DoctorUpdated { report } = events.recv().await.unwrap() {
                 let p = find_card(&report.cards, "matte_premium");

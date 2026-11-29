@@ -13,17 +13,27 @@
 // button reverts the whole run in one step (project.revert to the checkpoint).
 //
 // Callers: App.tsx (mounted when activeDrawer === 'autopilot'). Deps: lib/client,
-// ../drawer.css, ./autopilot.css.
+// the shared Drawer (ds/overlays), ./autopilot.css.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { callVerb, type AutopilotReport } from '../../lib/client'
+import { callVerb, type AutopilotReport, type Project } from '../../lib/client'
 import { Icon } from '../../icons'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
+import { Button } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { AutopilotRestoreQuestion, returnFocus } from '../Review/restoreQuestions'
+import { askRestore, cancelRestore, confirmRestore, type PendingRestore } from '../Review/restoreConfirmModel'
+import { stepFor } from '../drawers/StartState'
+import { AutopilotForm } from './AutopilotForm'
 import { AutopilotSummaryBanner } from './AutopilotSummaryBanner'
-import '../drawer.css'
+import '../drawers/drawers.css'
 import './autopilot.css'
 
 export interface AutopilotDrawerProps {
+  /** The open project. Unknown (not passed) keeps the drawer usable; null means none is open. */
+  project?: Project | null
   onClose: () => void
 }
 
@@ -41,8 +51,7 @@ function actionLabel(verb: string): string {
   return labels[verb] ?? verb.replaceAll('.', ' ').replaceAll('_', ' ')
 }
 
-export default function AutopilotDrawer({ onClose }: AutopilotDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
+export default function AutopilotDrawer({ project, onClose }: AutopilotDrawerProps) {
   const [goal, setGoal] = useState('')
   const [policy, setPolicy] = useState<Policy>('preview')
   const [running, setRunning] = useState(false)
@@ -73,19 +82,19 @@ export default function AutopilotDrawer({ onClose }: AutopilotDrawerProps) {
     setErr(null)
     setReport(null)
     setRestored(false)
-    setPhase('planning…')
+    setPhase('Checking…')
     const r = await callVerb('autopilot.run', {
       ...(goal.trim() ? { goal: goal.trim() } : {}),
       policy: effPolicy,
       max_fix_iters: 3,
     })
     if (!r.ok || !r.result) {
-      setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'autopilot.run failed'}`)
+      setErr(humanFailureMessage(r.error, 'The quality pass did not finish. Try again.'))
       setRunning(false)
       return
     }
     const jobId = (r.result as { job_id: string }).job_id
-    setPhase(effPolicy === 'preview' ? 'render + verify…' : 'render · verify · self-fix…')
+    setPhase(effPolicy === 'preview' ? 'Checking…' : 'Checking and fixing…')
     const poll = async () => {
       const j = await callVerb('jobs.status', { job_id: jobId })
       if (j.ok && j.result) {
@@ -96,13 +105,13 @@ export default function AutopilotDrawer({ onClose }: AutopilotDrawerProps) {
           return
         }
         if (st === 'failed') {
-          setErr(`autopilot failed: ${j.result.error?.message ?? 'render/verify error'}`)
+          setErr(humanFailureMessage(j.result.error, 'The quality pass did not finish. Try again.'))
           setRunning(false)
           return
         }
         // progress message rides on the job (best-effort)
         if (typeof j.result.progress === 'number') {
-          setPhase(`working… ${Math.round(j.result.progress * 100)}%`)
+          setPhase(`Working… ${Math.round(j.result.progress * 100)}%`)
         }
       }
       pollTimer.current = window.setTimeout(() => void poll(), 1200)
@@ -118,138 +127,117 @@ export default function AutopilotDrawer({ onClose }: AutopilotDrawerProps) {
       rationale: 'undo autopilot run',
     })
     if (r.ok) setRestored(true)
-    else setErr(`restore failed: ${r.error?.message ?? ''}`)
+    else setErr(humanFailureMessage(r.error, 'The run could not be restored. Try again.'))
   }, [report])
+
+  // Taking back the run asks first: the button only remembers the checkpoint; "Undo run" runs the revert once.
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore>(null)
+  const answerRestore = (yes: boolean) => {
+    setPendingRestore(yes ? confirmRestore(pendingRestore, () => void restore()) : cancelRestore())
+    returnFocus(yes ? '[data-cut-autopilot-inspect]' : '[data-cut-autopilot-restore]')
+  }
 
   const openInspect = () => document.dispatchEvent(new CustomEvent('cut:open-receipts'))
 
+  const restoreAnswer = useControl('autopilot-restore', { 'drawers.no-restore-point': Boolean(report) && !report?.checkpoint })
+
   return (
-    <div className="cd-scrim" data-cut-autopilot-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-autopilot
-        data-cut-autopilot-open="true"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Autopilot"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Autopilot</h2>
-            <p className="cd-sub">
-              Preview a quality pass, then approve low-risk fixes. Every run keeps one restore point
-              and reports only what it actually checked.
-            </p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-autopilot-close onClick={onClose}>
-            Close
-          </button>
-        </header>
-
-        <div className="cd-body">
-          <label className="cd-field">
-            <span className="cd-field-label">Goal (optional)</span>
-            <input
-              className="cd-input"
-              data-cut-autopilot-goal
-              placeholder="e.g. clean up the cut for publish"
-              value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-              disabled={running}
-            />
-          </label>
-
-          <div className="ap-policy" data-cut-autopilot-policy>
-            <span className="cd-field-label">Mode:</span>
-            <label className={`ap-radio ${policy === 'preview' ? 'ap-radio--on' : ''}`}>
-              <input type="radio" name="ap-policy" checked={policy === 'preview'} onChange={() => setPolicy('preview')} disabled={running} data-cut-policy="preview" />
-              Preview <span className="ap-radio-hint">plan only, approve first</span>
-            </label>
-            <label className={`ap-radio ${policy === 'auto_low_risk' ? 'ap-radio--on' : ''}`}>
-              <input type="radio" name="ap-policy" checked={policy === 'auto_low_risk'} onChange={() => setPolicy('auto_low_risk')} disabled={running} data-cut-policy="auto_low_risk" />
-              Auto-fix <span className="ap-radio-hint">apply low-risk fixes</span>
-            </label>
-          </div>
-
-          <button
-            className="cd-btn cd-btn--primary ap-run"
-            data-cut-autopilot-run
-            disabled={running}
-            aria-busy={running}
-            onClick={() => void run()}
-          >
-            {running ? (phase || 'Working…') : policy === 'preview' ? 'Preview fixes' : 'Run autopilot'}
-          </button>
-
-          {err && <div className="cd-err" data-cut-autopilot-error role="alert">{err}</div>}
-
-          {report && (
-            <div className="ap-report" data-cut-autopilot-report role="status" aria-live="polite">
-              <AutopilotSummaryBanner report={report} />
-
-              {/* changed (compact, user-facing) */}
-              {report.changed && (report.changed.ops ?? 0) > 0 && (
-                <div className="ap-changed" data-cut-autopilot-changed>
-                  {report.changed.ops} op(s)
-                  {report.changed.duration_delta_ms != null && report.changed.duration_delta_ms !== 0 && (
-                    <> · {report.changed.duration_delta_ms > 0 ? '+' : ''}{(report.changed.duration_delta_ms / 1000).toFixed(1)}s</>
-                  )}
-                </div>
-              )}
-
-              {/* PREVIEW: the plan of what it WOULD fix */}
-              {report.policy === 'preview' && report.plan.length > 0 && (
-                <div className="ap-list" data-cut-autopilot-plan>
-                  <div className="ap-list-head">Would fix:</div>
-                  {report.plan.map((p, i) => (
-                    <div className="ap-list-row" key={i}>
-                      <span className={`ap-tag ${p.auto_fixable ? 'ap-tag--auto' : 'ap-tag--manual'}`}>{p.auto_fixable ? 'auto' : 'manual'}</span>
-                      <span className="ap-check">{p.check}</span>
-                      <span className="ap-via">→ {actionLabel(p.fix_verb)}</span>
-                    </div>
-                  ))}
-                  {report.plan.some((p) => p.auto_fixable) && (
-                    <button className="cd-btn cd-btn--primary ap-apply" data-cut-autopilot-apply onClick={() => { setPolicy('auto_low_risk'); void run('auto_low_risk') }} disabled={running}>
-                      Apply fixes
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* AUTO-FIX: what it applied */}
-              {report.policy === 'auto_low_risk' && report.fixes_applied.length > 0 && (
-                <div className="ap-list" data-cut-autopilot-fixes>
-                  <div className="ap-list-head">Applied:</div>
-                  {report.fixes_applied.map((f, i) => (
-                    <div className="ap-list-row" key={i}>
-                      <span className={`ap-tag ${f.failed ? 'ap-tag--failed' : 'ap-tag--auto'}`}>{f.failed ? 'failed' : 'fixed'}</span>
-                      <span className="ap-check">{f.check}</span>
-                      <span className="ap-via">→ {actionLabel(f.via)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="ap-actions">
-                {report.fixes_applied.length > 0 && !restored && (
-                  <button className="cd-btn cd-btn--ghost" data-cut-autopilot-restore onClick={() => void restore()}>
-                    Restore (undo run)
-                  </button>
-                )}
-                {restored && <span className="ap-restored" data-cut-autopilot-restored><Icon name="undo" size={14} /> reverted to checkpoint</span>}
-                <button className="cd-btn cd-btn--ghost ap-inspect" data-cut-autopilot-inspect onClick={openInspect}>
-                  Open Inspect →
-                </button>
-              </div>
+    <Drawer
+      title="Autopilot"
+      description="Preview a quality pass, then approve low-risk fixes. Every run keeps one restore point and reports only what it actually checked."
+      onClose={onClose}
+      closeProps={{ 'data-cut-autopilot-close': '' }}
+      scrimProps={{ 'data-cut-autopilot-scrim': '' }}
+      data-cut-autopilot
+      data-cut-autopilot-open="true"
+    >
+      <div className="dr-body">
+        <AvailabilityGroup
+          id="autopilot-start" conditions={{ 'project.none': project === null }} blocked="replace"
+          renderEmpty={(answer, line) => {
+            const step = stepFor(answer)
+            return (
+              <EmptyState
+                form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                action={step ? <Button variant="cut" data-cut-action="autopilot-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+              />
+            )
+          }}
+        >
+          <>
+            <div className="dr-group">
+              <AvailabilityGroup id="autopilot-work" conditions={{ 'operation.running': running }} blocked="grey" linePlace="end">
+                <AutopilotForm goal={goal} policy={policy} onGoal={setGoal} onPolicy={setPolicy} />
+              <Button
+                variant="primary" block data-cut-autopilot-run busy={running}
+                onClick={() => void run()}
+              >
+                {running ? (phase || 'Working…') : policy === 'preview' ? 'Preview fixes' : 'Run autopilot'}
+              </Button>
+              </AvailabilityGroup>
             </div>
-          )}
-        </div>
-      </aside>
-    </div>
+
+            {err && <Notice tone="error" live="assertive" data-cut-autopilot-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-autopilot-error-dismiss': '' }}>{err}</Notice>}
+
+            {report && (
+              <div className="ap-report" data-cut-autopilot-report role="status" aria-live="polite">
+                <AutopilotSummaryBanner report={report} />
+
+                {report.changed && (report.changed.ops ?? 0) > 0 && (
+                  <div className="ap-changed" data-cut-autopilot-changed>
+                    {report.changed.ops} timeline change{report.changed.ops === 1 ? '' : 's'}
+                    {report.changed.duration_delta_ms != null && report.changed.duration_delta_ms !== 0 && (
+                      <> · {report.changed.duration_delta_ms > 0 ? '+' : ''}{(report.changed.duration_delta_ms / 1000).toFixed(1)}s</>
+                    )}
+                  </div>
+                )}
+
+                {report.policy === 'preview' && report.plan.length > 0 && (
+                  <div className="ap-list" data-cut-autopilot-plan>
+                    <div className="ap-list-head">Would fix</div>
+                    {report.plan.map((p, i) => (
+                      <div className="ap-list-row" key={i}>
+                        <span className={`ap-tag ${p.auto_fixable ? 'ap-tag--auto' : 'ap-tag--manual'}`}>{p.auto_fixable ? 'auto' : 'needs you'}</span>
+                        <span className="ap-check">{p.check}</span>
+                        <span className="ap-via">→ {actionLabel(p.fix_verb)}</span>
+                      </div>
+                    ))}
+                    {report.plan.some((p) => p.auto_fixable) && (
+                      <Button className="ap-apply" data-cut-autopilot-apply busy={running} onClick={() => { setPolicy('auto_low_risk'); void run('auto_low_risk') }}>
+                        Apply fixes
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {report.policy === 'auto_low_risk' && report.fixes_applied.length > 0 && (
+                  <div className="ap-list" data-cut-autopilot-fixes>
+                    <div className="ap-list-head">Fixed</div>
+                    {report.fixes_applied.map((f, i) => (
+                      <div className="ap-list-row" key={i}>
+                        <span className={`ap-tag ${f.failed ? 'ap-tag--failed' : 'ap-tag--auto'}`}>{f.failed ? 'failed' : 'fixed'}</span>
+                        <span className="ap-check">{f.check}</span>
+                        <span className="ap-via">→ {actionLabel(f.via)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="ap-actions">
+                  {report.fixes_applied.length > 0 && !restored && (
+                    <Button variant="quiet" availability={restoreAnswer} data-cut-autopilot-restore data-cut-action="autopilot-restore" onClick={() => setPendingRestore(askRestore(report.checkpoint ?? ''))}>
+                      Restore (undo run)
+                    </Button>
+                  )}
+                  {restored && <span className="ap-restored" data-cut-autopilot-restored><Icon name="undo" size={14} /> Restored to before this run.</span>}
+                  <Button variant="quiet" className="ap-inspect" data-cut-autopilot-inspect onClick={openInspect}>Open Inspect →</Button>
+                </div>
+              </div>
+            )}
+          </>
+        </AvailabilityGroup>
+      </div>
+      <AutopilotRestoreQuestion open={pendingRestore !== null} onCancel={() => answerRestore(false)} onConfirm={() => answerRestore(true)} />
+    </Drawer>
   )
 }

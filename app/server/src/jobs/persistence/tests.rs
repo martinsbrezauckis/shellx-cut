@@ -3,7 +3,11 @@ use crate::events::EventBus;
 use crate::jobs::{JobManager, JobOutcome, JobOutcomeReason, JobState};
 use std::time::Duration;
 
-fn record(job_id: &str, state: JobState) -> JobRecord {
+pub(super) fn record_for_sweep() -> JobRecord {
+    record("job_001", JobState::Done)
+}
+
+pub(super) fn record(job_id: &str, state: JobState) -> JobRecord {
     JobRecord {
         job_id: job_id.into(),
         kind: "render".into(),
@@ -25,6 +29,7 @@ fn record(job_id: &str, state: JobState) -> JobRecord {
         result: None,
         error: None,
         persistence_error: None,
+        rationale: None,
     }
 }
 

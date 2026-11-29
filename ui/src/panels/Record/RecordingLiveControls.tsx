@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { recordingStandsStill, type RecordingPauseCapability, type RecordingPauseState } from './recordingPause'
 import { Availability } from '../../lib/availability'
+import { Button } from '../../ds/controls'
 import { RecordingPauseControl } from './RecordingPauseControl'
 
 interface RecordingLiveControlsProps {
@@ -44,10 +45,6 @@ export function RecordingLiveControls({
   onPauseControl,
   onStop,
 }: RecordingLiveControlsProps) {
-  const pauseAvailable = pauseEnabled && (
-    pauseState === 'recording' || pauseState === 'paused' || pauseState === 'pausing' || pauseState === 'resuming'
-  )
-  const pauseReason = pauseMessage
   // A paused take says so in words and with a pause mark, not the red recording dot; its timer stands still.
   const paused = recordingStandsStill(pauseState)
   return (
@@ -61,15 +58,14 @@ export function RecordingLiveControls({
           </span>
         </div>
         <div className="rec-live-controls__actions" role="group" aria-label="Recording actions">
-          <button
-            type="button"
-            className="rec__export-btn rec-live-controls__marker"
+          <Button
+            className="rec-live-controls__marker"
             data-cut-action="record-marker"
-            disabled={markerPending}
+            busy={markerPending}
             onClick={onMarker}
           >
             {markerPending ? 'Saving marker…' : 'Flag marker (F12)'}
-          </button>
+          </Button>
           {markerConfirmation && (
             <span
               className="rec-live-controls__marker-feedback"
@@ -80,29 +76,25 @@ export function RecordingLiveControls({
               {markerConfirmation}
             </span>
           )}
-          <button type="button" className="rec__stop" data-cut-action="record-stop"
+          <Button data-cut-action="record-stop" icon={<span aria-hidden="true">■</span>}
             data-cut-rec-stop-retry={stopRetry ? 'true' : undefined} onClick={onStop}>
-            ■ {stopRetry ? 'Retry Stop' : 'Stop'} (F9)
-          </button>
-          <Availability rule="record.pause">
-          {pauseAvailable ? (
-            <RecordingPauseControl
-              mode="live"
-              capability={pauseCapability}
-              enabled={pauseEnabled}
-              state={pauseState}
-              message={pauseMessage}
-              disabled={false}
-              onEnabled={() => undefined}
-              onControl={onPauseControl}
-            />
-          ) : (
-            <span className="rec-live-controls__unavailable" data-cut-rec-live-pause-unavailable role="status">
-              <strong>Pause unavailable</strong>
-              <small>{pauseReason}</small>
-            </span>
+            {stopRetry ? 'Retry Stop' : 'Stop'} (F9)
+          </Button>
+          {/* Pause and resume belongs to the person's option for this take: when it was not switched on,
+              Pause cannot work in this take at all and is not drawn. */}
+          {pauseEnabled && (
+            <Availability rule="record.pause">
+              <RecordingPauseControl
+                mode="live"
+                capability={pauseCapability}
+                enabled={pauseEnabled}
+                state={pauseState}
+                message={pauseMessage}
+                onEnabled={() => undefined}
+                onControl={onPauseControl}
+              />
+            </Availability>
           )}
-          </Availability>
         </div>
       </div>
       {recoveryControls && <div className="rec-live-controls__recovery">{recoveryControls}</div>}

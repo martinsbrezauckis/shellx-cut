@@ -7,6 +7,11 @@ use std::process::{Command, Stdio};
 
 const ISOLATED_TEST: &str = "SHELLX_CUT_MIC_CLEANUP_ISOLATED_TEST";
 
+/// How long a step waits for an event (a child reaped, a probe started) before
+/// the test calls it stuck. The tests assert what happened and in which order,
+/// never how fast: a loaded machine may take seconds to reap a child.
+const EVENT_GUARD: Duration = Duration::from_secs(60);
+
 fn run_in_own_process(test_name: &str) -> bool {
     if std::env::var(ISOLATED_TEST).as_deref() == Ok(test_name) {
         return false;
@@ -93,7 +98,7 @@ fn spawned_pids(marker: &Path) -> Vec<u32> {
 }
 
 async fn wait_for_baseline(runner: &ProbeRunner, children: &[(u32, char)], fds: usize) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(EVENT_GUARD, async {
         loop {
             if direct_children() == children
                 && open_fds() == fds
@@ -167,7 +172,7 @@ async fn repeated_deadlines_and_cancelled_caller_leave_no_children_or_fds() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(EVENT_GUARD, async {
         while spawned_pids(&marker).len() == prior_count {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

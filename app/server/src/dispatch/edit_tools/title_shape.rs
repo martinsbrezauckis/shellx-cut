@@ -26,8 +26,9 @@ pub(in crate::dispatch) fn resolve_slide(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown slide edge '{other}'"),
-                "edge must be one of: left, right, top, bottom",
-            ))
+                "the requested slide edge is not supported",
+            )
+            .with_suggested_action("Pass edge as left, right, top, or bottom to edit.slide."))
         }
     };
     // Clamp the slide span to the clip length (a 500ms slide on a 300ms clip = 300ms).
@@ -40,8 +41,9 @@ pub(in crate::dispatch) fn resolve_slide(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown slide mode '{other}'"),
-                "mode must be 'in' (off-screen → rest) or 'out' (rest → off-screen)",
-            ))
+                "the requested slide mode is not supported",
+            )
+            .with_suggested_action("Pass mode as in or out to edit.slide."))
         }
     };
     Ok((param, points))
@@ -77,7 +79,10 @@ pub(in crate::dispatch) async fn edit_slide(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("clip '{}' not found", a.clip),
-                "pass a media clip id on an overlay video track",
+                "the selected clip id is absent from the timeline",
+            )
+            .with_suggested_action(
+                "Call project.state and pass a current overlay video clip id to edit.slide.",
             )
         })?;
         let clip = &store.project.track(tid).expect("track exists").clips[idx];
@@ -85,7 +90,10 @@ pub(in crate::dispatch) async fn edit_slide(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{}' is not a media clip", a.clip),
-                "slide applies to overlay media clips",
+                "the selected clip has no video picture to slide",
+            )
+            .with_suggested_action(
+                "Choose a video or image clip from project.state for edit.slide.",
             ));
         };
         (
@@ -129,8 +137,10 @@ async fn render_title_asset(
         (s.width, s.height, store.dir.clone())
     };
     let titles_dir = dir.join("titles");
-    std::fs::create_dir_all(&titles_dir)
-        .map_err(|e| CutError::new(error_codes::IO, "create titles dir", e.to_string()))?;
+    std::fs::create_dir_all(&titles_dir).map_err(|e| {
+        CutError::new(error_codes::IO, "could not prepare title files", e.to_string())
+            .with_suggested_action("Restore write access to this project's titles folder, then retry the title, shape, or kinetic caption request.")
+    })?;
     // A process-unique pending name (the final file is content-addressed by hash,
     // so this only needs to avoid a collision between two in-flight renders).
     let tag = std::time::SystemTime::now()
@@ -146,11 +156,8 @@ async fn render_title_asset(
         })
         .await
         .map_err(|e| {
-            CutError::new(
-                error_codes::FFMPEG,
-                "title encode task panicked",
-                e.to_string(),
-            )
+            CutError::new(error_codes::FFMPEG, "could not render the title or shape", e.to_string())
+                .with_suggested_action("Keep the project open and retry the same title, shape, or kinetic caption request once; contact support with this project if it fails again.")
         })??;
     }
     let hash = cut_core::store::hash_file(&tmp_mov)?;
@@ -161,8 +168,10 @@ async fn render_title_asset(
     let short = hash.rsplit(':').next().unwrap_or(&hash);
     let mov_path = titles_dir.join(format!("title_{}.mov", &short[..short.len().min(16)]));
     if mov_path != tmp_mov {
-        std::fs::rename(&tmp_mov, &mov_path)
-            .map_err(|e| CutError::new(error_codes::IO, "finalize title file", e.to_string()))?;
+        std::fs::rename(&tmp_mov, &mov_path).map_err(|e| {
+            CutError::new(error_codes::IO, "could not save the finished title or shape", e.to_string())
+                .with_suggested_action("Restore write access and free space in this project's titles folder, then retry the title, shape, or kinetic caption request.")
+        })?;
     }
     // Register the generated .mov as an asset — a NON-timeline media.import op
     // (so it persists + replays; it stays registered across the title's undo as
@@ -232,7 +241,12 @@ pub(super) async fn place_title_overlay(
             })
         });
         match free {
-            Some(t) => (t.clone(), false),
+            Some(t) => {
+                if let Some(track) = store.project.track(t) {
+                    cut_core::locked_track::require_unlocked(track)?;
+                }
+                (t.clone(), false)
+            }
             None => {
                 let max_n = title_tracks
                     .iter()
@@ -305,9 +319,10 @@ fn reject_overlay_too_long(range_ms: [u64; 2]) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "overlay span is too long",
-            format!(
-                "an animated title/shape is rendered frame-by-frame; the span is {dur} ms, the max is {MAX_OVERLAY_MS} ms (10 min)"
-            ),
+            format!("the requested span is {dur} ms, above the 10-minute title and shape limit"),
+        )
+        .with_suggested_action(
+            "Pass a range_ms of 10 minutes or less to title.add or edit.add_shape.",
         ));
     }
     Ok(())
@@ -320,8 +335,11 @@ fn normalized_unit_arg(label: &str, value: f64) -> Result<f64, CutError> {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} must be in normalized range [0,1]"),
-            format!("got {value:?}"),
-        ))
+            format!("{label} is {value:?}, outside the 0 to 1 frame range"),
+        )
+        .with_suggested_action(format!(
+            "Pass {label} between 0 and 1 in the title or shape request."
+        )))
     }
 }
 
@@ -332,8 +350,11 @@ fn positive_normalized_unit_arg(label: &str, value: f64) -> Result<f64, CutError
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} must be in normalized range (0,1]"),
-            format!("got {value:?}"),
-        ))
+            format!("{label} is {value:?}, outside the greater-than-0 to 1 frame range"),
+        )
+        .with_suggested_action(format!(
+            "Pass {label} greater than 0 and no more than 1 in the title or shape request."
+        )))
     }
 }
 
@@ -351,8 +372,8 @@ fn validate_normalized_box_axis(
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{edge_label} must stay within the normalized canvas"),
-            format!("{pos_label}={pos:?}, {size_label}={size:?}, {edge_label}={edge:?}"),
-        ))
+            format!("{pos_label} {pos:?} plus {size_label} {size:?} reaches {edge:?}, beyond the frame edge"),
+        ).with_suggested_action(format!("Reduce {pos_label} or {size_label} so their sum is no more than 1 in the title or shape request.")))
     }
 }
 
@@ -447,26 +468,25 @@ pub(crate) fn build_title_spec(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown title template '{tpl}'"),
-                format!(
-                    "template must be one of: {}",
-                    cut_media::title::TITLE_TEMPLATE_NAMES.join(", ")
-                ),
-            ));
+                "the requested template is not in the title catalog",
+            ).with_suggested_action("Call title.templates and pass a listed template name to title.add or title.update."));
         }
         if !cut_media::title::is_valid_color(&color) {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("invalid color '{color}'"),
-                "color must be #RRGGBB",
-            ));
+                "color is not a six-digit color such as #FFFFFF",
+            )
+            .with_suggested_action("Pass color as #RRGGBB to title.add or title.update."));
         }
         let accent = a.accent.as_deref().unwrap_or("#FFD24A").to_string();
         if !cut_media::title::is_valid_color(&accent) {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("invalid accent '{accent}'"),
-                "accent must be #RRGGBB",
-            ));
+                "accent is not a six-digit color such as #FFD24A",
+            )
+            .with_suggested_action("Pass accent as #RRGGBB to title.add or title.update."));
         }
         cut_media::title::build_template(
             tpl,
@@ -484,7 +504,10 @@ pub(crate) fn build_title_spec(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown title template '{tpl}'"),
-                "see title.templates",
+                "the requested template name is absent from the title catalog",
+            )
+            .with_suggested_action(
+                "Call title.templates and pass one of its template names to title.add.",
             )
         })?
     } else if let Some((cx, cy)) = free {
@@ -534,8 +557,8 @@ pub(crate) fn build_title_spec(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("unknown title preset '{other}'"),
-                    "preset must be lower_third | title_card | top_bar | subtitle | headline",
-                ))
+                    "the requested preset is not one of the available title looks",
+                ).with_suggested_action("Pass preset as lower_third, title_card, top_bar, subtitle, or headline to title.add or title.update."))
             }
         }
     };
@@ -551,11 +574,8 @@ pub(crate) fn build_title_spec(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("unknown title animation '{anim}'"),
-                    format!(
-                        "animation must be one of: {}",
-                        cut_media::title::TITLE_ANIMATIONS.join(", ")
-                    ),
-                )
+                    "the requested animation is not one of the available title motions",
+                ).with_suggested_action("Pass animation as fade, slide_up, slide_down, slide_left, slide_right, pop, or none to title.add or title.update.")
             })?;
             for layer in &mut spec.layers {
                 layer.keyframes = kf.clone();
@@ -576,8 +596,12 @@ pub(in crate::dispatch) async fn title_add(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "range_ms must be non-empty (end > start)",
-            format!("got {:?}", a.range_ms),
-        ));
+            format!(
+                "range_ms starts at {} and ends at {}",
+                a.range_ms[0], a.range_ms[1]
+            ),
+        )
+        .with_suggested_action("Pass range_ms with an end later than its start to title.add."));
     }
     reject_overlay_too_long(a.range_ms)?;
     let preset = a.preset.as_deref().unwrap_or("lower_third").to_string();
@@ -739,17 +763,21 @@ pub(super) fn recover_title_args(ops: &[OpRecord], clip_id: &str) -> Result<Valu
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "this title was generated from captions (captions.kinetic)",
-            "its text comes from the transcript — edit the captions/transcript, not title.update",
+            "this title's words come from captions rather than a title.add clip",
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action("Edit the source caption with captions.set_text, then create a new kinetic title with captions.kinetic."));
     }
     specs.remove(clip_id).ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "can't recover this title's spec to edit",
-            "no title.add op (or split descendant) created this clip — it may have been generated another way; re-create the title to edit its text",
+            "this clip has no saved title.add settings to edit",
         )
         .with_clip(clip_id)
+        .with_suggested_action(
+            "Create a new title with title.add, then use title.update on that title clip.",
+        )
     })
 }
 
@@ -807,16 +835,23 @@ pub(in crate::dispatch) async fn title_update(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("clip '{}' not found", a.clip),
-                "pass a title clip id (on a `title*` overlay track)",
+                "the requested title clip id is absent from this timeline",
+            )
+            .with_suggested_action(
+                "Choose an existing title clip id from project.state for title.update.",
             )
         })?;
+        if let Some(track) = store.project.track(tid) {
+            cut_core::locked_track::require_unlocked(track)?;
+        }
         if !tid.starts_with("title") {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "title.update edits title clips; this is not one",
-                "select a title clip (on a `title*` overlay track) — use captions.set_text for captions, edit.* for media clips",
+                "the selected clip is not on a title overlay track",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action("Choose a title clip on a title overlay track for title.update; use captions.set_text for a caption clip."));
         }
         let s = &store.project.settings;
         (tid.to_string(), s.width, s.height, s.fps)
@@ -841,17 +876,19 @@ pub(in crate::dispatch) async fn title_update(
         CutError::new(
             error_codes::INVALID_ARGS,
             "recovered title spec did not parse",
-            e.to_string(),
+            format!("the saved title settings could not be read: {e}"),
         )
         .with_clip(&a.clip)
+        .with_suggested_action("Keep the existing clip; create a new title with title.add, or contact support if this title must be recovered.")
     })?;
     if ta.range_ms[1] <= ta.range_ms[0] {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "recovered title range is empty",
-            format!("got {:?}", ta.range_ms),
+            format!("the saved title range starts at {} and ends at {}", ta.range_ms[0], ta.range_ms[1]),
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action("Keep the existing clip and create a new title with title.add; report this title to support if it must be recovered."));
     }
     reject_overlay_too_long(ta.range_ms)?;
     let duration_ms = ta.range_ms[1] - ta.range_ms[0];
@@ -974,10 +1011,10 @@ pub(crate) fn build_shape_spec(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown shape '{}'", a.shape),
-            format!(
-                "shape must be one of: {}",
-                cut_media::title::SHAPE_KINDS.join(", ")
-            ),
+            "the requested shape kind is not supported",
+        )
+        .with_suggested_action(
+            "Pass shape as rect, ellipse, line, or arrow to edit.add_shape or shape.update.",
         ));
     }
     // Validate any provided colors up front for a clean error.
@@ -991,8 +1028,11 @@ pub(crate) fn build_shape_spec(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("invalid {label} '{c}'"),
-                    format!("{label} must be #RRGGBB"),
-                ));
+                    format!("{label} is not a six-digit color such as #FFFFFF"),
+                )
+                .with_suggested_action(format!(
+                    "Pass {label} as #RRGGBB to edit.add_shape or shape.update."
+                )));
             }
         }
     }
@@ -1022,7 +1062,10 @@ pub(crate) fn build_shape_spec(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "line/arrow endpoints must not be identical",
-                "identical endpoints render an invisible shape",
+                "the line or arrow has zero length because its two endpoints match",
+            )
+            .with_suggested_action(
+                "Pass different x,y and x2,y2 endpoints to edit.add_shape or shape.update.",
             ));
         }
     }
@@ -1062,8 +1105,9 @@ pub(crate) fn build_shape_spec(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown shape '{}'", a.shape),
-            "see edit.add_shape",
+            "the requested shape kind is not one of rect, ellipse, line, or arrow",
         )
+        .with_suggested_action("Pass rect, ellipse, line, or arrow in shape to edit.add_shape.")
     })?;
 
     // Animation override (default is the builder's fade envelope).
@@ -1072,11 +1116,8 @@ pub(crate) fn build_shape_spec(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown animation '{anim}'"),
-                format!(
-                    "animation must be one of: {}",
-                    cut_media::title::TITLE_ANIMATIONS.join(", ")
-                ),
-            )
+                    "the requested animation is not one of the available shape motions",
+                ).with_suggested_action("Pass animation as fade, slide_up, slide_down, slide_left, slide_right, pop, or none to edit.add_shape or shape.update.")
         })?;
         for layer in &mut spec.layers {
             layer.keyframes = kf.clone();
@@ -1096,7 +1137,13 @@ pub(in crate::dispatch) async fn edit_add_shape(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "range_ms must be non-empty (end > start)",
-            format!("got {:?}", a.range_ms),
+            format!(
+                "range_ms starts at {} and ends at {}",
+                a.range_ms[0], a.range_ms[1]
+            ),
+        )
+        .with_suggested_action(
+            "Pass range_ms with an end later than its start to edit.add_shape.",
         ));
     }
     reject_overlay_too_long(a.range_ms)?;
@@ -1230,9 +1277,12 @@ pub(super) fn recover_shape_args(ops: &[OpRecord], clip_id: &str) -> Result<Valu
         CutError::new(
             error_codes::INVALID_ARGS,
             "can't recover this shape's spec to edit",
-            "no edit.add_shape op (or split descendant) created this clip — select a shape overlay clip (from edit.add_shape); titles use title.update",
+            "this clip has no saved edit.add_shape settings to edit",
         )
         .with_clip(clip_id)
+        .with_suggested_action(
+            "Create a new shape with edit.add_shape, then use shape.update on that shape clip.",
+        )
     })
 }
 
@@ -1291,16 +1341,23 @@ pub(in crate::dispatch) async fn shape_update(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("clip '{}' not found", a.clip),
-                "pass a shape clip id (on a `title*` overlay track, from edit.add_shape)",
+                "the requested shape clip id is absent from this timeline",
+            )
+            .with_suggested_action(
+                "Choose an existing shape clip id from project.state for shape.update.",
             )
         })?;
+        if let Some(track) = store.project.track(tid) {
+            cut_core::locked_track::require_unlocked(track)?;
+        }
         if !tid.starts_with("title") {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "shape.update edits shape clips; this is not one",
-                "select a shape clip (on a `title*` overlay track, from edit.add_shape) — use title.update for titles, edit.* for media clips",
+                "the selected clip is not on a title overlay track",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action("Choose a shape clip created by edit.add_shape for shape.update; use title.update for a title clip."));
         }
         let s = &store.project.settings;
         (tid.to_string(), s.width, s.height, s.fps)
@@ -1327,17 +1384,19 @@ pub(in crate::dispatch) async fn shape_update(
         CutError::new(
             error_codes::INVALID_ARGS,
             "recovered shape spec did not parse",
-            e.to_string(),
+            format!("the saved shape settings could not be read: {e}"),
         )
         .with_clip(&a.clip)
+        .with_suggested_action("Keep the existing clip; create a new shape with edit.add_shape, or contact support if this shape must be recovered.")
     })?;
     if sa.range_ms[1] <= sa.range_ms[0] {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "recovered shape range is empty",
-            format!("got {:?}", sa.range_ms),
+            format!("the saved shape range starts at {} and ends at {}", sa.range_ms[0], sa.range_ms[1]),
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action("Keep the existing clip and create a new shape with edit.add_shape; report this shape to support if it must be recovered."));
     }
     reject_overlay_too_long(sa.range_ms)?;
     let duration_ms = sa.range_ms[1] - sa.range_ms[0];

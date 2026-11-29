@@ -1,5 +1,6 @@
 //! Real process/owned-runner boundary; the stand-in runs no media models.
 use cut_perception::{analysis_attempts::load_attempts, sidecar::*};
+use std::path::PathBuf;
 use std::{path::Path, sync::Mutex, time::Duration};
 static ENV: Mutex<()> = Mutex::new(());
 struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
@@ -10,6 +11,17 @@ impl Drop for Restore {
                 Some(v) => std::env::set_var(k, v),
                 None => std::env::remove_var(k),
             }
+        }
+    }
+}
+/// The Python for tests that run the bundled scripts (3.10 or newer), or None after
+/// printing one plain sentence that says why the test skips itself.
+fn bundled_script_python() -> Option<PathBuf> {
+    match python_for_source_tests() {
+        Ok(python) => Some(python),
+        Err(sentence) => {
+            eprintln!("{sentence}");
+            None
         }
     }
 }
@@ -40,7 +52,7 @@ print(json.dumps({'schema':'shellx-cut/perception/1','asset_hash':r['asset_hash'
 }
 #[test]
 fn fresh_run_records_real_events_and_cache_hit_does_not_create_a_new_attempt() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     let path = dir.path().join("input.wav");
@@ -84,7 +96,7 @@ fn fresh_run_records_real_events_and_cache_hit_does_not_create_a_new_attempt() {
 }
 #[test]
 fn real_failure_is_kept_and_ephemeral_failure_never_writes_the_source_cache() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     let control =
@@ -108,7 +120,7 @@ fn real_failure_is_kept_and_ephemeral_failure_never_writes_the_source_cache() {
 }
 #[test]
 fn failure_before_process_start_records_asked_without_claiming_it_ran() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     std::env::set_var(ENV_PYTHON, dir.path().join("missing-python"));
@@ -127,9 +139,13 @@ fn failure_before_process_start_records_asked_without_claiming_it_ran() {
 }
 #[test]
 fn real_python_battery_and_owned_runner_keep_the_sound_fallback_provenance() {
-    let _lock = ENV.lock().unwrap();
+    let Some(python) = bundled_script_python() else {
+        return;
+    };
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
+    std::env::set_var(ENV_PYTHON, &python);
     let py_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("py");
     let wrapper = format!(
         r#"import sys, types
@@ -199,7 +215,7 @@ raise SystemExit(instruments.main())
 
 #[test]
 fn cancellation_keeps_its_existing_error_and_the_started_attempt() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     use std::sync::{
@@ -233,7 +249,7 @@ fn cancellation_keeps_its_existing_error_and_the_started_attempt() {
 
 #[test]
 fn a_legacy_cache_hit_does_not_create_history_or_reanalyse_the_file() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     let receipt = dir.path().join("legacy.perception.json");
@@ -256,7 +272,10 @@ fn a_legacy_cache_hit_does_not_create_history_or_reanalyse_the_file() {
 
 #[test]
 fn python_sound_and_stream_probe_regressions_pass_without_optional_models() {
-    let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+    let Some(python) = bundled_script_python() else {
+        return;
+    };
+    let output = std::process::Command::new(python)
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("py/attempt_evidence_test.py"))
         .output()
         .unwrap();
@@ -309,7 +328,7 @@ fn legacy_report_does_not_gain_invented_execution_history() {
 
 #[test]
 fn subject_and_sheet_attempts_record_without_overwriting_source_cache() {
-    let _lock = ENV.lock().unwrap();
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _restore = setup(dir.path());
     let receipts = dir.path().join("receipts");

@@ -23,7 +23,7 @@ assert.match(panel, /data-cut-motion-effect-layer/, 'effect rows have stable deb
 assert.match(panel, /Spill/, 'spill suppression is visible')
 assert.match(panel, /Matte cleanup/, 'matte cleanup is visible')
 assert.match(panel, /Tracked/, 'tracked roto is visible')
-assert.match(panel, /Refresh render to update Cut.s pixels/, 'stale rendered pixels are explained')
+assert.match(panel, /Refresh the render to update the picture/, 'stale rendered pixels are explained')
 assert.match(linkPanel, /<MotionEffectsSection link=\{link\}/, 'linked Motion Inspector composes the bounded effects panel')
 
 const link: MotionClipLink = {

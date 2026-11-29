@@ -67,14 +67,14 @@ impl PlanStage {
                         error_codes::IO,
                         "recorder plan cache identity is occupied",
                         format!("existing plan bytes differ at {}", path.display()),
-                    ))
+                    ).with_suggested_action("Report this message and the named file to support before trying the recording edit again."))
                 }
             }
             Err(error) => Err(CutError::new(
                 error_codes::IO,
                 "could not publish recorder plan",
                 error.error.to_string(),
-            )),
+            ).with_suggested_action("Check access and free space in the project folder, then try the recording edit again.")),
         }
     }
 }
@@ -89,6 +89,53 @@ impl Drop for PlanStage {
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    #[cfg(windows)]
+    fn hold_without_sharing(path: &std::path::Path) -> std::process::Child {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"$f = [IO.File]::Open($env:CUT_TEST_LOCK, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('READY'); [System.Threading.Thread]::Sleep(50); $f.Dispose()"#])
+            .env("CUT_TEST_LOCK", path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "READY");
+        child
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_plan_is_read_fifty_times() {
+        let project = tempfile::tempdir().unwrap();
+        let cache = super::super::screen_record_cache_dir(project.path()).unwrap();
+        let track = project.path().join("capture/events.json");
+        let stage = PlanStage::new(&cache).unwrap();
+        super::super::cache_output::write(stage.path(), b"finished-plan").unwrap();
+        let path = stage.publish(&track).unwrap();
+        let mut wrong = 0;
+        for _ in 0..50 {
+            let stage = PlanStage::new(&cache).unwrap();
+            super::super::cache_output::write(stage.path(), b"finished-plan").unwrap();
+            let mut holder = None;
+            let result = stage.publish_after_check(&track, || {
+                holder = Some(hold_without_sharing(&path));
+            });
+            if let Err(error) = result {
+                if wrong == 0 {
+                    println!("first plan refusal: {error:?}");
+                }
+                wrong += 1;
+            }
+            assert!(holder.unwrap().wait().unwrap().success());
+        }
+        println!("plan wrong={wrong}/50");
+        assert_eq!(wrong, 0);
+    }
 
     #[test]
     fn simultaneous_identical_plans_publish_one_retained_leaf() {
@@ -148,5 +195,6 @@ mod tests {
         let error = publish().unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(error.message.contains("occupied"), "{error:?}");
+        assert!(error.suggested_action.unwrap().contains("support"));
     }
 }

@@ -52,7 +52,7 @@ impl ManagedProcessError {
     fn terminated(termination: ProcessTermination) -> Self {
         let detail = match termination {
             ProcessTermination::Cancelled(reason) => {
-                format!("external worker cancelled ({})", reason.label())
+                format!("external worker canceled ({})", reason.label())
             }
             ProcessTermination::DeadlineExceeded => "external worker timed out".to_string(),
         };

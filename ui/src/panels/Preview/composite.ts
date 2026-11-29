@@ -111,13 +111,6 @@ export function stageAspect(project: Project | null): number {
   return h > 0 ? w / h : 16 / 9
 }
 
-/** Ordered ids of the project's VIDEO tracks (compositing order = array order;
- * first with clips is the base canvas, each later one stacks above). */
-export function videoTrackIds(project: Project | null): string[] {
-  if (!project) return []
-  return project.tracks.filter((t) => t.kind === 'video').map((t) => t.id)
-}
-
 /** Fill a (possibly-partial / missing) transform to a full opaque identity. */
 function fullTransform(t: ClipTransform | null | undefined): (ClipTransform & { opacity: number }) {
   return {

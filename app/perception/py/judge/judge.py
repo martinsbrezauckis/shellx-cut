@@ -127,7 +127,7 @@ REVIEW_SCHEMA = {
 # ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT = """\
-You are the render reviewer ("judge") inside ShellX Cut, an agent-first video
+You are the render reviewer ("judge") inside ShellX Cut, an agent-native video
 editor. You review a RENDERED video that an editing agent produced, against
 (a) deterministic instrument measurements provided as facts in your context
 and (b) the editor's stated intent. You are the perceptual layer: you judge

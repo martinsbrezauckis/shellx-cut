@@ -202,9 +202,10 @@ fn current_revision(store: &cut_core::ProjectStore) -> Result<String, CutError> 
     store.log.current_revision()?.ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "open project has no durable revision",
-            "save or reopen the project before previewing a caption replacement",
+            "Save the project before continuing",
+            "the open project has no saved version for this preview",
         )
+        .with_suggested_action("Save or reopen the project, then run captions.bulk_preview again.")
     })
 }
 
@@ -221,8 +222,8 @@ fn required_request_revision(actor: &Actor) -> Result<String, CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "caption replacement requires expected_revision",
-            "a request_id without revision protection could apply a stale preview",
-        )
+            "the request has an id but no expected project revision",
+        ).with_suggested_action("Read the current revision from project.state and pass it as expected_revision to captions.bulk_apply.")
     })
 }
 
@@ -242,4 +243,30 @@ fn preview_unavailable() -> CutError {
         "the preview was consumed, superseded, or belongs to a previous server run; no cues were changed",
     )
     .with_suggested_action("run captions.bulk_preview again before replacing captions")
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn apply_names_the_missing_project_revision() {
+        let actor = Actor {
+            kind: cut_core::ActorKind::Agent,
+            name: "test".into(),
+            via: "test".into(),
+            request: Some(cut_core::MutationRequest {
+                caller: "test".into(),
+                request_id: "caption-replace-1".into(),
+                fingerprint: "test".into(),
+                expected_revision: None,
+            }),
+        };
+        let error = required_request_revision(&actor).unwrap_err();
+        assert!(error.cause.contains("no expected project revision"));
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.starts_with("Read the current revision")));
+    }
 }

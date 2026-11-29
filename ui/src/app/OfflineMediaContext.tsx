@@ -12,16 +12,17 @@ import { callVerb, type Project } from '../lib/client'
 import {
   offlineMediaMaps,
   type MediaCheckResult,
-  type MediaCheckRow,
 } from '../lib/offlineMedia'
 import { mediaBasename } from '../lib/mediaPath'
+import { HealthRequests, hasCompleteHealth, relinkedSnapshot, rowsForProject, type HealthSnapshot } from './offlineMediaBookkeeping'
 import { isTauri, pickMedia } from '../lib/tauri'
-import { publishUserActionMessage, runUserVerb } from '../lib/userActionFeedback'
+import { publishUserActionDone, publishUserActionHint, publishUserActionMessage, runUserVerb } from '../lib/userActionFeedback'
 
 interface OfflineMediaContextValue {
   offlineAssetIds: ReadonlySet<string>
   modifiedMs: ReadonlyMap<string, number>
   checking: boolean
+  healthKnown: boolean
   relinkingAssetId: string | null
   refresh: () => Promise<void>
   relinkAsset: (assetId: string) => Promise<boolean>
@@ -30,24 +31,11 @@ interface OfflineMediaContextValue {
 const EMPTY_IDS = new Set<string>()
 const EMPTY_MODIFIED = new Map<string, number>()
 
-function sameProjectRevision(left: Project | null, right: Project | null): boolean {
-  if (left === right) return true
-  if (!left || !right) return false
-  const leftIdentity = left.project_identity
-  const rightIdentity = right.project_identity
-  return !!leftIdentity && !!rightIdentity
-    && leftIdentity.schema === 'shellx-cut/project-identity/1'
-    && rightIdentity.schema === leftIdentity.schema
-    && leftIdentity.origin_path_sha256 === rightIdentity.origin_path_sha256
-    && leftIdentity.project_name === rightIdentity.project_name
-    && !!left.project_revision
-    && left.project_revision === right.project_revision
-}
-
 export const OfflineMediaContext = createContext<OfflineMediaContextValue>({
   offlineAssetIds: EMPTY_IDS,
   modifiedMs: EMPTY_MODIFIED,
   checking: false,
+  healthKnown: false,
   relinkingAssetId: null,
   refresh: async () => undefined,
   relinkAsset: async () => false,
@@ -62,51 +50,53 @@ export function OfflineMediaProvider({
   onProjectChanged: () => void | Promise<void>
   children: ReactNode
 }) {
-  const [snapshot, setSnapshot] = useState<{
-    project: Project | null
-    rows: MediaCheckRow[]
-  }>({ project: null, rows: [] })
+  const [snapshot, setSnapshot] = useState<HealthSnapshot>({ project: null, rows: [] })
   const [checking, setChecking] = useState(false)
+  const [confirmingRelink, setConfirmingRelink] = useState(false)
   const [relinkingAssetId, setRelinkingAssetId] = useState<string | null>(null)
-  const checkSequence = useRef(0)
+  const requests = useRef(new HealthRequests())
+  const currentProject = useRef(project)
+  currentProject.current = project
   const assetCount = Object.keys(project?.assets ?? {}).length
 
   const refresh = useCallback(async () => {
-    const request = ++checkSequence.current
-    if (!project || assetCount === 0) {
-      setSnapshot({ project, rows: [] })
+    const current = currentProject.current
+    if (!current || Object.keys(current.assets).length === 0) {
+      requests.current.invalidate()
+      setSnapshot({ project: current, rows: [] })
       setChecking(false)
       return
     }
     setChecking(true)
-    const response = await callVerb('media.check', {})
-    if (request !== checkSequence.current) return
-    setChecking(false)
-    if (!response.ok) return
-    const result = response.result as MediaCheckResult | undefined
-    setSnapshot({ project, rows: result?.assets ?? [] })
-  }, [assetCount, project])
+    const result = await requests.current.check(current, () => currentProject.current, async () => {
+      try {
+        const response = await callVerb('media.check', {})
+        if (!response.ok) return null
+        return (response.result as MediaCheckResult | undefined)?.assets ?? null
+      } catch { return null }
+    })
+    if (result.snapshot) {
+      setSnapshot(result.snapshot)
+      setConfirmingRelink(false)
+    }
+    // A later request owns the checking indicator; project changes schedule one in the effect.
+    if (result.current) setChecking(false)
+  }, [])
 
   useEffect(() => {
     void refresh()
-    return () => {
-      checkSequence.current += 1
-    }
-  }, [refresh])
+    return () => { requests.current.invalidate() }
+  }, [refresh, project, assetCount])
 
-  const maps = useMemo(() => (
-    sameProjectRevision(snapshot.project, project) ? offlineMediaMaps(snapshot.rows) : {
-      offlineAssetIds: EMPTY_IDS,
-      modifiedMs: EMPTY_MODIFIED,
-    }
-  ), [project, snapshot])
+  const maps = useMemo(() => offlineMediaMaps(rowsForProject(snapshot, project)), [project, snapshot])
+  const healthKnown = hasCompleteHealth(snapshot, project) && !(confirmingRelink && maps.offlineAssetIds.size === 0)
 
   const relinkAsset = useCallback(async (assetId: string) => {
     if (!project || relinkingAssetId) return false
     const asset = project.assets[assetId]
     if (!asset) return false
     if (!isTauri()) {
-      publishUserActionMessage('Open the desktop app to browse for the moved source file.')
+      publishUserActionHint('Open the desktop app to browse for the moved source file.')
       return false
     }
     let paths: string[]
@@ -126,12 +116,11 @@ export function OfflineMediaProvider({
     setRelinkingAssetId(null)
     if (!response?.ok) return false
 
-    setSnapshot((current) => ({
-      ...current,
-      rows: current.rows.map((row) => row.asset === assetId ? { ...row, exists: true } : row),
-    }))
+    requests.current.invalidate()
+    setConfirmingRelink(true)
+    setSnapshot((current) => relinkedSnapshot(current, project, assetId))
     const warning = response.warnings?.[0]?.message
-    publishUserActionMessage(
+    publishUserActionDone(
       warning ? `Relinked ${mediaBasename(asset.path)}. ${warning}` : `Relinked ${mediaBasename(asset.path)}.`,
     )
     await onProjectChanged()
@@ -142,10 +131,11 @@ export function OfflineMediaProvider({
   const value = useMemo<OfflineMediaContextValue>(() => ({
     ...maps,
     checking,
+    healthKnown,
     relinkingAssetId,
     refresh,
     relinkAsset,
-  }), [checking, maps, refresh, relinkAsset, relinkingAssetId])
+  }), [checking, healthKnown, maps, refresh, relinkAsset, relinkingAssetId])
 
   return <OfflineMediaContext.Provider value={value}>{children}</OfflineMediaContext.Provider>
 }

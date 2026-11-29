@@ -209,16 +209,16 @@ pub(crate) async fn selection_handler(args: Value) -> Result<VerbResult, CutErro
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "System Default does not accept a microphone token",
-                "remove microphone_token when selecting System Default",
-            ))
+                "mode system_default was paired with a selected-microphone token",
+            ).with_suggested_action("Omit microphone_token when passing mode:\"system_default\" to screen_record.microphone_selection."))
         }
         "selected" => {
             let token = args.microphone_token.as_deref().ok_or_else(|| {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "selecting a microphone requires a current token",
-                    "refresh the Record workspace and choose one listed microphone",
-                )
+                    "mode selected has no microphone_token",
+                ).with_suggested_action("Call screen_record.doctor for a current microphones[].token, then pass it with mode:\"selected\" to screen_record.microphone_selection.")
             })?;
             selected_preference_from_token(token, &record_capture::list_microphone_endpoints())?
         }
@@ -226,8 +226,8 @@ pub(crate) async fn selection_handler(args: Value) -> Result<VerbResult, CutErro
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "microphone mode must be system_default or selected",
-                "choose System Default or select a current listed microphone",
-            ))
+                "mode is neither system_default nor selected",
+            ).with_suggested_action("Pass mode:\"system_default\" or mode:\"selected\" with a current microphone_token to screen_record.microphone_selection."))
         }
     };
     preference::save_at(&preference::path()?, &preference)?;
@@ -244,8 +244,8 @@ fn selected_preference_from_token(
         CutError::new(
             error_codes::INVALID_ARGS,
             "microphone token expired or is invalid",
-            "refresh the microphone list and choose it again",
-        )
+            "the one-use microphone token is expired or was already used",
+        ).with_suggested_action("Call screen_record.doctor for a new microphones[].token, then repeat screen_record.microphone_selection.")
     })?;
     if !endpoints
         .iter()

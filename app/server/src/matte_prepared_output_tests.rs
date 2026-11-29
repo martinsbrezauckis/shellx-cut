@@ -80,12 +80,12 @@ fn prepared_seed_link_is_refused_without_launch_and_outside_target_is_untouched(
     assert!(rvm_seed_mask(&dir, Path::new("unused"), "sha256:a2", &rt)
         .unwrap_err()
         .message
-        .contains("unsafe"));
+        .contains("temporary mask file or folder cannot be used"));
     assert!(
         sam2_seed_mask(&dir, Path::new("unused"), "sha256:a2", &seed, &rt)
             .unwrap_err()
             .message
-            .contains("unsafe")
+            .contains("temporary mask file or folder cannot be used")
     );
     assert_eq!(std::fs::read(outside).unwrap(), b"sentinel");
 }

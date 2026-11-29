@@ -149,7 +149,7 @@ async fn settle_stop_job(
                     error_codes::JOB_FAILED,
                     "recording save result could not be reported",
                     format!("the finished Stop response could not be stored: {error}"),
-                );
+                ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id");
                 state.jobs.fail(job_id, error.clone());
                 Err(error)
             }
@@ -160,7 +160,7 @@ async fn settle_stop_job(
                     error_codes::JOB_FAILED,
                     "recording save failed",
                     "the Stop pipeline returned an unsuccessful result",
-                )
+                ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
             });
             state.jobs.fail(job_id, error);
             Ok(reply)
@@ -182,7 +182,7 @@ async fn wait_for_saved_job(state: &AppState, job_id: &str) -> Result<VerbResult
                 error_codes::JOB_FAILED,
                 "recording save job disappeared",
                 "the running save job no longer has a status record",
-            )
+            ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
         })?;
         match record.state {
             crate::jobs::JobState::Done => {
@@ -191,14 +191,14 @@ async fn wait_for_saved_job(state: &AppState, job_id: &str) -> Result<VerbResult
                         error_codes::JOB_FAILED,
                         "recording save result is missing",
                         "the completed save job has no Stop response",
-                    )
+                    ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
                 })?)
                 .map_err(|error| {
                     CutError::new(
                         error_codes::JOB_FAILED,
                         "recording save result is invalid",
                         format!("the saved Stop response could not be read: {error}"),
-                    )
+                    ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
                 });
             }
             crate::jobs::JobState::Failed => {
@@ -207,7 +207,7 @@ async fn wait_for_saved_job(state: &AppState, job_id: &str) -> Result<VerbResult
                         error_codes::JOB_FAILED,
                         "recording save failed",
                         "the save job ended without an error detail",
-                    )
+                    ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
                 }));
             }
             _ if tokio::time::Instant::now() >= deadline => {

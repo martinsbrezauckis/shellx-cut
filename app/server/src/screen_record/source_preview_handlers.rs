@@ -98,9 +98,9 @@ fn expected_lease(args: Value) -> Result<(u64, String), CutError> {
     if args.expected_generation == 0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "expected_generation must be a positive native preview generation",
-            "generation zero is never issued by the preview lifecycle",
-        ));
+            "expected_generation must be a positive preview generation",
+            "the supplied generation is zero",
+        ).with_suggested_action("Call screen_record.preview_status and pass its current generation as expected_generation."));
     }
     if args.expected_lease_nonce.len() != 32
         || !args
@@ -111,8 +111,8 @@ fn expected_lease(args: Value) -> Result<(u64, String), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "expected_lease_nonce must be the opaque 128-bit preview lease nonce",
-            "use the exact lease_nonce returned by preview_start, preview_status, or preview_frame",
-        ));
+            "the supplied preview nonce is not a 32-character lowercase hex value",
+        ).with_suggested_action("Pass the exact lease_nonce returned by screen_record.preview_start or screen_record.preview_status."));
     }
     Ok((args.expected_generation, args.expected_lease_nonce))
 }
@@ -161,23 +161,32 @@ fn frame_value(
     let generation = status.generation.ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "native preview frame no longer has an active generation",
+            "the preview image is no longer current",
             "the preview owner released or replaced the source before the frame could be returned",
+        )
+        .with_suggested_action(
+            "Call screen_record.preview_status, then request the preview image again.",
         )
     })?;
     let bytes = frame.encoded();
     if bytes.is_empty() || bytes.len() > MAX_SOURCE_PREVIEW_FRAME_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "native preview frame exceeds the public memory bound",
-            "only 1 byte to 4 MiB BMP frames may leave the native preview owner",
+            "the preview image cannot be displayed",
+            "the preview image is empty or exceeds 4 MiB",
+        )
+        .with_suggested_action(
+            "Restart the preview; if this happens again, report this message to support.",
         ));
     }
     if bytes.len() < 2 || &bytes[..2] != b"BM" {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "native preview frame is not a BMP",
-            "only bounded BMP bytes may leave the native preview owner",
+            "the preview image cannot be displayed",
+            "the preview image is not a valid BMP file",
+        )
+        .with_suggested_action(
+            "Restart the preview; if this happens again, report this message to support.",
         ));
     }
     Ok(json!({
@@ -243,6 +252,10 @@ mod tests {
         let frame = SourcePreviewFrame::new(42, vec![1]).unwrap();
         let error = frame_value(status(None), Some(frame)).unwrap_err();
         assert_eq!(error.code, error_codes::CONFLICT);
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("screen_record.preview_status"));
     }
 
     #[test]

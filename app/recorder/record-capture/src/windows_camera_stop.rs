@@ -87,7 +87,7 @@ impl NativeCameraRun {
                         "native frame count overflowed",
                     )
                 })?;
-                let (seal, encoded_duration) =
+                let (seal, encoded_duration, count_note) =
                     finalize_windows_no_replace(stage, span_hns, frame_count)?;
                 let first = observations[0].started_at;
                 let end = first.checked_add(encoded_duration).ok_or_else(|| {
@@ -108,6 +108,9 @@ impl NativeCameraRun {
                 // Preserve the admitted first-frame CaptureClock anchor and
                 // native starts; project the verified encoded end exactly.
                 last.ended_at = end;
+                if let Some(note) = count_note {
+                    eprintln!("{note}");
+                }
                 Some(seal)
             }
             (false, None, _) => {

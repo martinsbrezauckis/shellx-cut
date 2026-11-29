@@ -177,7 +177,7 @@
         "idempotency": "not_applicable",
         "replayability": "not_applicable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "none",
         "facets": []

@@ -1,10 +1,13 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import type { KeyboardEvent } from 'react'
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
 import type { LibItem } from '../../lib/client'
 import { LibraryActions } from './LibraryActions'
 import { LibraryPoster } from './LibraryPoster'
 import { LibraryTags } from './LibraryTags'
-import { shortDur } from './model'
+import { shortDur, type LibraryWorking } from './model'
+import { Hint } from '../../components/Hint'
 
 type ItemAction = (item: LibItem) => void | Promise<void>
 type SaveTagsAction = (item: LibItem, draft: string) => void | Promise<void>
@@ -16,7 +19,7 @@ export interface LibraryCardProps {
   selected: boolean
   failedPoster: boolean
   hasProject: boolean
-  busy: string | null
+  working: LibraryWorking | null
   folders: string[]
   tagDraft: string
   activeTagFilter: string | null
@@ -47,7 +50,7 @@ export function LibraryCard({
   selected,
   failedPoster,
   hasProject,
-  busy,
+  working,
   folders,
   tagDraft,
   activeTagFilter,
@@ -72,7 +75,7 @@ export function LibraryCard({
   onToggleTagFilter,
 }: LibraryCardProps) {
   return (
-    <div
+    <Hint as="div"
       className={`lb-card ${selected ? 'is-selected' : ''}`}
       data-cut-library-card={item.id}
       data-cut-library-type={item.type}
@@ -93,33 +96,35 @@ export function LibraryCard({
       }}
       onContextMenu={(event) => { event.preventDefault(); onOpenMenu(event.clientX, event.clientY, item.id) }}
       onDragStart={(event) => event.preventDefault()}
-      title={item.media_ok === false ? undefined : 'Use Insert at playhead or Add to project'}
+      tip={item.media_ok === false ? undefined : 'Use Insert at playhead or Add to project'}
     >
       <div className={`lb-thumb lb-thumb--${item.type}`}>
-        <LibraryPoster item={item} failed={failedPoster} onFail={onPosterFail} />
-        <button
+        <LibraryPoster item={item} failed={failedPoster} onFail={onPosterFail} showDuration />
+        <IconButton
+          size="sm"
+          variant="secondary"
           className={`lb-select ${selected ? 'lb-select--on' : ''}`}
           data-cut-library-select={item.id}
-          title={selected ? 'Deselect' : 'Select (shift-click for a range)'}
-          aria-label={selected ? 'Deselect' : 'Select'}
-          aria-pressed={selected}
+          label={`Select ${item.name}`}
+          tooltip="Select (shift-click for a range)"
+          pressed={selected}
+          icon={selected ? <Icon name="check" size={14} /> : <span className="lb-select-empty" aria-hidden="true" />}
           onClick={(event) => onToggleSelect(item.id, event.shiftKey)}
-        >
-          {selected ? <Icon name="check" size={14} label="Selected" /> : <span className="lb-select-empty" aria-hidden="true" />}
-        </button>
-        <button
+        />
+        <IconButton
+          size="xs"
           className={`lb-fav ${item.favorite ? 'lb-fav--on' : ''}`}
           data-cut-library-fav={item.id}
-          title={item.favorite ? 'Unpin' : 'Pin to top'}
+          label="Pin to top"
+          tooltip={item.favorite ? 'Unpin' : 'Pin to top'}
+          pressed={!!item.favorite}
+          icon={<Icon name="favorite" size={14} />}
           onClick={() => { void onToggleFavorite(item) }}
-        >
-          <Icon name="favorite" size={16} label={item.favorite ? 'Unpin' : 'Pin to top'} />
-        </button>
-        {item.type !== 'image' ? <span className="lb-thumb-kind">{shortDur(item.probe?.duration_ms) || item.type}</span> : null}
+        />
       </div>
 
       <div className="lb-card-body">
-        <div className="lb-name" data-cut-library-name title={item.src_path ?? item.name}>{item.name}</div>
+        <Hint as="div" className="lb-name" data-cut-library-name tip={item.src_path ? displayMediaPath(item.src_path) : item.name}>{item.name}</Hint>
         {item.media_ok === false && (
           <span className="lb-missing-badge" data-cut-library-missing>
             {item.blob ? 'Managed copy missing' : 'Source missing'}
@@ -130,7 +135,7 @@ export function LibraryCard({
           <span className="lb-kind">{item.type}</span>
           {item.probe?.duration_ms ? <span> · {shortDur(item.probe.duration_ms)}</span> : null}
           {item.probe?.width && item.probe?.height ? <span> · {item.probe.width}×{item.probe.height}</span> : null}
-          {item.blob ? <span className="lb-portable" title="Stored copy in Library"> · <Icon name="copy" size={14} tone="brand" label="Stored copy" /></span> : null}
+          {item.blob ? <Hint className="lb-portable" tip="Stored copy in Library"> · <Icon name="copy" size={14} tone="brand" label="Stored copy" /></Hint> : null}
         </div>
         <LibraryTags
           item={item}
@@ -148,7 +153,7 @@ export function LibraryCard({
         <LibraryActions
           item={item}
           hasProject={hasProject}
-          busy={busy}
+          working={working}
           folders={folders}
           onAddToProject={onAddToProject}
           onInsertAtPlayhead={onInsertAtPlayhead}
@@ -160,6 +165,6 @@ export function LibraryCard({
           onOpenMenu={onOpenMenu}
         />
       </div>
-    </div>
+    </Hint>
   )
 }

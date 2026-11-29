@@ -169,18 +169,21 @@ pub(crate) async fn run_motion_command_spec(
             Some(ProcessTermination::DeadlineExceeded) => CutError::new(
                 error_codes::SIDECAR,
                 format!("ShellX Motion CLI timed out while trying to {operation}"),
-                format!("exceeded {}ms", spec.timeout_ms),
-            ),
+                format!("the operation exceeded {}ms", spec.timeout_ms),
+            )
+            .with_suggested_action("Wait for Motion to finish its current work, then try again."),
             Some(ProcessTermination::Cancelled(reason)) => CutError::new(
                 "job_cancelled",
-                format!("ShellX Motion CLI cancelled ({})", reason.label()),
-                "the owning background job stopped this external worker",
-            ),
+                format!("ShellX Motion CLI canceled ({})", reason.label()),
+                "the background job stopped before Motion finished",
+            )
+            .with_suggested_action("Start the Motion work again if it is still needed."),
             None => CutError::new(
                 error_codes::SIDECAR,
-                format!("ShellX Motion CLI failed while trying to {operation}"),
+                format!("ShellX Motion failed while trying to {operation}"),
                 error.to_string(),
-            ),
+            )
+            .with_suggested_action("Check the ShellX Motion installation and try again."),
         })?;
     if output.diagnostics_truncated() {
         return Err(CutError::new(
@@ -190,6 +193,9 @@ pub(crate) async fn run_motion_command_spec(
                 "limit is {} bytes per stream",
                 MOTION_COMMAND_OUTPUT_MAX_BYTES
             ),
+        )
+        .with_suggested_action(
+            "Try the Motion operation again; report the failure if its output is still too large.",
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -240,14 +246,18 @@ fn parse_motion_process_output(
         Ok(value) => Err(CutError::new(
             error_codes::SIDECAR,
             format!("ShellX Motion CLI could not {operation}"),
-            format!("process exited unsuccessfully after returning ok:true: {value}"),
+            format!("Motion stopped with an error after reporting success: {value}"),
+        )
+        .with_suggested_action(
+            "Check the Motion result and try again; report the inconsistent reply if it continues.",
         )),
         Err(error) if motion_json_envelope(stdout).is_some() => Err(error),
         Err(_) => Err(CutError::new(
             error_codes::SIDECAR,
-            format!("ShellX Motion CLI could not {operation}"),
+            format!("ShellX Motion could not {operation}"),
             tail(stderr, 1200),
-        )),
+        )
+        .with_suggested_action("Check the Motion error details and try again.")),
     }
 }
 
@@ -444,15 +454,21 @@ pub(crate) fn parse_motion_connector_stdout(stdout: &str) -> Result<Value, CutEr
     let json_line = motion_json_envelope(stdout).ok_or_else(|| {
         CutError::new(
             error_codes::SIDECAR,
-            "ShellX Motion connector emitted no JSON result",
+            "ShellX Motion returned no readable result",
             tail(stdout, 800),
+        )
+        .with_suggested_action(
+            "Try the Motion operation again; report the unreadable result if it continues.",
         )
     })?;
     let value: Value = serde_json::from_str(json_line).map_err(|error| {
         CutError::new(
             error_codes::SIDECAR,
-            "ShellX Motion connector emitted invalid JSON",
+            "ShellX Motion returned an unreadable result",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Try the Motion operation again; report the unreadable result if it continues.",
         )
     })?;
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -490,7 +506,8 @@ fn motion_result_error(value: &Value) -> CutError {
             error_codes::RENDER_CANCELLED,
             "ShellX Motion render was stopped",
             upstream_message,
-        );
+        )
+        .with_suggested_action("Start the Motion render again if it is still needed.");
     }
     if upstream_code == Some(error_codes::JOB_QUEUE_TIMEOUT) {
         return CutError::new(
@@ -504,10 +521,14 @@ fn motion_result_error(value: &Value) -> CutError {
         code @ (error_codes::JOB_UNKNOWN | error_codes::JOB_EXPIRED | error_codes::JOB_NOT_VISIBLE),
     ) = upstream_code
     {
-        let error = CutError::new(code, upstream_message, "ShellX Motion job query refused");
-        return suggested_action
-            .map(|action| error.clone().with_suggested_action(action))
-            .unwrap_or(error);
+        return CutError::new(
+            code,
+            upstream_message,
+            "ShellX Motion could not find or show the requested job",
+        )
+        .with_suggested_action(
+            suggested_action.unwrap_or("Call motion.job.list and choose a current job id."),
+        );
     }
     CutError::new(
         error_codes::SIDECAR,
@@ -517,6 +538,9 @@ fn motion_result_error(value: &Value) -> CutError {
             .cloned()
             .unwrap_or_else(|| json!(value))
             .to_string(),
+    )
+    .with_suggested_action(
+        suggested_action.unwrap_or("Check the Motion error details and try again."),
     )
 }
 
@@ -573,7 +597,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(cancelled.code, error_codes::RENDER_CANCELLED);
         assert!(cancelled.message.contains("stopped"));
-        assert_eq!(cancelled.suggested_action, None);
+        assert_eq!(
+            cancelled.suggested_action.as_deref(),
+            Some("Start the Motion render again if it is still needed.")
+        );
 
         let busy = parse_motion_process_output(
             r#"{"ok":false,"command":"render","error":{"code":"job_queue_timeout","message":"queue deadline exhausted"}}"#,

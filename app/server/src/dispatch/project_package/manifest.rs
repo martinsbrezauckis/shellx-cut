@@ -121,13 +121,13 @@ fn verify_manifest_members(
     if actual != expected {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "portable package member set does not match its manifest",
+            "Portable copy files do not match the planned list",
             format!(
                 "expected {} members, found {}",
                 expected.len(),
                 actual.len()
             ),
-        ));
+        ).with_suggested_action("Make the portable copy again; if this repeats, report the planned and found file counts."));
     }
     for member in &manifest.members {
         if cancel.is_cancelled() {
@@ -136,18 +136,18 @@ fn verify_manifest_members(
         if !is_manifest_member_path(&member.path) {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "portable package manifest contains an unsafe member path",
-                member.path.clone(),
-            ));
+                "portable copy lists a file with an unsafe path",
+                format!("listed file path '{}' contains unsafe parts", member.path),
+            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the listed path '{}'.", member.path)));
         }
         let mut file = open_plain_regular(&package_dir.join(&member.path))?;
         let (bytes, sha256) = stream_sha256(&mut file, Some(cancel))?;
         if bytes != member.bytes || format!("sha256:{sha256}") != member.sha256 {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "portable package member failed checksum verification",
-                member.path.clone(),
-            ));
+                "A file in the portable copy differs from the planned content",
+                format!("copied file '{}' differs from its recorded size or content", member.path),
+            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the copied file '{}'.", member.path)));
         }
     }
     Ok(())
@@ -175,9 +175,9 @@ fn collect_regular_members(
         {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "portable package contains an unsafe filesystem member",
-                entry.path().display().to_string(),
-            ));
+                "portable copy contains a file with an unsafe name",
+                format!("{} has an unsafe name", entry.path().display()),
+            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the path {}.", entry.path().display())));
         }
         let metadata = fs::symlink_metadata(entry.path())?;
         let child_relative = relative.join(name);
@@ -187,23 +187,23 @@ fn collect_regular_members(
             let member = child_relative.to_str().ok_or_else(|| {
                 CutError::new(
                     error_codes::CONFLICT,
-                    "portable package member name is not UTF-8",
-                    entry.path().display().to_string(),
-                )
+                    "portable copy contains a file name that cannot be shown as text",
+                    format!("{} has a file name outside standard text", entry.path().display()),
+                ).with_suggested_action(format!("Rename the source file for {} using standard characters, then make the portable copy again.", entry.path().display()))
             })?;
             if !members.insert(member.replace('\\', "/")) {
                 return Err(CutError::new(
                     error_codes::CONFLICT,
-                    "portable package has duplicate member paths",
-                    member.to_string(),
-                ));
+                    "portable copy contains two files with the same path",
+                    format!("file path '{member}' appears more than once"),
+                ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the duplicate path '{member}'.")));
             }
         } else {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "portable package contains a non-regular member",
-                entry.path().display().to_string(),
-            ));
+                "portable copy contains a linked or special item",
+                format!("{} is neither a normal file nor a folder", entry.path().display()),
+            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the path {}.", entry.path().display())));
         }
     }
     Ok(())

@@ -38,6 +38,13 @@ pub fn install_for_this_process() {
     for dir in [&user, &state] {
         let _ = std::fs::create_dir_all(dir);
     }
+    // Source approvals use the same private key as job temporaries. Keep the
+    // isolated test home private even when the host's umask permits group writes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700));
+    }
     std::env::set_var("SHELLX_CUT_HOME", &state);
     std::env::set_var("HOME", &user);
     std::env::set_var("USERPROFILE", &user);

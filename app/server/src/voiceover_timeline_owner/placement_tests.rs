@@ -305,7 +305,6 @@ fn retry_after_clip_and_asset_removal_refuses_without_reusing_or_duplicating_ids
         .all(|clip| clip.id() != Some(first.clip_id.as_str())));
     assert_eq!(store.log.read_all().unwrap(), before_retry);
 }
-
 #[tokio::test]
 async fn stale_preview_ack_is_rejected_after_ws_command_correlation() {
     let bridge = crate::ui_bridge::UiBridge::default();
@@ -341,9 +340,11 @@ async fn stale_preview_ack_is_rejected_after_ws_command_correlation() {
         start_ms: 40,
         out_ms: Some(80),
     };
+    let error = request.await_ack(&bridge).await.unwrap_err();
+    assert_eq!(error.code, error_codes::CONFLICT);
     assert_eq!(
-        request.await_ack(&bridge).await.unwrap_err().code,
-        error_codes::CONFLICT
+        error.suggested_action.as_deref(),
+        Some("Call voiceover.tick and retry playback with the current take request.")
     );
     answerer.await.unwrap();
 }

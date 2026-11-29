@@ -87,13 +87,47 @@ export interface RecordingMakeEditableResult {
   camera_asset: string | null
 }
 
+export interface UiUpdateResult {
+  applied: boolean
+  changed: boolean
+  verb: 'ui.update'
+  request_id: number
+  requested: { operation: 'read' | 'check' }
+  state: UiStateResult
+  update: { current: string; checked: boolean; checked_at: number | null; next_check_after: number | null; checking: boolean; offered_version: string | null; check_on_launch: boolean; sentence: string; install: string }
+}
+
+/** Shortcut data returned by ui.keymap read and export. */
+export interface UiKeymapResult {
+  applied: boolean
+  changed: boolean
+  verb: 'ui.keymap'
+  request_id: number
+  window: 'desktop' | 'browser'
+  requested: { operation: string; action?: string; binding?: string; profile?: string; preset?: string }
+  state: UiStateResult
+  keymap?: {
+    actions?: Array<{ id: string; label: string; group: string; binding: string; default_binding: string; changed: boolean; overridden: boolean; editable: boolean; conflict: boolean }>
+    /** The row after bind, clear or reset; `conflict` is true when another action uses the same key. */
+    action?: { id: string; label: string; group: string; binding: string; default_binding: string; changed: boolean; overridden: boolean; editable: boolean; conflict: boolean }
+    active_profile?: null
+    presets?: Array<{ id: string; label: string; description: string }>
+    profile?: string
+    issues?: string[]
+  }
+}
+
 /** ui.state result. Keep the relay's path-safe fields typed for UI-internal
  * satisfied-state checks without importing the app layer back into lib/. */
 export interface UiStateResult {
   schema: 'shellx-cut/ui-state/2'
   connected: true
   ui_clients: number
+  state_window: 'desktop' | 'browser'
   state_revision: number
+  update?: { offered_version: string | null; checking: boolean } | null
+  keymap?: { active_profile: null; changed_count: number }
+  theme?: 'dark' | 'light'
   playhead_ms: number
   selected_clip_ids: string[]
   open_surface_ids: string[]
@@ -1606,6 +1640,8 @@ export interface VerbResults {
   'project.undo': { to_op: string | null; cursor: number; undo_available: boolean; redo_available: boolean }
   'project.redo': { to_op: string | null; cursor: number; undo_available: boolean; redo_available: boolean }
   'ui.state': UiStateResult
+  'ui.update': UiUpdateResult
+  'ui.keymap': UiKeymapResult
   'render.compare': PreviewComparisonResult
   'project.brand': { brand: BrandKit | null; cleared: boolean }
   'verify.brand': BrandCheckResult

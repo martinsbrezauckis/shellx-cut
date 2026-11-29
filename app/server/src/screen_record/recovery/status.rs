@@ -6,7 +6,7 @@ use cut_core::{error_codes, CutError};
 use record_recovery::{is_plain_dir, recovery_status, CaptureRecoveryStatus};
 use serde::Serialize;
 
-use super::validate_capture_id;
+use super::{is_capture_candidate, validate_capture_id};
 
 pub(super) fn for_project(
     project_dir: &Path,
@@ -56,8 +56,8 @@ pub(crate) fn status_page(
         CutError::new(
             error_codes::IO,
             "could not read screen-record recovery cache",
-            "check that the project cache directory is readable",
-        )
+            "the recording cache folder could not be opened",
+        ).with_suggested_action("Reconnect or restore access to this project's drive, then call screen_record.recovery_status again.")
     })?;
     // One pass keeps only the next page: a received project may hold any
     // number of folders in its capture cache.
@@ -72,6 +72,7 @@ pub(crate) fn status_page(
             .filter(|_| is_plain_dir(&entry.path()).unwrap_or(false))
             .and_then(|_| entry.file_name().into_string().ok())
             .filter(|id| validate_capture_id(id).is_ok())
+            .filter(|id| is_capture_candidate(&entry.path(), id))
         else {
             continue;
         };
@@ -125,7 +126,7 @@ mod paging_tests {
     #[test]
     fn status_pages_visit_every_capture_once_in_order() {
         let temp = tempfile::tempdir().unwrap();
-        let mut expected: Vec<String> = (0..37).map(|n| format!("capture-{n:03}")).collect();
+        let mut expected: Vec<String> = (0..37).map(|n| format!("cap_{n:03}")).collect();
         for id in expected.iter().rev() {
             std::fs::create_dir(temp.path().join(id)).unwrap();
         }

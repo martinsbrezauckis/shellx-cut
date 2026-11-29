@@ -21,13 +21,21 @@
 // drawer is a human convenience over a verb an agent calls directly). The
 // verb is the contract; this is one client of it.
 //
-// Callers: App.tsx (mounted when open). Deps: lib/client (verbs); shares the
-// unified `.cd-*` drawer shell (../drawer.css) — no bespoke .mb-* CSS.
+// Callers: App.tsx (mounted when open). Deps: lib/client (verbs); draws in the
+// shared Drawer (ds/overlays) — no bespoke .mb-* CSS.
 
 import { useEffect, useMemo, useState } from 'react'
 import { callVerb, type Project } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { Button } from '../../ds/controls'
+import { Checkbox } from '../../ds/controls'
+import { Select, Slider } from '../../ds/inputs'
+import { Drawer } from '../../ds/overlays'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { AvailabilityGroup } from '../../lib/availability'
+import { mediaBasename } from '../../lib/mediaPath'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { stepFor } from '../drawers/StartState'
+import '../drawers/drawers.css'
 
 export interface MusicBedProps {
   project: Project | null
@@ -65,7 +73,7 @@ function bedCandidates(project: Project | null): BedCandidate[] {
     // image assets are footage/stills — not a music bed.
     if (kind !== 'audio') continue
     // Label = the file basename (path tail), falling back to the asset id.
-    const base = asset.path ? asset.path.split('/').pop() || id : id
+    const base = asset.path ? mediaBasename(asset.path) || id : id
     out.push({ id, label: base, kind })
   }
   return out
@@ -75,7 +83,6 @@ const BED_GAIN_DEFAULT = -18 // the bed sits clearly under the VO (verb default)
 const DUCK_DB_DEFAULT = -15 // reduction inside speech windows (verb default)
 
 export default function MusicBed({ project, onClose }: MusicBedProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const candidates = useMemo(() => bedCandidates(project), [project])
   const [assetId, setAssetId] = useState<string>('')
   const [bedGain, setBedGain] = useState<number>(BED_GAIN_DEFAULT)
@@ -106,9 +113,9 @@ export default function MusicBed({ project, onClose }: MusicBedProps) {
         on: !originalMuted,
         rationale: originalMuted ? 'unmute original audio' : 'mute original audio under the music bed',
       })
-      if (!r.ok) setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'edit.mute failed'}`)
+      if (!r.ok) setErr(humanFailureMessage(r.error, 'The original audio could not be changed. Try again.'))
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setMuteBusy(false)
     }
@@ -139,194 +146,94 @@ export default function MusicBed({ project, onClose }: MusicBedProps) {
       if (r.ok) {
         setResult(r.result as AddMusicResult)
       } else {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'audio.add_music failed'}`)
+        setErr(humanFailureMessage(r.error, 'Music could not be added. Try again.'))
       }
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="cd-scrim" data-cut-musicbed-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-musicbed
-        data-cut-musicbed-open="true"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Music bed"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Music bed</h2>
-            <p className="cd-sub">
-              Place imported music under your video and lower it automatically while someone speaks.
-            </p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-musicbed-close onClick={onClose}>
-            Close
-          </button>
-        </header>
-
-        <div className="cd-body">
-          {candidates.length === 0 ? (
-            // Teach the verb that fills this empty state.
-            <div className="cd-empty" data-cut-musicbed-empty>
-              No music imported yet.
-              <br />
-              Open Assets and import an audio file, then return here.
-            </div>
-          ) : (
-            <>
-              {/* asset picker */}
-              <label className="cd-field">
-                <span className="cd-field-label">Music file</span>
-                <select
-                  className="cd-sel"
-                  data-cut-musicbed-asset
-                  value={assetId}
-                  onChange={(e) => setAssetId(e.target.value)}
-                >
-                  {candidates.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {/* bed gain */}
-              <label className="cd-field">
-                <span className="cd-field-label">
-                  Music level <span className="cd-val" data-cut-musicbed-bedgain>{bedGain} dB</span>
-                </span>
-                <input
-                  className="cd-range"
-                  data-cut-musicbed-bedgain-input
-                  type="range"
-                  min={-40}
-                  max={0}
-                  step={1}
-                  value={bedGain}
-                  onChange={(e) => setBedGain(Number(e.target.value))}
+    <Drawer
+      title="Music bed"
+      description="Place imported music under your video and lower it automatically while someone speaks."
+      onClose={onClose}
+      closeProps={{ 'data-cut-musicbed-close': '' }}
+      scrimProps={{ 'data-cut-musicbed-scrim': '' }}
+      data-cut-musicbed
+      data-cut-musicbed-open="true"
+    >
+      <div className="dr-body">
+        <AvailabilityGroup
+          id="music-start" conditions={{ 'drawers.no-music': candidates.length === 0 }} blocked="replace"
+          renderEmpty={(answer, line) => {
+            const step = stepFor(answer)
+            return (
+              <div data-cut-musicbed-empty>
+                <EmptyState
+                  form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                  action={step ? <Button variant="cut" data-cut-action="music-import" onClick={step.run}>{step.label}</Button> : undefined}
                 />
-              </label>
-
-              {/* duck toggle + depth */}
-              <div className="cd-field">
-                <label className="cd-toggle" data-cut-musicbed-duck-toggle>
-                  <input
-                    type="checkbox"
-                    data-cut-musicbed-duck
-                    checked={duckOn}
-                    onChange={(e) => setDuckOn(e.target.checked)}
-                  />
-                  <span className="cd-field-label">Lower music under speech</span>
-                </label>
-                {duckOn && (
-                  <label className="cd-duck-depth">
-                    <span className="cd-field-label">
-                      Reduce music by <span className="cd-val" data-cut-musicbed-duckdb>{Math.abs(duckDb)} dB</span>
-                    </span>
-                    <input
-                      className="cd-range"
-                      data-cut-musicbed-duckdb-input
-                      type="range"
-                      min={-30}
-                      max={-1}
-                      step={1}
-                      value={duckDb}
-                      onChange={(e) => setDuckDb(Number(e.target.value))}
-                    />
-                  </label>
-                )}
               </div>
+            )
+          }}
+        >
+          <>
+            <Select
+              label="Music file" data-cut-musicbed-asset value={assetId}
+              options={candidates.map((c) => ({ value: c.id, label: c.label }))}
+              onChange={(id) => setAssetId(id)}
+            />
 
-              {/* beat markers toggle */}
-              <label className="cd-toggle" data-cut-musicbed-beats-toggle>
-                <input
-                  type="checkbox"
-                  data-cut-musicbed-beats
-                  checked={beatMarkers}
-                  onChange={(e) => setBeatMarkers(e.target.checked)}
-                />
-                <span className="cd-field-label">Mark beats on the ruler</span>
-              </label>
+            <div className="dr-field">
+              <span className="dr-field__label">Music level <span className="dr-val" data-cut-musicbed-bedgain>{bedGain} dB</span></span>
+              <Slider aria-label="Music level" data-cut-musicbed-bedgain-input min={-40} max={0} step={1} value={bedGain} onChange={setBedGain} defaultValue={BED_GAIN_DEFAULT} formatValue={(v) => `${v} dB`} />
+            </div>
 
-              {/* N1: mute the original footage audio (its own track) so the
-                  bed can stand alone. Fires immediately; reflects server truth
-                  so it survives reload without changing the track level. */}
-              {baseAudio && (
-                <label
-                  className="cd-toggle"
-                  data-cut-musicbed-mute-original-toggle
-                  title={`toggle the original footage audio track (${baseAudio.id})`}
-                >
-                  <input
-                    type="checkbox"
-                    data-cut-musicbed-mute-original
-                    checked={originalMuted}
-                    disabled={muteBusy}
-                    onChange={() => void toggleOriginalMute()}
-                  />
-                  <span className="cd-field-label">
-                    Mute original video audio
-                  </span>
-                </label>
-              )}
-
-              {/* the trust note — the recorded result appears on the timeline */}
-              <p className="cd-note cd-note--readable">
-                Speech reductions and beat markers are saved with the project and shown directly on the timeline.
-              </p>
-
-              <button
-                className="cd-btn cd-btn--primary"
-                data-cut-musicbed-apply
-                disabled={busy || !assetId}
-                aria-busy={busy}
-                onClick={() => void fire()}
-              >
-                {busy ? 'Placing…' : 'Add music bed'}
-              </button>
-
-              {err && (
-                <div className="cd-err" data-cut-musicbed-error role="alert">
-                  {err}
+            <div className="dr-field">
+              <Checkbox label="Lower music under speech" data-cut-musicbed-duck checked={duckOn} onChange={(e) => setDuckOn(e.target.checked)} />
+              {duckOn && (
+                <div className="dr-field">
+                  <span className="dr-field__label">Reduce music by <span className="dr-val" data-cut-musicbed-duckdb>{Math.abs(duckDb)} dB</span></span>
+                  <Slider aria-label="Reduce music by" data-cut-musicbed-duckdb-input min={-30} max={-1} step={1} value={duckDb} onChange={setDuckDb} defaultValue={DUCK_DB_DEFAULT} formatValue={(v) => `${Math.abs(v)} dB`} />
                 </div>
               )}
+            </div>
 
-              {/* post-fire receipt: exactly what the op recorded (the same
-                  numbers the timeline now draws — not a separate computation) */}
-              {result && (
-                <div className="cd-result" data-cut-musicbed-result role="status" aria-live="polite">
-                  <div className="cd-result-head">Music placed{result.created_track ? ' on a new track' : ''}</div>
-                  <dl className="cd-result-grid">
-                    <dt>music level</dt>
-                    <dd>{result.bed_gain_db} dB</dd>
-                    <dt>duration</dt>
-                    <dd>{(result.bed_duration_ms / 1000).toFixed(1)}s</dd>
-                    <dt>speech reductions</dt>
-                    <dd data-cut-musicbed-result-windows>{result.ducked_windows}</dd>
-                    <dt>beat markers</dt>
-                    <dd data-cut-musicbed-result-beats>{result.beats_marked}</dd>
-                  </dl>
-                  <div className="cd-result-foot">
-                    The timeline now shows the music track, speech reductions, and beat markers.
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </aside>
-    </div>
+            <Checkbox label="Mark beats on the ruler" data-cut-musicbed-beats checked={beatMarkers} onChange={(e) => setBeatMarkers(e.target.checked)} />
+
+            {/* The original footage audio lives on its own track; with no such track there is nothing to mute. */}
+            {baseAudio && (
+              <Checkbox label="Mute original video audio" data-cut-musicbed-mute-original checked={originalMuted} busy={muteBusy ? 'quiet' : undefined} onChange={() => void toggleOriginalMute()} />
+            )}
+
+            <p className="dr-note">Speech reductions and beat markers are saved with the project and shown directly on the timeline.</p>
+
+            <Button variant="primary" data-cut-musicbed-apply busy={busy} onClick={() => void fire()}>{busy ? 'Placing…' : 'Add music bed'}</Button>
+
+            {err && <Notice tone="error" live="assertive" data-cut-musicbed-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-musicbed-error-dismiss': '' }}>{err}</Notice>}
+
+            {result && (
+              <div className="dr-result" data-cut-musicbed-result role="status" aria-live="polite">
+                <div className="dr-result__head">Music placed{result.created_track ? ' on a new track' : ''}</div>
+                <dl className="dr-result__grid">
+                  <dt>music level</dt>
+                  <dd>{result.bed_gain_db} dB</dd>
+                  <dt>duration</dt>
+                  <dd>{(result.bed_duration_ms / 1000).toFixed(1)}s</dd>
+                  <dt>speech reductions</dt>
+                  <dd data-cut-musicbed-result-windows>{result.ducked_windows}</dd>
+                  <dt>beat markers</dt>
+                  <dd data-cut-musicbed-result-beats>{result.beats_marked}</dd>
+                </dl>
+                <div className="dr-note">The timeline now shows the music track, speech reductions, and beat markers.</div>
+              </div>
+            )}
+          </>
+        </AvailabilityGroup>
+      </div>
+    </Drawer>
   )
 }

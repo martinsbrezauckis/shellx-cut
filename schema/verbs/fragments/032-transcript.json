@@ -5,7 +5,7 @@
     {
       "name": "transcript.remove_silences",
       "domain": "transcript",
-      "description": "Remove pauses (verb `transcript.remove_silences`) from detected silence in the edit. Timeline-wide by default; optional asset/track narrows scope. Choose the required pause removal amount with `aggressiveness`: Light (`calm`) removes pauses of at least 1200 ms and keeps 200 ms at each end; Standard (`natural`) uses 700/120 ms; Strong (`jumpy`) uses 350/60 ms. ONE op per removed span (skim-reviewable).",
+      "description": "Remove pauses (verb `transcript.remove_silences`) from detected silence in the edit. Timeline-wide by default; optional asset/track narrows scope. Choose the required pause removal amount with `aggressiveness`: Light (`calm`) removes pauses of at least 1200 ms and keeps 200 ms at each end; Standard (`natural`) uses 700/120 ms; Strong (`jumpy`) uses 350/60 ms. ONE op per removed span (skim-reviewable). A ripple is refused while it would move clips on a locked track.",
       "args": {
         "type": "object",
         "required": [
@@ -81,7 +81,7 @@
     {
       "name": "transcript.remove_fillers",
       "domain": "transcript",
-      "description": "Remove filler words (verb `transcript.remove_fillers`; default lexicon 'um','uh','erm','ah','hmm','mhm'). Timeline-wide by default; optional asset/track narrows scope. ONE op per removed run. Custom lexicon overrides the default English filler list; entries are lowercased and stripped to alphanumeric characters using the same normalization as transcript words. With no transcript in scope it is refused, never an empty ok: captions not installed gives the shared refusal (code sidecar, Install captions or system.setup_perception); captions installed but nothing transcribed gives not_found naming media.transcribe. A transcribed asset with nothing found stays ok and says so.",
+      "description": "Remove filler words (verb `transcript.remove_fillers`; default lexicon 'um','uh','erm','ah','hmm','mhm'). Timeline-wide by default; optional asset/track narrows scope. ONE op per removed run. Custom lexicon overrides the default English filler list; entries are lowercased and stripped to alphanumeric characters using the same normalization as transcript words. With no transcript in scope it is refused, never an empty ok: captions not installed gives the shared refusal (code sidecar, Install captions or system.setup_perception); captions installed but nothing transcribed gives not_found naming media.transcribe. A transcribed asset with nothing found stays ok and says so. A ripple is refused while it would move clips on a locked track.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -137,7 +137,7 @@
     {
       "name": "transcript.remove_retakes",
       "domain": "transcript",
-      "description": "Auto-remove repeated line ATTEMPTS (retakes / do-overs) from a talking-head transcript, KEEPING the best take. Segments the transcript into utterances (sentence punctuation OR a pause gap > pause_ms), detects runs of consecutive near-identical utterances by token-sequence similarity (normalized Levenshtein ≥ similarity), keeps ONE per run (keep: last=good final take | first | longest) and ripple-cuts the rest — reusing transcript.remove_fillers' cut path (the cut ripples all tracks for AV sync). Timeline-wide by default; optional asset/track narrows scope. min_words ignores 1-2 word utterances. No transcribed asset in scope → actionable transcribe-first error; no retakes found → ok with removed_takes:0 (clean no-op).",
+      "description": "Auto-remove repeated line ATTEMPTS (retakes / do-overs) from a talking-head transcript, KEEPING the best take. Segments the transcript into utterances (sentence punctuation OR a pause gap > pause_ms), detects runs of consecutive near-identical utterances by token-sequence similarity (normalized Levenshtein ≥ similarity), keeps ONE per run (keep: last=good final take | first | longest) and ripple-cuts the rest — reusing transcript.remove_fillers' cut path (the cut ripples all tracks for AV sync). Timeline-wide by default; optional asset/track narrows scope. min_words ignores 1-2 word utterances. No transcribed asset in scope → actionable transcribe-first error; no retakes found → ok with removed_takes:0 (clean no-op). A ripple is refused while it would move clips on a locked track.",
       "args": {
         "type": "object",
         "additionalProperties": false,

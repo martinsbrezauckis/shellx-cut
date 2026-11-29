@@ -1,88 +1,62 @@
-import { useEffect, useRef, useState } from 'react'
+import { useControl } from '../../lib/availability'
+import { IconButton } from '../../ds/controls'
+import { Menu } from '../../ds/overlays'
 import { Icon } from '../../icons'
 import { MAX_CHAT_ATTACHMENTS, type ChatAttachmentOption } from './attachmentModel'
 
 interface AttachmentPickerProps {
   options: ChatAttachmentOption[]
   selected: string[]
-  disabled: boolean
+  /** The conversation cannot take a message (an unreadable one): the picker greys with its reason. */
+  unreadable?: boolean
   onToggle: (id: string) => void
 }
 
-export default function AttachmentPicker({ options, selected, disabled, onToggle }: AttachmentPickerProps) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (event: MouseEvent) => {
-      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) setOpen(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setOpen(false)
-      rootRef.current?.querySelector<HTMLButtonElement>('[data-cut-chat-attach]')?.focus()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey, true)
-    }
-  }, [open])
-
-  useEffect(() => {
-    if (disabled || options.length === 0) setOpen(false)
-  }, [disabled, options.length])
-
+/** Attach project assets to the next request. Greyed with its reason when there is
+ * nothing to attach; past the limit the remaining options grey one by one. The
+ * draft stays editable while a request runs, so this works then too. */
+export default function AttachmentPicker({ options, selected, unreadable = false, onToggle }: AttachmentPickerProps) {
   const atLimit = selected.length >= MAX_CHAT_ATTACHMENTS
-
+  // The options past the limit share one answer (the ones already chosen stay usable to be removed).
+  const attachOption = useControl('chat-attachment', { 'transcript.chat-attach-limit': atLimit })
+  const attach = useControl('chat-attach', {
+    'transcript.chat-unreadable': unreadable,
+    'transcript.chat-no-assets': options.length === 0,
+  })
   return (
-    <div className="chat__attachment-picker" ref={rootRef}>
-      <button
-        type="button"
-        className={`chat__attach ${open ? 'chat__attach--open' : ''}`}
-        data-cut-chat-attach
-        aria-label="Attach project asset"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        disabled={disabled || options.length === 0}
-        title={options.length === 0 ? 'Import an asset before attaching it' : 'Attach project asset'}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Icon name="attach" size={16} />
-      </button>
-      {open && (
-        <div className="chat__attachment-menu" data-cut-chat-attachment-menu>
-          <div className="chat__attachment-menu-head">
-            <span>Project assets</span>
-            <span>{selected.length}/{MAX_CHAT_ATTACHMENTS}</span>
-          </div>
-          <div className="chat__attachment-options" role="listbox" aria-label="Project assets" aria-multiselectable="true">
-            {options.map((option) => {
-              const isSelected = selected.includes(option.id)
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className={`chat__attachment-option ${isSelected ? 'chat__attachment-option--selected' : ''}`}
-                  data-cut-chat-attachment={option.id}
-                  disabled={atLimit && !isSelected}
-                  title={option.label}
-                  onClick={() => onToggle(option.id)}
-                >
-                  <Icon name={isSelected ? 'check' : 'file'} size={14} />
-                  <span>{option.label}</span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
+    <div className="chat__attachment-picker">
+      <Menu
+        label="Project assets"
+        side="top"
+        align="start"
+        data-cut-chat-attachment-menu=""
+        trigger={
+          <IconButton
+            variant="secondary"
+            data-cut-action="chat-attach"
+            data-cut-chat-attach
+            label="Attach project asset"
+            icon={<Icon name="attach" size={16} />}
+            availability={attach}
+          />
+        }
+        items={[
+          { type: 'label', label: `Project assets ${selected.length}/${MAX_CHAT_ATTACHMENTS}` },
+          ...options.map((option) => {
+            const isSelected = selected.includes(option.id)
+            return {
+              label: option.label,
+              checked: isSelected,
+              keepOpen: true,
+              title: option.label,
+              'data-cut-action': 'chat-attachment',
+              'data-cut-chat-attachment': option.id,
+              availability: isSelected ? undefined : attachOption,
+              onSelect: () => onToggle(option.id),
+            }
+          }),
+        ]}
+      />
     </div>
   )
 }

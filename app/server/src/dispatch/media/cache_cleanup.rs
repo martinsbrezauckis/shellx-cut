@@ -62,6 +62,9 @@ pub(super) fn remove_owned_cache_outputs_locked(
                         cut_core::error_codes::CONFLICT,
                         "cache file was already absent",
                         "the pending rebuild reservation was removed without deleting a file",
+                    )
+                    .with_suggested_action(
+                        "Continue editing; the missing cache file needs no cleanup.",
                     ),
                 ))
             }

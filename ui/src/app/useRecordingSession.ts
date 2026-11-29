@@ -379,7 +379,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     countdownRef.current = null
     busyRef.current = false
     toggleGateRef.current.setInFlight(false)
-    publish({ phase: 'idle', countdownRemaining: 0, message: 'Countdown cancelled. Nothing was recorded.' })
+    publish({ phase: 'idle', countdownRemaining: 0, message: 'Countdown canceled. Nothing was recorded.' })
   }, [publish])
 
   const requestStart = useCallback(async (draft?: RecordingPreset | null, seconds = draft?.startCountdownSeconds ?? countdownSeconds) => {

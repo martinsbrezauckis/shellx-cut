@@ -1,7 +1,9 @@
 import { memo, type KeyboardEvent, type MouseEvent } from 'react'
 import { Icon } from '../../icons'
+import { Button, IconButton } from '../../ds/controls'
 import { TRACK_HEIGHT, msToPx, shortDur, type LaidItem } from './layout'
 import WaveformCanvas from './WaveformCanvas'
+import { Hint } from '../../components/Hint'
 
 /** Height (px) of the slim waveform strip drawn at the bottom of a VIDEO clip. */
 const WAVE_VIDEO_STRIP_H = 18
@@ -54,10 +56,10 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
   if (item.kind === 'gap') {
     // Gaps are content, not absence: hatched, hover shows duration.
     return (
-      <div
+      <Hint as="div"
         className="tl-gap"
         style={{ left, width }}
-        title={`gap ${shortDur(item.durMs)}`}
+        tip={`Gap ${shortDur(item.durMs)}`}
         data-cut-gap={item.id}
       />
     )
@@ -67,8 +69,18 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
   const pipTitle = item.transform
     ? `PiP ${Math.round(item.transform.scale * 100)}% @ (${item.transform.x.toFixed(2)}, ${item.transform.y.toFixed(2)})`
     : undefined
-  const clipTitle = `${label} · ${shortDur(item.durMs)}${pipTitle ? ` · ${pipTitle}` : ''}`
+  const clipTitle = `${label} · ${shortDur(item.durMs)}${pipTitle ? ` · ${pipTitle}` : ''}${offline ? ' · Source file missing' : ''}`
   const openKeyboardMenu = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Enter on the focused clip selects it (Ctrl/Cmd adds, as with the mouse). Space is NOT
+    // bound here: it stays Play everywhere. The timeline owns the selection rule and listens.
+    if (event.key === 'Enter' && event.target === event.currentTarget) {
+      event.preventDefault()
+      event.currentTarget.dispatchEvent(new CustomEvent('cut:clip-key-select', {
+        bubbles: true,
+        detail: { id: item.id, ctrlKey: event.ctrlKey, metaKey: event.metaKey },
+      }))
+      return
+    }
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
     event.preventDefault()
     const rect = event.currentTarget.getBoundingClientRect()
@@ -86,10 +98,10 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
   if (subFrame) {
     const frameMs = (1000 / fps).toFixed(1)
     return (
-      <div
+      <Hint as="div"
         className={['tl-clip', `tl-clip--${item.kind}`, 'tl-clip--subframe', selected ? 'tl-clip--selected' : ''].join(' ')}
         style={{ left }}
-        title={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). Select it and press Delete to remove it.`}
+        tip={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). Select it and press Delete to remove it.`}
         data-cut-action="clip"
         data-cut-clip={item.id}
         data-cut-subframe="true"
@@ -101,11 +113,11 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         onKeyDown={openKeyboardMenu}
       >
         <span className="tl-clip-subframe-mark" aria-hidden="true">!</span>
-      </div>
+      </Hint>
     )
   }
   return (
-    <div
+    <Hint as="div"
       className={[
         'tl-clip',
         `tl-clip--${item.kind}`,
@@ -117,7 +129,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         offline ? 'tl-clip--offline' : '',
       ].join(' ')}
       style={{ left, width }}
-      title={clipTitle}
+      tip={clipTitle}
       data-cut-action="clip"
       data-cut-clip={item.id}
       data-cut-locked={locked || undefined}
@@ -143,7 +155,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
               className="tl-clip-film"
               data-cut-clip-film={item.id}
               style={{
-                backgroundImage: `linear-gradient(rgba(0,0,0,0.28), rgba(0,0,0,0.46)), url(${filmstrip.url})`,
+                backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstrip.url})`,
                 backgroundSize: `100% 100%, auto 100%`,
                 backgroundPosition: `0 0, left center`,
                 backgroundRepeat: `no-repeat, repeat-x`,
@@ -159,7 +171,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
             className="tl-clip-film"
             data-cut-clip-film={item.id}
             style={{
-              backgroundImage: `linear-gradient(rgba(0,0,0,0.28), rgba(0,0,0,0.46)), url(${filmstrip.url})`,
+              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstrip.url})`,
               backgroundSize: `100% 100%, ${scaledW}px 100%`,
               backgroundPosition: `0 0, ${posX}px 0`,
               backgroundRepeat: 'no-repeat, no-repeat',
@@ -184,7 +196,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
             style={{
               left: leftPx,
               width: wPx,
-              backgroundImage: `linear-gradient(rgba(0,0,0,0.28), rgba(0,0,0,0.46)), url(${windowed.url})`,
+              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${windowed.url})`,
               backgroundSize: `100% 100%, 100% 100%`,
               backgroundPosition: `0 0, 0 0`,
               backgroundRepeat: 'no-repeat, no-repeat',
@@ -229,40 +241,57 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         <span className="tl-clip-offline" data-cut-timeline-offline={item.id}>
           <Icon name="warning" size={14} />
           {wide && <span className="tl-clip-offline__label">Source missing</span>}
-          <button
-            type="button"
-            className="tl-clip-offline__relink"
-            data-cut-action="timeline-relink-offline"
-            data-cut-timeline-relink={item.asset}
-            disabled={relinking}
-            aria-label={`Relink missing source ${label}`}
-            title={`Relink missing source ${label}`}
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              void onRelinkAsset(item.asset!)
-            }}
-          >
-            {relinking ? '…' : wide ? 'Relink' : '↗'}
-          </button>
+          {wide ? (
+            <Button
+              className="tl-clip-offline__relink"
+              variant="secondary"
+              size="sm"
+              icon={<Icon name="link" size={14} />}
+              busy={relinking}
+              data-cut-action="timeline-relink-offline"
+              data-cut-timeline-relink={item.asset}
+              aria-label={`Relink missing source ${label}`}
+              tooltip={`Relink missing source ${label}`}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                void onRelinkAsset(item.asset!)
+              }}
+            >{relinking ? 'Relinking' : 'Relink'}</Button>
+          ) : (
+            <IconButton
+              className="tl-clip-offline__relink"
+              size="xs"
+              label={`Relink missing source ${label}`}
+              icon={<Icon name="link" size={14} />}
+              busy={relinking}
+              data-cut-action="timeline-relink-offline"
+              data-cut-timeline-relink={item.asset}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                void onRelinkAsset(item.asset!)
+              }}
+            />
+          )}
         </span>
       )}
       {/* fade corner triangles (edit.fade): width = ramp length in time-px,
           clamped to the clip (renderer clamps long fades the same way) */}
       {item.fade && item.fade.in_ms > 0 && (
-        <span
+        <Hint
           className="tl-fade tl-fade--in"
           data-cut-fade-in={item.id}
           style={{ width: Math.min(width, msToPx(item.fade.in_ms, zoom)) }}
-          title={`fade in ${shortDur(item.fade.in_ms)} (${item.fade.kind})`}
+          tip={`fade in ${shortDur(item.fade.in_ms)} (${item.fade.kind})`}
         />
       )}
       {item.fade && item.fade.out_ms > 0 && (
-        <span
+        <Hint
           className="tl-fade tl-fade--out"
           data-cut-fade-out={item.id}
           style={{ width: Math.min(width, msToPx(item.fade.out_ms, zoom)) }}
-          title={`fade out ${shortDur(item.fade.out_ms)} (${item.fade.kind})`}
+          tip={`fade out ${shortDur(item.fade.out_ms)} (${item.fade.kind})`}
         />
       )}
       {/* still-image clip: photo glyph — distinct from motion video at a glance */}
@@ -272,33 +301,33 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
       {wide && !offline && <span className="tl-clip-name">{label}</span>}
       {/* overlay geometry badge (edit.transform) — small, never a status color */}
       {item.transform && (
-        <span className="tl-pip-badge" data-cut-pip={item.id} title={pipTitle}>PiP</span>
+        <Hint className="tl-pip-badge" data-cut-pip={item.id} tip={pipTitle}>PiP</Hint>
       )}
       {item.motionLink && (
-        <span
+        <Hint
           className={`tl-motion-badge tl-motion-badge--${item.motionLink.state}`}
           data-cut-motion-link={item.id}
           data-cut-motion-state={item.motionLink.state}
-          title={`Linked ShellX Motion · ${item.motionLink.state} · ${item.motionLink.packageId}`}
-        >M</span>
+          tip={`Linked ShellX Motion: ${item.motionLink.state}`}
+        >M</Hint>
       )}
       {/* speed badge (edit.speed) — shows the retime factor on sped clips; the
           clip is ALREADY drawn at its real (post-speed) timeline width. */}
       {item.speed && (
-        <span
+        <Hint
           className="tl-speed-badge"
           data-cut-speed-badge={item.id}
-          title={`${item.speed}× speed${item.speed > 1 ? ' (faster)' : ' (slow motion)'}`}
+          tip={`${item.speed}× speed${item.speed > 1 ? ' (faster)' : ' (slow motion)'}`}
         >
           {item.speed}×
-        </span>
+        </Hint>
       )}
       {/* grade badge (edit.grade) — marks clips carrying a non-identity color
           grade so users can see at a glance which clips are graded. */}
       {item.graded && (
-        <span className="tl-grade-badge" data-cut-grade-badge={item.id} title="Colour grade applied">
+        <Hint className="tl-grade-badge" data-cut-grade-badge={item.id} tip="Color grade applied">
           ◐
-        </span>
+        </Hint>
       )}
       {wide && !offline && <span className="tl-clip-dur">{shortDur(item.durMs)}</span>}
       {/* Crossfade overlap wedge (edit.crossfade, xfade_in_ms > 0): a bracket
@@ -307,12 +336,12 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           this amount (the overlap is shared). Quiet blue (position/edit accent
           — the crossfade is an edit, not a status). pointer-events none. */}
       {item.xfadeInMs && item.xfadeInMs > 0 && (
-        <span
+        <Hint
           className="tl-xfade"
           data-cut-xfade={item.id}
           data-cut-xfade-ms={item.xfadeInMs}
           style={{ width: Math.min(width, msToPx(item.xfadeInMs, zoom)) }}
-          title={`crossfade ${shortDur(item.xfadeInMs)} (overlap with the previous clip)`}
+          tip={`crossfade ${shortDur(item.xfadeInMs)} (overlap with the previous clip)`}
         />
       )}
       {/* Clip markers (recording markers of the take, kept in SOURCE time):
@@ -320,24 +349,31 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           a press on it reaches the clip (select/move) through the bubble; drawn
           before the trim zones so those stay on top at the clip edges. */}
       {visibleClipMarkers(item, zoom).map((m) => (
-        <span
+        <Hint
           key={m.id}
           className="tl-clip-marker"
           data-cut-clip-marker={m.id}
+          role="img"
+          aria-label={m.label}
           style={{ left: m.leftPx }}
-          title={m.label}
+          tip={m.label}
+          describe={false}
         />
       ))}
       {/* Trim zones: 9px hit area overhanging 3px outward, per-side cursors
           (timeline behavior contract). AV clips → edit.trim; caption clips → captions
           .set_range; captions are draggable and trimmable. */}
-      <>
-        <div className="tl-trim tl-trim--l" data-cut-trim={`${item.id}:l`}
-          onMouseDown={(e) => onClipDown(e, item, 'trim-l')} />
-        <div className="tl-trim tl-trim--r" data-cut-trim={`${item.id}:r`}
-          onMouseDown={(e) => onClipDown(e, item, 'trim-r')} />
-      </>
-    </div>
+      {/* A locked clip has no trim handles (they are part of the thing and it cannot be trimmed);
+          the press that tries it is refused in words by the timeline. */}
+      {!locked && (
+        <>
+          <div className="tl-trim tl-trim--l" data-cut-trim={`${item.id}:l`}
+            onMouseDown={(e) => onClipDown(e, item, 'trim-l')} />
+          <div className="tl-trim tl-trim--r" data-cut-trim={`${item.id}:r`}
+            onMouseDown={(e) => onClipDown(e, item, 'trim-r')} />
+        </>
+      )}
+    </Hint>
   )
 })
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   callVerb,
   type JobRecord,
@@ -7,7 +7,7 @@ import {
   type Project,
 } from '../../lib/client'
 import { MAX_CHAT_EVIDENCE_ATTACHMENTS } from '../../lib/evidenceAttachments'
-import { evidenceKinds, projectIdentity, type EvidenceMode, type EvidenceScope } from './model'
+import { evidenceKinds, type EvidenceMode, type EvidenceScope } from './model'
 
 interface RebuildState {
   jobId: string
@@ -20,9 +20,11 @@ const errorMessage = (error: unknown): string => (
   error instanceof Error && error.message ? error.message : 'server unreachable'
 )
 
-export function useMediaIntelligence(project: Project | null) {
-  const identity = useMemo(() => projectIdentity(project), [project])
+export function useMediaIntelligence(project: Project | null, projectScope = 0) {
+  const generation = useRef(projectScope)
+  generation.current = projectScope
   const hasProject = project !== null
+  const projectOrigin = project?.project_identity?.origin_path_sha256
   const [status, setStatus] = useState<MediaIntelligenceStatusResult | null>(null)
   const [statusBusy, setStatusBusy] = useState(false)
   const [query, setQuery] = useState('')
@@ -39,6 +41,7 @@ export function useMediaIntelligence(project: Project | null) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
 
   const refreshStatus = useCallback(async (quiet = false) => {
+    const requestScope = projectScope
     if (!hasProject) {
       setStatus(null)
       return
@@ -46,20 +49,27 @@ export function useMediaIntelligence(project: Project | null) {
     if (!quiet) setStatusBusy(true)
     try {
       const response = await callVerb('media.intelligence_status', {})
+      if (generation.current !== requestScope) return
       if (!response.ok || !response.result) {
         setError(response.error?.message ?? 'Could not read search coverage.')
         return
       }
       setStatus(response.result)
     } catch (reason) {
-      setError(errorMessage(reason))
+      if (generation.current === requestScope) setError(errorMessage(reason))
     } finally {
-      if (!quiet) setStatusBusy(false)
+      if (!quiet && generation.current === requestScope) setStatusBusy(false)
     }
-  }, [hasProject])
+  }, [hasProject, projectScope, projectOrigin])
 
   useEffect(() => {
     setStatus(null)
+    setStatusBusy(false)
+    setQuery('')
+    setModeState('all')
+    setScopeState('all_project_media')
+    setSearching(false)
+    setResultIndexId(null)
     setHits([])
     setSearchedQuery('')
     setNextCursor(null)
@@ -68,14 +78,15 @@ export function useMediaIntelligence(project: Project | null) {
     setNotice(null)
     setRebuild(null)
     if (hasProject) void refreshStatus()
-  }, [identity, hasProject, refreshStatus])
+  }, [hasProject, projectOrigin, refreshStatus])
 
   useEffect(() => {
     if (!rebuild) return
     let stopped = false
+    const requestScope = projectScope
     const poll = async () => {
       const response = await callVerb('jobs.status', { job_id: rebuild.jobId })
-      if (stopped) return
+      if (stopped || generation.current !== requestScope) return
       if (!response.ok || !response.result) {
         setError(response.error?.message ?? 'Could not read search preparation progress.')
         setRebuild(null)
@@ -91,7 +102,7 @@ export function useMediaIntelligence(project: Project | null) {
       if (job.state === 'failed') {
         const cancelled = job.outcome === 'cancelled'
         setRebuild(null)
-        setNotice(cancelled ? 'Search preparation cancelled.' : null)
+        setNotice(cancelled ? 'Search preparation canceled.' : null)
         if (!cancelled) setError(job.error?.message ?? 'Search preparation failed.')
         await refreshStatus(true)
         return
@@ -108,35 +119,40 @@ export function useMediaIntelligence(project: Project | null) {
       stopped = true
       window.clearInterval(timer)
     }
-  }, [rebuild?.jobId, refreshStatus])
+  }, [rebuild?.jobId, refreshStatus, projectScope])
 
   const prepare = useCallback(async () => {
     if (!project || rebuild) return
+    const requestScope = projectScope
     setError(null)
     setNotice(null)
     try {
       const response = await callVerb('media.intelligence_rebuild', {})
+      if (generation.current !== requestScope) return
       if (!response.ok || !response.result?.job_id) {
         setError(response.error?.message ?? 'Could not start search preparation.')
         return
       }
       setRebuild({ jobId: response.result.job_id, progress: 0, message: 'Preparing cited evidence…', cancelling: false })
     } catch (reason) {
-      setError(errorMessage(reason))
+      if (generation.current === requestScope) setError(errorMessage(reason))
     }
-  }, [project, rebuild])
+  }, [project, rebuild, projectScope])
 
   const cancelPrepare = useCallback(async () => {
     if (!rebuild || rebuild.cancelling) return
+    const requestScope = projectScope
     setRebuild((current) => current ? { ...current, cancelling: true } : current)
     const response = await callVerb('jobs.cancel', { job_id: rebuild.jobId })
+    if (generation.current !== requestScope) return
     if (!response.ok) {
       setError(response.error?.message ?? 'Cancellation is still pending.')
       setRebuild((current) => current ? { ...current, cancelling: false } : current)
     }
-  }, [rebuild])
+  }, [rebuild, projectScope])
 
   const runSearch = useCallback(async (cursor?: string) => {
+    const requestScope = projectScope
     const text = query.trim()
     if (!text) {
       setError('Describe a moment or type words that were spoken.')
@@ -157,6 +173,7 @@ export function useMediaIntelligence(project: Project | null) {
         limit: 30,
         cursor,
       })
+      if (generation.current !== requestScope) return
       if (!response.ok || !response.result) {
         setError(response.error?.message ?? 'Search failed.')
         return
@@ -171,11 +188,11 @@ export function useMediaIntelligence(project: Project | null) {
       if (response.result.count === 0 && !cursor) notices.push('No cited moments matched this search.')
       setNotice(notices.join(' ' ) || null)
     } catch (reason) {
-      setError(errorMessage(reason))
+      if (generation.current === requestScope) setError(errorMessage(reason))
     } finally {
-      setSearching(false)
+      if (generation.current === requestScope) setSearching(false)
     }
-  }, [mode, query, scope, status?.index_id])
+  }, [mode, query, scope, status?.index_id, projectScope])
 
   const clearResults = useCallback(() => {
     setHits([])

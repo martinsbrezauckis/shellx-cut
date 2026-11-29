@@ -32,6 +32,8 @@ import {
   updateButtonLabel,
   type ShellUpdateState,
 } from '../lib/updateState'
+import { Button } from '../ds/controls/index'
+import { toast } from '../ds/feedback/index'
 
 export default function UpdateButton() {
   const [state, setState] = useState<ShellUpdateState | null>(null)
@@ -81,25 +83,26 @@ export default function UpdateButton() {
     const reply = await installUpdateNow()
     if (!live.current) return
     setRequesting(false)
-    if (reply && !reply.ok && !reply.cancelled) refresh()
+    if (reply && !reply.ok && !reply.cancelled) {
+      refresh()
+      // The failure used to be only a hover text on the button.
+      toast.show({ tone: 'error', title: 'The update did not install.', text: reply.error ?? 'The program did not say why.', action: { label: 'Try again', onClick: () => void install() }, key: 'update-install-failed' })
+    }
   }
 
   return (
-    <button
-      type="button"
-      className="tb-btn tb-update"
+    <Button
+      size="sm"
+      className="tb-update"
       data-cut-update-btn
       data-cut-update-version={state.version ?? ''}
       aria-label={`Update to version ${state.version}`}
-      aria-busy={busy}
-      disabled={busy}
-      title={state.error
-        ? `Last attempt failed: ${state.error} — click to try again`
-        : `ShellX Cut ${state.version} is ready — installs and restarts after you confirm`}
+      busy={busy}
+      tooltip={`ShellX Cut ${state.version} is ready. It installs and restarts after you confirm.`}
+      icon={<span className="tb-update-dot" aria-hidden="true" />}
       onClick={(e) => { e.currentTarget.blur(); void install() }}
     >
-      <span className="tb-update-dot" aria-hidden="true" />
       {updateButtonLabel(state)}
-    </button>
+    </Button>
   )
 }

@@ -57,11 +57,13 @@ async function mounted(t, fixturePath = '/__matte_refresh__') {
   const doctors = []
   const setups = []
   const jobs = []
+  const edits = []
   await page.route('**/api/verb/**', route => {
     const verb = new URL(route.request().url()).pathname.split('/').at(-1)
     if (verb === 'system.doctor') { doctors.push(route); return }
     if (verb === 'system.setup_matte') { setups.push(route); return }
     if (verb === 'jobs.status') { jobs.push(route); return }
+    if (verb === 'edit.matte') { edits.push(route); return }
     return fulfill(route, { ok: true, result: {} })
   })
   await page.goto(new URL(fixturePath, server.resolvedUrls.local[0]).href)
@@ -70,7 +72,7 @@ async function mounted(t, fixturePath = '/__matte_refresh__') {
     assert.ok(items.length >= count, `expected request ${count}, saw ${items.length}`)
     return items[count - 1]
   }
-  return { page, errors, doctors, setups, jobs, waitFor }
+  return { page, errors, doctors, setups, jobs, edits, waitFor }
 }
 
 test('Matte cached open and forced Re-check honor latest success and failure', async t => {
@@ -96,8 +98,17 @@ test('Matte cached open and forced Re-check honor latest success and failure', a
   await page.locator('[data-cut-matte-requirements]').waitFor()
   await page.locator('[data-cut-matte-recheck]').click()
   const latestFailure = await waitFor(doctors, 5)
-  await fulfill(latestFailure, { ok: false, error: { code: 'unavailable', message: 'temporarily unavailable' } })
+  await fulfill(latestFailure, { ok: false, error: { code: 'unavailable', message: 'Check could not run.', suggested_action: 'Restore the connection.' } })
   await page.locator('[data-cut-matte-probe-error]').waitFor()
+  assert.match(await page.locator('[data-cut-matte-probe-error]').innerText(), /Check could not run\. · Restore the connection\./)
+  if (process.env.CUT_EVIDENCE_DIR) {
+    await page.setViewportSize({ width: 1366, height: 768 })
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(value => document.documentElement.setAttribute('data-theme', value), theme)
+      await page.waitForTimeout(600)
+      await page.screenshot({ path: join(process.env.CUT_EVIDENCE_DIR, `doctor-${theme}.png`) })
+    }
+  }
   assert.equal(await page.locator('[data-cut-matte]').getAttribute('data-cut-matte-ready'), 'false')
   await page.locator('[data-cut-matte-recheck]').click()
   const retry = await waitFor(doctors, 6)
@@ -127,9 +138,10 @@ test('Matte rejects old project replies and stale install completion without a D
   await page.locator('[data-test-project-b]').click()
   const bAgain = await waitFor(doctors, 4)
   await fulfill(bAgain, doctor('ok', 'ok', newScan))
-  await fulfill(status, { ok: true, result: { state: 'done', progress: 1 } })
+  await fulfill(status, { ok: true, result: { state: 'failed', error: { message: 'Old project failed', suggested_action: 'Try again' } } })
   await page.waitForTimeout(150)
   assert.equal(doctors.length, 4, 'A install completion cannot start a B-scoped Doctor read')
+  assert.equal(await page.locator('[data-cut-matte-error]').count(), 0, 'A install failure cannot paint B error')
   assert.equal(await page.locator('[data-cut-matte]').getAttribute('data-cut-matte-ready'), 'true')
   await page.locator('[data-test-unmount]').click()
   await page.locator('[data-cut-matte]').waitFor({ state: 'detached' })
@@ -249,7 +261,7 @@ test('Old installer status cannot clear newer install or refresh after A-B-A', a
   await fulfill(await waitFor(doctors, 5), doctor('ok'))
   await page.locator('[data-test-project-a]').click()
   const newA = await waitFor(doctors, 6)
-  await page.locator('[data-cut-matte-probing]').waitFor()
+  await page.locator('[data-cut-availability-rule="drawers.matte-checking"]').waitFor()
   assert.equal(await page.locator('[data-cut-matte]').getAttribute('data-cut-matte-ready'), 'false')
   await fulfill(newA, doctor('missing'))
   await fulfill(abaStatus, { ok: false, error: { code: 'unavailable', message: 'old A status refused' } })
@@ -257,4 +269,103 @@ test('Old installer status cannot clear newer install or refresh after A-B-A', a
   assert.equal(doctors.length, 6, 'A-B-A return does not re-authorize old A completion')
   assert.equal(await page.locator('[data-cut-matte-error]').count(), 0, 'old A refusal cannot paint new A scope')
   assert.deepEqual(errors, [])
+})
+
+test('Matte shows setup refusal, failed job and progress refusal with their next steps and fallbacks', async t => {
+  const { page, errors, doctors, setups, jobs, waitFor } = await mounted(t)
+  await fulfill(await waitFor(doctors, 1), doctor('missing'))
+  const install = () => page.locator('[data-cut-matte-install-rvm]').click()
+  const error = page.locator('[data-cut-matte-error]').last()
+  await install()
+  await fulfill(await waitFor(setups, 1), { ok: false, error: { code: 'missing', message: 'Video tools are missing', suggested_action: 'Install video tools' } })
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'Video tools are missing · Install video tools')
+  await install()
+  await fulfill(await waitFor(setups, 2), { ok: true, result: { job_id: 'failed' } })
+  await fulfill(await waitFor(jobs, 1), { ok: true, result: { state: 'failed', error: { message: 'The tool is not ready', suggested_action: 'Repair the tool' } } })
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'The tool is not ready · Repair the tool')
+  await install()
+  await fulfill(await waitFor(setups, 3), { ok: true, result: { job_id: 'status-refused' } })
+  await fulfill(await waitFor(jobs, 2), { ok: false, error: { code: 'missing', message: 'Progress is unavailable', suggested_action: 'Try later' } })
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'Progress is unavailable · Try later The setup may still be running (job status-refused); check the Jobs list before starting another.')
+  assert.equal(await page.locator('[data-cut-matte-install-rvm]').getAttribute('aria-disabled'), 'true')
+  await fulfill(await waitFor(jobs, 3), { ok: false, error: { code: 'not_found', message: 'any wording' } })
+  await fulfill(await waitFor(doctors, 2), doctor('missing'))
+  await page.getByText('This setup is no longer running. Check again, and start it again if it is still needed.').waitFor()
+  await install()
+  await fulfill(await waitFor(setups, 4), { ok: false, error: { code: 'missing' } })
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'The installation could not be applied. Try again.')
+  await install()
+  await fulfill(await waitFor(setups, 5), { ok: true, result: { job_id: 'no-message' } })
+  await fulfill(await waitFor(jobs, 4), { ok: true, result: { state: 'failed' } })
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'The installation did not finish. Try again.')
+  assert.deepEqual(errors, [])
+})
+
+
+test('Matte shows the reason and next step when applying is refused', async t => {
+  const { page, errors, doctors, edits, waitFor } = await mounted(t)
+  await fulfill(await waitFor(doctors, 1), doctor('ok'))
+  await page.locator('[data-cut-matte-apply]').click()
+  await fulfill(await waitFor(edits, 1), { ok: false, error: { code: 'unavailable', message: 'The clip is unavailable', suggested_action: 'Choose another clip' } })
+  const error = page.locator('[data-cut-matte-error]').last()
+  await error.waitFor()
+  assert.equal(await error.innerText(), 'The clip is unavailable · Choose another clip')
+  assert.deepEqual(errors, [])
+})
+
+
+test('Matte keeps a long-running setup unavailable and names the job', { timeout: 90000 }, async t => {
+  const { page, doctors, setups, waitFor } = await mounted(t)
+  await fulfill(await waitFor(doctors, 1), doctor('missing'))
+  await page.evaluate(() => {
+    const original = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => original(fn, ms === 1000 ? 0 : ms, ...args)
+  })
+  let reads = 0
+  await page.route('**/api/verb/jobs.status', route => {
+    reads++
+    return fulfill(route, { ok: true, result: { state: 'running', progress: 0.2 } })
+  })
+  const button = page.locator('[data-cut-matte-install-rvm]')
+  await button.click()
+  await fulfill(await waitFor(setups, 1), { ok: true, result: { job_id: 'matte-42' } })
+  await page.getByText(/Background removal setup is still running in the background/).first().waitFor({ timeout: 80000 })
+  assert.match(await page.locator('[data-cut-matte-error]').last().innerText(), /matte-42.*Jobs list/)
+  assert.equal(await button.getAttribute('aria-disabled'), 'true')
+  await button.click({ force: true })
+  assert.equal(setups.length, 1)
+  assert.ok(reads >= 720)
+  if (process.env.CUT_EVIDENCE_DIR) {
+    await page.setViewportSize({ width: 1366, height: 768 })
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(value => document.documentElement.setAttribute('data-theme', value), theme)
+      await page.waitForTimeout(600)
+      await page.screenshot({ path: join(process.env.CUT_EVIDENCE_DIR, `matte-${theme}.png`) })
+    }
+  }
+})
+
+
+test('reopening the drawer reconnects to a running setup', async t => {
+  const { page, doctors, setups, waitFor } = await mounted(t)
+  await fulfill(await waitFor(doctors, 1), doctor('missing'))
+  await page.locator('[data-cut-matte-requirements]').waitFor()
+  await page.route('**/api/verb/jobs.list', route => fulfill(route, { ok: true, result: { jobs: [
+    { job_id: 'existing-42', kind: 'setup_matte', state: 'running', progress: 0.2 },
+  ] } }))
+  await page.route('**/api/verb/jobs.status', route => fulfill(route, { ok: true, result: { state: 'running', progress: 0.2 } }))
+  await page.locator('[data-test-unmount]').click()
+  await page.locator('[data-test-remount]').click()
+  await fulfill(await waitFor(doctors, 2), doctor('missing'))
+  await page.locator('[data-cut-matte-error]').last().waitFor()
+  assert.match(await page.locator('[data-cut-matte-error]').last().innerText(), /existing-42.*Jobs list/)
+  const button = page.locator('[data-cut-matte-install-rvm]')
+  assert.equal(await button.getAttribute('aria-disabled'), 'true')
+  await button.click({ force: true })
+  assert.equal(setups.length, 0)
 })

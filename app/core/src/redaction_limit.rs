@@ -13,7 +13,7 @@ pub fn check_mask(clip: &str, mask: &ClipMask) -> Result<(), CutError> {
             format!(
                 "clip '{clip}' redaction has {regions} regions; the limit is {MAX_REDACTION_REGIONS}"
             ),
-            "remove excess redaction regions and try again",
+            "this clip has more redaction regions than an export can process",
         )
         .with_clip(clip)
         .with_suggested_action("remove excess redaction regions and try again"));
@@ -30,7 +30,7 @@ pub fn check_mask(clip: &str, mask: &ClipMask) -> Result<(), CutError> {
             format!(
                 "clip '{clip}' redaction has {points} motion points in total; the limit is {MAX_REDACTION_MOTION_POINTS}"
             ),
-            "reduce this clip's redaction motion points and try again",
+            "this clip has more redaction motion points than an export can process",
         )
         .with_clip(clip)
         .with_suggested_action("reduce this clip's redaction motion points and try again"));
@@ -86,8 +86,9 @@ pub(crate) fn apply_saved_over_cap(
         CutError::new(
             codes::INVALID_ARGS,
             "saved redaction has no clip",
-            "the operation journal needs a clip id",
+            "the saved redaction operation has no clip id",
         )
+        .with_suggested_action("restore this project from an earlier saved copy and report the malformed redaction record")
     })?;
     crate::edit::add_mask(project, clip, Some(mask))?;
     Ok(true)

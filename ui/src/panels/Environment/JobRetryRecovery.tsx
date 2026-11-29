@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { callVerb, type VerbResults } from '../../lib/client'
+import { Badge, Button } from '../../ds/controls'
+import { List, Row } from '../../ds/containers'
 import type { JobsListResult } from '../../lib/clientResults'
 import {
   failedJobRetryViews,
   retryAdmissionLine,
   type JobRetryRecoveryView,
 } from './jobRetryRecoveryModel'
+
+const TERMINAL_BADGE: Record<string, 'neutral' | 'review' | 'error'> = { Canceled: 'neutral', Superseded: 'neutral', Interrupted: 'review', Failed: 'error' }
 
 interface RetryAdmission {
   job_id: string
@@ -53,7 +57,7 @@ export default function JobRetryRecovery({ jobs, projectSession, onRefresh }: Jo
       if (!response.ok || !response.result) {
         setErrors((previous) => ({
           ...previous,
-          [job.jobId]: response.error?.message ?? 'The retry was not admitted.',
+          [job.jobId]: response.error?.message ?? 'The retry did not start. Try again.',
         }))
         return
       }
@@ -76,7 +80,7 @@ export default function JobRetryRecovery({ jobs, projectSession, onRefresh }: Jo
     } catch {
       setErrors((previous) => ({
         ...previous,
-        [job.jobId]: 'Server unreachable. Reconnect, then retry this job.',
+        [job.jobId]: 'Cut could not reach the editor. Reconnect, then try again.',
       }))
     } finally {
       retrying.current.delete(job.jobId)
@@ -95,68 +99,65 @@ export default function JobRetryRecovery({ jobs, projectSession, onRefresh }: Jo
     <section className="settings-job-retry" aria-labelledby="settings-job-retry-title" data-cut-job-retry-recovery>
       <div className="settings-job-retry-head">
         <div>
-          <h4 id="settings-job-retry-title">Failed job recovery</h4>
-          <p>Only the engine’s durable retry eligibility can admit a fresh job. Cancelled and superseded jobs stay distinct from failures.</p>
+          <h4 id="settings-job-retry-title">Failed work</h4>
+          <p>Retry work that failed. Canceled and replaced work is listed but not retried.</p>
         </div>
       </div>
-      <ul className="settings-job-retry-list">
+      <List label="Failed work" selection="none" className="settings-job-retry-list">
         {views.map((job) => {
           const admission = admissions[job.jobId]
           const isPending = pending[job.jobId] === true
           const error = errors[job.jobId]
           return (
-            <li
+            <Row
               key={job.jobId}
+              as="li"
+              role="group"
+              rowKey={job.jobId}
+              aria-label={job.label}
               className="settings-job-retry-item"
               data-cut-job-retry-item={job.jobId}
               data-cut-job-retry-state={admission ? 'admitted' : job.canRetry ? 'eligible' : 'unavailable'}
+              primary={<>{job.label} <Badge status={TERMINAL_BADGE[job.terminalLabel] ?? 'neutral'} className={`settings-job-retry-terminal settings-job-retry-terminal--${job.terminalLabel.toLowerCase()}`}>{job.terminalLabel}</Badge></>}
+              actions={!admission && job.canRetry ? (
+                  <Button
+                      data-cut-job-retry-action={job.jobId}
+                      data-cut-job-retry-source-kind={job.kind}
+                      data-cut-job-retry-source-state={job.state}
+                      data-cut-job-retry-source-eligible={job.eligible ? 'true' : 'false'}
+                      data-cut-job-retry-source-root={job.rootJobId}
+                      data-cut-job-retry-source-attempt={job.attempt}
+                      data-cut-job-retry-pending={isPending ? 'true' : undefined}
+                      busy={isPending}
+                      onClick={() => void retry(job)}
+                    >
+                      {isPending ? 'Retrying…' : 'Retry'}
+                    </Button>
+              ) : undefined}
             >
-              <div className="settings-job-retry-copy">
-                <div>
-                  <strong>{job.label}</strong>
-                  <span className={`settings-job-retry-terminal settings-job-retry-terminal--${job.terminalLabel.toLowerCase()}`}>{job.terminalLabel}</span>
-                </div>
-                {job.failureText && <p className="settings-job-retry-failure" data-cut-job-retry-failure={job.jobId}>{job.failureText}</p>}
-                {job.lineage && <small data-cut-job-retry-lineage>{job.lineage}</small>}
-                {admission ? (
-                  <p
-                    className="settings-job-retry-admitted"
-                    data-cut-job-retry-admitted={job.jobId}
-                    data-cut-job-retry-child={admission.job_id}
-                    data-cut-job-retry-of={admission.retry_of}
-                    data-cut-job-retry-root={admission.root_job_id}
-                    data-cut-job-retry-attempt={admission.attempt}
-                    data-cut-job-retry-status={admission.status}
-                    data-cut-job-retry-path={admission.path}
-                    data-cut-job-retry-format={admission.format}
-                  >{retryAdmissionLine(admission)}</p>
-                ) : job.canRetry ? (
-                  error && <p className="settings-job-retry-error" data-cut-job-retry-error={job.jobId}>{error}</p>
-                ) : (
-                  <p className="settings-job-retry-unavailable" data-cut-job-retry-unavailable={job.jobId}>{job.unavailableReason}</p>
-                )}
-              </div>
-              {!admission && job.canRetry && (
-                <button
-                  type="button"
-                  className="env-btn env-btn--ghost"
-                  data-cut-job-retry-action={job.jobId}
-                  data-cut-job-retry-source-kind={job.kind}
-                  data-cut-job-retry-source-state={job.state}
-                  data-cut-job-retry-source-eligible={job.eligible ? 'true' : 'false'}
-                  data-cut-job-retry-source-root={job.rootJobId}
-                  data-cut-job-retry-source-attempt={job.attempt}
-                  data-cut-job-retry-pending={isPending ? 'true' : undefined}
-                  disabled={isPending}
-                  onClick={() => void retry(job)}
-                >
-                  {isPending ? 'Retrying…' : 'Retry'}
-                </button>
+              {job.failureText && <p className="settings-job-retry-failure" data-cut-job-retry-failure={job.jobId}>{job.failureText}</p>}
+              {job.lineage && <small data-cut-job-retry-lineage>{job.lineage}</small>}
+              {admission ? (
+                <p
+                  className="settings-job-retry-admitted"
+                  data-cut-job-retry-admitted={job.jobId}
+                  data-cut-job-retry-child={admission.job_id}
+                  data-cut-job-retry-of={admission.retry_of}
+                  data-cut-job-retry-root={admission.root_job_id}
+                  data-cut-job-retry-attempt={admission.attempt}
+                  data-cut-job-retry-status={admission.status}
+                  data-cut-job-retry-path={admission.path}
+                  data-cut-job-retry-format={admission.format}
+                >{retryAdmissionLine(admission)}</p>
+              ) : job.canRetry ? (
+                error && <p className="settings-job-retry-error" data-cut-job-retry-error={job.jobId}>{error}</p>
+              ) : (
+                <p className="settings-job-retry-unavailable" data-cut-job-retry-unavailable={job.jobId}>{job.unavailableReason}</p>
               )}
-            </li>
+            </Row>
           )
         })}
-      </ul>
+      </List>
     </section>
   )
 }

@@ -11,7 +11,7 @@ import { stopArgs } from '../src/app/recordingSessionModel'
 import { healthRecoveryRows } from '../src/panels/Environment/healthRecoveryModel'
 import type { CaptureRecoveryInventory } from '../src/panels/Environment/captureRecoveryModel'
 import { readFileSync } from 'node:fs'
-import { KEEP_WORKING, QUIT_AND_STOP, agentListing, answerForKey, liveFromStatus, liveListing, questionJobs, quitQuestionView } from '../src/app/quitQuestionModel'
+import { KEEP_WORKING, QUIT_AND_STOP, agentListing, answerForKey, liveFromStatus, questionJobs, quitQuestionView } from '../src/app/quitQuestionModel'
 import { polishPercent } from '../src/app/polishProgress'
 import { readQuitQuestion } from '../src/app/uiControlState'
 import { jobTaskName } from '../src/lib/jobPresentation'
@@ -162,10 +162,9 @@ assert.match(quitView.consequence, /lost/)
 assert.deepEqual(quitQuestionView(exporting, (id) => (id === 'job_002' ? 68 : null)).running,
   [`${jobTaskName('render')}, 68% done`, 'Output check'], 'live progress, and no number when nothing current is known')
 assert.equal(liveFromStatus({ ok: true, result: { state: 'running', progress: 0.68 } }), 68)
-assert.equal(liveListing('job_002 (render, 8% done, encoding)', 27.4), 'job_002 (render, 27% done, encoding)', 'ui.state carries the live percent')
-assert.equal(liveListing('job_002 (render, 8% done, encoding)', null), 'job_002 (render, encoding)', 'or no number when nothing current is known')
-assert.equal(liveListing('job_003 (verify-rerun, 0% done)', 'finished'), 'job_003 (verify-rerun, finished)')
-assert.equal(liveListing('job_009 (proxy_check)', 40), 'job_009 (proxy_check)', 'a listing without a number stays as the engine said it')
+assert.equal(agentListing({ job_id: 'job_002', kind: 'render', progress: 0.08 }, 27.4), 'job_002 (render, 27% done)', 'ui.state carries the live percent, not the engine\'s earlier one')
+assert.equal(agentListing({ job_id: 'job_002', kind: 'render', progress: 0.08 }, null), 'job_002 (render)', 'or no number when nothing current is known')
+assert.equal(agentListing({ job_id: 'job_003', kind: 'verify-rerun', progress: 0 }, 'finished'), 'job_003 (verify-rerun, finished)')
 assert.equal(liveFromStatus({ ok: true, result: { state: 'done', progress: 1 } }), 'finished')
 assert.equal(liveFromStatus({ ok: false }), null)
 assert.equal(answerForKey('Escape'), 'keep', 'Esc keeps working')
@@ -177,7 +176,7 @@ assert.match(quitView.running[0], /, 40% done$/)
 {
   const source = readFileSync(new URL('../src/app/QuitQuestion.tsx', import.meta.url), 'utf8')
   assert.match(source, /ref=\{keepRef\}/, 'Keep working is the focused (default) button')
-  assert.match(source, /event\.target === event\.currentTarget\) answer\(false\)/, 'clicking outside keeps working')
+  assert.match(source, /onClose=\{\(\) => answer\(false\)\}/, 'clicking outside (the shared dialog\'s scrim) keeps working')
   assert.match(source, /document\.addEventListener\('keydown', onKey\)/, 'Esc keeps working wherever the focus is')
   assert.match(source, /void acknowledgeQuitQuestion\(\)/, 'the window takes the question so the shell does not ask natively')
   assert.match(source, /data-cut-quitting/, 'after Quit and stop it the window says it is stopping, it does not look frozen')

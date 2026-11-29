@@ -22,7 +22,10 @@ pub(super) async fn snapshot_assets(
         CutError::new(
             error_codes::NOT_FOUND,
             "no project open",
-            "open a project before rebuilding its editing cache",
+            "the editing cache belongs to a project, and no project is open",
+        )
+        .with_suggested_action(
+            "Open a project with project.open, then call project.cache_rebuild again.",
         )
     })?;
     let mut assets = store
@@ -56,17 +59,17 @@ pub(super) async fn snapshot_assets(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "a requested cache rebuild asset is not in the open project",
-            "call project.health or project.state and retry with current asset ids",
-        ));
+            "at least one asset_ids entry is absent from the open project",
+        ).with_suggested_action("Call project.state to get current asset ids, then pass only those ids to project.cache_rebuild."));
     }
     if assets.len() > CACHE_REBUILD_ASSET_LIMIT {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "cache rebuild needs an explicit bounded asset selection",
             format!(
-                "the open project has more than {CACHE_REBUILD_ASSET_LIMIT} assets; request a bounded asset_ids list"
+                "the open project has more than {CACHE_REBUILD_ASSET_LIMIT} assets"
             ),
-        ));
+        ).with_suggested_action(format!("Pass at most {CACHE_REBUILD_ASSET_LIMIT} asset ids in asset_ids to project.cache_rebuild.")));
     }
     assets.sort_by(|left, right| compare_asset_ids(&left.asset_id, &right.asset_id));
     Ok((store.dir.clone(), assets))
@@ -82,8 +85,9 @@ pub(super) async fn revalidate_snapshot(
         CutError::new(
             error_codes::NOT_FOUND,
             "no project open",
-            "the project closed while cache rebuild admission was running",
+            "the project closed while the cache rebuild was being prepared",
         )
+        .with_suggested_action("Reopen the project and request the cache rebuild again.")
     })?;
     if store.dir != project_dir
         || snapshot.iter().any(|candidate| {
@@ -97,6 +101,7 @@ pub(super) async fn revalidate_snapshot(
         return Err(cache_error(
             "cache rebuild admission is no longer current",
             "asset source metadata changed while rebuild scheduling was verifying it",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(())
@@ -116,13 +121,15 @@ pub(super) async fn retire_orphaned_reservations(
             CutError::new(
                 error_codes::NOT_FOUND,
                 "no project open",
-                "the project closed while cache rebuild admission was running",
+                "the project closed while the cache rebuild was being prepared",
             )
+            .with_suggested_action("Reopen the project and request the cache rebuild again.")
         })?;
         if store.dir != project_dir {
             return Err(cache_error(
                 "cache rebuild admission is no longer current",
                 "the open project changed while cache rebuild scheduling was verifying it",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ));
         }
         store.project.assets.keys().cloned().collect()

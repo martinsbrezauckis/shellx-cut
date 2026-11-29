@@ -1,4 +1,7 @@
-import { Availability, useAvailability } from '../../lib/availability'
+import { Availability, useAvailability, useControl } from '../../lib/availability'
+import { Button, Segmented } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
+import { Notice } from '../../ds/feedback'
 import { RecordingInputHookWarning } from './RecordingInputHookWarning'
 import { UNOBSERVED_INPUT_HOOK, type RecordingInputHook } from './recordingInputHook'
 import { cursorCorrelationLabel, type CursorCorrelation, type StudioRawStreams } from './studioTypes'
@@ -50,6 +53,8 @@ export function RecordingResultPanel({
   onOpenEdit, onNewRecording, onOpenOutputSettings, onRecovery,
 }: RecordingResultPanelProps) {
   const chooser = useAvailability('shell.desktop')
+  const formatAnswer = useControl('record-export-format', { 'record.export-running': exportRunning })
+  const newTakeAnswer = useControl('record-new-take', { 'record.exit-finalizing': outcome === 'processing' })
   const saved = outcome === 'saved'
   const title = saved
     ? raw ? 'Unedited raw MP4 saved' : 'Editable clip added to current project'
@@ -76,14 +81,10 @@ export function RecordingResultPanel({
       </div>
 
       {outcome === 'recovery' && recoveryAction === 'retry_stop' && (
-        <button type="button" className="rec__export-btn" data-cut-action="record-retry-stop" onClick={onRecovery}>
-          Retry Stop for this capture
-        </button>
+        <Button data-cut-action="record-retry-stop" onClick={onRecovery}>Retry Stop for this capture</Button>
       )}
       {outcome === 'recovery' && recoveryAction !== 'retry_stop' && (
-        <button type="button" className="rec__export-btn" data-cut-action="record-check-capture-status" onClick={onRecovery}>
-          Check capture status
-        </button>
+        <Button data-cut-action="record-check-capture-status" onClick={onRecovery}>Check capture status</Button>
       )}
 
       {rawSaved && (
@@ -97,55 +98,67 @@ export function RecordingResultPanel({
               ? 'The original MP4 is saved. Export the polished clip when it is ready, or save a copy of the original.'
               : 'The original MP4 is saved. The polished clip is not confirmed; you can save a copy of the original.'}</p>
           <div className="rec-result__actions">
-            {raw && <button type="button" className="rec__export-btn" data-cut-action="record-add-raw" onClick={onAddRawToTimeline}>Add to timeline</button>}
+            {raw && <Button data-cut-action="record-add-raw" onClick={onAddRawToTimeline}>Add to timeline</Button>}
             {!raw && polishedClipSaved && (
               <>
-                <div className="rec__seg" role="group" aria-label="Export format">
-                  {(['mp4', 'gif'] as const).map((format) => (
-                    <button key={format} type="button" className={`rec__seg-btn${exportFormat === format ? ' rec__seg-btn--on' : ''}`}
-                      data-cut-rec-export-fmt={format} aria-pressed={exportFormat === format}
-                      disabled={exportRunning} onClick={() => onFormat(format)}>{format.toUpperCase()}</button>
-                  ))}
-                </div>
-                <button type="button" className="rec__export-btn" data-cut-action="record-export" disabled={exportRunning} onClick={onExport}>Export as recorded</button>
-                {exportCancelable && <button type="button" className="rec__export-btn" data-cut-action="record-export-cancel" onClick={onCancelExport}>Cancel export</button>}
+                <Segmented
+                  label="Export format"
+                  size="sm"
+                  mode="toggle"
+                  value={exportFormat}
+                  onChange={(format) => onFormat(format as 'mp4' | 'gif')}
+                  options={(['mp4', 'gif'] as const).map((format) => ({
+                    value: format, label: format.toUpperCase(), availability: formatAnswer,
+                    props: { 'data-cut-action': 'record-export-format', 'data-cut-rec-export-fmt': format },
+                  }))}
+                />
+                <Button data-cut-action="record-export" busy={exportRunning} onClick={onExport}>Export as recorded</Button>
+                {exportCancelable && <Button data-cut-action="record-export-cancel" onClick={onCancelExport}>Cancel export</Button>}
               </>
             )}
-            {rawCopyCancelable && <button type="button" className="rec__export-btn" data-cut-action="record-copy-cancel" onClick={onCancelRawCopy}>Cancel copy</button>}
-            {onOpenOutputSettings && <button type="button" className="rec__export-btn" data-cut-action="record-output-settings" onClick={onOpenOutputSettings}>Export folder settings</button>}
+            {rawCopyCancelable && <Button data-cut-action="record-copy-cancel" onClick={onCancelRawCopy}>Cancel copy</Button>}
+            {onOpenOutputSettings && <Button data-cut-action="record-output-settings" onClick={onOpenOutputSettings}>Export folder settings</Button>}
             <Availability rule="shell.desktop">
             {raw ? (
-              <button type="button" className="rec__export-btn" data-cut-action="record-save-copy" disabled={rawCopyRunning} onClick={onSaveRawCopy}>Save a copy…</button>
+              <Button data-cut-action="record-save-copy" busy={rawCopyRunning} onClick={onSaveRawCopy}>Save a copy…</Button>
             ) : (
-              <button type="button" className="rec__export-btn" data-cut-action="record-save-raw-copy" disabled={rawCopyRunning} onClick={onSaveRawCopy}>Save raw MP4 copy…</button>
+              <Button data-cut-action="record-save-raw-copy" busy={rawCopyRunning} onClick={onSaveRawCopy}>Save raw MP4 copy…</Button>
             )}
             </Availability>
           </div>
-          {rawCopyNote && <p className="rec__export-note" data-cut-rec-copy-note role="status">{recordingNotice(rawCopyNote, 'The recording copy could not be saved. Choose a destination and try again.')}</p>}
-          {!raw && <p className="rec__export-note">Edits you make later in Edit are not in this file. Export from Edit to include them.</p>}
-          {exportNote && <p className="rec__export-note" data-cut-rec-export-note role="status">{recordingNotice(exportNote, 'The export could not be completed. Check your export settings and try again.')}</p>}
+          {rawCopyNote && <Notice tone="info" className="rec__export-note" data-cut-rec-copy-note>{recordingNotice(rawCopyNote, 'The recording copy could not be saved. Choose a destination and try again.')}</Notice>}
+          {!raw && <Notice tone="neutral" live="off" className="rec__export-note">Edits you make later in Edit are not in this file. Export from Edit to include them.</Notice>}
+          {exportNote && <Notice tone="info" className="rec__export-note" data-cut-rec-export-note>{recordingNotice(exportNote, 'The export could not be completed. Check your export settings and try again.')}</Notice>}
         </div>
       )}
 
-      <details className="rec-result__details" data-cut-rec-recording-details>
-        <summary data-cut-action="record-details-toggle">Recording details</summary>
-        <div>
-          <p><strong>Streams:</strong> {streamNames}. {hasMic && hasSystem ? 'Microphone and computer sound were captured.' : hasMic ? 'Microphone sound was captured.' : hasSystem ? 'Computer sound was captured.' : 'No audio source was confirmed.'}</p>
-          <p><strong>Pointer:</strong> {cursorCorrelationLabel(cursorCorrelation)}.</p>
-          <p><strong>Frame timing:</strong> {cadence}.</p>
-          <p><strong>Shortcut:</strong> {hotkeyScope}.</p>
-          {quality && (
-            <details data-cut-rec-result-quality>
-              <summary data-cut-action="rec-quality-advanced">Advanced video facts</summary>
-              <p data-cut-rec-result-encoder>Final encoder: {quality.encoder}.</p>
-            </details>
-          )}
-        </div>
-      </details>
+      <Disclosure
+        variant="details"
+        title="Recording details"
+        keepMounted
+        data-cut-action="record-details-toggle"
+        containerProps={{ className: 'rec-result__details', 'data-cut-rec-recording-details': '' }}
+        bodyProps={{ className: 'rec-result__details-body' }}
+      >
+        <p><strong>Streams:</strong> {streamNames}. {hasMic && hasSystem ? 'Microphone and computer sound were captured.' : hasMic ? 'Microphone sound was captured.' : hasSystem ? 'Computer sound was captured.' : 'No audio source was confirmed.'}</p>
+        <p><strong>Pointer:</strong> {cursorCorrelationLabel(cursorCorrelation)}.</p>
+        <p><strong>Frame timing:</strong> {cadence}.</p>
+        <p><strong>Shortcut:</strong> {hotkeyScope}.</p>
+        {quality && (
+          <Disclosure
+            variant="details"
+            title="Advanced video facts"
+            data-cut-action="rec-quality-advanced"
+            containerProps={{ 'data-cut-rec-result-quality': '' }}
+          >
+            <p data-cut-rec-result-encoder>Final encoder: {quality.encoder}.</p>
+          </Disclosure>
+        )}
+      </Disclosure>
       {outcome !== 'recovery' && (
         <div className="rec-result__next">
-          {polishedClipSaved && onOpenEdit && <button type="button" className="rec__export-btn" data-cut-action="record-open-edit" onClick={onOpenEdit}>Open clip in Edit</button>}
-          <button type="button" className="rec__export-btn" data-cut-action="record-new-take" disabled={outcome === 'processing'} onClick={onNewRecording}>New recording</button>
+          {polishedClipSaved && onOpenEdit && <Button data-cut-action="record-open-edit" onClick={onOpenEdit}>Open clip in Edit</Button>}
+          <Button data-cut-action="record-new-take" availability={newTakeAnswer} reasonPlace="inline" onClick={onNewRecording}>New recording</Button>
         </div>
       )}
     </section>

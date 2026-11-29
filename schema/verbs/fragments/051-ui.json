@@ -70,7 +70,7 @@
           }
         }
       },
-      "result": "Confirmed UI transition. Success is {applied:true, verb, request_id, requested:{panel}, state, surface, selector} only after the exact connected client commits the registry surface and its stable selector is present (timeline/preview are also focused; right tools additionally require a painted body marker). Blocked or failed right-tool bodies return applied:false promptly with the recovery selector. Unknown, unavailable, already-open/no-op, disconnected, or timed-out requests return ok:false; a UI rejection also carries result.applied:false plus the resulting state. The enum is generated from the shared UI surface registry used by human openers, ui.state, palette routes, selectors, and browser tests.",
+      "result": "window:'desktop'|'browser'; Confirmed UI transition. Success is {applied:true, verb, request_id, requested:{panel}, state, surface, selector} only after the exact connected client commits the registry surface and its stable selector is present (timeline/preview are also focused; right tools additionally require a painted body marker). Blocked or failed right-tool bodies return applied:false promptly with the recovery selector. Unknown, unavailable, already-open/no-op, disconnected, or timed-out requests return ok:false; a UI rejection also carries result.applied:false plus the resulting state. The enum is generated from the shared UI surface registry used by human openers, ui.state, palette routes, selectors, and browser tests. When the person's own control for the same move is grayed on screen (listed in ui.state.controls, e.g. Record's Edit tab while a capture must not be left), the request returns applied:false with that control's reason as message and cause, its next step as suggested_action, and its selector. An already-applied request says so in suggested_action (nothing to do).",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -108,7 +108,7 @@
           }
         }
       },
-      "result": "Confirmed UI transition: {applied:true, verb, request_id, requested:{at_ms}, state} only after a later ui-state revision reports exactly at_ms. Already-current/no-op and uncommitted requests return ok:false with result.applied:false.",
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested:{at_ms}, state} only after a later ui-state revision reports exactly at_ms. Already-current/no-op and uncommitted requests return ok:false with result.applied:false. An already-applied request says so in suggested_action (nothing to do).",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -151,7 +151,7 @@
           }
         }
       },
-      "result": "Confirmed UI transition: {applied:true, verb, request_id, requested:{clip_ids}, state} only after a later ui-state revision reports the exact ordered selection. Missing clips, already-current/no-op, and uncommitted requests return ok:false with result.applied:false.",
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested:{clip_ids}, state} only after a later ui-state revision reports the exact ordered selection. Missing clips, already-current/no-op, and uncommitted requests return ok:false with result.applied:false. An already-applied request says so in suggested_action (nothing to do).",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -174,7 +174,7 @@
     {
       "name": "ui.preview",
       "domain": "ui",
-      "description": "Set the preview monitor's COMPOSED mode, the same switch as the COMPOSED button. composed:true (the default) draws the exact composed frame (titles, effects, fades, grades) over the paused live preview; composed:false shows only the live preview. The choice is remembered on this machine like the person's own switch. Read what the monitor shows from ui.state.preview (mode, showing, hidden_elements, composed_frame).",
+      "description": "Set the preview monitor's COMPOSED mode, the same switch as the COMPOSED button. composed:true (the default) draws the exact composed frame (titles, effects, fades, grades) over the paused live preview; composed:false shows only the live preview. The choice is remembered on this machine like the person's own switch. Read what the monitor shows from ui.state.preview (mode, showing, hidden_elements, composed_frame). If a Mac window is covered, bring it to the front with open -b lv.shellx.cut in a terminal, then try again.",
       "args": {
         "type": "object",
         "required": [
@@ -188,7 +188,7 @@
           }
         }
       },
-      "result": "Confirmed UI transition: {applied:true, verb, request_id, requested:{composed}, state} only after a later ui-state revision reports preview.mode 'composed' or 'live' accordingly. Already-current/no-op and uncommitted requests return ok:false with result.applied:false.",
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested:{composed}, state} only after a later ui-state revision reports preview.mode 'composed' or 'live' accordingly. Already-current/no-op and uncommitted requests return ok:false with result.applied:false. An already-applied request says so in suggested_action (nothing to do).",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -209,9 +209,151 @@
       }
     },
     {
+      "name": "ui.theme",
+      "domain": "ui",
+      "description": "Set the appearance to dark or light, just like the appearance button. The choice is applied immediately and remembered when storage is available.",
+      "args": {
+        "type": "object",
+        "required": [
+          "theme"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "theme": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          }
+        }
+      },
+      "result": "Returns {applied:true, changed, verb, request_id, window:'desktop'|'browser', requested:{theme}, state} after the selected window applies the theme. A theme already active succeeds with changed:false. Read the current appearance and state_window in ui.state.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_theme",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.keymap",
+      "domain": "ui",
+      "description": "Read and manage keyboard shortcuts and portable profiles using the Settings editor.",
+      "args": {
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "bind",
+              "clear",
+              "reset",
+              "reset_all",
+              "export",
+              "import",
+              "preset"
+            ]
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "binding": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 65536
+          },
+          "preset": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "result": "Returns {applied, changed, verb, request_id, window:'desktop'|'browser', requested, state, keymap}. keymap holds actions and presets for read, profile for export, and action (the row after the change) for bind, clear and reset. A reset restores the default even when another action now uses that key: keymap.action.conflict is then true, as Settings shows it. Refusals give a cause and suggested_action.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_keymap",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.update",
+      "domain": "ui",
+      "description": "Read update status or ask the update server for the latest release. A check is rate-limited and never downloads or installs an update. Changing whether the app checks for updates is a person's decision in Settings > Storage & privacy > Check for app updates automatically.",
+      "args": {
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "check"
+            ]
+          }
+        }
+      },
+      "result": "window:'desktop'; Returns applied, changed, verb, request_id, requested, state and update: current, checked, checked_at, next_check_after, checking, offered_version, check_on_launch (false on Linux, where the app makes no update checks and the preference cannot be set), sentence and install. Operations are read and check only. Check asks the update server, is rate-limited to one completed agent check per 60 seconds, and never downloads or installs. next_check_after is the Unix time in milliseconds when another agent check can run, or null when no time is known. A person changes Settings > Storage & privacy > Check for app updates automatically and presses Install & restart in About to install.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": true,
+          "process": false,
+          "network": true,
+          "ui": true
+        },
+        "dispatch": "ui_update",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
       "name": "ui.highlight",
       "domain": "ui",
-      "description": "Visually HIGHLIGHT a UI element on the connected client — an animated outline over the target plus an optional label/description chip, so an agent can point at what it is doing. Resolve the target by exactly one of selector, clip, panel, or clear:true. label is a short title; description a longer line; duration_ms auto-clears after N ms (default 3500; 0 stays until cleared/replaced). A persistent highlight can be dismissed in-app with the close button or Escape. scroll defaults true. The call is confirmed only after the exact UI client renders or clears the overlay.",
+      "description": "Visually HIGHLIGHT a UI element on the connected client — an animated outline over the target plus an optional label/description chip, so an agent can point at what it is doing. Resolve the target by exactly one of selector, clip, panel, or clear:true. label is a short title; description a longer line; duration_ms auto-clears after N ms (default 3500; 0 stays until cleared/replaced). A persistent highlight can be dismissed in-app with the close button or Escape. scroll defaults true. The call is confirmed only after the exact UI client renders or clears the overlay. If a Mac window is covered, bring it to the front with open -b lv.shellx.cut in a terminal, then try again.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -287,7 +429,7 @@
           }
         }
       },
-      "result": "Confirmed UI transition: {applied:true, verb, request_id, requested, state, selector?} after the target exists and the overlay is rendered (or cleared). Missing/malformed targets and no-op clears return ok:false with result.applied:false.",
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested, state, selector?} after the target exists and the overlay is rendered (or cleared). Missing/malformed targets and no-op clears return ok:false with result.applied:false. An already-applied request says so in suggested_action (nothing to do).",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {

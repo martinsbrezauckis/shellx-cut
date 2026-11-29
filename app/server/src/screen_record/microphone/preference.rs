@@ -42,8 +42,11 @@ pub(super) fn path() -> Result<std::path::PathBuf, CutError> {
     userdata::microphone_preference_path().ok_or_else(|| {
         CutError::new(
             error_codes::IO,
-            "no app-local microphone preference directory",
-            "HOME/USERPROFILE is unset, so Cut cannot persist microphone selection",
+            "microphone selection could not be saved",
+            "the current account has no home folder configured",
+        )
+        .with_suggested_action(
+            "Restore the home folder for this account, then choose the microphone again.",
         )
     })
 }
@@ -95,29 +98,33 @@ pub(super) fn save_at(path: &Path, preference: &Stored) -> Result<(), CutError> 
     let parent = path.parent().ok_or_else(|| {
         CutError::new(
             error_codes::IO,
-            "save microphone preference",
-            "app-local microphone preference path has no parent directory",
+            "microphone selection could not be saved",
+            "the microphone settings file has no parent folder",
         )
+        .with_suggested_action("Report this message to support, then restart ShellX Cut and choose the microphone again.")
     })?;
     std::fs::create_dir_all(parent).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "create microphone preference directory",
+            "microphone selection could not be saved",
             error.to_string(),
         )
+        .with_suggested_action("Check access and free space in this account's settings folder, then choose the microphone again.")
     })?;
     let bytes = serde_json::to_vec_pretty(preference).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "serialize microphone preference",
+            "microphone selection could not be saved",
             error.to_string(),
         )
+        .with_suggested_action("Report this message to support, then restart ShellX Cut and choose the microphone again.")
     })?;
     record_recovery::replace_synced(path, &bytes).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "publish microphone preference",
+            "microphone selection could not be saved",
             error.to_string(),
         )
+        .with_suggested_action("Check access and free space in this account's settings folder, then choose the microphone again.")
     })
 }

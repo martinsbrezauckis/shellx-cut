@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { TemporalRange, formatTemporalTime } from '../../components/TemporalNavigation'
 import { callVerb, type Project } from '../../lib/client'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button, Checkbox } from '../../ds/controls'
+import { NumberField, Select, TextField } from '../../ds/inputs'
+import { failureText } from './inspectorFeedback'
 import './caption-bulk.css'
 
 type CaptionBulkPreview = {
@@ -67,6 +71,8 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
   const [refreshTiming, setRefreshTiming] = useState(false)
   const [busy, setBusy] = useState<'preview' | 'apply' | ''>('')
   const [note, setNote] = useState<string | null>(null)
+  // A reply that arrives after the search text changed belongs to an old search: it is dropped.
+  const inputsVersion = useRef(0)
 
   useEffect(() => {
     if (!tracks.some((candidate) => candidate.id === track)) {
@@ -75,6 +81,7 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
   }, [tracks, track])
 
   useEffect(() => {
+    inputsVersion.current += 1
     setPreview(null)
     setCurrentIndex(0)
     setRefreshTiming(false)
@@ -84,11 +91,18 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
   const current = preview?.rows[currentIndex] ?? null
   const canPreview = !!project && !!track && find.length > 0 && busy === ''
   const canApply = !!preview?.can_apply && busy === ''
+  const previewAnswer = useControl('caption-bulk-preview', { 'field.required-missing': find.length === 0 })
+  const rows = preview?.rows.length ?? 0
+  const previousAnswer = useControl('caption-bulk-previous', { 'inspector.bulk-one-match': rows < 2 })
+  const nextAnswer = useControl('caption-bulk-next', { 'inspector.bulk-one-match': rows < 2 })
+  const timingAnswer = useControl('caption-bulk-timing', { 'inspector.bulk-no-word-timing': !!preview && !preview.timing_refresh.available })
+  const applyAnswer = useControl('caption-bulk-apply')
 
   const previewMatches = async () => {
     if (!canPreview) return
     setBusy('preview')
     setNote(null)
+    const version = inputsVersion.current
     const result = await callVerb('captions.bulk_preview', {
       track,
       find,
@@ -98,6 +112,7 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
       ...(scopeRange ? { range_ms: scopeRange } : {}),
     })
     setBusy('')
+    if (version !== inputsVersion.current) return
     if (result.ok) {
       const next = result.result as CaptionBulkPreview
       setPreview(next)
@@ -105,7 +120,7 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
       setRefreshTiming(false)
       setNote(next.match_count === 0 ? 'No matching captions in this scope.' : null)
     } else {
-      setNote(result.error?.message ?? result.error?.code ?? 'Could not preview caption replacements')
+      setNote(failureText(result, 'The replacements could not be previewed. Try again.'))
     }
   }
 
@@ -129,7 +144,7 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
     } else {
       // Preserve every input and the visible preview on refusal so the editor
       // can inspect the conflict and explicitly refresh it.
-      setNote(result.error?.message ?? result.error?.code ?? 'Caption replacement was refused')
+      setNote(failureText(result, 'The captions could not be replaced. Try again.'))
     }
   }
 
@@ -143,120 +158,96 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
   return (
     <section className="insp__group insp__caption-bulk" data-cut-inspector-group="caption-bulk">
       <div className="insp__group-title insp__group-title--sub">Find & replace captions</div>
+      <AvailabilityGroup id="caption-bulk-area" conditions={{ 'inspector.no-captions': tracks.length === 0 }} blocked="replace" reasonClassName="insp__hint">
       <div className="insp__row">
-        <select
-          className="insp__select"
+        <Select
           data-cut-caption-bulk-track
-          value={track}
-          disabled={!project || tracks.length === 0 || busy !== ''}
-          title="Caption track to search"
-          onChange={(event) => setTrack(event.target.value)}
-        >
-          {tracks.length === 0 && <option value="">No caption track</option>}
-          {tracks.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.id}</option>)}
-        </select>
-        <select
-          className="insp__select"
+          aria-label="Caption track to search"
+          value={track || null}
+          options={tracks.map((candidate) => ({ value: candidate.id, label: candidate.id }))}
+          onChange={(value) => setTrack(value)}
+        />
+        <Select
           data-cut-caption-bulk-match-mode
+          aria-label="How the search text matches a caption"
           value={matchMode}
-          disabled={!project || busy !== ''}
-          title="How the search text matches a caption"
-          onChange={(event) => setMatchMode(event.target.value as 'contains' | 'whole_word')}
-        >
-          <option value="contains">Contains</option>
-          <option value="whole_word">Whole word</option>
-        </select>
+          options={[{ value: 'contains', label: 'Contains' }, { value: 'whole_word', label: 'Whole word' }]}
+          onChange={(value) => setMatchMode(value as 'contains' | 'whole_word')}
+        />
       </div>
       <div className="insp__field">
-        <input
-          className="insp__text"
+        <TextField
           data-cut-caption-bulk-find
+          aria-label="Find in captions"
           value={find}
-          disabled={!project || busy !== ''}
           placeholder="Find in captions…"
           onChange={(event) => setFind(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter') void previewMatches() }}
         />
       </div>
       <div className="insp__field">
-        <input
-          className="insp__text"
+        <TextField
           data-cut-caption-bulk-replace
+          aria-label="Replace with"
           value={replaceWith}
-          disabled={!project || busy !== ''}
           placeholder="Replace with (empty removes text)"
           onChange={(event) => setReplaceWith(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter') void previewMatches() }}
         />
       </div>
       <div className="insp__row">
-        <label className="insp__inline insp__caption-bulk-check">
-          <input
-            type="checkbox"
-            data-cut-caption-bulk-case-sensitive
-            checked={caseSensitive}
-            disabled={!project || busy !== ''}
-            onChange={(event) => setCaseSensitive(event.target.checked)}
-          />
-          Match case
-        </label>
-        <label className="insp__inline insp__caption-bulk-check">
-          <input
-            type="checkbox"
-            data-cut-caption-bulk-range-enabled
-            checked={rangeEnabled}
-            disabled={!project || busy !== ''}
-            onChange={(event) => setRangeEnabled(event.target.checked)}
-          />
-          Limit to timeline range
-        </label>
+        <Checkbox
+          data-cut-caption-bulk-case-sensitive
+          label="Match case"
+          checked={caseSensitive}
+          onChange={(event) => setCaseSensitive(event.target.checked)}
+        />
+        <Checkbox
+          data-cut-caption-bulk-range-enabled
+          label="Limit to timeline range"
+          checked={rangeEnabled}
+          onChange={(event) => setRangeEnabled(event.target.checked)}
+        />
       </div>
       {rangeEnabled && (
         <div className="insp__row" data-cut-caption-bulk-range>
-          <label className="insp__label">Start
-            <input type="number" min={0} className="insp__num" data-cut-caption-bulk-range-start value={rangeStart}
-              disabled={!project || busy !== ''} onChange={(event) => setRangeStart(Number(event.target.value) || 0)} />
-          </label>
-          <label className="insp__label">End
-            <input type="number" min={0} className="insp__num" data-cut-caption-bulk-range-end value={rangeEnd}
-              disabled={!project || busy !== ''} onChange={(event) => setRangeEnd(Number(event.target.value) || 0)} />
-          </label>
+          <NumberField size="sm" data-cut-caption-bulk-range-start label="Start" min={0} step={1} value={rangeStart}
+            onPreview={(value) => setRangeStart(value)} onCommit={(value) => setRangeStart(value)} />
+          <NumberField size="sm" data-cut-caption-bulk-range-end label="End" min={0} step={1} value={rangeEnd}
+            onPreview={(value) => setRangeEnd(value)} onCommit={(value) => setRangeEnd(value)} />
           <span className="insp__hint">ms</span>
         </div>
       )}
       <div className="insp__row">
-        <button
-          type="button"
-          className="insp__btn"
+        <Button
           data-cut-action="caption-bulk-preview"
-          disabled={!canPreview}
-          title="Preview exact caption changes before they are applied"
+          tooltip="Preview exact caption changes before they are applied"
+          busy={busy === 'preview'}
+          availability={previewAnswer}
           onClick={() => void previewMatches()}
-        >{busy === 'preview' ? 'Previewing…' : 'Preview'}</button>
+        >{busy === 'preview' ? 'Previewing…' : 'Preview'}</Button>
         <span className="insp__hint" data-cut-caption-bulk-scope>
           {preview?.scope.summary ?? (scopeRange ? `${track || 'Caption track'} · ${scopeRange[0]}–${scopeRange[1]} ms` : `${track || 'Caption track'} · entire timeline`)}
         </span>
       </div>
-      {preview && (
+      {preview && preview.match_count > 0 && (
         <div className="insp__caption-bulk-preview" data-cut-caption-bulk-preview>
           <div className="insp__row insp__caption-bulk-nav">
-            <button type="button" className="insp__btn" data-cut-action="caption-bulk-previous"
-              disabled={preview.rows.length < 2 || busy !== ''} onClick={() => step(-1)}>Previous</button>
+            <Button data-cut-action="caption-bulk-previous" availability={previousAnswer} onClick={() => step(-1)}>Previous</Button>
             <span className="insp__hint" data-cut-caption-bulk-count>
-              {preview.match_count} match{preview.match_count === 1 ? '' : 'es'} · {preview.affected_cue_count} cue{preview.affected_cue_count === 1 ? '' : 's'}
+              {preview.match_count} match{preview.match_count === 1 ? '' : 'es'} · {preview.affected_cue_count} caption{preview.affected_cue_count === 1 ? '' : 's'}
             </span>
-            <button type="button" className="insp__btn" data-cut-action="caption-bulk-next"
-              disabled={preview.rows.length < 2 || busy !== ''} onClick={() => step(1)}>Next</button>
+            <Button data-cut-action="caption-bulk-next" availability={nextAnswer} onClick={() => step(1)}>Next</Button>
           </div>
           {current && (
             <article className="insp__caption-bulk-hit" data-cut-caption-bulk-current-cue={current.cue_id}>
               <div className="insp__caption-bulk-hit-meta">
-                Displayed cue {currentIndex + 1} of {preview.rows.length}
+                Caption {currentIndex + 1} of {preview.rows.length}
                 <TemporalRange
                   rangeMs={current.range_ms}
                   className="insp__hint"
                   data={{ 'data-cut-caption-bulk-current-range': current.cue_id }}
-                  title="Seek to this caption's exact timeline range"
+                  tooltip="Seek to this caption's exact timeline range"
                   onActivate={onSeek}
                 />
               </div>
@@ -264,30 +255,23 @@ export default function CaptionBulkSection({ project, onSeek }: CaptionBulkSecti
               <p className="insp__caption-bulk-after" data-cut-caption-bulk-replacement-preview>→ {current.replacement_text || '∅ (remove matched text)'}</p>
             </article>
           )}
-          {preview.omitted_rows > 0 && <p className="insp__hint" data-cut-caption-bulk-bounded>Showing the first {preview.rows_limit} of {preview.affected_cue_count} reviewed cues. Replace applies all reviewed matches.</p>}
-          {preview.timing_refresh.available ? (
-            <label className="insp__inline insp__caption-bulk-check" data-cut-caption-bulk-timing-available title={preview.timing_refresh.reason}>
-              <input type="checkbox" data-cut-caption-bulk-refresh-timing checked={refreshTiming}
-                disabled={busy !== ''} onChange={(event) => setRefreshTiming(event.target.checked)} />
-              Refresh timing from exact transcript words
-            </label>
-          ) : (
-            <p className="insp__hint" data-cut-caption-bulk-timing>{preview.timing_refresh.reason ?? 'Timing is preserved; exact transcript word evidence is unavailable.'}</p>
-          )}
+          {preview.omitted_rows > 0 && <p className="insp__hint" data-cut-caption-bulk-bounded>Showing the first {preview.rows_limit} of {preview.affected_cue_count} reviewed captions. Replace applies all reviewed matches.</p>}
+          <Checkbox data-cut-caption-bulk-refresh-timing data-cut-action="caption-bulk-timing" label="Refresh timing from the transcript words" reasonPlace="inline"
+            checked={refreshTiming} availability={timingAnswer} onChange={(event) => setRefreshTiming(event.target.checked)} />
           <div className="insp__row">
-            <button
-              type="button"
-              className="insp__btn insp__btn--primary"
+            <Button
+              variant="primary"
               data-cut-action="caption-bulk-apply"
-              disabled={!canApply}
-              title={preview.can_apply ? `Replace ${preview.match_count} reviewed match${preview.match_count === 1 ? '' : 'es'} as one Undo step` : 'A complete changed-caption preview is required before replacing'}
+              tooltip={`Replace ${preview.match_count} reviewed match${preview.match_count === 1 ? '' : 'es'} as one Undo step`}
+              busy={busy === 'apply'}
+              availability={applyAnswer}
               onClick={() => void applyMatches()}
-            >{busy === 'apply' ? 'Replacing…' : `Replace ${preview.match_count}`}</button>
+            >{busy === 'apply' ? 'Replacing…' : `Replace ${preview.match_count}`}</Button>
           </div>
         </div>
       )}
       {note && <p className="insp__hint" data-cut-caption-bulk-note>{note}</p>}
-      {!tracks.length && <p className="insp__hint" data-cut-caption-bulk-empty>Create, generate, or import a caption track before using Find & Replace.</p>}
+      </AvailabilityGroup>
       {current && <span className="sr-only">Current caption begins at {formatTemporalTime(current.range_ms[0])}</span>}
     </section>
   )

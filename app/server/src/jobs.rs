@@ -12,6 +12,12 @@ mod locking;
 mod locking_tests;
 mod outcome;
 mod persistence;
+#[cfg(test)]
+pub(crate) use persistence::owned_temp::with_test_home as with_test_installation_home;
+pub(crate) use persistence::owned_temp::{
+    current_key as installation_key, folder_identity as canonical_path_identity,
+    key_for_sweep as installation_key_for_live_import, KeyState as InstallationKeyState,
+};
 mod process;
 mod queue;
 mod render_queue_cancel;
@@ -45,10 +51,7 @@ use tokio::sync::Semaphore;
 /// measured on an idle Linux box takes under 0.15 s; a busy Windows machine
 /// (virus scanner, many ffmpeg children) was seen to need several seconds, so
 /// the wait is generous: waiting longer costs a pause, refusing costs work.
-#[cfg(not(test))]
 const JOB_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-#[cfg(test)]
-const JOB_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 const DETACHED_JOB_TOMBSTONE_LIMIT: usize = 1024;
 
 /// One running or queued job a project change would cancel.
@@ -137,6 +140,11 @@ pub struct JobRecord {
     /// to `<project>/jobs/<job_id>.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_error: Option<String>,
+    /// The agent's stated reason for starting this job (the verb's `rationale`
+    /// argument). Set only by verbs that start a job without writing an op, so
+    /// the reason is kept with the job instead of being dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// In-memory job table + persistence dir. Cloneable handle (Arc inside).
@@ -279,7 +287,7 @@ impl JobManager {
                 ),
             )
             .with_suggested_action(
-                "the old project's running jobs were already cancelled and are stopping; wait a few seconds, then retry the project change (it completes once they have stopped)",
+                "the old project's running jobs were already canceled and are stopping; wait a few seconds, then retry the project change (it completes once they have stopped)",
             ));
         }
 
@@ -331,6 +339,20 @@ impl JobManager {
     /// then spawns the tokio task and drives `progress`/`finish`/`fail`.
     pub fn create(&self, kind: &str) -> JobRecord {
         self.create_with_retry(kind, None)
+    }
+
+    /// `create` for a verb that records no op: the caller's `rationale` is kept
+    /// on the job record (blank text is treated as absent).
+    pub fn create_with_rationale(&self, kind: &str, rationale: Option<&str>) -> JobRecord {
+        let mut record = self.create(kind);
+        let rationale = rationale.map(str::trim).filter(|r| !r.is_empty());
+        if let Some(rationale) = rationale {
+            self.update(&record.job_id, |r| {
+                r.rationale = Some(rationale.to_string())
+            });
+            record.rationale = Some(rationale.to_string());
+        }
+        record
     }
 
     /// Spawn and retain the task handle for a job created in this run. This keeps

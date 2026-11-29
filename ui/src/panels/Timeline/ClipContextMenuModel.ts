@@ -1,4 +1,4 @@
-import type { Asset, Project } from '../../lib/client'
+import type { Asset } from '../../lib/client'
 import { isMediaContentClass, linkedSiblings, type LaidItem, type TimelineContentClass } from './layout'
 
 // Direct-edit menu helpers (edit.replace / edit.fit_to_fill / edit.nest).
@@ -48,16 +48,20 @@ export function isContiguousRun(sel: LaidItem[], items: LaidItem[]): boolean {
 export type ContextMenuVisibility = 'visible' | 'hidden'
 export type AssetPickMode = 'replace' | 'fit'
 
+/** Why a menu action is hidden or cannot run: a CODE, never a sentence. The words
+ * a person reads belong to the greying rules (grey/timeline.ts), mapped in the menu. */
+export type ContextMenuActionCode = 'not-media' | 'no-neighbour' | 'not-footage'
+
 /**
  * One menu action's user-observable state. Class-invalid actions are hidden;
  * a valid action whose project/timeline precondition is absent stays visible
- * and disabled with this reason. Keeping that distinction in the model makes
+ * and disabled with this code. Keeping that distinction in the model makes
  * the menu both honest and testable without duplicating selector conditions.
  */
 export interface ContextMenuActionState {
   visibility: ContextMenuVisibility
   enabled: boolean
-  reason: string
+  code: ContextMenuActionCode | null
 }
 
 export interface ClipContextMenuContract {
@@ -82,16 +86,16 @@ export interface ClipContextMenuContract {
   addTransition: ContextMenuActionState & { atMs: number | null }
 }
 
-function hidden(reason: string): ContextMenuActionState {
-  return { visibility: 'hidden', enabled: false, reason }
+function hidden(code: ContextMenuActionCode): ContextMenuActionState {
+  return { visibility: 'hidden', enabled: false, code }
 }
 
-function disabled(reason: string): ContextMenuActionState {
-  return { visibility: 'visible', enabled: false, reason }
+function disabled(code: ContextMenuActionCode): ContextMenuActionState {
+  return { visibility: 'visible', enabled: false, code }
 }
 
-function enabled(reason: string): ContextMenuActionState {
-  return { visibility: 'visible', enabled: true, reason }
+function enabled(): ContextMenuActionState {
+  return { visibility: 'visible', enabled: true, code: null }
 }
 
 /**
@@ -144,7 +148,6 @@ export function exactTimelineAudioTarget(item: LaidItem, items: LaidItem[]): str
  */
 export function clipContextMenuContract(
   item: LaidItem,
-  _project: Project | null,
   allItems: LaidItem[],
 ): ClipContextMenuContract {
   const { contentClass } = item
@@ -156,13 +159,13 @@ export function clipContextMenuContract(
   const hasTimelineAudio = exactTimelineAudioTarget(item, allItems) !== null
   const transitionAtMs = editorialTransitionAtMs(item, allItems)
   const transition = !isMedia
-    ? hidden('Transitions apply only to timeline media clips')
+    ? hidden('not-media')
     : transitionAtMs === null
-      ? disabled('Needs an adjacent media clip on the same track')
-      : enabled('Adjacent media clips share an editorial cut')
+      ? disabled('no-neighbour')
+      : enabled()
   const detachAudio = contentClass !== 'video'
-    ? hidden('Detach audio applies only to moving video footage')
-    : enabled('Detach this video clip’s source audio')
+    ? hidden('not-footage')
+    : enabled()
 
   return {
     surface: contentClass === 'gap' ? 'none' : contentClass === 'caption' ? 'caption' : 'media',

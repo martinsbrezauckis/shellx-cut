@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { OverlayVideo } from '../../src/panels/Preview/PreviewLayers'
 import { TransformHandles } from '../../src/panels/Preview/TransformHandles'
 import type { ClipTransform } from '../../src/lib/client'
+import '../../src/theme.css' // the tokens: the handles' stacking order is a layer token
 import '../../src/panels/Preview/preview.css'
 
 function Fixture() {

@@ -62,8 +62,8 @@ pub(super) fn admit_selected(device_id: &str) -> Result<(), CutError> {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "the selected camera is no longer available",
-                    "choose a camera from the current Recorder device list",
-                )
+                    "the camera id is absent from the current device list",
+                ).with_suggested_action("Refresh the Recorder camera list and pass a listed camera id to screen_record.start.")
             })?;
         match readiness(&device.id) {
             CameraReadiness::Ready { .. } | CameraReadiness::PermissionRequired { .. } => Ok(()),
@@ -76,8 +76,8 @@ pub(super) fn admit_selected(device_id: &str) -> Result<(), CutError> {
         Err(CutError::new(
             error_codes::UNIMPLEMENTED,
             "camera recording is unavailable on this platform",
-            "record without Camera or use a Cut build with native camera capture",
-        ))
+            "this build cannot record a camera on this platform",
+        ).with_suggested_action("Start screen_record.start without camera, or use a build that supports camera recording on this platform."))
     }
 }
 

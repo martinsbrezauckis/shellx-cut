@@ -19,6 +19,10 @@ import cli_judge  # noqa: E402
 import ladder_judge  # noqa: E402
 import restricted_claude  # noqa: E402
 
+# The adapter refuses a folder reached through a link. On macOS the default temporary folder
+# (/var/folders/...) sits behind the link /var -> /private/var, so the tests use its real path.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+
 _FAILS: list[str] = []
 
 

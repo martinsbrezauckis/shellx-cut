@@ -8,10 +8,18 @@ import {
 } from '../../lib/client'
 import { Icon } from '../../icons'
 import { writeClipboardText } from '../../lib/clipboard'
+import { Button, IconButton, Segmented } from '../../ds/controls'
+import { Select, TextField } from '../../ds/inputs'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { stepFor } from '../drawers/StartState'
+import '../drawers/drawers.css'
 import { sequenceIndexCsv } from './csv'
 import './sequenceIndex.css'
 
 export { sequenceIndexCsv } from './csv'
+import { Hint } from '../../components/Hint'
 
 type IndexKind = 'all' | 'clip' | 'marker'
 type TrackFilter = '' | 'video' | 'audio' | 'caption'
@@ -98,12 +106,12 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
       if (response.ok && response.result) setResult(response.result)
       else {
         setResult(null)
-        setErr(response.error?.message ?? 'Sequence Index search failed')
+        setErr(humanFailureMessage(response.error, 'The index could not be searched. Try again.'))
       }
     } catch {
       if (generation !== loadGeneration.current) return
       setResult(null)
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       if (generation === loadGeneration.current) setBusy(false)
     }
@@ -131,16 +139,16 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
           rationale: 'human: open Sequence Index result',
         })
         if (!switched.ok) {
-          setErr(switched.error?.message ?? 'Could not open that sequence')
+          setErr(humanFailureMessage(switched.error, 'That sequence could not be opened. Try again.'))
           return
         }
         await onProjectChanged()
       }
       const jumped = await callVerb('ui.playhead', { at_ms: Math.round(row.at_ms) })
-      if (!jumped.ok) setErr(jumped.error?.message ?? 'Could not move the playhead')
+      if (!jumped.ok) setErr(humanFailureMessage(jumped.error, 'The playhead could not be moved. Try again.'))
       else document.dispatchEvent(new CustomEvent('cut:focus-preview'))
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setOpening(null)
     }
@@ -154,7 +162,7 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
   }
 
   const copyCsv = async () => {
-    if (!result || result.results.length === 0) return
+    if (!result || !result.results || result.results.length === 0) return
     setCopyState('idle')
     try {
       await writeClipboardText(sequenceIndexCsv(result.results))
@@ -165,89 +173,99 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
     window.setTimeout(() => setCopyState('idle'), 2200)
   }
 
+  const copyAnswer = useControl('sequence-index-copy', { 'drawers.no-rows-to-copy': result !== null && (result.results ?? []).length === 0 })
+  const filtered = appliedQuery !== '' || kind !== 'all' || sequence !== '' || trackKind !== '' || status !== 'all'
+  const clearFilters = () => { setQ(''); setAppliedQuery(''); setKind('all'); setSequence(''); setTrackKind(''); setStatus('all') }
+
   return (
     <section className="si" data-cut-sequence-index aria-label="Sequence Index">
-      {!project ? (
-        <div className="si__empty" data-cut-sequence-index-empty>Open a project to browse its sequences.</div>
-      ) : (
+      <AvailabilityGroup
+        id="sequence-index-start" conditions={{ 'project.none': project === null }} blocked="replace"
+        renderEmpty={(answer, line) => {
+          const step = stepFor(answer)
+          return (
+            <div className="si__empty" data-cut-sequence-index-empty>
+              <EmptyState
+                form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                action={step ? <Button variant={answer.rule === 'project.none' || answer.rule === 'project.no-media' ? 'secondary' : 'cut'} data-cut-action="sequence-index-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+              />
+            </div>
+          )
+        }}
+      >
         <>
           <div className="si__search">
-            <input
+            <TextField
+              variant="search"
+              aria-label="Search clips and markers"
               data-cut-sequence-index-query
               value={q}
               onChange={(event) => setQ(event.target.value)}
               onKeyDown={(event) => { if (event.key === 'Enter') submit() }}
+              onClear={() => setQ('')}
+              clearProps={{ 'data-cut-action': 'sequence-index-query-clear' } as never}
               placeholder="Search clips and markers"
             />
-            <button type="button" data-cut-sequence-index-search onClick={submit} disabled={busy} title="Search Sequence Index">
-              <Icon name="search" size={14} label="Search" />
-            </button>
+            <IconButton label="Search Sequence Index" tooltip="Search this project's timelines" icon={<Icon name="search" size={14} />} busy={busy ? 'quiet' : undefined} data-cut-sequence-index-search onClick={submit} />
           </div>
 
           <div className="si__toolbar">
-            <div className="si__kinds" role="group" aria-label="Result kind">
-              {(['all', 'clip', 'marker'] as IndexKind[]).map((value) => (
-                <button
-                  type="button"
-                  key={value}
-                  data-cut-sequence-index-kind={value}
-                  aria-pressed={kind === value}
-                  onClick={() => {
-                    setKind(value)
-                    if (value === 'marker') {
-                      setStatus('all')
-                      setTrackKind('')
-                    }
-                  }}
-                >
-                  {value === 'all' ? 'All' : value === 'clip' ? 'Clips' : 'Markers'}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              label="Result kind"
+              mode="toggle"
+              size="sm"
+              block
+              value={kind}
+              onChange={(next) => {
+                const value = next as IndexKind
+                setKind(value)
+                if (value === 'marker') {
+                  setStatus('all')
+                  setTrackKind('')
+                }
+              }}
+              options={(['all', 'clip', 'marker'] as IndexKind[]).map((value) => ({
+                value,
+                label: value === 'all' ? 'All' : value === 'clip' ? 'Clips' : 'Markers',
+                props: { 'data-cut-sequence-index-kind': value },
+              }))}
+            />
 
             <div className="si__filters">
-              <select aria-label="Sequence" data-cut-sequence-index-sequence value={sequence} onChange={(event) => setSequence(event.target.value)}>
-                <option value="">All sequences</option>
-                {sequenceOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
-              <select
+              <Select
+                aria-label="Sequence" data-cut-sequence-index-sequence value={sequence}
+                options={[{ value: '', label: 'All sequences' }, ...sequenceOptions.map((item) => ({ value: item.id, label: item.name }))]}
+                onChange={(value) => setSequence(value)}
+              />
+              <Select
                 aria-label="Track"
                 data-cut-sequence-index-track
                 value={trackKind}
-                onChange={(event) => {
-                  const next = event.target.value as TrackFilter
+                options={[{ value: '', label: 'All tracks' }, { value: 'video', label: 'Video' }, { value: 'audio', label: 'Audio' }, { value: 'caption', label: 'Captions' }]}
+                onChange={(value) => {
+                  const next = value as TrackFilter
                   setTrackKind(next)
                   if (next && kind === 'marker') setKind('clip')
                 }}
-              >
-                <option value="">All tracks</option>
-                <option value="video">Video</option>
-                <option value="audio">Audio</option>
-                <option value="caption">Captions</option>
-              </select>
-              <select
+              />
+              <Select
                 aria-label="Status"
                 data-cut-sequence-index-status
                 value={status}
-                onChange={(event) => {
-                  const next = event.target.value as StatusFilter
+                options={[
+                  { value: 'all', label: 'All status' }, { value: 'issues', label: 'Issues' }, { value: 'offline', label: 'Offline' }, { value: 'gaps', label: 'Gaps' },
+                  { value: 'effects', label: 'With effects' }, { value: 'hidden', label: 'Hidden tracks' }, { value: 'locked', label: 'Locked tracks' }, { value: 'muted', label: 'Muted tracks' },
+                ]}
+                onChange={(value) => {
+                  const next = value as StatusFilter
                   setStatus(next)
                   if (next !== 'all' && kind === 'marker') setKind('clip')
                 }}
-              >
-                <option value="all">All status</option>
-                <option value="issues">Issues</option>
-                <option value="offline">Offline</option>
-                <option value="gaps">Gaps</option>
-                <option value="effects">With effects</option>
-                <option value="hidden">Hidden tracks</option>
-                <option value="locked">Locked tracks</option>
-                <option value="muted">Muted tracks</option>
-              </select>
+              />
             </div>
           </div>
 
-          {err && <div className="si__error" data-cut-sequence-index-error role="alert">{err}</div>}
+          {err && <Notice tone="error" live="assertive" data-cut-sequence-index-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-sequence-index-error-dismiss': '' }}>{err}</Notice>}
           {result && (
             <div className="si__summary" data-cut-sequence-index-summary>
               <span>{result.total} result{result.total === 1 ? '' : 's'}</span>
@@ -260,23 +278,26 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
               <span className="si__copy-status" role="status">
                 {copyState === 'copied' ? 'CSV copied' : copyState === 'error' ? 'Copy failed' : ''}
               </span>
-              <button
-                type="button"
-                className="si__copy"
+              <IconButton
+                size="xs"
+                label="Copy shown rows as CSV"
+                icon={<Icon name="copy" size={14} />}
+                availability={copyAnswer}
                 data-cut-sequence-index-copy
+                data-cut-action="sequence-index-copy"
                 onClick={() => void copyCsv()}
-                disabled={result.results.length === 0}
-                title="Copy shown rows as CSV"
-              >
-                <Icon name="copy" size={14} label="Copy shown rows as CSV" />
-              </button>
+              />
             </div>
           )}
 
           <div className="si__results" data-cut-sequence-index-results>
-            {busy && !result && <div className="si__empty">Loading index...</div>}
-            {!busy && result?.results.length === 0 && <div className="si__empty">No matching clips or markers.</div>}
-            {result?.results.map((row) => {
+            {busy && !result && <Loading label="Loading the index" />}
+            {!busy && result !== null && (result.results ?? []).length === 0 && (
+              filtered
+                ? <EmptyState form="rail" variant="no-content" text="No matching clips or markers." action={<Button variant="cut" data-cut-action="sequence-index-clear" onClick={clearFilters}>Clear search and filters</Button>} />
+                : <EmptyState form="rail" variant="no-content" text="This project has no clips or markers yet." />
+            )}
+            {(result?.results ?? []).map((row) => {
               const key = rowKey(row)
               const clip = row.kind === 'clip' ? row : null
               const badges = clip ? clipBadges(clip) : []
@@ -286,31 +307,27 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
                     <Icon name={row.kind === 'marker' ? 'marker' : row.clip_kind === 'gap' ? 'warning' : row.track_kind === 'audio' ? 'audioClip' : row.clip_kind === 'caption' ? 'captions' : 'videoClip'} size={14} tone={clip?.issues?.length ? 'warn' : 'default'} />
                   </div>
                   <div className="si__row-main">
-                    <strong title={row.label}>{row.label}</strong>
+                    <Hint as="strong" describe={false} tip={row.label}>{row.label}</Hint>
                     <span>{row.sequence_name} / {row.kind === 'clip' ? `${row.track_id} / ` : ''}{formatTime(row.at_ms)}</span>
                     {badges.length > 0 && (
-                      <div className="si__badges" title={clip?.effects?.join(', ')}>
+                      <Hint as="div" className="si__badges" tip={clip?.effects?.join(', ')}>
                         {badges.map((badge) => <span key={`${badge.kind}:${badge.label}`} data-kind={badge.kind}>{badge.label}</span>)}
-                      </div>
+                      </Hint>
                     )}
                     {row.kind === 'marker' && row.note && <p>{row.note}</p>}
                   </div>
                   <div className="si__row-actions">
                     {clip?.asset && (
-                      <button type="button" data-cut-sequence-index-source={key} onClick={() => openSource(clip)} title="Open source clip">
-                        <Icon name="screenPlay" size={14} label="Source" />
-                      </button>
+                      <IconButton size="sm" label="Open source clip" icon={<Icon name="screenPlay" size={14} />} data-cut-sequence-index-source={key} onClick={() => openSource(clip)} />
                     )}
-                    <button type="button" data-cut-sequence-index-open={key} onClick={() => void openRow(row)} disabled={opening === key} title="Open sequence and move the playhead">
-                      <Icon name="playhead" size={14} label="Open" />
-                    </button>
+                    <IconButton size="sm" label="Open sequence and move playhead" icon={<Icon name="playhead" size={14} />} busy={opening === key ? true : undefined} data-cut-sequence-index-open={key} onClick={() => void openRow(row)} />
                   </div>
                 </article>
               )
             })}
           </div>
         </>
-      )}
+      </AvailabilityGroup>
     </section>
   )
 }

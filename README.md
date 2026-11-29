@@ -2,7 +2,7 @@
 
 ![ShellX Cut — the local-first video editor you and your agent share](docs/public/assets/github/shellx-cut-hero.png)
 
-**Agent-first video editor.** An agent and a human co-edit one timeline through
+**Agent-native video editor.** An agent and a human co-edit one timeline through
 the same verb API. Every change, human or agent, is an operation in an
 append-only log with a rationale. AI passes are reviewable, scoped, reversible
 diffs, and "done" requires measured evidence: render receipts, deterministic
@@ -10,9 +10,9 @@ checks, sampled-frame review, transcript timing, loudness, silence, and delivery
 facts. ShellX Cut makes the edit itself a verifiable object instead of treating
 AI output as an opaque final file.
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
-> **STATUS — v0.6.122 published; v0.6.122 is the latest published release.**
-> The public contract is 333 verbs across 34
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
+> **STATUS — v0.6.200 published; v0.6.200 is the latest published release.**
+> The public contract is 336 verbs across 34
 > domains. The schema-generated REST and MCP surfaces share one registry,
 > typed UI bindings are checked by `scripts/verbargs-sync.sh`, and the full
 > agent reference is in `skill/shellx-cut/reference.md`. Current major surfaces
@@ -61,7 +61,7 @@ PNG, JPEG, WebP, and TIFF, subject to your installed FFmpeg's codec support.
 Imported HLS and concat playlists are rejected because they can reference
 other files. Cut's internally generated render segment lists remain supported.
 
-> **Installing:** v0.6.122 is the current published installer/package from the
+> **Installing:** v0.6.200 is the current published installer/package from the
 > GitHub release. Users already on 0.6.107 can use the
 > in-app update when it is offered. Versions older than 0.6.107 must install
 > 0.6.107 manually before using the in-app update.
@@ -97,7 +97,7 @@ other files. Cut's internally generated render segment lists remain supported.
 > lead to the Video processing card, which offers a
 > download from FFmpeg's publisher (FFmpeg-Builds on Windows and Linux x86_64,
 > Martin Riedl's signed build on Apple-silicon Macs). The publisher, version,
-> size and licence are shown first, choosing Download is the consent, and each
+> size and license are shown first, choosing Download is the consent, and each
 > download is pinned by its exact URL, size and SHA-256. On macOS, Homebrew's
 > complete `ffmpeg-full` stays the other way (and the one that can Stabilize);
 > anywhere, **Choose ffmpeg** uses a build you already
@@ -210,7 +210,7 @@ Cut. See
 [`docs/public/shellx-cut-threat-model.md`](docs/public/shellx-cut-threat-model.md)
 for the supported deployment and residual risk.
 
-## Verb API (333 verbs, 34 domains — `schema/verbs.json` is the contract)
+## Verb API (336 verbs, 34 domains — `schema/verbs.json` is the contract)
 
 Envelope: `{ok, result?, op_ids?, project_revision?, warnings?[], error?{code,message,clip_id?,at_ms?,cause,suggested_action?}}`.
 Every mutating verb takes optional `rationale`. Long tasks return `{job_id}`.
@@ -219,7 +219,7 @@ Every verb also advertises shared optional `request_id` and
 reject stale revisions atomically, and return the original durable response for
 an identical lost-response retry; changed payloads conflict.
 Representative verbs per domain below — `skill/shellx-cut/reference.md` is the
-full 333-verb table.
+full 336-verb table.
 
 Color management uses `project.color` and `edit.color_space` for the explicit
 Rec.709, Rec.2020, sRGB, and scene-linear spaces. It is a lightweight
@@ -418,7 +418,7 @@ change the bytes; the receipt's `encode` record names the encoder that ran.
 ShellX Cut is MIT licensed (see `LICENSE`). Shipped third-party model and font
 assets use permissive licenses recorded, with source hashes and license texts,
 in `NOTICE`. The libraries compiled into ShellX Cut (Rust crates and the UI's
-npm packages) are listed with their licence texts in `THIRD-PARTY-NOTICES.txt`,
+npm packages) are listed with their license texts in `THIRD-PARTY-NOTICES.txt`,
 installed next to `NOTICE` and shown in Settings > About > Third-party notices.
 
 FFmpeg is not included in ShellX Cut installers. Users can provide a compatible

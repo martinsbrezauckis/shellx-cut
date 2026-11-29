@@ -1,4 +1,4 @@
-// director/DirectorModal — the agent-first DIRECTOR surface for subject-aware
+// director/DirectorModal — the agent-native DIRECTOR surface for subject-aware
 // reframe. Role: drive the foundation-model
 // director loop from the UI — render.direct builds a per-scene CONTACT SHEET, the
 // user (or the driving agent) picks WHICH subject each shot follows, render.reframe
@@ -16,7 +16,10 @@ import {
   type VerbResults,
 } from '../lib/client'
 import { Icon } from '../icons'
-import { useBlockingOverlay } from '../components/overlay/useBlockingOverlay'
+import { Button } from '../ds/controls'
+import { Segmented } from '../ds/controls'
+import { Notice, Progress } from '../ds/feedback'
+import { Dialog } from '../ds/overlays'
 import './director.css'
 
 export interface DirectorModalProps {
@@ -26,6 +29,23 @@ export interface DirectorModalProps {
   preset: 'talking_head' | 'sports' | 'pets' | 'cars' | 'general'
   onClose: () => void
 }
+
+/** The kind of subject the person chose, in words (the code stays in the verb's arguments). */
+const PRESET_WORDS: Record<DirectorModalProps['preset'], string> = {
+  talking_head: 'Talking head',
+  sports: 'Sports',
+  pets: 'Pets',
+  cars: 'Cars',
+  general: 'General',
+}
+
+/** What went wrong at each step, for a person; what the engine said goes under "Details". */
+const FAILURE_WORDS = {
+  directing: 'The scenes could not be analyzed. Close this window and try again.',
+  rendering: 'The reframe could not be finished. Try again.',
+  reviewing: 'The quality check could not be finished. Try again.',
+} as const
+type FailedStep = keyof typeof FAILURE_WORDS
 
 type Phase = 'directing' | 'pick' | 'rendering' | 'done' | 'reviewing' | 'error'
 /** Per-scene pick: auto = CV ranker (omit from direction); widen; or a candidate cx. */
@@ -49,9 +69,9 @@ async function pollJob(
 }
 
 export default function DirectorModal({ aspect, preset, onClose }: DirectorModalProps) {
-  const overlay = useBlockingOverlay<HTMLDivElement>(onClose)
   const [phase, setPhase] = useState<Phase>('directing')
   const [err, setErr] = useState<string | null>(null)
+  const [failedStep, setFailedStep] = useState<FailedStep>('directing')
   const [director, setDirector] = useState<DirectorResult | null>(null)
   const [picks, setPicks] = useState<Record<number, Pick>>({})
   const [reframeId, setReframeId] = useState<string | null>(null)
@@ -75,7 +95,7 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
         setPicks(init)
         setPhase('pick')
       } catch (e) {
-        if (!cancelled.current) { setErr(e instanceof Error ? e.message : String(e)); setPhase('error') }
+        if (!cancelled.current) { setErr(e instanceof Error ? e.message : String(e)); setFailedStep('directing'); setPhase('error') }
       }
     })()
     return () => { cancelled.current = true }
@@ -109,7 +129,7 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
       setQc(null)
       setPhase('done')
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e)); setPhase('error')
+      setErr(e instanceof Error ? e.message : String(e)); setFailedStep('rendering'); setPhase('error')
     }
   }, [director, picks, aspect, preset])
 
@@ -125,117 +145,121 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
       setQc(out)
       setPhase('done')
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e)); setPhase('error')
+      setErr(e instanceof Error ? e.message : String(e)); setFailedStep('reviewing'); setPhase('error')
     }
   }, [reframeId, preset])
 
   const pct = Math.round(progress * 100)
 
+  const busyWords = phase === 'directing' ? 'Analyzing scenes…' : phase === 'rendering' ? 'Reframing…' : 'Reviewing the result…'
+
+  // Closable at every moment: closing does not cancel the work (this window sends no cancel); it goes on
+  // and its job shows in the status bar. The dialog is therefore not `busy` (a busy dialog cannot close).
   return (
-    <div className="dir-overlay" data-cut-director onMouseDown={overlay.onScrimMouseDown}>
-      <div ref={overlay.dialogRef} className="dir-modal" role="dialog" aria-modal="true" aria-label="Smart reframe director"
-        data-cut-blocking-overlay tabIndex={-1} onKeyDown={overlay.onDialogKeyDown}>
-        <header className="dir-head">
-          <span className="dir-title">Smart Reframe → <b>{aspect}</b> <span className="dir-sub">director · {preset}</span></span>
-          <button className="dir-x" data-cut-director-close onClick={onClose} aria-label="Close">×</button>
-        </header>
+    <Dialog
+      size="md"
+      title={`Smart reframe to ${aspect}`}
+      description={PRESET_WORDS[preset]}
+      onClose={onClose}
+      closeProps={{ 'data-cut-director-close': '' }}
+      data-cut-director=""
+      scrimProps={{ 'data-cut-director-scrim': '' }}
+    >
+      {(phase === 'directing' || phase === 'rendering' || phase === 'reviewing') && (
+        <div className="dir-busy" data-cut-director-busy={phase}>
+          <Progress value={pct} phase={busyWords} label="Smart reframe" />
+        </div>
+      )}
 
-        {(phase === 'directing' || phase === 'rendering' || phase === 'reviewing') && (
-          <div className="dir-busy" data-cut-director-busy={phase}>
-            <div className="dir-spinner" />
-            <div className="dir-busy-label">
-              {phase === 'directing' ? 'Analyzing scenes…' : phase === 'rendering' ? 'Reframing…' : 'Reviewing output…'}
-            </div>
-            <div className="dir-bar"><div className="dir-bar-fill" style={{ width: `${Math.max(6, pct)}%` }} /></div>
-          </div>
-        )}
+      {phase === 'error' && (
+        <div className="dir-error" data-cut-director-error>
+          <Notice tone="error" live="off">
+            {FAILURE_WORDS[failedStep]}
+            {err ? <span className="dir-error-details" data-cut-director-error-details> <strong>Details:</strong> {err}</span> : null}
+          </Notice>
+          <Button data-cut-director-error-close onClick={onClose}>Close</Button>
+        </div>
+      )}
 
-        {phase === 'error' && (
-          <div className="dir-error" data-cut-director-error>
-            <div className="dir-error-msg"><Icon name="warning" size={16} tone="warn" /> {err}</div>
-            <button className="dir-btn" data-cut-director-error-close onClick={onClose}>Close</button>
-          </div>
-        )}
-
-        {phase === 'pick' && director && (
-          <div className="dir-pick" data-cut-director-pick>
-            {director.contact_sheet_url && (
-              <img className="dir-sheet" data-cut-director-sheet src={engineMediaUrl(director.contact_sheet_url)} alt="per-scene contact sheet" />
-            )}
-            <div className="dir-hint">Pick who each shot follows. <b>Auto</b> = let the CV ranker decide (active speaker / saliency).</div>
-            <div className="dir-scenes">
-              {director.scenes.map((s) => {
-                const cur = picks[s.scene] ?? { kind: 'auto' as const }
-                return (
-                  <div className="dir-scene" key={s.scene} data-cut-director-scene={s.scene}>
-                    <span className="dir-scene-n">Scene {s.scene}</span>
-                    <div className="dir-opts">
-                      <button
-                        type="button"
-                        className={`dir-opt ${cur.kind === 'auto' ? 'dir-opt--on' : ''}`}
-                        data-cut-pick="auto"
-                        aria-pressed={cur.kind === 'auto'}
-                        onClick={() => setPick(s.scene, { kind: 'auto' })}
-                      >Auto</button>
-                      {s.candidates.map((c) => (
-                        <button
-                          key={c.label}
-                          type="button"
-                          className={`dir-opt ${cur.kind === 'cx' && cur.label === c.label ? 'dir-opt--on' : ''}`}
-                          data-cut-pick={c.label}
-                          aria-pressed={cur.kind === 'cx' && cur.label === c.label}
-                          title={`${c.cls}${c.has_face ? ' · face' : ''} @ x=${c.cx.toFixed(2)}`}
-                          onClick={() => setPick(s.scene, { kind: 'cx', cx: c.cx, label: c.label })}
-                        >{c.label}{c.has_face ? <Icon name="matte" size={14} tone="brand" label="has a face" /> : null}</button>
-                      ))}
-                      <button
-                        type="button"
-                        className={`dir-opt ${cur.kind === 'widen' ? 'dir-opt--on' : ''}`}
-                        data-cut-pick="widen"
-                        aria-pressed={cur.kind === 'widen'}
-                        onClick={() => setPick(s.scene, { kind: 'widen' })}
-                      >Widen</button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="dir-actions">
-              <button className="dir-btn dir-btn--primary" data-cut-director-render onClick={() => void render()}>
-                Reframe → {aspect}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {phase === 'done' && (
-          <div className="dir-done" data-cut-director-done>
-            <div className="dir-done-msg"><Icon name="check" size={16} tone="success" /> Reframed → <b>{reframeId}</b></div>
-            {qc && (
-              <div className="dir-qc" data-cut-director-qc>
-                <div className={`dir-qc-verdict ${qc.review_count > 0 ? 'dir-qc-verdict--flag' : 'dir-qc-verdict--ok'}`}>
-                  Quality checks: {qc.review_count > 0 ? `${qc.review_count}/${qc.scene_count} scene(s) flagged` : `all ${qc.scene_count} scene(s) look good`}
+      {phase === 'pick' && director && (
+        <div className="dir-pick" data-cut-director-pick>
+          {director.contact_sheet_url && (
+            <img className="dir-sheet" data-cut-director-sheet src={engineMediaUrl(director.contact_sheet_url)} alt="Contact sheet of every scene" />
+          )}
+          <div className="dir-hint">Choose who each shot follows. <b>Auto</b> lets Cut decide by who is speaking or most prominent.</div>
+          <div className="dir-scenes">
+            {director.scenes.map((s) => {
+              const cur = picks[s.scene] ?? { kind: 'auto' as const }
+              const value = cur.kind === 'cx' ? cur.label : cur.kind
+              return (
+                <div className="dir-scene" key={s.scene} data-cut-director-scene={s.scene}>
+                  <span className="dir-scene-n">Scene {s.scene}</span>
+                  <Segmented
+                    className="dir-opts"
+                    label={`Who scene ${s.scene} follows`}
+                    mode="toggle"
+                    variant="wrap"
+                    size="sm"
+                    value={value}
+                    onChange={(next) => {
+                      if (next === 'auto') setPick(s.scene, { kind: 'auto' })
+                      else if (next === 'widen') setPick(s.scene, { kind: 'widen' })
+                      else {
+                        const c = s.candidates.find((candidate) => candidate.label === next)
+                        if (c) setPick(s.scene, { kind: 'cx', cx: c.cx, label: c.label })
+                      }
+                    }}
+                    options={[
+                      { value: 'auto', label: 'Auto', props: { 'data-cut-pick': 'auto' } },
+                      ...s.candidates.map((c) => ({
+                        value: c.label,
+                        label: c.label,
+                        icon: c.has_face ? <Icon name="matte" size={14} tone="brand" label="Face found" /> : undefined,
+                        tooltip: `${c.cls}${c.has_face ? ' · face' : ''}`,
+                        props: { 'data-cut-pick': c.label },
+                      })),
+                      { value: 'widen', label: 'Widen', props: { 'data-cut-pick': 'widen' } },
+                    ]}
+                  />
                 </div>
-                {qc.qc_sheet_url && <img className="dir-sheet" data-cut-director-qc-sheet src={engineMediaUrl(qc.qc_sheet_url)} alt="Quality check review sheet" />}
-                {qc.review_count > 0 && (
-                  <ul className="dir-qc-list">
-                    {qc.scenes.filter((s) => s.needs_review).map((s) => (
-                      <li key={s.scene}>Scene {s.scene}: {s.issues.join(', ') || 'review'}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-            <div className="dir-actions">
-              {!qc && <button className="dir-btn" data-cut-director-review onClick={() => void review()}>Review quality checks</button>}
-              {qc && qc.review_count > 0 && (
-                <button className="dir-btn" data-cut-director-repick onClick={() => setPhase('pick')}>Re-pick & fix</button>
-              )}
-              <button className="dir-btn dir-btn--primary" data-cut-director-done-close onClick={onClose}>Done</button>
-            </div>
+              )
+            })}
           </div>
-        )}
-      </div>
-    </div>
+          <div className="dir-actions">
+            <Button variant="primary" data-cut-director-render onClick={() => void render()}>
+              Reframe to {aspect}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'done' && (
+        <div className="dir-done" data-cut-director-done>
+          <div className="dir-done-msg"><Icon name="check" size={16} tone="success" /> Reframed to {aspect}.</div>
+          {qc && (
+            <div className="dir-qc" data-cut-director-qc>
+              <div className={`dir-qc-verdict ${qc.review_count > 0 ? 'dir-qc-verdict--flag' : 'dir-qc-verdict--ok'}`}>
+                Quality checks: {qc.review_count > 0 ? `${qc.review_count} of ${qc.scene_count} scenes flagged` : `all ${qc.scene_count} scenes look good`}
+              </div>
+              {qc.qc_sheet_url && <img className="dir-sheet" data-cut-director-qc-sheet src={engineMediaUrl(qc.qc_sheet_url)} alt="Quality check review sheet" />}
+              {qc.review_count > 0 && (
+                <ul className="dir-qc-list">
+                  {qc.scenes.filter((s) => s.needs_review).map((s) => (
+                    <li key={s.scene}>Scene {s.scene}: {s.issues.join(', ') || 'review'}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="dir-actions">
+            {!qc && <Button data-cut-director-review onClick={() => void review()}>Review quality checks</Button>}
+            {qc && qc.review_count > 0 && (
+              <Button data-cut-director-repick onClick={() => setPhase('pick')}>Re-pick and fix</Button>
+            )}
+            <Button variant="primary" data-cut-director-done-close onClick={onClose}>Done</Button>
+          </div>
+        </div>
+      )}
+    </Dialog>
   )
 }

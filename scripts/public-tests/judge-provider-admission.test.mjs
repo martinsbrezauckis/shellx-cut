@@ -4,14 +4,11 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findSourceTestPython } from "../lib/source-test-python.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const pythonProbe = spawnSync(
-  process.env.CUTD_ADAPTER_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-  ["-c", "import sys; print(sys.executable)"],
-  { encoding: "utf8" },
-);
-const python = pythonProbe.status === 0 ? pythonProbe.stdout.trim() : "";
+const pythonChoice = findSourceTestPython();
+const python = pythonChoice.python ?? "";
 const REASON = "render judge unavailable until restricted tool/file access is verified";
 
 const source = String.raw`
@@ -211,7 +208,7 @@ print("PASS capability-based render-judge admission boundary")
 `;
 
 if (!python) {
-  test("capability-based render-judge admission", { skip: "Python is not available" }, () => {});
+  test("capability-based render-judge admission", { skip: pythonChoice.reason }, () => {});
 } else {
   test("capability-based render-judge admission", () => {
     const result = spawnSync(python, ["-c", source, ROOT], {

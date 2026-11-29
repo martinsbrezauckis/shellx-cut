@@ -34,6 +34,13 @@ fn imported_media_parser_rejects_network_devices_and_decoded_schemes() {
     for target in HOSTILE {
         let error = media_path(target).expect_err(target);
         assert_eq!(error.code, error_codes::INVALID_ARGS, "{target}");
+        assert!(
+            error
+                .suggested_action
+                .as_deref()
+                .is_some_and(|action| !action.is_empty()),
+            "{target} should tell the caller what to do next"
+        );
     }
 }
 

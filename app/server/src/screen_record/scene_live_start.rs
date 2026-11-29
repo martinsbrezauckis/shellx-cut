@@ -53,9 +53,10 @@ pub(super) fn new_control(
         .map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "could not create private Screen-only scene receipt",
+                "could not prepare the screen recording",
                 error.to_string(),
             )
+            .with_suggested_action("Check access and free space in the project folder, then start the recording again.")
         })
     }
 

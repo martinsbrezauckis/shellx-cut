@@ -21,9 +21,10 @@ pub fn capture_screenshot_png(
     let cap = record_capture::live_capture().ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
-            "no screen-capture backend on this build/OS",
-            "debug.screenshot needs a desktop session built with the capture feature",
+            "screen capture is unavailable",
+            "this Cut build or desktop session cannot capture the screen",
         )
+        .with_suggested_action("Open Cut in a supported desktop session with screen capture available, then try again.")
     })?;
     // Screenshot capture owns no input listener, even on builds whose recording
     // backend does. Keep its private lifecycle stream declaration truthful.
@@ -38,8 +39,11 @@ pub fn capture_screenshot_png(
     std::fs::create_dir_all(&tmp).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            "create screenshot scratch dir",
+            "could not prepare a screenshot",
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Free space and check access to the temporary folder, then try the screenshot again.",
         )
     })?;
     let cfg = record_capture::CaptureConfig {
@@ -85,8 +89,11 @@ pub fn capture_screenshot_png(
         if !status.success() || !out_png.is_file() {
             return Err(CutError::new(
                 error_codes::IO,
-                "screenshot frame extract failed",
-                "ffmpeg could not write the PNG from the captured frame",
+                "could not save the screenshot",
+                "the captured image could not be written as a PNG file",
+            )
+            .with_suggested_action(
+                "Check the destination folder and free space, then take the screenshot again.",
             ));
         }
         let mut command = std::process::Command::new(cut_media::toolpath::ffprobe());

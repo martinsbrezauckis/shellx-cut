@@ -12,8 +12,11 @@ pub(crate) fn render_output(connector: &Value) -> Result<&str, CutError> {
         .ok_or_else(|| {
             CutError::new(
                 error_codes::SIDECAR,
-                "ShellX Motion connector returned no rendered media path",
-                "render.outputPath is required for Cut insert",
+                "ShellX Motion returned no rendered media path",
+                "the Motion result has no output path",
+            )
+            .with_suggested_action(
+                "Try the Motion render again; report the failure if it continues.",
             )
         })
 }
@@ -37,8 +40,11 @@ fn required_path<'a>(connector: &'a Value, field: &str, label: &str) -> Result<&
         .ok_or_else(|| {
             CutError::new(
                 error_codes::SIDECAR,
-                format!("ShellX Motion connector returned no {label}"),
-                format!("{field} is required for atomic Cut insert"),
+                format!("ShellX Motion returned no {label}"),
+                format!("the Motion result has no {field} path"),
+            )
+            .with_suggested_action(
+                "Try the Motion render again; report the failure if it continues.",
             )
         })
 }

@@ -1,8 +1,11 @@
-import { Suspense, lazy, type RefObject } from 'react'
+import { Suspense, lazy, useRef, type RefObject } from 'react'
 import type { OpRecord, Project, Transcript as TranscriptData } from '../lib/client'
 import type { DoctorReport } from '../lib/doctor'
-import { Icon } from '../icons'
-import Divider from '../layout/Divider'
+import { Resizer } from '../ds/containers'
+import EdgeTab from './EdgeTab'
+import { useCoveredInert } from './useCoveredInert'
+import SurfaceLoading from './SurfaceLoading'
+import type { AppLayoutKeys } from './useAppLayoutController'
 import type { LayoutState } from '../layout/useLayout'
 import type { GenerateWorkspaceTab } from '../panels/GenerateTemplates'
 import type { SourceNavigationState } from './useSourceNavigationController'
@@ -11,6 +14,7 @@ import type { RecordingWorkspaceAdmission } from '../panels/Record/recordingWork
 import type { RequestLayout } from './useRecordingWorkspaceNavigation'
 import Preview from '../panels/Preview'
 import Timeline from '../panels/Timeline'
+import { useMediaIntelligence } from '../panels/Search/useMediaIntelligence'
 
 const Comments = lazy(() => import('../panels/Comments'))
 const RecordWorkspace = lazy(() => import('../panels/Record'))
@@ -26,6 +30,8 @@ interface AppWorkspaceProps {
   txWidth: string
   dragSplit: (clientX: number, clientY: number) => void
   dragTimeline: (clientX: number, clientY: number) => void
+  /** Keyboard and double-click reset of the two splitters (sizes in px). */
+  splitterKeys: AppLayoutKeys
   project: Project | null
   projectScope: number
   doctor: DoctorReport | null
@@ -62,14 +68,6 @@ interface AppWorkspaceProps {
   stockImportCoordinator: StockImportCoordinator
 }
 
-function SurfaceLoading({ label = 'Loading' }: { label?: string }) {
-  return (
-    <div className="app__loading" data-cut-loading>
-      {label}
-    </div>
-  )
-}
-
 export default function AppWorkspace({
   layout,
   setLayout,
@@ -79,6 +77,7 @@ export default function AppWorkspace({
   txWidth,
   dragSplit,
   dragTimeline,
+  splitterKeys,
   project,
   projectScope,
   doctor,
@@ -112,12 +111,16 @@ export default function AppWorkspace({
   onRecordWorkspaceAdmission,
   stockImportCoordinator,
 }: AppWorkspaceProps) {
+  const searchSession = useMediaIntelligence(project, projectScope)
   const recordTimelineDeferred = layout.workspaceMode === 'record'
+  const commentsRailRef = useRef<HTMLDivElement>(null)
+  // The rail floats over the left of the editor: what it covers is not reachable by keyboard or pointer while it is open.
+  useCoveredInert(commentsRailRef, commentsOpen && layout.workspaceMode === 'edit')
 
   return (
     <>
       {commentsOpen && layout.workspaceMode === 'edit' && (
-        <div className="app__comments">
+        <div className="app__comments" data-cut-slide-over="true" ref={commentsRailRef}>
           <Suspense fallback={<SurfaceLoading />}>
             <Comments
               project={project}
@@ -170,6 +173,7 @@ export default function AppWorkspace({
                 <LeftPanel
                   project={project}
                   projectScope={projectScope}
+                  searchSession={searchSession}
                   doctor={doctor}
                   ops={ops}
                   playheadMs={playheadMs}
@@ -193,18 +197,15 @@ export default function AppWorkspace({
               </Suspense>
             </div>
             {layout.leftCollapsed ? (
-              <button
-                className="app__side-expand app__side-expand--left"
-                data-cut-action="expand-left"
-                onClick={() => setLayout((l) => ({ ...l, leftCollapsed: false }))}
-                title="Show sidebar (Projects, Assets, Transcript, Generate, Find)"
+              <EdgeTab
+                side="left"
+                word="Sidebar"
+                tooltip="Show sidebar (Projects, Assets, Transcript, Generate, Find)"
                 aria-label="Show sidebar"
-              >
-                <Icon name="collapseRight" size={14} />
-                <span className="app__side-expand-label">Sidebar</span>
-              </button>
+                onClick={() => setLayout((l) => ({ ...l, leftCollapsed: false }))}
+              />
             ) : (
-              <Divider orient="v" id="transcript-preview" onDrag={dragSplit} />
+              <Resizer axis="x" id="transcript-preview" data-cut-divider="transcript-preview" label="Resize the sidebar" onDrag={dragSplit} {...splitterKeys.split} />
             )}
             <div className="app__preview">
               <Preview
@@ -223,7 +224,7 @@ export default function AppWorkspace({
         )}
         {layout.workspaceMode !== 'library' && !recordTimelineDeferred && (
           <>
-            <Divider orient="h" id="timeline" onDrag={dragTimeline} />
+            <Resizer axis="y" id="timeline" data-cut-divider="timeline" label="Resize the timeline" invert onDrag={dragTimeline} {...splitterKeys.timeline} />
             <div className="app__timeline" style={{ height: layout.tlH }}>
               <Timeline
                 project={project}

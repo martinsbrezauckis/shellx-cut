@@ -1,21 +1,33 @@
 // panels/Shape — the vector-shape drawer for edit.add_shape.
 // Role: a right-side drawer (the Title/Matte drawer family) that drives ONE verb
-// — edit.add_shape — to drop an annotation shape (rect / ellipse / line / arrow,
+// — edit.add_shape — to drop an annotation shape (rectangle / ellipse / line / arrow,
 // + an optional callout label) on a top overlay track over a timed span. Makes
 // the agent-only edit.add_shape a real user feature (callouts, arrows, boxes for
 // tutorials/explainers).
 //
-// UX: position via a 3×3 PRESET grid (rect/ellipse) or two preset points
+// UX: position via a 3×3 PRESET grid (rectangle/ellipse) or three preset directions
 // (line/arrow) — far friendlier than raw normalized coords; colors + stroke +
 // the optional label are the style knobs. Fires the verb; the shape composites
 // through the existing title-overlay pipeline + shows in the preview.
 //
-// Callers: App.tsx (mounted when open). Deps: lib/client (verbs), ../drawer.css.
+// Greying (WP15, wp15b): with no project the body is ONE sentence + [Open Projects] (group
+// `shape-project`); Add shape greys with its reason when Out is not after In. Fields that belong
+// to another kind (fill and label for a line) are simply not drawn.
+//
+// Callers: App.tsx (mounted when open). Deps: lib/client (verbs), the shared components.
 
 import { useEffect, useState } from 'react'
+import { Button, Checkbox, IconButton, Segmented } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { ColorField, NumberField, Select, TextField } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { closeThenOpenSurface } from '../toolpanel/openSurface'
+import { emptyFor } from '../toolpanel/emptyFor'
+import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
+import '../toolpanel/toolpanel.css'
+import './shape.css'
 
 export interface ShapeDrawerProps {
   project: Project | null
@@ -25,12 +37,21 @@ export interface ShapeDrawerProps {
 }
 
 type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow'
+const SHAPE_LABELS: Record<ShapeKind, string> = { rect: 'Rectangle', ellipse: 'Ellipse', line: 'Line', arrow: 'Arrow' }
+const SHAPE_KINDS: ShapeKind[] = ['rect', 'ellipse', 'line', 'arrow']
 type Anim = 'fade' | 'slide_up' | 'slide_down' | 'slide_left' | 'slide_right' | 'pop' | 'none'
 const ANIMS: Anim[] = ['fade', 'slide_up', 'slide_down', 'slide_left', 'slide_right', 'pop', 'none']
 const animLabel = (anim: Anim): string => ({
   fade: 'Fade', slide_up: 'Slide up', slide_down: 'Slide down',
   slide_left: 'Slide left', slide_right: 'Slide right', pop: 'Pop', none: 'None',
 })[anim]
+
+function shapeFromInput(value: string, fallback: ShapeKind): ShapeKind {
+  for (const option of SHAPE_KINDS) {
+    if (option === value) return option
+  }
+  return fallback
+}
 
 function animFromInput(value: string, fallback: Anim): Anim {
   for (const option of ANIMS) {
@@ -41,27 +62,26 @@ function animFromInput(value: string, fallback: Anim): Anim {
 
 interface ShapeResult { shape_track: string; clip_id: string; shape: string; range_ms: [number, number] }
 
-/** 3×3 box presets (rect/ellipse): {x,y,w,h} normalized, by position. */
-const BOX_PRESETS: { id: string; label: string; x: number; y: number; w: number; h: number }[] = [
-  { id: 'tl', label: '↖', x: 0.06, y: 0.08, w: 0.34, h: 0.22 },
-  { id: 'tc', label: '↑', x: 0.33, y: 0.08, w: 0.34, h: 0.22 },
-  { id: 'tr', label: '↗', x: 0.60, y: 0.08, w: 0.34, h: 0.22 },
-  { id: 'ml', label: '←', x: 0.06, y: 0.39, w: 0.34, h: 0.22 },
-  { id: 'mc', label: '•', x: 0.30, y: 0.39, w: 0.40, h: 0.22 },
-  { id: 'mr', label: '→', x: 0.60, y: 0.39, w: 0.34, h: 0.22 },
-  { id: 'bl', label: '↙', x: 0.06, y: 0.70, w: 0.34, h: 0.22 },
-  { id: 'bc', label: '↓', x: 0.33, y: 0.70, w: 0.34, h: 0.22 },
-  { id: 'br', label: '↘', x: 0.60, y: 0.70, w: 0.34, h: 0.22 },
+/** 3×3 box presets (rectangle/ellipse): {x,y,w,h} normalized, by position. */
+const BOX_PRESETS: { id: string; label: string; glyph: string; x: number; y: number; w: number; h: number }[] = [
+  { id: 'tl', label: 'Top left', glyph: '↖', x: 0.06, y: 0.08, w: 0.34, h: 0.22 },
+  { id: 'tc', label: 'Top', glyph: '↑', x: 0.33, y: 0.08, w: 0.34, h: 0.22 },
+  { id: 'tr', label: 'Top right', glyph: '↗', x: 0.60, y: 0.08, w: 0.34, h: 0.22 },
+  { id: 'ml', label: 'Left', glyph: '←', x: 0.06, y: 0.39, w: 0.34, h: 0.22 },
+  { id: 'mc', label: 'Center', glyph: '•', x: 0.30, y: 0.39, w: 0.40, h: 0.22 },
+  { id: 'mr', label: 'Right', glyph: '→', x: 0.60, y: 0.39, w: 0.34, h: 0.22 },
+  { id: 'bl', label: 'Bottom left', glyph: '↙', x: 0.06, y: 0.70, w: 0.34, h: 0.22 },
+  { id: 'bc', label: 'Bottom', glyph: '↓', x: 0.33, y: 0.70, w: 0.34, h: 0.22 },
+  { id: 'br', label: 'Bottom right', glyph: '↘', x: 0.60, y: 0.70, w: 0.34, h: 0.22 },
 ]
 /** Line/arrow direction presets: start→end normalized points. */
 const LINE_PRESETS: { id: string; label: string; x: number; y: number; x2: number; y2: number }[] = [
-  { id: 'lr', label: '→ across', x: 0.15, y: 0.5, x2: 0.85, y2: 0.5 },
-  { id: 'diag', label: '↘ point to', x: 0.2, y: 0.25, x2: 0.7, y2: 0.7 },
-  { id: 'up', label: '↗ rise', x: 0.2, y: 0.8, x2: 0.8, y2: 0.3 },
+  { id: 'lr', label: 'Across', x: 0.15, y: 0.5, x2: 0.85, y2: 0.5 },
+  { id: 'diag', label: 'Point down', x: 0.2, y: 0.25, x2: 0.7, y2: 0.7 },
+  { id: 'up', label: 'Rise', x: 0.2, y: 0.8, x2: 0.8, y2: 0.3 },
 ]
 
 export default function ShapeDrawer({ project, defaultInMs, onClose }: ShapeDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const [shape, setShape] = useState<ShapeKind>('rect')
   const [boxPreset, setBoxPreset] = useState('mc')
   const [linePreset, setLinePreset] = useState('diag')
@@ -91,12 +111,14 @@ export default function ShapeDrawer({ project, defaultInMs, onClose }: ShapeDraw
     if (strokePx < strokeMin) setStrokePx(strokeMin)
   }, [strokeMin, strokePx])
 
-
   const inMs = Math.round(inS * 1000), outMs = Math.round(outS * 1000)
-  const canFire = !!project && outMs > inMs
+  const rangeValid = outMs > inMs
+  const canFire = !!project && rangeValid
+
+  const addAnswer = useControl('shape-apply', { 'drawers.shape-out-before-in': !!project && !rangeValid })
 
   const fire = async () => {
-    if (!canFire) return
+    if (!canFire || busy) return
     setBusy(true); setErr(null); setResult(null)
     try {
       const args: Record<string, unknown> = { shape, range_ms: [inMs, outMs], stroke, stroke_px: strokePx, animation: anim }
@@ -117,116 +139,115 @@ export default function ShapeDrawer({ project, defaultInMs, onClose }: ShapeDraw
       }
       const r = await callVerb('edit.add_shape', args as never)
       if (r.ok) { setResult(r.result as ShapeResult); document.dispatchEvent(new CustomEvent('cut:show-composed')) }
-      else setErr(r.error?.message ?? 'Could not add the shape.')
-    } catch { setErr('server unreachable') }
+      else setErr(failureSentence('shape'))
+    } catch { setErr(NO_ANSWER) }
     finally { setBusy(false) }
   }
 
   return (
-    <div className="cd-scrim" data-cut-shape-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside ref={overlay.dialogRef} className="cd-drawer" data-cut-shape data-cut-shape-open="true"
-        data-cut-blocking-overlay role="dialog" aria-modal="true" aria-label="Add shape" tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}>
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Shape</h2>
-            <p className="cd-sub">Add a rectangle, ellipse, line, arrow, or labelled callout.</p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-shape-close onClick={onClose}>Close</button>
-        </header>
+    <Drawer
+      title="Shape"
+      description="Add a rectangle, ellipse, line, arrow, or labeled callout."
+      data-cut-shape=""
+      data-cut-shape-open="true"
+      scrimProps={{ 'data-cut-shape-scrim': '' }}
+      closeProps={{ 'data-cut-shape-close': '' }}
+      onClose={onClose}
+    >
+      <AvailabilityGroup
+        id="shape-project"
+        conditions={{ 'project.none': !project }}
+        blocked="replace"
+        renderEmpty={emptyFor(() => closeThenOpenSurface('projects', onClose), 'no-content')}
+      >
+        <div className="tp-stack" data-cut-shape-form="">
+          <Segmented
+            label="Shape"
+            value={shape}
+            onChange={(v) => setShape(shapeFromInput(v, shape))}
+            data-cut-shape-kind=""
+            options={SHAPE_KINDS.map((k) => ({ value: k, label: SHAPE_LABELS[k], props: { 'data-cut-shape-kind-opt': k } }))}
+          />
 
-        <div className="cd-body">
-          {!project ? (
-            <div className="cd-empty" data-cut-shape-empty>Create a project in Projects first.</div>
+          {isBox ? (
+            <div className="tp-field">
+              <span className="tp-label">Position</span>
+              <div className="shape-grid" role="group" aria-label="Position" data-cut-shape-box-presets="">
+                {BOX_PRESETS.map((p) => (
+                  <IconButton
+                    key={p.id}
+                    label={p.label}
+                    glyph={p.glyph}
+                    pressed={boxPreset === p.id}
+                    data-cut-shape-box-preset={p.id}
+                    onClick={() => setBoxPreset(p.id)}
+                  />
+                ))}
+              </div>
+            </div>
           ) : (
-            <>
-              {/* shape kind */}
-              <div className="cd-field">
-                <span className="cd-field-label">Shape</span>
-                <div className="cd-seg" role="tablist" data-cut-shape-kind>
-                  {(['rect', 'ellipse', 'line', 'arrow'] as ShapeKind[]).map((k) => (
-                    <button key={k} role="tab" aria-selected={shape === k}
-                      className={`cd-seg-btn ${shape === k ? 'cd-seg-btn--on' : ''}`}
-                      data-cut-shape-kind-opt={k} onClick={() => setShape(k)}>{k}</button>
-                  ))}
-                </div>
-              </div>
+            <Segmented
+              label="Direction"
+              value={linePreset}
+              onChange={setLinePreset}
+              data-cut-shape-line-presets=""
+              options={LINE_PRESETS.map((p) => ({ value: p.id, label: p.label, props: { 'data-cut-shape-line-preset': p.id } }))}
+            />
+          )}
 
-              {/* position */}
-              {isBox ? (
-                <div className="cd-field">
-                  <span className="cd-field-label">Position</span>
-                  <div className="cd-grid3" data-cut-shape-box-presets>
-                    {BOX_PRESETS.map((p) => (
-                      <button key={p.id} className={`cd-grid3-cell ${boxPreset === p.id ? 'cd-grid3-cell--on' : ''}`}
-                        data-cut-shape-box-preset={p.id} title={p.id} onClick={() => setBoxPreset(p.id)}>{p.label}</button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="cd-field">
-                  <span className="cd-field-label">Direction</span>
-                  <div className="cd-seg" data-cut-shape-line-presets>
-                    {LINE_PRESETS.map((p) => (
-                      <button key={p.id} className={`cd-seg-btn ${linePreset === p.id ? 'cd-seg-btn--on' : ''}`}
-                        data-cut-shape-line-preset={p.id} onClick={() => setLinePreset(p.id)}>{p.label}</button>
-                    ))}
-                  </div>
-                </div>
+          {isBox && (
+            <div className="tp-row">
+              <Checkbox label="Fill" data-cut-shape-fill-on checked={fillOn} onChange={(e) => setFillOn(e.target.checked)} />
+              {fillOn && (
+                <ColorField className="tp-grow" aria-label="Fill color" swatchLabel="Fill color" data-cut-shape-fill value={fill} onChange={setFill} />
               )}
+            </div>
+          )}
+          <div className="tp-pair">
+            <ColorField label={isBox ? 'Border' : 'Color'} swatchLabel={isBox ? 'Border color' : 'Line color'} data-cut-shape-stroke value={stroke} onChange={setStroke} />
+            {/* min is strokeMin (6 for line/arrow, 1 for boxes) so the shown value always == the sent value. */}
+            <NumberField label="Width" data-cut-shape-strokepx min={strokeMin} max={40} step={1} value={strokePx} onCommit={setStrokePx} onPreview={setStrokePx} />
+          </div>
 
-              {/* style */}
-              {isBox && (
-                <div className="cd-row">
-                  <label className="cd-check"><input type="checkbox" data-cut-shape-fill-on checked={fillOn} onChange={(e) => setFillOn(e.target.checked)} /><span>Fill</span></label>
-                  {fillOn && <input className="cd-input cd-input--mono" data-cut-shape-fill type="text" aria-label="Fill color" value={fill} onChange={(e) => setFill(e.target.value)} style={{ maxWidth: 110 }} />}
-                </div>
-              )}
-              <div className="cd-row">
-                <label className="cd-field cd-field--inline"><span className="cd-field-label">{isBox ? 'Border' : 'Color'}</span>
-                  <input className="cd-input cd-input--mono" data-cut-shape-stroke type="text" value={stroke} onChange={(e) => setStroke(e.target.value)} style={{ maxWidth: 110 }} /></label>
-                <label className="cd-field cd-field--inline"><span className="cd-field-label">Width</span>
-                  {/* min is strokeMin (6 for line/arrow, 1 for boxes) so the shown value always == the sent value. */}
-                  <input className="cd-input cd-input--mono" data-cut-shape-strokepx type="number" min={strokeMin} max={40} value={strokePx} onChange={(e) => setStrokePx(Math.min(40, Math.max(strokeMin, Number(e.target.value) || strokeMin)))} style={{ maxWidth: 70 }} /></label>
-              </div>
+          {isBox && (
+            <TextField prose label="Label (optional callout)" data-cut-shape-text placeholder="e.g. Look here" value={text} onChange={(e) => setText(e.target.value)} />
+          )}
 
-              {isBox && (
-                <label className="cd-field">
-                  <span className="cd-field-label">Label (optional callout)</span>
-                  <input className="cd-input" data-cut-shape-text type="text" placeholder="e.g. Look here" value={text} onChange={(e) => setText(e.target.value)} />
-                </label>
-              )}
+          <Select
+            label="Animation"
+            data-cut-shape-anim
+            value={anim}
+            onChange={(v) => setAnim(animFromInput(v, anim))}
+            options={ANIMS.map((a) => ({ value: a, label: animLabel(a) }))}
+          />
 
-              {/* animation */}
-              <label className="cd-field">
-                <span className="cd-field-label">Animation</span>
-                <select className="cd-sel" data-cut-shape-anim value={anim} onChange={(e) => setAnim(animFromInput(e.target.value, anim))}>
-                  {ANIMS.map((a) => <option key={a} value={a}>{animLabel(a)}</option>)}
-                </select>
-              </label>
+          <div className="tp-pair">
+            <NumberField label="In (s)" data-cut-shape-in min={0} step={0.1} value={inS} onCommit={setInS} onPreview={setInS} />
+            <NumberField label="Out (s)" data-cut-shape-out min={0} step={0.1} value={outS} invalid={!rangeValid} onCommit={setOutS} onPreview={setOutS} />
+          </div>
 
-              {/* span */}
-              <div className="cd-row">
-                <label className="cd-field"><span className="cd-field-label">In (s)</span>
-                  <input className="cd-input cd-input--mono" data-cut-shape-in type="number" min={0} step={0.1} value={inS} onChange={(e) => setInS(Math.max(0, Number(e.target.value) || 0))} /></label>
-                <label className="cd-field"><span className="cd-field-label">Out (s)</span>
-                  <input className="cd-input cd-input--mono" data-cut-shape-out type="number" min={0} step={0.1} value={outS} onChange={(e) => setOutS(Math.max(0, Number(e.target.value) || 0))} /></label>
-              </div>
-
-              <button className="cd-btn cd-btn--primary" data-cut-shape-apply disabled={busy || !canFire} onClick={() => void fire()}>
-                {busy ? 'Adding…' : 'Add shape'}
-              </button>
-              {err && <div className="cd-err" data-cut-shape-error role="alert">{err}</div>}
-              {result && (
-                <div className="cd-result" data-cut-shape-result>
-                  <div className="cd-result-head" data-cut-shape-result-kind>{result.shape} placed · {result.shape_track}</div>
-                  <div className="cd-result-foot">Scrub to the span — the shape shows in the composed preview.</div>
-                </div>
-              )}
-            </>
+          <Button
+            variant="primary"
+            block
+            data-cut-action="shape-apply"
+            data-cut-shape-apply
+            availability={addAnswer}
+            reasonPlace="inline"
+            busy={busy}
+            onClick={() => void fire()}
+          >
+            {busy ? 'Adding…' : 'Add shape'}
+          </Button>
+          {err && <Notice tone="error" live="assertive"><span data-cut-shape-error="">{err}</span></Notice>}
+          {result && (
+            <Notice tone="success">
+              <span data-cut-shape-result="">
+                <span data-cut-shape-result-kind="">Shape added on its own track.</span> Scrub to the span to see it in the composed preview.
+              </span>
+            </Notice>
           )}
         </div>
-      </aside>
-    </div>
+      </AvailabilityGroup>
+    </Drawer>
   )
 }

@@ -4,6 +4,7 @@ import {
   type WindowInfo,
 } from './RecordingSourceControl'
 import type { RecordingSourceKind, RegionPickerCapability } from './regionPickerModel'
+import type { RecordLock } from './recordLock'
 
 export interface RecordingSourceSetupSelection {
   readonly sourceKind: RecordingSourceKind
@@ -16,8 +17,9 @@ export interface RecordingSourceSetupSelection {
 
 interface RecordingSourceSetupProps {
   readonly selection: RecordingSourceSetupSelection
-  readonly disabled: boolean
+  readonly lock: RecordLock | null
   readonly pauseEnabled: boolean
+  readonly onRefreshStatus?: () => void
   readonly windowCaptureSupported: boolean
   readonly regionCapability: RegionPickerCapability
   readonly onRefresh: () => void | Promise<unknown>
@@ -28,7 +30,7 @@ interface RecordingSourceSetupProps {
 
 /** The one Screen and sound source selector. Preview starts in the Studio image. */
 export function RecordingSourceSetup({
-  selection, disabled, pauseEnabled, windowCaptureSupported, regionCapability, onRefresh, onSourceKindChange,
+  selection, lock, pauseEnabled, onRefreshStatus, windowCaptureSupported, regionCapability, onRefresh, onSourceKindChange,
   onMonitorChange, onWindowChange,
 }: RecordingSourceSetupProps) {
   return (
@@ -36,8 +38,10 @@ export function RecordingSourceSetup({
       <span className="rec__label">Source</span>
       <RecordingSourceControl
         {...selection}
-        disabled={disabled}
-        allowWindow={windowCaptureSupported && !pauseEnabled}
+        lock={lock}
+        pauseOn={pauseEnabled}
+        onRefreshStatus={onRefreshStatus}
+        allowWindow={windowCaptureSupported}
         windowCaptureSupported={windowCaptureSupported}
         regionCapability={regionCapability}
         onRefresh={onRefresh}

@@ -22,7 +22,7 @@
 // confirmed ops (rule 8 — in-flight cut shows a pending tint until op_applied).
 // Callers: App.tsx. Deps: lib/client, lib/events, Review/shared.
 
-import { noTranscriptKind, noTranscriptSentence, transcriptActionFailure, transcriptEmptyState } from '../../lib/noTranscript'
+import { noTranscriptKind, transcriptActionFailure } from '../../lib/noTranscript'
 import { useTopbarJobs } from '../../topbar/useTopbarJobs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { callVerb, type JobRecord, type OpRecord, type Project, type Transcript as TranscriptData } from '../../lib/client'
@@ -34,22 +34,29 @@ import { cutSpansByAsset } from './cutWordProjection'
 import ChapterNavigation from './ChapterNavigation'
 import ReelTray from './ReelTray'
 import TranscriptPhraseList from './TranscriptPhraseList'
-import TranscriptSetupCard from './TranscriptSetupCard'
 import type { TimelineWord } from '../../lib/client'
 import { chaptersOf, isObject, numberField, reelSnippet, searchResultFrom, selRange, timelineEntriesFrom, type Aggressiveness, type ReelSpan, type Sel } from './model'
 import { TRANSCRIPT_CHAPTER_REQUEST_LIMIT, type ChapterAssetAvailability, type TranscriptChapter } from './chapterNavigationModel'
-import { activeCutSpans, dispatchVerb, fmtDur, fmtTc, seekPlayhead } from '../Review/shared'
-import { sourceAtPlayhead } from '../Timeline/layout'
-import { Icon } from '../../icons'
+import { activeCutSpans, dispatchVerb, fmtDur, seekPlayhead } from '../Review/shared'
+import { sourceAtPlayhead, sourceTimelineOccurrences } from '../Timeline/layout'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { selectedSpeechAsset } from './speechServiceModel'
 import { useSpeechServiceActions } from './useSpeechServiceActions'
 import { useEnvironmentSetupJob } from '../Environment/useEnvironmentSetupJob'
 import { useTranscriptSources } from './useTranscriptSources'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
-import { planTranscription } from './transcribeAgain'
+import { availabilitySentence, useAvailability } from '../../lib/availability'
+import { planTranscriptionAsync } from './transcribeAgainAsync'
+import { firstSearchMatch } from './transcriptSearch'
+import { TranscriptSearchField } from './TranscriptSearchField'
+import { Button } from '../../ds/controls'
+import { Dialog } from '../../ds/overlays'
+import TranscriptToolsMenu from './TranscriptToolsMenu'
+import TranscriptCutToolbar from './TranscriptCutToolbar'
+import TranscriptEmptyPlace from './TranscriptEmptyPlace'
+import { clipWordsEmpty, speechServiceState, speechSourceAsset, transcriptNotes, transcriptPlace } from './transcriptAvailability'
 import { jobFailureText } from '../../lib/jobFailureText'
 import './transcript.css'
+import { Hint } from '../../components/Hint'
 
 /** Typed props — contract between App.tsx and the transcript panel. */
 export interface TranscriptProps {
@@ -356,14 +363,31 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   const transcribeAsset = selectedClipSpeechAsset && project?.assets[selectedClipSpeechAsset]
     ? selectedClipSpeechAsset
     : speechAsset ?? (Object.keys(project?.assets ?? {}).length === 1 ? Object.keys(project!.assets)[0] : null)
+  // The Clip view's empty sentence: nothing selected, a clip with no sound, or a clip with no words yet (three different things to say).
+  const clipEmpty = clipWordsEmpty({
+    selectedClipId: selectedClipId ?? null,
+    asset: selectedClipSpeechAsset,
+    hasAudio: selectedClipSpeechAsset
+      ? ((project?.assets[selectedClipSpeechAsset]?.probe as { has_audio?: boolean } | undefined)?.has_audio ?? null)
+      : null,
+  })
   const hasTranscript = !!(transcribeAsset && project?.assets[transcribeAsset]?.transcript)
 
+  // "Transcribe again" asks in the shared Dialog (a promise the planner awaits), not the browser's confirm.
+  const replaceAnswer = useRef<((ok: boolean) => void) | null>(null)
+  const [askingReplace, setAskingReplace] = useState(false)
+  const askReplace = useCallback(() => new Promise<boolean>((resolve) => {
+    replaceAnswer.current?.(false)
+    replaceAnswer.current = resolve
+    setAskingReplace(true)
+  }), [])
+  const answerReplace = useCallback((ok: boolean) => {
+    replaceAnswer.current?.(ok)
+    replaceAnswer.current = null
+    setAskingReplace(false)
+  }, [])
   const startTranscription = useCallback(async () => {
-    const asset = planTranscription(
-      transcribeAsset,
-      hasTranscript,
-      () => window.confirm('Transcribe this clip again? This replaces its current transcript.'),
-    )
+    const asset = await planTranscriptionAsync(transcribeAsset, hasTranscript, askReplace)
     if (!asset) return
     setPassNote('Starting transcription…')
     const response = await runUserVerb('media.transcribe', { asset }, 'Could not start transcription.')
@@ -375,9 +399,9 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     }
     setTranscribeRun({ asset, jobId, key: projectKey })
     setPassNote('Transcribing…')
-  }, [transcribeAsset, hasTranscript, projectKey])
+  }, [transcribeAsset, hasTranscript, projectKey, askReplace])
 
-  useEffect(() => { setTranscribeRun(null) }, [projectKey])
+  useEffect(() => { setTranscribeRun(null); answerReplace(false) }, [projectKey, answerReplace])
 
   useEffect(() => {
     if (!transcribeRun || transcribeRun.key !== projectKey) return
@@ -419,8 +443,10 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setSpeechRefreshRevision((revision) => revision + 1)
     onProjectChanged?.()
   }, [onProjectChanged])
+  // The chosen transcribed file, else the only one: the speech actions never ask when there is no choice.
+  const speechSource = speechSourceAsset(speechAsset, assetIds)
   const speechActions = useSpeechServiceActions({
-    asset: speechAsset,
+    asset: speechSource,
     projectIdentity: project?.project_identity ?? null,
     services: speechServices,
     onProjectChanged: onSpeechProjectChanged,
@@ -455,45 +481,34 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   // header stops overflowing/hiding buttons when the sidebar is narrow. Search
   // stays inline (the primary action); everything else is one click away.
   const [toolsOpen, setToolsOpen] = useState(false)
-  const toolsRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!toolsOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Node) || !toolsRef.current?.contains(e.target)) setToolsOpen(false)
-    }
-    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') setToolsOpen(false) }
-    window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onEsc)
-    return () => {
-      window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onEsc)
-    }
-  }, [toolsOpen])
   useEffect(() => {
     const openSpeechActions = () => setToolsOpen(true)
     document.addEventListener('cut:open-transcript-speech-actions', openSpeechActions)
     return () => document.removeEventListener('cut:open-transcript-speech-actions', openSpeechActions)
   }, [])
-  const onSearch = useCallback(async () => {
-    const q = searchQuery.trim()
-    if (!q) return
-    const asset = Object.keys(all)[0]
-    if (!asset) { setSearchNote('no transcript'); return }
-    const r = await callVerb('transcript.search', { asset, query: q })
-    const result = r.ok ? searchResultFrom(r.result) : null
-    if (result) {
-      setSearchNote(`${result.match_count} match${result.match_count === 1 ? '' : 'es'}`)
-      if (result.matches[0]) seek(result.matches[0].at_ms)
-    } else setSearchNote(r.error?.code ?? 'no matches')
-    setTimeout(() => setSearchNote(null), 4000)
-  }, [searchQuery, all, seek])
-
   const seekSource = useCallback((asset: string, atMs: number) => {
     document.dispatchEvent(new CustomEvent('cut:open-source-monitor', {
       detail: { asset, at_ms: Math.max(0, Math.round(atMs)) },
     }))
   }, [])
-
+  const onSearch = useCallback(async () => {
+    const q = searchQuery.trim()
+    if (!q) return
+    // Every transcribed file in order; the first file with a match decides where we jump.
+    const searched = assetIds.length > 0 ? assetIds : Object.keys(all)
+    const found = await firstSearchMatch(searched, async (asset) => {
+      const r = await callVerb('transcript.search', { asset, query: q })
+      const result = r.ok ? searchResultFrom(r.result) : null
+      return result ? { count: result.match_count, firstAtMs: result.matches[0]?.at_ms ?? null } : null
+    })
+    if (found) {
+      setSearchNote(transcriptNotes.matches(found.count))
+      const plays = sourceTimelineOccurrences(project, found.asset, found.atMs)
+      if (plays.length > 0) seek(plays[0].atMs)
+      else seekSource(found.asset, found.atMs)
+    } else setSearchNote(transcriptNotes.noMatches)
+    setTimeout(() => setSearchNote(null), 4000)
+  }, [searchQuery, assetIds, all, project, seek, seekSource])
   const onWordDown = useCallback(
     (
       asset: string,
@@ -693,16 +708,13 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   // --- reel: add the live selection to the tray ------------------------------
   /** The asset the reel is locked to (first span's asset; null = empty tray). */
   const reelAsset = reel[0]?.asset ?? null
-  /** True when the current selection can be added: there IS one, and it matches
-   *  the reel's locked asset (or the tray is empty). Single-asset scope guard. */
-  const canAddSel = !!sel && (reelAsset === null || sel.asset === reelAsset)
 
   const addSelToReel = useCallback(() => {
     if (!sel) return
     // Single-asset scope: silently no-op + note if it's a foreign asset (the
     // button is disabled in that case, but guard the keyboard/agent path too).
     if (reelAsset !== null && sel.asset !== reelAsset) {
-      setReelNote(`reel is scoped to ${reelAsset} — clear it to start one for ${sel.asset}`)
+      setReelNote('Clear the reel to use a different source.')
       return
     }
     const [lo, hi] = selRange(sel)
@@ -738,10 +750,10 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
       const placed = result ? numberField(result, 'spans_placed') ?? reel.length : reel.length
       const totalMs = result ? numberField(result, 'total_ms') ?? 0 : 0
       setReel([]) // clear the tray on success; clips render via op_applied
-      setReelNote(`Reel: ${placed} span${placed === 1 ? '' : 's'}, ${fmtDur(totalMs)}`)
+      setReelNote(transcriptNotes.reelBuilt(placed, fmtDur(totalMs)))
     } else {
       // Surface the engine's message verbatim (rule: never fake a result).
-      setReelNote(`reel failed: ${r.error?.message ?? 'error'}`)
+      setReelNote(transcriptNotes.reelFailed(r.error?.message ?? 'try again.'))
     }
   }, [reel, reelBusy])
 
@@ -752,7 +764,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setPassNote('')
     const r = await dispatchVerb('transcript.remove_silences', { aggressiveness: aggr })
     setPassBusy('')
-    setPassNote(r.ok ? `Remove pauses: ${r.op_ids?.length ?? 0} cuts` : `Remove pauses failed: ${r.error?.message ?? 'error'}`)
+    setPassNote(r.ok ? transcriptNotes.pauses(r.op_ids?.length ?? 0) : `Could not remove pauses: ${r.error?.message ?? 'try again'}`)
   }, [aggr])
 
   const runFillerPass = useCallback(async () => {
@@ -760,7 +772,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setPassNote('')
     const r = await dispatchVerb('transcript.remove_fillers', {})
     setPassBusy('')
-    setPassNote(r.ok ? `Remove filler words: ${r.op_ids?.length ?? 0} cuts` : transcriptActionFailure('Remove filler words', r.error))
+    setPassNote(r.ok ? transcriptNotes.fillers(r.op_ids?.length ?? 0) : transcriptActionFailure('Could not remove filler words', r.error))
   }, [])
 
   // "Remove retakes" — auto-remove repeated line attempts (retakes / do-overs),
@@ -772,7 +784,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setPassNote('')
     const r = await dispatchVerb('transcript.remove_retakes', {})
     setPassBusy('')
-    setPassNote(r.ok ? `retakes pass: ${r.op_ids?.length ?? 0} cuts` : transcriptActionFailure('retakes pass', r.error))
+    setPassNote(r.ok ? transcriptNotes.retakes(r.op_ids?.length ?? 0) : transcriptActionFailure('Could not remove retakes', r.error))
   }, [])
 
   // "Generate chapters" segments the transcript non-destructively. Its starts
@@ -781,7 +793,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   // user can seek (and asks when the source is reused).
   const runChapters = useCallback(async () => {
     const asset = Object.keys(all)[0]
-    if (!asset) { setPassNote('chapters: no transcript yet'); return }
+    if (!asset) { setPassNote(transcriptNotes.nothingTranscribed); return }
     const request = ++chapterRequestRef.current
     setPassBusy('chapters')
     setPassNote('')
@@ -793,12 +805,12 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     if (r.ok && r.result) {
       const chapters = chaptersOf(r.result)
       if (chapters.length === 0) {
-        setPassNote('chapters: no chapter starts returned')
+        setPassNote(transcriptNotes.noChapters)
         if (request === chapterRequestRef.current) setPassBusy('')
         return
       }
       setChapterResult({ asset, chapters })
-      setPassNote(`chapters: ${chapters.length} found`)
+      setPassNote(transcriptNotes.chapters(chapters.length))
       const availability = await callVerb('media.check', { asset })
       if (request !== chapterRequestRef.current) return
       const row = availability.ok && availability.result
@@ -806,7 +818,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
         : undefined
       setChapterAvailability(row?.exists === true ? 'available' : row?.exists === false ? 'offline' : 'unknown')
     } else {
-      setPassNote(noTranscriptKind(r.error) ? transcriptActionFailure('chapters', r.error) : `chapters failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+      setPassNote(noTranscriptKind(r.error) ? transcriptActionFailure('Could not find chapters', r.error) : transcriptNotes.chaptersFailed(r.error?.message ?? 'try again.'))
     }
     if (request === chapterRequestRef.current) setPassBusy('')
   }, [all])
@@ -820,7 +832,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setPassNote('')
     const r = await dispatchVerb('captions.generate', {})
     setPassBusy('')
-    setPassNote(r.ok ? 'captions generated' : transcriptActionFailure('captions', r.error))
+    setPassNote(r.ok ? transcriptNotes.captionsDone : transcriptActionFailure('Could not generate captions', r.error))
   }, [])
 
   // --- floating Cut toolbar geometry (above the selection start word) -------
@@ -874,9 +886,12 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   }
   const hasProject = !!project
   const hasAssets = hasProject && Object.keys(project.assets).length > 0
-  // Which empty state the pane shows while no asset has a transcript.
+  // Which place the pane is: an empty place with its starting action, or the words.
   const importJobs = useTopbarJobs().jobList
-  const emptyState = transcriptEmptyState({
+  const place = transcriptPlace({
+    hasProject,
+    hasAssets,
+    hasWords: assetIds.length > 0,
     captionsReady: perceptionReady,
     transcribingNow: importJobs.some((job) => ['enrich', 'import_chain', 'transcribe'].includes(job.kind)),
   })
@@ -885,246 +900,85 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     retrySources()
     retryReads((revision) => revision + 1)
   }
+  /** The file name a person knows an asset by (the id stays in data-cut-* and titles). */
+  const labelOf = (asset: string): string => {
+    const path = project?.assets[asset]?.path ?? ''
+    return path.split(/[\\/]/).filter(Boolean).pop() || asset
+  }
+  const showProgram = () => { setTxView('timeline'); setTxScope('program') }
+  const showSource = () => setTxView('source')
+  const transcribeFacts = {
+    hasTarget: !!transcribeAsset,
+    captionsReady: perceptionReady,
+    running: !!transcribeRun,
+    onRun: () => void startTranscription(),
+  }
 
   return (
     <section className="panel tx" data-panel="transcript" data-cut-panel="transcript">
-      <div className="panel__header tx__header">
-        {/* transcript.search — find a phrase, jump to the first match. The
-            PRIMARY control, kept inline; the rest moves under Tools. */}
-        <span className="tx__search">
-          <input
-            className="tx__search-input"
-            data-cut-transcript-search
-            placeholder="find phrase…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') void onSearch() }}
+      {place === 'words' && (
+        <div className="panel__header tx__header">
+          {/* transcript.search: find a phrase in every transcribed file, jump to the first match.
+              The PRIMARY control, kept inline; the rest moves under Tools. */}
+          <TranscriptSearchField query={searchQuery} note={searchNote} onQueryChange={setSearchQuery} onSearch={() => void onSearch()} />
+          {passNote && <Hint describe={false} className="tx__pass-note" tip={passNote}>{passNote}</Hint>}
+          {/* view toggle: SELECTED-CLIP / PROGRAM (timeline-mapped), or the legacy SOURCE blobs. */}
+          <span className="tx__viewtoggle" role="group" aria-label="Transcript view" data-cut-transcript-view={txView === 'timeline' ? txScope : 'source'}>
+            <Button
+              size="sm"
+              pressed={txView === 'timeline' && txScope === 'clip'}
+              data-cut-action="view-clip"
+              tooltip="The selected clip's words (cut trims that clip)"
+              onClick={() => { setTxView('timeline'); setTxScope('clip') }}
+            >Clip</Button>
+            <Button
+              size="sm"
+              pressed={txView === 'timeline' && txScope === 'program'}
+              data-cut-action="view-program"
+              tooltip="Words in the edited video, in timeline order"
+              onClick={showProgram}
+            >Program</Button>
+            <Button
+              size="sm"
+              pressed={txView === 'source'}
+              data-cut-action="view-source"
+              tooltip="Original transcript for each imported file"
+              onClick={showSource}
+            >Source</Button>
+          </span>
+          <span className="tx__header-spacer" />
+          <TranscriptToolsMenu
+            open={toolsOpen}
+            onOpenChange={setToolsOpen}
+            reelMode={reelMode}
+            onToggleReel={() => setReelMode((v) => !v)}
+            passBusy={passBusy}
+            transcribe={{ ...transcribeFacts, hasTranscript, onInstallCaptions: () => void startPerceptionSetup() }}
+            aggr={aggr}
+            onAggr={(value) => setAggr(aggrFromInput(value))}
+            onSilence={() => void runSilencePass()}
+            onFillers={() => void runFillerPass()}
+            onRetakes={() => void runRetakesPass()}
+            onChapters={() => void runChapters()}
+            onCaptions={() => void runGenerateCaptions()}
+            onKinetic={() => document.dispatchEvent(new CustomEvent('cut:open-kinetic'))}
+            speech={{
+              actions: speechActions,
+              asset: speechSource,
+              hasSource: !!speechSource,
+              diarize: speechServiceState(speechServices.diarize),
+              dub: speechServiceState(speechServices.dub),
+            }}
           />
-          {searchNote && <span className="tx__search-note" data-cut-search-note>{searchNote}</span>}
-        </span>
-        {passNote && <span className="tx__pass-note" title={passNote}>{passNote}</span>}
-        {/* view toggle: SELECTED-CLIP / PROGRAM (timeline-mapped), or the
-            legacy SOURCE blobs. Timeline views show only what's on the timeline. */}
-        <span className="tx__viewtoggle" role="group" aria-label="Transcript view" data-cut-transcript-view={txView === 'timeline' ? txScope : 'source'}>
-          <button
-            type="button"
-            className={`tx__viewbtn${txView === 'timeline' && txScope === 'clip' ? ' tx__viewbtn--on' : ''}`}
-            data-cut-action="view-clip"
-            onClick={() => { setTxView('timeline'); setTxScope('clip') }}
-            title="The selected clip's words (cut trims that clip)"
-          >Clip</button>
-          <button
-            type="button"
-            className={`tx__viewbtn${txView === 'timeline' && txScope === 'program' ? ' tx__viewbtn--on' : ''}`}
-            data-cut-action="view-program"
-            onClick={() => { setTxView('timeline'); setTxScope('program') }}
-            title="Words in the edited video, in timeline order"
-          >Program</button>
-          <button
-            type="button"
-            className={`tx__viewbtn${txView === 'source' ? ' tx__viewbtn--on' : ''}`}
-            data-cut-action="view-source"
-            onClick={() => setTxView('source')}
-            title="Original transcript for each imported file"
-          >Source</button>
-        </span>
-        <span className="tx__header-spacer" />
-        {/* Tools menu — the secondary pass/reel/caption actions, one click away.
-            Reel-mode "on" tints the trigger so the active state stays visible
-            even when the menu is closed. */}
-        <div className="tx__tools" ref={toolsRef}>
-          <button
-            className={`tx__pass-btn tx__tools-btn${reelMode ? ' tx__pass-btn--on' : ''}`}
-            data-cut-action="tools-menu"
-            aria-haspopup="menu"
-            aria-expanded={toolsOpen}
-            onClick={() => setToolsOpen((v) => !v)}
-            title="Transcript tools — speakers and dubbing, cleanup, captions, highlight reel mode"
-          >
-            {reelMode ? 'Tools · Highlight reel on' : 'Tools'}
-            <Icon name="chevronDown" size={14} className="tx__tools-caret" />
-          </button>
-          {toolsOpen && (
-            <div className="tx__tools-menu" role="menu" data-cut-tools-menu>
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="transcribe-again"
-                disabled={!transcribeAsset || !!transcribeRun}
-                onClick={() => void startTranscription()}
-                title={transcribeAsset ? 'Transcribe the selected clip' : 'Select a clip first'}
-              >{transcribeRun ? 'Transcribing…' : hasTranscript ? 'Transcribe again' : 'Transcribe clip'}</button>
-              <div className="tx__tools-sep" />
-              {/* Reel mode toggle: turns the selection toolbar into "Add to reel". */}
-              <button
-                className={`tx__tools-item${reelMode ? ' tx__tools-item--on' : ''}`}
-                role="menuitemcheckbox"
-                aria-checked={reelMode}
-                data-cut-action="reel-mode"
-                disabled={passBusy !== ''}
-                onClick={() => setReelMode((v) => !v)}
-                title="Collect moments, then assemble a highlight"
-              >
-                <span className="tx__tools-check">{reelMode ? <Icon name="check" size={14} tone="success" /> : null}</span>
-                Highlight reel mode
-              </button>
-              <div className="tx__tools-sep" />
-              {/* Remove pauses + its REQUIRED amount (the required-argument contract). */}
-              <div className="tx__tools-row">
-                <button
-                  className="tx__tools-item tx__tools-item--inline"
-                  role="menuitem"
-                  data-cut-action="silence-pass"
-                  disabled={!aggr || passBusy !== ''}
-                  onClick={() => void runSilencePass()}
-                  title="Remove pauses using the selected amount"
-                >
-                  {passBusy === 'silence' ? 'cutting…' : 'Remove pauses'}
-                </button>
-                <select
-                  className="tx__aggr"
-                  data-cut-aggressiveness=""
-                  value={aggr}
-                  onChange={(e) => setAggr(aggrFromInput(e.target.value))}
-                  title="Pause removal amount: Light removes pauses of at least 1.2 s; Standard 0.7 s; Strong 0.35 s. Each keeps 0.2 s, 0.12 s, or 0.06 s at each end."
-                >
-                  <option value="">Choose amount…</option>
-                  <option value="calm">Light</option>
-                  <option value="natural">Standard</option>
-                  <option value="jumpy">Strong</option>
-                </select>
-              </div>
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="filler-pass"
-                disabled={passBusy !== ''}
-                onClick={() => void runFillerPass()}
-                title="Remove filler words such as um and uh"
-              >
-                {passBusy === 'fillers' ? 'cutting…' : 'Remove filler words'}
-              </button>
-              {/* Remove retakes — auto-cut repeated line attempts, keep the best
-                  take (transcript.remove_retakes). */}
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="retakes-pass"
-                disabled={passBusy !== ''}
-                onClick={() => void runRetakesPass()}
-                title="Remove repeated line attempts while keeping the best take"
-              >
-                {passBusy === 'retakes' ? 'cutting…' : 'Remove retakes'}
-              </button>
-              <div className="tx__tools-sep" />
-              {/* Generate chapters — source starts resolve through the current
-                  video edit before ChapterNavigation offers a seek. */}
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="generate-chapters"
-                disabled={passBusy !== ''}
-                onClick={() => void runChapters()}
-                title="Find topic changes, then navigate exact current video occurrences"
-              >
-                {passBusy === 'chapters' ? 'segmenting…' : 'Generate chapters'}
-              </button>
-              <div className="tx__tools-sep" />
-              <div className="tx__speech-tools" data-cut-transcript-speech-actions>
-                <span className="tx__speech-tools-title">Speakers and dubbing</span>
-                <button
-                  className="tx__tools-item"
-                  role="menuitem"
-                  data-cut-action="diarize"
-                  data-cut-transcript-diarize
-                  disabled={!speechActions.diarizeAvailability.ready || speechActions.state.phase === 'running'}
-                  onClick={speechActions.startDiarize}
-                  title={speechActions.diarizeAvailability.message}
-                >
-                  {speechActions.state.phase === 'running' ? 'Working…' : 'Label speakers'}
-                </button>
-                <div className="tx__tools-row">
-                  <button
-                    className="tx__tools-item tx__tools-item--inline"
-                    role="menuitem"
-                    data-cut-action="dub"
-                    data-cut-transcript-dub
-                    disabled={!speechActions.dubAvailability.ready || speechActions.state.phase === 'running'}
-                    onClick={speechActions.startDub}
-                    title={speechActions.dubAvailability.message}
-                  >
-                    {speechActions.state.phase === 'running' ? 'Working…' : 'Dub audio'}
-                  </button>
-                  <select
-                    className="tx__aggr"
-                    data-cut-transcript-dub-language
-                    value={speechActions.targetLang}
-                    disabled={speechActions.state.phase === 'running'}
-                    onChange={(event) => speechActions.setTargetLang(event.target.value)}
-                    aria-label="Dub target language"
-                    title="Language for the new dubbed audio track"
-                  >
-                    <option value="lv">Latvian</option>
-                    <option value="en">English</option>
-                    <option value="de">German</option>
-                    <option value="es">Spanish</option>
-                    <option value="fr">French</option>
-                  </select>
-                </div>
-                <p
-                  className="tx__speech-status"
-                  data-cut-transcript-speech-status={speechActions.state.phase}
-                  data-cut-transcript-speech-asset={speechAsset ?? ''}
-                >
-                  {speechActions.state.message
-                    || (!speechActions.diarizeAvailability.ready
-                      ? speechActions.diarizeAvailability.message
-                      : speechActions.dubAvailability.message)}
-                </p>
-                {(!speechActions.diarizeAvailability.ready || !speechActions.dubAvailability.ready) && (
-                  <button
-                    className="tx__speech-setup"
-                    type="button"
-                    data-cut-transcript-speech-setup
-                    onClick={speechActions.openServiceSetup}
-                  >
-                    Open Services & integrations
-                  </button>
-                )}
-              </div>
-              <div className="tx__tools-sep" />
-              {/* Generate captions through captions.generate. */}
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="generate-captions"
-                disabled={passBusy !== ''}
-                onClick={() => void runGenerateCaptions()}
-                title="Build a caption track from the transcript"
-              >
-                {passBusy === 'captions' ? 'generating…' : 'Generate captions'}
-              </button>
-              {/* 0.5.0: Animate — opens the kinetic-captions drawer (captions.kinetic). */}
-              <button
-                className="tx__tools-item"
-                role="menuitem"
-                data-cut-action="open-kinetic"
-                disabled={passBusy !== ''}
-                onClick={() => { setToolsOpen(false); document.dispatchEvent(new CustomEvent('cut:open-kinetic')) }}
-                title="Animate the captions so each line pops in and fades out with speech"
-              >
-                Animate captions
-              </button>
-            </div>
-          )}
         </div>
-      </div>
-      {/* Reel tray — ordered, removable spans (order = reel order). Pure VIEW
-          state; the reel is built ONLY by the Assemble dispatch (zero-local-mutation contract). */}
-      {reelMode && (
+      )}
+      {/* Reel tray: ordered, removable spans (order = reel order). Pure VIEW state; the reel is
+          built ONLY by the Assemble dispatch (zero-local-mutation contract). */}
+      {place === 'words' && reelMode && (
         <ReelTray
           reel={reel}
           reelAsset={reelAsset}
+          reelAssetLabel={reelAsset ? labelOf(reelAsset) : null}
           reelBusy={reelBusy}
           reelNote={reelNote}
           onClear={clearReel}
@@ -1132,7 +986,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
           onRemove={removeFromReel}
         />
       )}
-      {chapterResult && (
+      {place === 'words' && chapterResult && (
         <ChapterNavigation
           asset={chapterResult.asset}
           chapters={chapterResult.chapters}
@@ -1146,64 +1000,37 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
           {loadFailures.length > 0 ? 'Could not load transcript words.'
             : timelineError && txView === 'timeline' ? 'Could not load timeline words.'
               : 'Could not check captions readiness.'}{' '}
-          <button type="button" className="tx__setup-btn" data-cut-action="retry-transcript-reads" onClick={retryTranscriptReads}>Retry</button>
+          <Button size="sm" data-cut-action="retry-transcript-reads" onClick={retryTranscriptReads}>Retry</Button>
         </div>}
-        {!hasAssets && (
-          hasProject ? (
-            <Availability
-              rule="shell.desktop"
-              replacement={<div className="tx__empty" data-cut-import-desktop-note>Importing files needs the desktop app.</div>}
-            >
-              <button
-                type="button"
-                className="tx__empty tx__empty--cta"
-                data-cut-action="import-cta"
-                data-cut-import-cta
-                onClick={openImport}
-              >
-                ⬑ Import media to begin
-              </button>
-            </Availability>
-          ) : (
-            <div className="tx__empty">Create a project in Projects to begin</div>
-          )
+        {place !== 'words' && !(readError && place !== 'no-project' && place !== 'no-media') && (
+          <TranscriptEmptyPlace
+            place={place}
+            card={{
+              hint: perceptionHint,
+              error: setupJob.err,
+              busy: setupJob.busy,
+              message: setupJob.msg ?? '',
+              onInstall: () => void startPerceptionSetup(),
+              runtimeMissing: vcRuntimeMissing,
+              onOpenRuntime: openVcRuntimeSettings,
+            }}
+            onImport={openImport}
+            transcribe={transcribeFacts}
+          />
         )}
-        {hasAssets && assetIds.length === 0 && !readError && (
-          emptyState === 'install' ? (
-            <TranscriptSetupCard
-              hint={perceptionHint}
-              error={setupJob.err}
-              busy={setupJob.busy}
-              message={setupJob.msg ?? ''}
-              onInstall={() => void startPerceptionSetup()}
-              runtimeMissing={vcRuntimeMissing}
-              onOpenRuntime={openVcRuntimeSettings}
-            />
-          ) : emptyState === 'checking' ? (
-            // The doctor has not answered yet: say so, never claim transcription.
-            <div className="tx__empty" data-cut-transcript-checking>
-              Checking what is installed…
-            </div>
-          ) : emptyState === 'transcribing' ? (
-            <div className="tx__empty" data-cut-transcribe-pending>
-              Transcribing… words appear here live
-            </div>
-          ) : (
-            // Captions are installed and nothing is transcribing: say what is true.
-            <div className="tx__empty" data-cut-transcript-none>
-              {noTranscriptSentence('not_transcribed')}
-            </div>
-          )
-        )}
-        {/* : timeline-mapped views (Clip / Program) are the default; the
-            legacy raw per-source view is kept behind the Source toggle. */}
-        {hasAssets && assetIds.length > 0 && txView === 'timeline' && (
+        {place !== 'words' && passNote && <p className="tx__pass-note-line" role="status">{passNote}</p>}
+        {/* Timeline-mapped views (Clip / Program) are the default; the legacy raw per-source
+            view is kept behind the Source toggle. */}
+        {place === 'words' && txView === 'timeline' && (
           <TranscriptPhraseList
             entries={tlEntries}
             scope={txScope}
             playheadMs={playheadMs}
             selection={sel?.location === 'timeline' ? sel : null}
             onSeek={seekTimeline}
+            labelOf={labelOf}
+            onShowProgram={showProgram}
+            clipEmpty={clipEmpty}
             onWordDown={(word, event) => onWordDown(word.asset, word.word_index, {
               atMs: word.timeline_start_ms,
               location: 'timeline',
@@ -1228,10 +1055,11 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
             }}
           />
         )}
-        {hasAssets && assetIds.length > 0 && txView === 'source' && assetIds.map((assetId) => (
+        {place === 'words' && txView === 'source' && assetIds.map((assetId) => (
           <AssetWords
             key={assetId}
             assetId={assetId}
+            assetLabel={labelOf(assetId)}
             words={all[assetId].words}
             cuts={cutsByAsset.get(assetId) ?? []}
             muted={mutedByAsset.get(assetId) ?? []}
@@ -1245,106 +1073,44 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
             onRestore={onRestore}
           />
         ))}
-        {toolbar && toolbarXY && !selectionGestureActive && (
-          <div
-            className="tx__cut-toolbar"
-            style={{ left: toolbarXY.x, top: toolbarXY.y }}
-            data-cut-toolbar=""
-            {...(sel?.location === 'timeline' ? { 'data-cut-timeline-cutbar': '' } : {})}
-          >
-            {/* Reel mode → primary action is "Add to reel"; Cut stays available
-                as a secondary action. canAddSel enforces single-asset scope. */}
-            {reelMode ? (
-              <button
-                className="tx__cut-btn"
-                data-cut-action="add-to-reel"
-                disabled={!canAddSel}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={addSelToReel}
-                title={canAddSel ? 'Add this span to the reel' : `reel is scoped to ${reelAsset} — clear it first`}
-              >
-                Add to reel
-              </button>
-            ) : (
-              <>
-                {sel?.location === 'timeline' ? (
-                  <button className="tx__cut-btn" data-cut-action="timeline-cut-words" onMouseDown={(e) => e.preventDefault()} onClick={doCut}>
-                    Cut {toolbar.count} word{toolbar.count === 1 ? '' : 's'}
-                  </button>
-                ) : (
-                  <button className="tx__cut-btn" data-cut-action="cut-words" onMouseDown={(e) => e.preventDefault()} onClick={doCut}>
-                    Cut {toolbar.count} word{toolbar.count === 1 ? '' : 's'}
-                  </button>
-                )}
-                {(ignoredByAsset.get(toolbar.asset) ?? []).some((r) => r[0] <= toolbar.range[1] && r[1] >= toolbar.range[0]) ? (
-                  <button
-                    className="tx__cut-btn tx__ignore-btn"
-                    data-cut-action="unignore-words"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={doUnignore}
-                    title="Use these words again in generated captions and reels"
-                  >
-                    Unignore
-                  </button>
-                ) : (
-                  <button
-                    className="tx__cut-btn tx__ignore-btn"
-                    data-cut-action="ignore-words"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={doIgnore}
-                    title="Hide these words from generated captions and reels without cutting or muting"
-                  >
-                    Ignore
-                  </button>
-                )}
-                {(mutedByAsset.get(toolbar.asset) ?? []).some((r) => r[0] < toolbar.toMs && r[1] > toolbar.fromMs) ? (
-                  <button
-                    className="tx__cut-btn tx__mute-btn"
-                    data-cut-action="unmute-words"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={doUnmute}
-                    title="Remove the silence over these words; other muted sections stay"
-                  >
-                    Unmute
-                  </button>
-                ) : (
-                  <button
-                    className="tx__cut-btn tx__mute-btn"
-                    data-cut-action="mute-words"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={doMute}
-                    title="Silence these words in place; timing and sync stay unchanged"
-                  >
-                    Mute
-                  </button>
-                )}
-              </>
-            )}
-            <span className="tx__cut-tc">
-              {sel?.location === 'timeline' ? 'Timeline ' : ''}{fmtTc(toolbar.displayFromMs)} – {fmtTc(toolbar.displayToMs)}
-            </span>
-            {sel?.location === 'timeline' ? (
-              <button
-                type="button"
-                className="txv__cut-x"
-                data-cut-action="timeline-clear-sel"
-                onClick={() => setSel(null)}
-                aria-label="Clear selected transcript words"
-                title="Clear selection"
-              ><Icon name="close" size={14} label="clear selection" /></button>
-            ) : (
-              <button
-                type="button"
-                className="txv__cut-x"
-                data-cut-action="clear-sel"
-                onClick={() => setSel(null)}
-                aria-label="Clear selected transcript words"
-                title="Clear selection"
-              ><Icon name="close" size={14} label="clear selection" /></button>
-            )}
-          </div>
+        {place === 'words' && toolbar && toolbarXY && !selectionGestureActive && (
+          <TranscriptCutToolbar
+            x={toolbarXY.x}
+            y={toolbarXY.y}
+            location={sel?.location === 'timeline' ? 'timeline' : 'source'}
+            count={toolbar.count}
+            displayFromMs={toolbar.displayFromMs}
+            displayToMs={toolbar.displayToMs}
+            reelMode={reelMode}
+            selectionAsset={toolbar.asset}
+            reelAsset={reelAsset}
+            ignored={(ignoredByAsset.get(toolbar.asset) ?? []).some((r) => r[0] <= toolbar.range[1] && r[1] >= toolbar.range[0])}
+            muted={(mutedByAsset.get(toolbar.asset) ?? []).some((r) => r[0] < toolbar.toMs && r[1] > toolbar.fromMs)}
+            onAddToReel={addSelToReel}
+            onCut={doCut}
+            onIgnore={doIgnore}
+            onUnignore={doUnignore}
+            onMute={doMute}
+            onUnmute={doUnmute}
+            onClear={() => setSel(null)}
+          />
         )}
       </div>
+      <Dialog
+        open={askingReplace}
+        role="alertdialog"
+        size="sm"
+        title="Transcribe this clip again?"
+        description="This replaces its current transcript."
+        onClose={() => answerReplace(false)}
+        closeProps={{ 'data-cut-action': 'transcribe-again-close' }}
+        footer={(
+          <>
+            <Button data-cut-action="transcribe-again-cancel" onClick={() => answerReplace(false)}>Cancel</Button>
+            <Button variant="primary" data-cut-action="transcribe-again-confirm" onClick={() => answerReplace(true)}>Replace transcript</Button>
+          </>
+        )}
+      />
     </section>
   )
 }

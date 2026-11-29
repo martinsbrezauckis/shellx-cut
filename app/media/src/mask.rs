@@ -101,13 +101,24 @@ fn build_mask_svg(mask: &ClipMask, w: u32, h: u32) -> String {
 pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result<(), CutError> {
     let svg = build_mask_svg(mask, w, h);
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(&svg, &opt)
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "mask SVG parse failed", e.to_string()))?;
+    let tree = usvg::Tree::from_str(&svg, &opt).map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            "The mask could not be prepared",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Try applying the mask again; if it still fails, report this message.",
+        )
+    })?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| {
         CutError::new(
             error_codes::FFMPEG,
-            "mask pixmap alloc failed",
-            format!("{w}x{h}"),
+            "The mask image could not be created",
+            format!("a {w} by {h} pixel image could not be allocated"),
+        )
+        .with_suggested_action(
+            "Choose a smaller project resolution or free memory, then apply the mask again.",
         )
     })?;
     resvg::render(
@@ -115,20 +126,38 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
         tiny_skia::Transform::identity(),
         &mut pixmap.as_mut(),
     );
-    let png = pixmap
-        .encode_png()
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "mask PNG encode failed", e.to_string()))?;
+    let png = pixmap.encode_png().map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            "The mask image could not be saved",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Try applying the mask again; if it still fails, report this message.",
+        )
+    })?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             CutError::new(
                 error_codes::FFMPEG,
-                "mask PNG output dir create failed",
+                format!("The mask folder {} could not be created", parent.display()),
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Check access and free space in the reported folder, then apply the mask again.",
             )
         })?;
     }
-    std::fs::write(out_path, png)
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "mask PNG write failed", e.to_string()))?;
+    std::fs::write(out_path, png).map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            format!("The mask image {} could not be saved", out_path.display()),
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Check access and free space at the reported path, then apply the mask again.",
+        )
+    })?;
     Ok(())
 }
 
@@ -138,34 +167,57 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
 /// The SVG controls its own background (omit a backdrop rect for transparency).
 pub fn render_svg_png(svg: &str, w: u32, h: u32, out_path: &Path) -> Result<(), CutError> {
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(svg, &opt)
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "SVG parse failed", e.to_string()))?;
+    let tree = usvg::Tree::from_str(svg, &opt).map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            "The image could not be read",
+            e.to_string(),
+        )
+        .with_suggested_action("Choose a valid SVG image and try again.")
+    })?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| {
         CutError::new(
             error_codes::FFMPEG,
-            "pixmap alloc failed",
-            format!("{w}x{h}"),
+            "The image could not be created",
+            format!("a {w} by {h} pixel image could not be allocated"),
         )
+        .with_suggested_action("Choose a smaller image size or free memory, then try again.")
     })?;
     resvg::render(
         &tree,
         tiny_skia::Transform::identity(),
         &mut pixmap.as_mut(),
     );
-    let png = pixmap
-        .encode_png()
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "PNG encode failed", e.to_string()))?;
+    let png = pixmap.encode_png().map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            "The image could not be saved",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Try creating the image again; if it still fails, report this message.",
+        )
+    })?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             CutError::new(
                 error_codes::FFMPEG,
-                "PNG output dir create failed",
+                format!("The image folder {} could not be created", parent.display()),
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Check access and free space in the reported folder, then try again.",
             )
         })?;
     }
-    std::fs::write(out_path, png)
-        .map_err(|e| CutError::new(error_codes::FFMPEG, "PNG write failed", e.to_string()))?;
+    std::fs::write(out_path, png).map_err(|e| {
+        CutError::new(
+            error_codes::FFMPEG,
+            format!("The image {} could not be saved", out_path.display()),
+            e.to_string(),
+        )
+        .with_suggested_action("Check access and free space at the reported path, then try again.")
+    })?;
     Ok(())
 }
 
@@ -304,8 +356,12 @@ mod tests {
         let m = mask(MaskShape::Rect, vec![[0.25, 0.25], [0.75, 0.75]], 0.0);
         let err = bake_mask_png(&m, 16, 16, &out).unwrap_err();
         assert!(
-            err.message.contains("output dir"),
+            err.message.contains("folder"),
             "directory creation failure should not be hidden as a later write failure: {err:?}"
+        );
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Check access and free space in the reported folder, then apply the mask again.")
         );
     }
 }

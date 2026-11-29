@@ -11,6 +11,7 @@ import {
   isManualFrontendMessage,
   manualPostMessageTargetOrigin,
 } from './protocol'
+import { TextField } from '../ds/inputs'
 import './manual-shell.css'
 
 type RevealStatus =
@@ -233,11 +234,11 @@ export default function ManualShell() {
           <p>{MANUAL_CONTENT.featureCount} features · live editor guide</p>
         </header>
 
-        <label className="manual-shell__search">
-          <span className="manual-shell__search-label">Search the manual</span>
-          <input
+        <div className="manual-shell__search">
+          <TextField
             data-cut-manual-search
             type="search"
+            aria-label="Search the manual"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -250,7 +251,7 @@ export default function ManualShell() {
             autoComplete="off"
           />
           <kbd aria-hidden="true">/</kbd>
-        </label>
+        </div>
 
         <nav className="manual-shell__index" aria-label="Feature index" data-cut-manual-index>
           {groupedFeatures.length > 0 ? groupedFeatures.map(([group, features]) => (

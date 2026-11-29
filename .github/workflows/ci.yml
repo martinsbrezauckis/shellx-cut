@@ -15,6 +15,15 @@
 # Each job also marks independent checks `continue-on-error` and ends with one
 # collected verdict. Test runners use their own no-bail mode, so one failure
 # does not hide later failures on the same platform.
+#
+# A stalled test must never cost a whole job. The long test steps run under
+# scripts/public/ci-watchdog.mjs: when a step prints nothing for a few minutes,
+# or a test runs far too long, or the step passes its own total limit, the
+# watchdog saves a diagnosis (process tree, stack samples, open files, the end
+# of the output) into ci-stall-diagnosis/, ends the step with one line naming the
+# test program, and the folder is uploaded as a workflow artifact. Every job
+# also has a time limit well below the service's default, in case the
+# watchdog itself fails.
 
 name: CI
 
@@ -70,6 +79,15 @@ jobs:
         run: npm run build
         working-directory: ui
 
+      - name: UI design token check
+        id: ui_design_tokens
+        continue-on-error: true
+        # Strict mode: no baseline, any finding fails this step (scripts/public/design-token-baseline.json holds no file). Like every
+        # independent check it is `continue-on-error` so later checks still run; its outcome is listed in the collected verdict at the
+        # end of the job, which fails the job for any outcome other than success.
+        run: npm run check:tokens
+        working-directory: ui
+
       - name: Install Playwright Chromium
         id: playwright_install
         continue-on-error: true
@@ -88,7 +106,11 @@ jobs:
           SHELLX_CUT_RUN_LOCAL_MANUAL_BROWSER_TEST: '1'
           SHELLX_CUT_RUN_RIGHT_BODY_BROWSER_TEST: '1'
           SHELLX_CUT_RUN_SETTINGS_CATEGORY_BROWSER_TEST: '1'
-        run: npm run test:lib -- --no-bail
+        shell: bash
+        run: >-
+          node ../scripts/public/ci-watchdog.mjs --quiet-minutes 10 --total-minutes 20
+          --out ../ci-stall-diagnosis/ui-library-tests
+          -- npm run test:lib -- --no-bail
         working-directory: ui
 
       - name: Install cargo-audit
@@ -112,7 +134,10 @@ jobs:
           # The manual packaging test builds the manual with Vite and checks it
           # in Chromium (installed above); without this it skips itself.
           SHELLX_CUT_RUN_VITE_MANUAL_PACKAGE_TEST: '1'
-        run: node scripts/check-published-test-inventory.mjs --run --no-bail
+        run: >-
+          node scripts/public/ci-watchdog.mjs --quiet-minutes 10 --total-minutes 20
+          --out ci-stall-diagnosis/published-tests
+          -- node scripts/check-published-test-inventory.mjs --run --no-bail
 
       - name: Dependency audit
         id: dependency_audit
@@ -134,6 +159,15 @@ jobs:
         continue-on-error: true
         run: bash scripts/verbargs-sync.sh
 
+      - name: Keep the stall diagnosis
+        if: always()
+        uses: actions/upload-artifact@6027e3dd177782cd8ab9af838c04fd81a07f1d47
+        with:
+          name: stall-diagnosis-node-and-ui
+          path: ci-stall-diagnosis/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Fail after all Node/UI checks are collected
         if: always()
         env:
@@ -141,6 +175,7 @@ jobs:
             {"schema":"shellx-cut/github-collected-checks@1","checks":[
               {"name":"UI install","outcome":"${{ steps.ui_install.outcome }}"},
               {"name":"UI build","outcome":"${{ steps.ui_build.outcome }}"},
+              {"name":"UI design tokens","outcome":"${{ steps.ui_design_tokens.outcome }}"},
               {"name":"Playwright install","outcome":"${{ steps.playwright_install.outcome }}"},
               {"name":"UI library tests","outcome":"${{ steps.ui_library_tests.outcome }}"},
               {"name":"cargo-audit install","outcome":"${{ steps.cargo_audit_install.outcome }}"},
@@ -156,7 +191,8 @@ jobs:
   rust:
     name: Rust (${{ matrix.platform }})
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 90
+    # Normal runs take 25 to 40 minutes. A stall that the watchdog misses must not cost more than this.
+    timeout-minutes: 70
     strategy:
       # One platform failing must not cancel the others — see the header.
       fail-fast: false
@@ -196,7 +232,7 @@ jobs:
             libasound2-dev libpipewire-0.3-dev libdbus-1-dev \
             libx11-dev libxi-dev libxtst-dev \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-            ffmpeg espeak-ng
+            ffmpeg espeak-ng gdb
 
       # macOS and Windows need no system libraries for the capture backends —
       # `capture-macos` (avfoundation/ScreenCaptureKit) and `capture-windows`
@@ -401,8 +437,24 @@ jobs:
       - name: cargo test --workspace
         id: cargo_test
         continue-on-error: true
-        run: cargo test --workspace --no-fail-fast
+        shell: bash
+        # The same command as before, under the stall watchdog. The quiet limit counts only while a test
+        # program is running (a long silent compile is not a stall); the total limit includes the build.
+        run: >-
+          node ../scripts/public/ci-watchdog.mjs --quiet-minutes 10 --total-minutes 50
+          --test-limit-minutes 20 --arm-on-test-process
+          --out ../ci-stall-diagnosis/rust-${{ matrix.platform }}
+          -- cargo test --workspace --no-fail-fast
         working-directory: app
+
+      - name: Keep the stall diagnosis
+        if: always()
+        uses: actions/upload-artifact@6027e3dd177782cd8ab9af838c04fd81a07f1d47
+        with:
+          name: stall-diagnosis-rust-${{ matrix.platform }}
+          path: ci-stall-diagnosis/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Fail after all Rust checks are collected
         if: always()

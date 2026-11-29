@@ -107,12 +107,30 @@ async fn recipe_run_drives_stages_checkpoints_and_reverts() {
     )
     .await;
     assert!(r.ok, "revert: {:?}", r.error);
-    let guard = state.project.read().await;
-    assert_eq!(
-        guard.as_ref().unwrap().project.markers.len(),
-        0,
-        "revert cleared the whole run"
-    );
+    {
+        let guard = state.project.read().await;
+        assert_eq!(
+            guard.as_ref().unwrap().project.markers.len(),
+            0,
+            "revert cleared the whole run"
+        );
+    }
+    // The take-back is one history step: one Undo brings the whole run back,
+    // one Redo takes it back again.
+    for (verb, expected) in [
+        ("project.undo", 2),
+        ("project.redo", 0),
+        ("project.undo", 2),
+    ] {
+        let r = dispatch(&state, verb, json!({}), test_actor()).await;
+        assert!(r.ok, "recipe {verb}: {:?}", r.error);
+        let guard = state.project.read().await;
+        assert_eq!(
+            guard.as_ref().unwrap().project.markers.len(),
+            expected,
+            "{verb}"
+        );
+    }
 }
 
 /// A failing state gate stops the run honestly: status=gate_failed, the next
@@ -481,4 +499,112 @@ fn bundled_first_edit_completes_with_an_honest_degraded_render_receipt() {
             .unwrap();
         assert_eq!(lufs["details"]["status"], "not_applicable", "{lufs}");
     });
+}
+
+/// Through the verbs: the installed Mac sequence (three edits, Restore this
+/// point on the first, Undo) and an Autopilot run's `autopilot-start`
+/// checkpoint. Each restore is one history step: one `project.undo` gives
+/// back the state before it, `project.redo` restores again, and the history
+/// survives close and reopen.
+#[tokio::test]
+async fn restore_is_one_history_step_through_the_verbs() {
+    for autopilot in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let project_dir = dir.path().join("restore.cutproj");
+        let state = AppState::new();
+        let r = dispatch(
+            &state,
+            "project.create",
+            json!({"name": "restore", "dir": project_dir}),
+            test_actor(),
+        )
+        .await;
+        assert!(r.ok, "{:?}", r.error);
+        let mut first = None;
+        let mut checkpoint = None;
+        for n in 1..=3u64 {
+            if autopilot && n == 2 {
+                let cp = dispatch(
+                    &state,
+                    "project.checkpoint",
+                    json!({"name": "autopilot-start"}),
+                    test_actor(),
+                )
+                .await;
+                assert!(cp.ok, "{:?}", cp.error);
+                checkpoint = cp.result.unwrap()["checkpoint"]["id"]
+                    .as_str()
+                    .map(str::to_owned);
+            }
+            let r = dispatch(
+                &state,
+                "edit.add_marker",
+                json!({"at_ms": n * 100, "label": format!("m{n}")}),
+                test_actor(),
+            )
+            .await;
+            assert!(r.ok, "{:?}", r.error);
+            first.get_or_insert(r.op_ids.unwrap()[0].clone());
+        }
+        let to = if autopilot {
+            checkpoint.unwrap()
+        } else {
+            first.unwrap()
+        };
+        let markers = |state: &AppState| {
+            let state = state.clone();
+            async move {
+                state
+                    .project
+                    .read()
+                    .await
+                    .as_ref()
+                    .unwrap()
+                    .project
+                    .markers
+                    .len()
+            }
+        };
+        let r = dispatch(&state, "project.revert", json!({"to": to}), test_actor()).await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(markers(&state).await, 1, "autopilot={autopilot}: restored");
+        let ops = dispatch(&state, "project.ops", json!({}), test_actor())
+            .await
+            .result
+            .unwrap();
+        let last = ops["ops"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["rationale"], "Restored an earlier point");
+        for (verb, expected) in [
+            ("project.undo", 3),
+            ("project.redo", 1),
+            ("project.undo", 3),
+        ] {
+            let r = dispatch(&state, verb, json!({}), test_actor()).await;
+            assert!(r.ok, "{verb}: {:?}", r.error);
+            assert_eq!(
+                markers(&state).await,
+                expected,
+                "autopilot={autopilot}: {verb}"
+            );
+        }
+        let r = dispatch(&state, "project.close", json!({}), test_actor()).await;
+        assert!(r.ok, "{:?}", r.error);
+        let reopened = AppState::new();
+        let r = dispatch(
+            &reopened,
+            "project.open",
+            json!({"path": project_dir}),
+            test_actor(),
+        )
+        .await;
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(markers(&reopened).await, 3);
+        let r = dispatch(&reopened, "project.redo", json!({}), test_actor()).await;
+        assert!(
+            r.ok,
+            "after reopen the restore is still the next Redo: {:?}",
+            r.error
+        );
+        assert_eq!(markers(&reopened).await, 1);
+    }
 }

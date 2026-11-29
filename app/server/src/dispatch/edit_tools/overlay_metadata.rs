@@ -207,16 +207,17 @@ pub(in crate::dispatch) fn validate_split_metadata_projection(
 
     for (index, op) in ops.iter().enumerate() {
         if op.verb == "edit.split" {
-            let computed = cut_core::apply_edit_verb(&mut topology, &op.verb, &op.args)
-                .map_err(|error| {
-                    overlay_metadata_error(
-                        "overlay split metadata cannot be replayed",
-                        format!(
-                            "edit.split operation '{}' is invalid against the prior timeline: {error}",
-                            op.op_id
-                        ),
-                    )
-                })?;
+            let computed =
+                cut_core::store::apply_edit_verb_pinned(&mut topology, &op.verb, &op.args, None)
+                    .map_err(|error| {
+                        overlay_metadata_error(
+                            "overlay split metadata cannot be replayed",
+                            format!(
+                        "edit.split operation '{}' is invalid against the prior timeline: {error}",
+                        op.op_id
+                    ),
+                        )
+                    })?;
             let recorded = split_effect_ids(op);
             let expected = split_effect_ids_from_effects(&computed);
             if recorded != expected {

@@ -17,26 +17,41 @@
 // Relay-drivable is NOT claimed — title.add has no ui.* relay; this is one
 // human client of a verb an agent calls directly.
 //
-// Callers: App.tsx (mounted when open). Deps: lib/client (verbs), ../drawer.css.
+// Greying (WP15, wp15b): with no project the body is ONE sentence + [Open Projects] (group
+// `title-project`); Add title greys with the first reason that holds (no text, then Out not after In).
+// Each placement mode draws only its own fields. "Place anywhere" docks the drawer (no scrim) so the
+// title ghost on the Preview can be dragged.
+//
+// Callers: App.tsx (mounted when open). Deps: lib/client (verbs), ds/ (shared components).
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Button, Segmented } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { ColorField, NumberField, PositionPad, Select, TextField, type PadAnchor } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { closeThenOpenSurface } from '../toolpanel/openSurface'
+import { emptyFor } from '../toolpanel/emptyFor'
+import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
+import '../toolpanel/toolpanel.css'
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 const round3 = (v: number) => Math.round(v * 1000) / 1000
-/** 3×3 quick-anchor grid (normalized) — corners/edges/centre at the 10/50/90 marks. */
-const ANCHORS: { id: string; x: number; y: number; align: 'left' | 'center' | 'right' }[] = [
-  { id: 'tl', x: 0.1, y: 0.12, align: 'left' }, { id: 'tc', x: 0.5, y: 0.12, align: 'center' }, { id: 'tr', x: 0.9, y: 0.12, align: 'right' },
-  { id: 'ml', x: 0.1, y: 0.5, align: 'left' }, { id: 'mc', x: 0.5, y: 0.5, align: 'center' }, { id: 'mr', x: 0.9, y: 0.5, align: 'right' },
-  { id: 'bl', x: 0.1, y: 0.88, align: 'left' }, { id: 'bc', x: 0.5, y: 0.88, align: 'center' }, { id: 'br', x: 0.9, y: 0.88, align: 'right' },
+/** 3×3 quick-anchor grid (normalized) — corners/edges/center at the 10/50/90 marks. */
+const ANCHORS: (PadAnchor & { align: 'left' | 'center' | 'right' })[] = [
+  { id: 'tl', label: 'Top left', x: 0.1, y: 0.12, align: 'left' }, { id: 'tc', label: 'Top center', x: 0.5, y: 0.12, align: 'center' }, { id: 'tr', label: 'Top right', x: 0.9, y: 0.12, align: 'right' },
+  { id: 'ml', label: 'Middle left', x: 0.1, y: 0.5, align: 'left' }, { id: 'mc', label: 'Center', x: 0.5, y: 0.5, align: 'center' }, { id: 'mr', label: 'Middle right', x: 0.9, y: 0.5, align: 'right' },
+  { id: 'bl', label: 'Bottom left', x: 0.1, y: 0.88, align: 'left' }, { id: 'bc', label: 'Bottom center', x: 0.5, y: 0.88, align: 'center' }, { id: 'br', label: 'Bottom right', x: 0.9, y: 0.88, align: 'right' },
 ]
 type TitleAlign = (typeof ANCHORS)[number]['align']
+const ALIGNS: { id: TitleAlign; label: string }[] = [
+  { id: 'left', label: 'Left' }, { id: 'center', label: 'Center' }, { id: 'right', label: 'Right' },
+]
 
 function alignFromInput(value: string, fallback: TitleAlign): TitleAlign {
-  for (const option of ANCHORS) {
-    if (option.align === value) return option.align
+  for (const option of ALIGNS) {
+    if (option.id === value) return option.id
   }
   return fallback
 }
@@ -48,10 +63,10 @@ export interface TitleDrawerProps {
   onClose: () => void
 }
 
-/** title.add presets (schema enum). lower_third = bottom bar; title_card = big centred. */
+/** title.add presets (schema enum). lower_third = bottom bar; title_card = big centered. */
 const PRESETS = [
   { id: 'lower_third', label: 'Lower third (name/role bar)' },
-  { id: 'title_card', label: 'Title card (big centred intro)' },
+  { id: 'title_card', label: 'Title card (big centered intro)' },
 ] as const
 type Preset = (typeof PRESETS)[number]['id']
 
@@ -83,6 +98,15 @@ function templateFromInput(value: string, fallback: TemplateId): TemplateId {
 }
 /** Placement/look mode: a fixed preset position, an animated template, or free. */
 type Mode = 'preset' | 'animated' | 'free'
+const MODES: Mode[] = ['preset', 'animated', 'free']
+const MODE_LABELS: Record<Mode, string> = { preset: 'Preset spot', animated: 'Animated reveal', free: 'Place anywhere' }
+
+function modeFromInput(value: string, fallback: Mode): Mode {
+  for (const option of MODES) {
+    if (option === value) return option
+  }
+  return fallback
+}
 
 /** The verb result we surface as the post-fire receipt (title.add). */
 interface TitleResult {
@@ -102,8 +126,6 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
   // Look mode: a fixed preset position, an animated template, or free
   // placement. The pad drags the anchor in free mode; the 3x3 grid snaps it.
   const [mode, setMode] = useState<Mode>('preset')
-  const blocking = mode !== 'free'
-  const overlay = useBlockingOverlay<HTMLElement>(onClose, blocking)
   // Animated-template controls: the template + its optional accent / word.
   const [template, setTemplate] = useState<TemplateId>('typewriter')
   const [accent, setAccent] = useState('#FFD24A')
@@ -112,7 +134,6 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
   const [posX, setPosX] = useState(0.5)
   const [posY, setPosY] = useState(0.85) // a lower-third-ish default
   const [align, setAlign] = useState<TitleAlign>('center')
-  const padRef = useRef<HTMLDivElement>(null)
   // Times in SECONDS for the human; converted to ms for the verb. Default span =
   // [playhead, playhead+3s].
   const [inS, setInS] = useState<number>(Math.max(0, defaultInMs / 1000))
@@ -120,22 +141,6 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<TitleResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
-
-  // Free placement deliberately leaves the Preview interactive, so only that
-  // non-modal mode keeps a small document-level Escape owner.
-  useEffect(() => {
-    if (blocking) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onClose()
-      }
-    }
-    // Capture keeps Escape reliable even when focus is on the interactive
-    // Preview ghost or another editor surface that stops bubbling shortcuts.
-    window.addEventListener('keydown', onKey, { capture: true })
-    return () => window.removeEventListener('keydown', onKey, { capture: true })
-  }, [blocking, onClose])
 
   // #193b: drag the title DIRECTLY on the Preview. While in "Place anywhere" mode we
   // broadcast the current placement; the Preview renders a draggable ghost of the title
@@ -172,27 +177,17 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
   const inMs = Math.round(inS * 1000)
   const outMs = Math.round(outS * 1000)
   const rangeValid = outMs > inMs
-  const canFire = !!project && text.trim().length > 0 && rangeValid
+  const hasText = text.trim().length > 0
+  const canFire = !!project && hasText && rangeValid
 
-  // Position pad: set the anchor from a pointer position (capture keeps the drag
-  // alive outside the pad). Y is NOT inverted — top of the pad = top of frame.
-  const setPosFromEvent = (clientX: number, clientY: number) => {
-    const r = padRef.current?.getBoundingClientRect()
-    if (!r || r.width === 0) return
-    setPosX(clamp01((clientX - r.left) / r.width))
-    setPosY(clamp01((clientY - r.top) / r.height))
-  }
-  const onPadDown = (e: React.PointerEvent) => {
-    e.currentTarget.setPointerCapture(e.pointerId)
-    setPosFromEvent(e.clientX, e.clientY)
-  }
-  const onPadMove = (e: React.PointerEvent) => {
-    if (e.buttons !== 1) return // only while the primary button is held
-    setPosFromEvent(e.clientX, e.clientY)
-  }
+  // The first reason that holds, in written order (no text, then the span).
+  const addAnswer = useControl('title-apply', {
+    'drawers.title-no-text': !!project && !hasText,
+    'drawers.title-out-before-in': !!project && !rangeValid,
+  })
 
   const fire = async () => {
-    if (!canFire) return
+    if (!canFire || busy) return
     setBusy(true)
     setErr(null)
     setResult(null)
@@ -231,299 +226,164 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
         // proxy never shows overlays) — makes the receipt below true.
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'title.add failed'}`)
+        setErr(failureSentence('title'))
       }
     } catch {
-      setErr('server unreachable')
+      setErr(NO_ANSWER)
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div
-      className="cd-scrim"
-      data-cut-title-scrim
-      // #193b: in "Place anywhere" mode the user drags the title ghost on the Preview BEHIND
-      // this drawer — a normal full-screen modal scrim would intercept that drag (and close the
-      // drawer). So in free mode the scrim goes transparent + pointer-events:none (drags pass
-      // through to the ghost) and doesn't close on click; the drawer panel re-enables its own
-      // pointer events below. Other modes keep the standard dim-and-click-to-close modal.
-      onMouseDown={blocking ? overlay.onScrimMouseDown : undefined}
-      style={mode === 'free' ? { pointerEvents: 'none', background: 'transparent' } : undefined}
+    <Drawer
+      title="Title"
+      description="Add an animated lower-third or intro card over a timed span."
+      // In "Place anywhere" the user drags the title ghost on the Preview BEHIND this drawer, so the
+      // drawer is docked (no scrim, the page stays usable). One element in every mode: the form keeps its state.
+      modal={mode !== 'free'}
+      data-cut-title=""
+      data-cut-title-open="true"
+      scrimProps={{ 'data-cut-title-scrim': '' }}
+      closeProps={{ 'data-cut-title-close': '' }}
+      onClose={onClose}
     >
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-title
-        data-cut-title-open="true"
-        role="dialog"
-        aria-modal={blocking ? 'true' : 'false'}
-        aria-label="Add title"
-        data-cut-blocking-overlay={blocking || undefined}
-        tabIndex={-1}
-        onKeyDown={blocking ? overlay.onDialogKeyDown : undefined}
-        style={mode === 'free' ? { pointerEvents: 'auto' } : undefined}
+      <AvailabilityGroup
+        id="title-project"
+        conditions={{ 'project.none': !project }}
+        blocked="replace"
+        renderEmpty={emptyFor(() => closeThenOpenSurface('projects', onClose), 'no-content')}
       >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Title</h2>
-            <p className="cd-sub">Add an animated lower-third or intro card over a timed span.</p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-title-close onClick={onClose}>
-            Close
-          </button>
-        </header>
+        <div className="tp-stack">
+          <TextField prose
+            label="Text"
+            data-cut-title-text
+            data-autofocus=""
+            placeholder="e.g. Jane Doe · Founder"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && canFire) void fire() }}
+          />
 
-        <div className="cd-body">
-          {!project ? (
-            <div className="cd-empty" data-cut-title-empty>
-              Create a project in Projects first.
+          {/* placement mode — preset position, animated reveal, or free drag */}
+          <Segmented
+            label="Placement"
+            value={mode}
+            onChange={(v) => setMode(modeFromInput(v, mode))}
+            data-cut-title-placement-mode=""
+            options={MODES.map((m) => ({ value: m, label: MODE_LABELS[m], props: { 'data-cut-title-mode': m } }))}
+          />
+          {mode !== 'free' && (
+            <p className="tp-note" data-cut-title-place-hint="">
+              To put the title anywhere on the picture, choose <strong>Place anywhere</strong>.
+            </p>
+          )}
+
+          {mode === 'preset' ? (
+            /* preset picker (the grouped chooser — the polished standard) */
+            <Select
+              label="Preset placement"
+              data-cut-title-preset
+              value={preset}
+              onChange={(v) => setPreset(presetFromInput(v, preset))}
+              options={PRESETS.map((p) => ({ value: p.id, label: p.label }))}
+            />
+          ) : mode === 'animated' ? (
+            /* Animated-text template: a keyframed look + its params. */
+            <div className="tp-section">
+              <Select
+                label="Style"
+                data-cut-title-template
+                value={template}
+                onChange={(v) => setTemplate(templateFromInput(v, template))}
+                options={TEMPLATES.map((t) => ({ value: t.id, label: t.label }))}
+              />
+              {/* accent color — only for looks that highlight a word */}
+              {tplInfo?.accent && (
+                <ColorField label="Accent" swatchLabel="Accent color" data-cut-title-accent value={accent} onChange={setAccent} />
+              )}
+              {/* emphasis word — only for kinetic_emphasis */}
+              {tplInfo?.emphasis && (
+                <TextField
+                  label="Word to emphasize (optional)"
+                  help="Left empty, the longest word is used."
+                  data-cut-title-emphasis
+                  placeholder="e.g. FREE"
+                  value={emphasis}
+                  onChange={(e) => setEmphasis(e.target.value)}
+                />
+              )}
+              <p className="tp-note">
+                For two-line lower-third reveals, separate the lines with <code>|</code> (name<code>|</code>role).
+              </p>
             </div>
           ) : (
-            <>
-              {/* text */}
-              <label className="cd-field">
-                <span className="cd-field-label">Text</span>
-                <input
-                  className="cd-input"
-                  data-cut-title-text
-                  autoFocus
-                  placeholder="e.g. Jane Doe · Founder"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && canFire) void fire() }}
-                />
-              </label>
-
-              {/* placement mode — preset position, animated reveal, or free drag */}
-              <div className="cd-field">
-                <span className="cd-field-label" data-cut-title-placement-label>Placement</span>
-                <div className="cd-seg" role="tablist" data-cut-title-placement-mode>
-                  <button
-                    role="tab"
-                    aria-selected={mode === 'preset'}
-                    className={`cd-seg-btn ${mode === 'preset' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-title-mode="preset"
-                    onClick={() => setMode('preset')}
-                  >
-                    Preset spot
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={mode === 'animated'}
-                    className={`cd-seg-btn ${mode === 'animated' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-title-mode="animated"
-                    onClick={() => setMode('animated')}
-                  >
-                    Animated reveal
-                  </button>
-                  <button
-                    role="tab"
-                    aria-selected={mode === 'free'}
-                    className={`cd-seg-btn ${mode === 'free' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-title-mode="free"
-                    onClick={() => setMode('free')}
-                  >
-                    Place anywhere
-                  </button>
-                </div>
+            /* free placement — drag the dot on the frame, or snap to a grid
+               anchor; align sets the text's horizontal anchor at the point. */
+            <div className="tp-section">
+              <PositionPad
+                label="Position"
+                data-cut-action="title-pad"
+                data-cut-title-pad
+                x={posX}
+                y={posY}
+                onChange={(x, y) => { setPosX(x); setPosY(y) }}
+                anchors={ANCHORS}
+                onAnchor={(anchor) => {
+                  const hit = ANCHORS.find((a) => a.id === anchor.id)
+                  if (hit) setAlign(hit.align)
+                }}
+                dotContent={text.trim() || 'Title'}
+              />
+              <div className="tp-row">
+                <span className="tp-note" data-cut-title-pos="">
+                  Across {Math.round(posX * 100)} %, down {Math.round(posY * 100)} %
+                </span>
               </div>
-              {mode !== 'free' && (
-                /* Discoverability: make title placement understandable without
-                   where I want"). Positioning lived only under the un-obvious "Free" tab → point at it. */
-                <p className="cd-note" data-cut-title-place-hint>
-                  Want it in a specific spot? Switch to the <strong>Place anywhere</strong> tab above and drag the title to any corner, edge, or point on the frame.
-                </p>
-              )}
+              <Segmented
+                label="Align"
+                size="sm"
+                value={align}
+                onChange={(v) => setAlign(alignFromInput(v, align))}
+                data-cut-title-align-group=""
+                options={ALIGNS.map((a) => ({ value: a.id, label: a.label, props: { 'data-cut-title-align': a.id } }))}
+              />
+            </div>
+          )}
 
-              {mode === 'preset' ? (
-                /* preset picker (the grouped chooser — the polished standard) */
-                <label className="cd-field">
-                  <span className="cd-field-label">Preset placement</span>
-                  <select
-                    className="cd-sel"
-                    data-cut-title-preset
-                    value={preset}
-                    onChange={(e) => setPreset(presetFromInput(e.target.value, preset))}
-                  >
-                    {PRESETS.map((p) => (
-                      <option key={p.id} value={p.id}>{p.label}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : mode === 'animated' ? (
-                /* Animated-text template: a keyframed look + its params. */
-                <div className="cd-field">
-                  <span className="cd-field-label" data-cut-title-style-label>Style</span>
-                  <select
-                    className="cd-sel"
-                    data-cut-title-template
-                    value={template}
-                    onChange={(e) => setTemplate(templateFromInput(e.target.value, template))}
-                  >
-                    {TEMPLATES.map((t) => (
-                      <option key={t.id} value={t.id}>{t.label}</option>
-                    ))}
-                  </select>
-                  {/* accent color — only for looks that highlight a word */}
-                  {tplInfo?.accent && (
-                    <label className="cd-field cd-field--inline" style={{ marginTop: 8 }}>
-                      <span className="cd-field-label">Accent</span>
-                      <input
-                        className="cd-input cd-input--mono"
-                        data-cut-title-accent
-                        type="text"
-                        spellCheck={false}
-                        placeholder="#FFD24A"
-                        value={accent}
-                        onChange={(e) => setAccent(e.target.value)}
-                        style={{ maxWidth: 120 }}
-                      />
-                    </label>
-                  )}
-                  {/* emphasis word — only for kinetic_emphasis */}
-                  {tplInfo?.emphasis && (
-                    <label className="cd-field" style={{ marginTop: 8 }}>
-                      <span className="cd-field-label">Emphasize word (optional — else the longest)</span>
-                      <input
-                        className="cd-input"
-                        data-cut-title-emphasis
-                        type="text"
-                        placeholder="e.g. FREE"
-                        value={emphasis}
-                        onChange={(e) => setEmphasis(e.target.value)}
-                      />
-                    </label>
-                  )}
-                  <p className="cd-note">
-                    For two-line lower-third reveals, separate the lines with <code>|</code> (name<code>|</code>role).
-                  </p>
-                </div>
-              ) : (
-                /* free placement — drag the dot on the frame, or snap to a grid
-                   anchor; align sets the text's horizontal anchor at the point. */
-                <div className="cd-field">
-                  <span className="cd-field-label">Position — drag the dot, or snap to a corner</span>
-                  <div
-                    className="cd-pospad"
-                    data-cut-action="title-pad"
-                    data-cut-title-pad
-                    ref={padRef}
-                    onPointerDown={onPadDown}
-                    onPointerMove={onPadMove}
-                  >
-                    {/* 3×3 quick-anchor snap targets */}
-                    {ANCHORS.map((a) => (
-                      <button
-                        key={a.id}
-                        className="cd-pospad-anchor"
-                        data-cut-title-anchor={a.id}
-                        style={{ left: `${a.x * 100}%`, top: `${a.y * 100}%` }}
-                        title={`Snap to ${a.id}`}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => { setPosX(a.x); setPosY(a.y); setAlign(a.align) }}
-                      />
-                    ))}
-                    {/* live anchor dot + the title text preview */}
-                    <div
-                      className="cd-pospad-dot"
-                      data-cut-title-dot
-                      style={{ left: `${posX * 100}%`, top: `${posY * 100}%` }}
-                    >
-                      <span
-                        className="cd-pospad-text"
-                        style={{ textAlign: align, transform: `translate(${align === 'left' ? '0' : align === 'right' ? '-100%' : '-50%'}, -50%)` }}
-                      >
-                        {text.trim() || 'Title'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="cd-row cd-pospad-readout">
-                    <span className="cd-note cd-note--mono" data-cut-title-pos>x {posX.toFixed(2)} · y {posY.toFixed(2)}</span>
-                    <label className="cd-field cd-field--inline">
-                      <span className="cd-field-label">Align</span>
-                      <select
-                        className="cd-sel cd-sel--sm"
-                        data-cut-title-align
-                        value={align}
-                        onChange={(e) => setAlign(alignFromInput(e.target.value, align))}
-                      >
-                        <option value="left">left</option>
-                        <option value="center">center</option>
-                        <option value="right">right</option>
-                      </select>
-                    </label>
-                  </div>
-                </div>
-              )}
+          {/* in/out time (seconds) */}
+          <div className="tp-pair">
+            <NumberField label="In (s)" data-cut-title-in min={0} step={0.1} value={inS} onPreview={setInS} onCommit={setInS} />
+            <NumberField label="Out (s)" data-cut-title-out min={0} step={0.1} value={outS} invalid={!rangeValid} onPreview={setOutS} onCommit={setOutS} />
+          </div>
 
-              {/* in/out time (seconds) */}
-              <div className="cd-row">
-                <label className="cd-field">
-                  <span className="cd-field-label">In (s)</span>
-                  <input
-                    className="cd-input cd-input--mono"
-                    data-cut-title-in
-                    type="number"
-                    min={0}
-                    step={0.1}
-                    value={inS}
-                    onChange={(e) => setInS(Math.max(0, Number(e.target.value) || 0))}
-                  />
-                </label>
-                <label className="cd-field">
-                  <span className="cd-field-label">Out (s)</span>
-                  <input
-                    className="cd-input cd-input--mono"
-                    data-cut-title-out
-                    type="number"
-                    min={0}
-                    step={0.1}
-                    value={outS}
-                    onChange={(e) => setOutS(Math.max(0, Number(e.target.value) || 0))}
-                  />
-                </label>
-              </div>
-              {!rangeValid && (
-                <p className="cd-note" data-cut-title-rangewarn>Out must be after In.</p>
-              )}
+          <p className="tp-note">The title appears on its own top layer in the timeline and preview.</p>
 
-              <p className="cd-note">The title appears on its own top layer in the timeline and preview.</p>
+          <Button
+            variant="primary"
+            block
+            data-cut-action="title-apply"
+            data-cut-title-apply
+            availability={addAnswer}
+            reasonPlace="inline"
+            busy={busy}
+            onClick={() => void fire()}
+          >
+            {busy ? 'Adding…' : 'Add title'}
+          </Button>
 
-              <button
-                className="cd-btn cd-btn--primary"
-                data-cut-title-apply
-                disabled={busy || !canFire}
-                onClick={() => void fire()}
-              >
-                {busy ? 'Adding…' : 'Add title'}
-              </button>
+          {err && <Notice tone="error" live="assertive"><span data-cut-title-error="">{err}</span></Notice>}
 
-              {err && (
-                <div className="cd-err" data-cut-title-error role="alert">{err}</div>
-              )}
-
-              {result && (
-                <div className="cd-result" data-cut-title-result>
-                  <div className="cd-result-head">title placed · {result.title_track}</div>
-                  <dl className="cd-result-grid">
-                    <dt>{result.template ? 'template' : 'preset'}</dt>
-                    <dd data-cut-title-result-preset>{result.template || result.preset}</dd>
-                    <dt>span</dt>
-                    <dd>{(result.range_ms[0] / 1000).toFixed(1)}–{(result.range_ms[1] / 1000).toFixed(1)}s</dd>
-                    <dt>clip</dt>
-                    <dd>{result.clip_id}</dd>
-                  </dl>
-                  <div className="cd-result-foot">
-                    See the <strong>{result.title_track}</strong> track on the timeline; scrub to the span to view it.
-                  </div>
-                </div>
-              )}
-            </>
+          {result && (
+            <Notice tone="success">
+              <span data-cut-title-result="">
+                <span data-cut-title-result-preset={result.template || result.preset}>Title added on its own track.</span>
+                {' '}Timeline: {(result.range_ms[0] / 1000).toFixed(1)} to {(result.range_ms[1] / 1000).toFixed(1)} s. Scrub to the span to view it.
+              </span>
+            </Notice>
           )}
         </div>
-      </aside>
-    </div>
+      </AvailabilityGroup>
+    </Drawer>
   )
 }

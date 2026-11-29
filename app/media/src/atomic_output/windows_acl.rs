@@ -111,7 +111,10 @@ impl TokenSid {
             return Err(CutError::new(
                 error_codes::IO,
                 invalid_msg,
-                "cannot verify Windows file ownership SID",
+                "Windows could not confirm which account Cut is running under",
+            )
+            .with_suggested_action(
+                "check that this Windows account has a valid user profile, then retry the export",
             ));
         }
         Ok(Self { buf, extract })
@@ -152,7 +155,7 @@ fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<OwnedHa
                 path.display()
             ),
             "staging directory must be a plain local directory",
-        ));
+        ).with_suggested_action("use a private local ShellX Cut data folder without a link or junction, then retry export"));
     }
     let meta = file.metadata()?;
     if !meta.is_dir() {
@@ -162,7 +165,10 @@ fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<OwnedHa
                 "private staging path is not a directory: {}",
                 path.display()
             ),
-            "expected a directory",
+            "the private staging path is a file, not a folder",
+        )
+        .with_suggested_action(
+            "Relaunch Cut with SHELLX_CUT_HOME set to a private local folder, then retry export.",
         ));
     }
     Ok(OwnedHandle::from(file))
@@ -427,6 +433,9 @@ fn acl_error(path: &Path, cause: &str) -> CutError {
             path.display()
         ),
         cause,
+    )
+    .with_suggested_action(
+        "use a ShellX Cut data folder private to this Windows account, then retry export",
     )
 }
 

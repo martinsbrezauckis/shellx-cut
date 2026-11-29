@@ -142,22 +142,22 @@ assert.deepEqual(final.editing_cache, first.editing_cache, 'first-page cache inv
 assert.equal(rows(final).find((row) => row.id === 'media')?.state, 'recoverable', 'offline source is an explicit recovery state')
 
 assert.equal(formatCacheBytes(1536), '1.5 KB', 'cache bytes use a compact binary-unit summary')
-assert.equal(formatCacheChange(1_000, 3_601_000), 'Latest cache change was 1 hour ago.', 'cache freshness is named as a file-change fact, not last use')
+assert.equal(formatCacheChange(1_000, 3_601_000), 'The last change was 1 hour ago.', 'cache freshness is named as a file-change fact, not last use')
 const cacheRow = editingCacheRow(first.editing_cache, true, false, 3_601_000)
 assert.equal(cacheRow.state, 'healthy', 'a complete bounded cache inventory is healthy')
-assert.equal(cacheRow.summary, '1.5 KB of rebuildable proxies and thumbnails.', 'cache summary names only the rebuildable classes')
-assert.match(cacheRow.detail ?? '', /2 cached files\. 512 B across 1 file appears unreferenced and rebuildable\. 512 B across 1 file has not changed for at least 24 hours\. Active work must still be rechecked before any future removal\. Latest cache change was 1 hour ago\. Nothing is removed from this page\./, 'cache detail discloses the aged preview, freshness, and the read-only boundary')
+assert.equal(cacheRow.summary, '1.5 KB of preview files (proxies and thumbnails) that Cut can make again.', 'cache summary names only the preview-file classes')
+assert.match(cacheRow.detail ?? '', /2 files stored\. 512 B in 1 file is not used by any clip and can be made again\. 512 B in 1 file has not changed for at least 24 hours\. Cut checks again before it removes anything\. The last change was 1 hour ago\. Nothing is removed from this page\./, 'cache detail discloses the aged preview, freshness, and the read-only boundary')
 assert.equal(editingCacheRow({ ...first.editing_cache!, status: 'partial' }, true, false, 3_601_000).state, 'attention', 'a skipped or truncated cache scan never becomes green')
 assert.match(editingCacheRow({ ...first.editing_cache!, status: 'partial' }, true, false, 3_601_000).summary, /^At least /, 'a partial scan never presents its bytes as complete')
-assert.match(editingCacheRow({ ...first.editing_cache!, status: 'partial', cleanup_preview: { ...first.editing_cache!.cleanup_preview, status: 'blocked' } }, true, false).detail ?? '', /Cleanup preview is blocked/, 'a partial inventory blocks cleanup preview')
-assert.equal(editingCacheRow({ ...first.editing_cache!, bytes: 0, files: 0, reclaimable_bytes: 0, reclaimable_files: 0, cleanup_preview: { ...first.editing_cache!.cleanup_preview, aged_unreferenced_bytes: 0, aged_unreferenced_files: 0 } }, true, false).summary, 'No rebuildable proxies or thumbnails are stored.', 'an empty complete inventory stays explicit')
+assert.match(editingCacheRow({ ...first.editing_cache!, status: 'partial', cleanup_preview: { ...first.editing_cache!.cleanup_preview, status: 'blocked' } }, true, false).detail ?? '', /Old files cannot be listed until the check can read every file/, 'a partial inventory blocks cleanup preview')
+assert.equal(editingCacheRow({ ...first.editing_cache!, bytes: 0, files: 0, reclaimable_bytes: 0, reclaimable_files: 0, cleanup_preview: { ...first.editing_cache!.cleanup_preview, aged_unreferenced_bytes: 0, aged_unreferenced_files: 0 } }, true, false).summary, 'No preview files are stored.', 'an empty complete inventory stays explicit')
 
 assert.equal(
   journalReplaySummary({
     ...final,
     journal: { ...final.journal, log_records: 120, snapshot: { status: 'verified', prefix_ops: 100 } },
   }),
-  'The project cache matches durable history. A verified snapshot covers 100 records; 20 newer records will replay on reopen.',
+  'Reopening starts from a checkpoint that covers 100 saved steps and applies the 20 newer ones.',
   'journal health explains the bounded replay tail rather than exposing only an opaque snapshot status',
 )
 assert.equal(
@@ -165,12 +165,12 @@ assert.equal(
     ...final,
     journal: { ...final.journal, cache: 'rebuilt', log_records: 3, snapshot: { status: 'rejected' } },
   }),
-  'The project cache was rebuilt from durable history. The prior snapshot was rejected, so all 3 durable records will replay on reopen.',
+  'Cut rebuilt its quick-open copy from your saved steps. The last checkpoint could not be used, so reopening applies all 3 saved steps.',
   'rejected snapshots and cache rebuilds remain explicit without claiming data loss',
 )
 assert.match(
   rows(final).find((row) => row.id === 'journal')?.detail ?? '',
-  /No replay snapshot is stored, so all 1 durable record will replay on reopen/,
+  /Reopening applies all 1 saved step\./,
   'Health and Recovery surfaces replay cost in the existing journal row',
 )
 
@@ -205,7 +205,7 @@ assert.equal(
   const row = rows(final, { jobs: [problemJob] }).find((r) => r.id === 'jobs')
   assert.equal(row?.state, 'attention', 'a written-but-failing export is not called healthy')
   assert.match(row?.summary ?? '', /1 export finished with problems: written, but not passing its checks/)
-  assert.match(row?.detail ?? '', /duration_matches_edl.*Import a complete copy/)
+  assert.match(row?.engineText ?? '', /duration_matches_edl.*Import a complete copy/, 'the engine words are kept under Details')
   const plain = rows(final, { jobs: [{ ...problemJob, completion: 'success' as const, outcome: 'succeeded' as const, outcome_reason: 'completed' as const }] }).find((r) => r.id === 'jobs')
   assert.equal(plain?.state, 'healthy', 'a plain completed render is not listed')
   const queue = { ...problemJob, job_id: 'job_4', kind: 'render_queue', outcome_reason: 'items_failed' as const,
@@ -213,7 +213,7 @@ assert.equal(
   const queueRow = rows(final, { jobs: [queue] }).find((r) => r.id === 'jobs')
   assert.equal(queueRow?.state, 'attention', 'a queue with failed deliveries is not healthy')
   assert.match(queueRow?.summary ?? '', /1 batch export finished with failed items\./)
-  assert.match(queueRow?.detail ?? '', /2\/3 delivered, 1 failed\. delivery 3: folder gone\./)
+  assert.match(queueRow?.engineText ?? '', /2\/3 delivered, 1 failed\. delivery 3: folder gone\./)
 }
 assert.equal(rows(final).find((row) => row.id === 'capture')?.state, 'healthy', 'an empty completed capture inventory is healthy only after a successful read')
 assert.equal(rows(final).find((row) => row.id === 'capture')?.detail, undefined, 'absence of an audio receipt never becomes a system-audio claim')
@@ -232,7 +232,7 @@ const audioEvidenceRow = healthRecoveryRows({
   toolchain: null,
 }).find((row) => row.id === 'capture')
 assert.equal(audioEvidenceRow?.state, 'healthy', 'durable audio packet evidence does not change capture recovery health')
-assert.match(audioEvidenceRow?.detail ?? '', /System audio timing was recorded for 1 capture/, 'Health reports sealed packet-timing evidence without changing passive Doctor readiness')
+assert.match(audioEvidenceRow?.detail ?? '', /System audio timing was saved for 1 recording/, 'Health reports sealed packet-timing evidence without changing passive Doctor readiness')
 
 function capture(capture_id: string, state: 'complete' | 'recovered' | 'quarantined' | 'interrupted' | 'owner_ambiguous' | 'torn_journal' | 'corrupt' = 'complete', source?: string | null): CaptureRecoveryItem {
   const receipt = state === 'owner_ambiguous' || state === 'torn_journal' || state === 'corrupt'
@@ -430,7 +430,8 @@ const captureReadinessFailure = healthRecoveryRows({
   toolchain: null,
 }).find((row) => row.id === 'capture')
 assert.equal(captureReadinessFailure?.state, 'attention', 'unverified readiness outranks a recoverable receipt')
-assert.match(captureReadinessFailure?.detail ?? '', /Screen capture readiness was not verified/)
+assert.match(captureReadinessFailure?.engineText ?? '', /Screen capture readiness was not verified/, 'the engine words move under Details')
+assert.doesNotMatch(captureReadinessFailure?.detail ?? '', /Screen capture readiness was not verified/, 'the page shows its own sentence')
 assert.doesNotMatch(captureReadinessFailure?.detail ?? '', /camera capture is not available in this release/i)
 assert.equal(
   healthRecoveryRows({
@@ -516,8 +517,8 @@ for (const verb of ["project.cache_preview", "project.cache_rebuild", "project.c
 }
 assert.ok(cacheSurface.includes('void onComplete()'), 'a terminal cache job remeasures the Health surface')
 assert.ok(!cacheContractSurface.includes('window.confirm'), 'cache deletion uses a visible in-panel confirmation step')
-assert.ok(cacheContractSurface.includes('Rebuild missing cache'), 'the existing editing-cache surface offers one non-destructive rebuild action')
-assert.ok(cacheContractSurface.includes('Original media stays unchanged.'), 'cache rebuild explicitly preserves source media')
+assert.ok(cacheContractSurface.includes('Rebuild missing files'), 'the existing editing-cache surface offers one non-destructive rebuild action')
+assert.ok(cacheContractSurface.includes('Your original media is never changed.'), 'cache rebuild explicitly preserves source media')
 assert.ok(
   cacheContractSurface.includes('scheduled_assets')
     && cacheContractSurface.includes('fresh_assets')
@@ -528,16 +529,16 @@ assert.ok(
     && cacheRebuildSurface.includes('{item.action}'),
   'cache rebuild reports queued/up-to-date state and names each skipped asset with its human reason and next action, without a filesystem inventory',
 )
-assert.ok(cacheRebuildSurface.includes('disabled={disabled}'), 'the rebuild action disables while scheduling or another cache job is active')
+assert.ok(cacheRebuildSurface.includes('availability={rebuildAnswer}') && cacheRebuildSurface.includes('busy={loading}'), 'the rebuild action greys with a sentence while another cache task runs and shows its own scheduling as busy')
 assert.ok(cacheSurface.includes('data-cut-cache-job-kind') && cacheSurface.includes("kind: 'rebuild'"), 'rebuild work uses the existing cancellable jobs status path')
 assert.match(cachePresentation, /result\.status === 'already_queued'[\s\S]*already queued/, 'an already-queued rebuild has a distinct, count-bearing UI summary')
 assert.match(cachePresentation, /item\$\{attentionCount === 1 \? ' needs' : 's need'\} attention/, 'novice-facing attention copy keeps singular and plural grammar correct')
-assert.match(cacheRebuildSurface, /skipped item\{attentionCount === 1 \? '' : 's'\}/, 'the skipped-items disclosure keeps singular and plural grammar correct')
+assert.match(cacheRebuildSurface, /skipped item\${attentionCount === 1 \? '' : 's'\}/, 'the skipped-items disclosure keeps singular and plural grammar correct')
 assert.ok(!cacheSurface.includes('Editing cache is already up to date.') && /response\.result\.status === 'not_needed'\) return/.test(cacheSurface), 'a rebuild that schedules nothing shows its status summary and never the success banner')
 assert.ok(!cacheContractSurface.includes('refused.'), 'novice-facing rebuild copy never exposes the internal refusal term')
 assert.ok(surface.includes('projectHealth?.complete') && surface.includes("asset.proxy === 'missing'") && surface.includes("asset.filmstrip === 'not_recorded'"), 'the complete revision-bound Health aggregate selects only missing or unrecorded cache assets')
 assert.ok(cacheSurface.includes('rebuildAssetIds?.slice(0, 64)') && cacheSurface.includes("{ asset_ids: rebuildBatch }"), 'the one-click rebuild submits a deterministic bounded batch rather than an unbounded project request')
-assert.ok(cacheSurface.includes('rebuildAssetIds !== null') && cacheRebuildSurface.includes('Finish the Health & Recovery check'), 'rebuild stays disabled until media inventory is complete and available')
+assert.ok(cacheSurface.includes('rebuildAssetIds !== null') && cacheRebuildSurface.includes('cacheRebuildConditions') && cacheRebuildSurface.includes('health,'), 'rebuild stays greyed (with its sentence) until the health check has found the media inventory')
 assert.ok(cachePresentation.includes('more item') && cachePresentation.includes('after this batch completes'), 'a project with more than one bounded batch is told how to continue without exposing ids')
 assert.ok(cacheSurface.includes("record.outcome === 'cancelled'"), 'a cancellation outcome is terminal even when the durable job state remains failed')
 assert.ok(
@@ -558,8 +559,8 @@ assert.ok(clientSurface.includes("'project.cache_rebuild': { asset_ids?: string[
 assert.match(clientResultsSurface, /interface ProjectCacheRebuildResult[\s\S]*status: 'estimated' \| 'queued' \| 'already_queued' \| 'not_needed'[\s\S]*scheduled_assets: number[\s\S]*scheduled_outputs: number[\s\S]*counts: ProjectCacheRebuildCounts[\s\S]*estimate: ProjectCacheRebuildEstimate/, 'all cache rebuild statuses carry uniform counts and a verified-work estimate')
 const skipInterface = clientResultsSurface.match(/interface ProjectCacheRebuildSkip \{([^}]*)\}/)?.[1] ?? ''
 assert.ok(/asset_id: string/.test(skipInterface) && /reason:/.test(skipInterface) && /action: string/.test(skipInterface) && !/path/i.test(skipInterface), 'a skipped rebuild item carries only asset id, optional kind, reason, and next action, never a filesystem path')
-assert.ok(cacheContractSurface.includes('estimate_only: true') && cacheContractSurface.includes('Estimate rebuild work') && cacheContractSurface.includes('data-cut-cache-rebuild-cost'), 'the editor obtains and labels a source-verified work-unit estimate before scheduling')
-assert.ok(cacheSurface.includes('purgeReconciliation') && cacheSurface.includes('data-cut-cache-reconciliation') && cacheSurface.includes('Counts reconcile exactly.'), 'terminal cleanup projects exact before/removed/after accounting instead of only asking the user to infer it from a new preview')
+assert.ok(cacheContractSurface.includes('estimate_only: true') && cacheContractSurface.includes('Check rebuild size') && cacheContractSurface.includes('data-cut-cache-rebuild-cost'), 'the editor obtains and labels a source-verified work-unit estimate before scheduling')
+assert.ok(cacheSurface.includes('purgeReconciliation') && cacheSurface.includes('data-cut-cache-reconciliation') && cacheSurface.includes('Checked by looking at the files on disk.'), 'terminal cleanup projects exact before/removed/after accounting instead of only asking the user to infer it from a new preview')
 assert.ok(!surface.includes('media.relink'), 'Health & Recovery cannot relink media without an owning confirmed workflow')
 assert.ok(surface.includes('const doctorRefresh = useRef(onRefreshDoctor)'), 'ordinary App refresh callbacks are held in a ref')
 assert.ok(surface.includes('}, [projectSession, refresh])'), 'health loading does not rerun for ordinary project object updates')
@@ -594,3 +595,6 @@ for (const [screenCheck, state, words] of [
 }
 
 console.log('health-recovery.test.ts passed')
+const busyJobRow = rows(final, { jobs: [], persistence_notices: [{ code: 'job_record_busy', record: 'job_2.json', message: 'job_2.json is in use by another program and was left in place. Reopen the project to load it.' }] }).find((row) => row.id === 'jobs')
+assert.equal(busyJobRow?.state, 'recoverable'); assert.doesNotMatch(JSON.stringify(busyJobRow), /set aside|corrupt/i)
+assert.match(JSON.stringify(busyJobRow), /in use by another program.*Reopen the project/)

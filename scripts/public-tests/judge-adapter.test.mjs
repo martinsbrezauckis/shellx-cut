@@ -7,10 +7,11 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir as osTmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -19,6 +20,9 @@ import {
   JUDGE_RESOURCES,
   judgeResourcesFromBundle,
 } from "../lib/judge-resource-map.mjs";
+import { findSourceTestPython } from "../lib/source-test-python.mjs";
+// macOS keeps the default temporary folder behind a link (/var -> /private/var); the product reports real paths, so the tests build their fixtures there.
+const tmpdir = () => process.platform === 'win32' ? osTmpdir() : realpathSync(osTmpdir());
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const JUDGE = join(ROOT, "app", "perception", "py", "judge");
@@ -56,16 +60,12 @@ assert.equal(
   "the judge resource allowlist must refuse generated Python bytecode",
 );
 
-const pythonProbe = spawnSync(
-  process.env.CUTD_ADAPTER_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-  ["-c", "import sys; print(sys.executable)"],
-  { encoding: "utf8" },
-);
-if (pythonProbe.status !== 0 || !pythonProbe.stdout.trim()) {
-  console.log("SKIP judge-adapter.test.mjs: Python is not available");
+const pythonChoice = findSourceTestPython();
+if (!pythonChoice.python) {
+  console.log(`SKIP judge-adapter.test.mjs: ${pythonChoice.reason}`);
   process.exit(0);
 }
-const python = pythonProbe.stdout.trim();
+const python = pythonChoice.python;
 
 for (const validationPath of [VALIDATION, RESTRICTED_VALIDATION, RESTRICTED_WINDOWS_VALIDATION, PROJECT_FILES_VALIDATION, ANCESTOR_LINKS_VALIDATION, REPARSE_RULE_VALIDATION, CURRENT_FOLDER_VALIDATION]) {
   const validation = spawnSync(python, [validationPath], {

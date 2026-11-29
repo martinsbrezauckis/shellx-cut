@@ -1,0 +1,5 @@
+/* panels/Grade — layout of the colour tab (tokens only). The look of every control is the shared components'. */
+.gr-embed { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column; background: var(--surface); overflow: auto; padding: var(--space-4); }
+.gr-body { min-height: 0; }
+.gr-chip { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tp-grow { flex: 1 1 0; min-width: 0; }

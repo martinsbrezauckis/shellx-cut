@@ -91,7 +91,7 @@ impl<B: CameraSessionBackend> CameraSession<B> {
             return Err(CameraSessionStartFailure {
                 backend,
                 error: capture_error(
-                    "camera session was cancelled before screen capture started",
+                    "camera session was canceled before screen capture started",
                     "the screen-owned CaptureClock never opened",
                 ),
             });

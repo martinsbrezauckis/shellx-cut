@@ -55,8 +55,8 @@ fn validated_kinds(kinds: Option<Vec<String>>) -> Result<BTreeSet<String>, CutEr
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "unknown or empty media intelligence kind set",
-            "use transcript, visual, scene, beat, marker, or metadata",
-        ));
+            "kinds is empty or contains an unknown evidence kind",
+        ).with_suggested_action("Pass transcript, visual, scene, beat, marker, or metadata in kinds to media.intelligence_rebuild."));
     }
     Ok(kinds)
 }
@@ -137,9 +137,10 @@ pub(super) async fn media_intelligence_rebuild(
                 &job.job_id,
                 CutError::new(
                     error_codes::CONFLICT,
-                    "project changed while media evidence was being derived",
-                    "no stale index was published; rebuild against the current project revision",
-                ),
+                    "The project changed while search results were being prepared",
+                    "the open project changed before its new search results could be saved",
+                )
+                .with_suggested_action("Rebuild media search results for the currently open project."),
             );
         }
         if let Err(error) = publish_index(&snapshot, &index) {
@@ -229,13 +230,16 @@ pub(super) async fn validate_evidence_attachments(
             CutError::new(
                 &error.code,
                 "invalid cited-moment attachments",
-                error.message,
+                error.cause,
             )
+            .with_suggested_action(error.suggested_action.unwrap_or_else(||
+                "Search for current cited moments, then attach their ids and matching search result id.".into()
+            ))
         }),
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
             "incomplete cited-moment attachments",
-            "supply both evidence_ids and their exact evidence_index_id, or omit both",
-        )),
+            "one cited-moment field was supplied without the other",
+        ).with_suggested_action("Pass both evidence_ids and the matching evidence_index_id from media.intelligence_search, or omit both.")),
     }
 }

@@ -165,6 +165,7 @@ impl TrackingInventory {
         {
             return Err(invalid(
                 "asset_id must name an available package-local video asset",
+                "Choose an available video asset from the Motion package.",
             ));
         }
         match (request.mode, request.model) {
@@ -173,7 +174,7 @@ impl TrackingInventory {
             | (TrackingMode::Planar, TrackingModel::Homography) => {}
             _ => return Err(invalid(
                 "point mode requires translation; planar mode requires similarity or homography",
-            )),
+             "Use translation for point tracking, or similarity or homography for planar tracking.")),
         }
         let region = request.region;
         if ![region.x, region.y, region.width, region.height]
@@ -188,6 +189,7 @@ impl TrackingInventory {
         {
             return Err(invalid(
                 "region must be finite normalized coordinates fully inside the frame",
+                "Choose a region fully inside the video frame.",
             ));
         }
         let reference_ms = request
@@ -207,7 +209,7 @@ impl TrackingInventory {
             || !confidence_floor.is_finite()
             || !(0.0..=1.0).contains(&confidence_floor)
         {
-            return Err(invalid("tracking range, sampling, search radius, or confidence is outside supported bounds"));
+            return Err(invalid("tracking range, sampling, search radius, or confidence is outside supported bounds", "Adjust the tracking time range and settings to their supported bounds."));
         }
         let x = region.x * self.width as f64;
         let y = region.y * self.height as f64;
@@ -248,9 +250,10 @@ impl TrackingInventory {
 
 pub(crate) fn validate_safe_id(value: &str, label: &str) -> Result<(), CutError> {
     safe_id(value).then_some(()).ok_or_else(|| {
-        invalid(format!(
-            "{label} must be a safe 1..128 character identifier"
-        ))
+        invalid(
+            format!("{label} must be a safe 1..128 character identifier"),
+            "Pass a valid 1 to 128 character identifier and try again.",
+        )
     })
 }
 
@@ -266,12 +269,13 @@ pub(super) fn bounded_label(value: &str) -> String {
     value.chars().take(160).collect()
 }
 
-fn invalid(detail: impl Into<String>) -> CutError {
+fn invalid(detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "Motion tracking request is invalid",
         detail,
     )
+    .with_suggested_action(action)
 }
 
 #[cfg(test)]

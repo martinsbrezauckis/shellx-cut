@@ -16,7 +16,7 @@ import { interruptedJobNotices, interruptedKey, readInterruptedJobs } from '../s
 
 const T0 = Date.parse('2026-01-01T10:00:00Z')
 const REASON = "this asset's audio is too long to label speakers (about 2h 01m 40s); the limit is 2h 00m 00s of audio per run."
-const ACTION = 'Trim or split the asset and run speaker labelling on the parts.'
+const ACTION = 'Trim or split the asset and run speaker labeling on the parts.'
 
 function failed(id: string, at: string, over: Partial<JobRecord> = {}): JobRecord {
   return {
@@ -32,7 +32,7 @@ const ids = (records: JobRecord[], dismissed: ReadonlySet<string> = none) => fai
 // Text: the reason and the next step, under the name of what failed.
 const own = failed('job_a', '2026-01-01T10:05:00Z')
 const [notice] = failedJobNotices([own], T0, none).shown
-assert.equal(notice.title, 'Speaker labelling failed')
+assert.equal(notice.title, 'Speaker labeling failed')
 assert.ok(notice.text.startsWith('This asset') && notice.text.includes('too long to label speakers'), notice.text)
 assert.ok(notice.text.endsWith(ACTION), notice.text)
 assert.equal(notice.text, jobFailureText(own, ''), 'the status bar and every other surface use one text')
@@ -129,7 +129,7 @@ const html = renderToStaticMarkup(createElement(FailedJobRows, { failed: failedJ
 assert.ok(html.includes('data-cut-job-failed-row="j5"') && html.includes('data-cut-job-failed-kind="diarize"'), html)
 assert.ok(html.includes('data-cut-job-failed-details="j5"') && html.includes('data-cut-job-failed-dismiss="j5"'), html)
 assert.ok(html.includes('data-cut-job-failed-more="2"') && html.includes('+2 more failed'), 'the hidden count is a visible control')
-assert.ok(html.includes('Speaker labelling failed'), 'the row names what failed')
+assert.ok(html.includes('Speaker labeling failed'), 'the row names what failed')
 assert.ok(html.includes('too long to label speakers') && html.includes('Trim or split the asset'), 'the row carries the reason and the next step')
 assert.ok(!/>job_\d|>j\d</.test(html), 'a job id is never the visible text')
 assert.equal(renderToStaticMarkup(createElement(FailedJobRows, { failed: { shown: [], hidden: 0 }, onDismiss: () => {}, onOpenDetails: () => {} })), '', 'nothing failed: nothing shown')
@@ -137,7 +137,7 @@ assert.equal(renderToStaticMarkup(createElement(FailedJobRows, { failed: { shown
 // Health and Recovery lists the same words, so Details leads to the full message.
 const view = failedJobRetryViews([own])[0]
 assert.equal(view.failureText, jobFailureText(own, ''))
-assert.equal(view.label, 'Speaker labelling')
+assert.equal(view.label, 'Speaker labeling')
 assert.equal(failedJobRetryViews([failed('c', '2026-01-01T10:05:00Z', { outcome: 'cancelled' })])[0].failureText, undefined, 'a cancelled job has no failure text')
 
 // Wiring.

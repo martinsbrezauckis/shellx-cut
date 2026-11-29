@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,11 +9,16 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.122 published
+## v0.6.200 published
 
-v0.6.122 remains the latest published release.
+v0.6.200 remains the latest published release.
 
-- A picture in a project is no longer shown as offline, with editing blocked, when Cut could not check it at that moment; it is checked again.
+- One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
+- Duplicate a clip: in the clip menu or with Ctrl+D.
+- A locked track is locked for everything: agents and the command palette can no longer change its clips, and a ripple that would move a locked track is refused with the reason.
+- A recording with a camera is one Undo step.
+- Portable copy and copying a project asset into the Library check a media file outside the project folder against the record made when it was added. When they differ, the file is not copied and Cut asks to relink it or add it again. The threat model says what this check does not notice.
+- For agents: commands to read and set keyboard shortcuts and the theme, and to read whether an update is available; every refusal gives its cause and the next step; the reference describes commands and the schema gives their contract; the editing guides can be read through MCP.
 
 ## v0.6.120 published
 
@@ -53,7 +58,7 @@ This section records the published v0.6.119 release.
   editable from the Inspector Zoom section (**Make editable**) when their
   recording files still exist; Raw MP4 files stay as they are.
 - A separate camera track is on by default. Select the Camera track clip for the
-  Inspector Camera section: four corners and centre, size, Circle / Rounded /
+  Inspector Camera section: four corners and center, size, Circle / Rounded /
   Rectangle, ring, and Back to as recorded. Drag the bubble on the preview, or
   split at both ends and delete a piece to hide it for a stretch. Camera changes
   support Undo. Before recording, turn off Edit the camera later (own track) on the
@@ -67,7 +72,7 @@ This section records the published v0.6.118 release.
 - Light theme: every label is readable, and keyboard focus is visible.
 - On Linux, recording says when no microphone is available before trying to use it.
 - Reversing a video clip also reverses its linked sound.
-- A 1080p recording at 60 fps is labelled High frame rate instead of 4K source.
+- A 1080p recording at 60 fps is labeled High frame rate instead of 4K source.
 - The setup status always shows the newest check and says when FFmpeg is older than the tested versions.
 - Fixed: exports could lose a picture where clips that are not whole frames meet.
 - Fixed: a new project lost the size you chose after a 4K import.
@@ -106,7 +111,7 @@ This section records the published v0.6.116 release.
 - One export folder for all projects, remembered between sessions and shown in
   the status bar.
 - FFmpeg can be downloaded from inside the app on Apple-silicon Macs too, and
-  every download shows its publisher, version, size and licence first.
+  every download shows its publisher, version, size and license first.
 - When a feature needs a tool that is not installed, ShellX Cut says what is
   missing and offers the download in Settings, including Microsoft's Visual C++
   runtime for captions on Windows.
@@ -271,7 +276,7 @@ These are v0.6.112 published-release capabilities.
   foreign files are never candidates.
 - A failed default Recording Studio export can expose one guarded
   `jobs.retry` attempt when its project revision, capture inputs, edit plan, and
-  output lease are still identical. Changed, cancelled, explicit Save As,
+  output lease are still identical. Changed, canceled, explicit Save As,
   successful, legacy, and already-retried jobs remain ineligible.
 - Reliability and UI fixes across native testing, provider routing, the Manual
   button, and release packaging.
@@ -354,6 +359,8 @@ route to the same surface registry.
   bindings: Q removes from the playhead to the selected clip's start, W removes
   from the playhead to its end, and the remaining linked picture and sound close
   the gap together instead of deleting the whole selected clip.
+- Ctrl/Cmd+D duplicates the selected clip, with its linked sound, right after itself. The key can be changed in Settings. A locked clip or
+  track refuses an edit in words and offers to unlock the track.
 - The timeline toolbar exposes Video track and Audio track. Empty
   user-created tracks remain available through unrelated edits and deletes.
 - Add at playhead inserts media on the base story timeline and pushes later
@@ -387,12 +394,12 @@ route to the same surface registry.
   Transcript panel, and per-track mute/solo.
 - Audio pan/balance per track with center-neutral semantics, available in the
   mixer and as a compact timeline-header shortcut. A mono source plays on both
-  channels at its own level, as a stereo source at centre does.
+  channels at its own level, as a stereo source at center does.
 - The selected audio clip has a **Clip volume lane** over its waveform. Use
   **Add point** at the playhead or Ctrl/Cmd-click the curve, then drag named
   control points between their neighbours over a fixed −60…+12 dB display.
   Dragging previews locally; pointer-up sends one complete, undoable automation
-  edit. Escape and cancelled pointers leave the clip unchanged. The first point
+  edit. Escape and canceled pointers leave the clip unchanged. The first point
   seeds the current static Gain, and Clear returns to that unchanged static
   Gain. The Inspector remains the alternative for exact time, level, and
   interpolation editing. Automation saves are revision-protected: if another
@@ -461,7 +468,13 @@ route to the same surface registry.
   referenced asset across all sequences, deduplicate exact bytes, exclude
   rebuildable caches, and refuse offline or stale inputs before a user confirms.
   A matching `project.package_create` publishes a new verified `.cutproj`
-  without replacing a destination or changing the source project.
+  without replacing a destination or changing the source project. A portable
+  copy, and copying a project asset into the Library (`library.add` with an
+  asset or a path to the same source file, even under another name), take a media file from outside the project's folder only when it
+  still matches the record made when it was added; otherwise Cut refuses,
+  names the file and asks you to relink it or add it again. A file inside the
+  project's folder is not compared. The threat model
+  (`docs/public/shellx-cut-threat-model.md`) says what this check does not notice.
 - Media Health in the Assets tray summarizes missing source files, proxy/source
   playback state, and large 4K/camera clips, with a one-click relink action,
   per-asset readiness badges, a "needs action" filter, and Advanced counts kept
@@ -502,8 +515,8 @@ route to the same surface registry.
   keyboard slider controls to seek the real source transport. Video assets with audio
   create aligned linked picture and sound. The same compact V and A destination
   selectors can target either unlocked track or Off, then **Overwrite range**
-  replaces only the selected destinations at the playhead; native selects work
-  with Tab and arrow keys, while the action remains disabled until a marked
+  replaces only the selected destinations at the playhead; the lists are Cut's own
+  drop-down lists and work with Tab and arrow keys, while the action remains disabled until a marked
   range and at least one destination are available. From a selected footage clip or
   video-track header, **Match Frame** opens the Source monitor at the exact
   source frame under the playhead for normal, reverse, and freeze playback;
@@ -695,7 +708,7 @@ establish a tested editing workflow for the current release.
 - Connector import plans enter through `motion.map_import` / `motion.apply_import`.
   Real artifacts are attested first, then the whole plan commits as one
   idempotent operation. Background apply reports progress through `jobs.*`, can
-  be cancelled before commit, and undo/revert includes imported assets and clips.
+  be canceled before commit, and undo/revert includes imported assets and clips.
   Motion receipt status `warning` remains a successful advisory just like
   `passed`; Cut rejects failed receipts, returns the warning text, and removes
   duplicates introduced by the plan, receipt, and unsupported diagnostics.
@@ -762,7 +775,7 @@ establish a tested editing workflow for the current release.
   an unchanged request still reuses without provider cost. `assets.generated_list`
   powers the path-light project history, re-checking sidecar and media integrity
   before a take is offered for reference or retry. Requests use the persisted job
-  queue, expose progress, and can be cancelled before or during the provider run.
+  queue, expose progress, and can be canceled before or during the provider run.
   Antigravity is deliberately image-only because Cut has no source-proven
   Antigravity video-generation capability to advertise.
 
@@ -791,7 +804,7 @@ establish a tested editing workflow for the current release.
   status bar with what failed, the plain reason and the suggested next step
   until it is dismissed; the newest three are shown and older ones are counted.
   Details opens Settings > Health & recovery, which lists the full message.
-  Cancelled, replaced and restart-interrupted jobs are not shown as failures.
+  Canceled, replaced and restart-interrupted jobs are not shown as failures.
   Rows reset when another project opens and can take up to 3 seconds to
   appear; failures from before the window opened are listed in Health &
   recovery. A render queue in which some exports failed says so ("done, but 1
@@ -916,7 +929,7 @@ establish a tested editing workflow for the current release.
   page, and imported atomically with timecoded feedback. Legacy
   `comment.draft`/`comment.apply` remain agent-only compatibility and diagnostic
   APIs, never an editor approval flow. Adjacent edits from one durable compound
-  action appear in the Edit history feed as one collapsible, human-labelled unit; expanding
+  action appear in the Edit history feed as one collapsible, human-labeled unit; expanding
   it keeps every individual edit and its existing review or undo action available.
 - Export: NLE XML, OTIO, EDL, SRT, VTT, chapters, transcript, frame, range,
   audio, GIF, and platform export presets (files saved locally). Desktop OTIO import is opened from
@@ -956,14 +969,30 @@ establish a tested editing workflow for the current release.
   an already open project is used as-is. The action does not restore a
   minimized Cut window.
   Windows/macOS attempt registration automatically, and GNOME Wayland attempts
-  an owned custom binding on first launch. A passive indicator reports global
+  an owned custom binding at each launch unless it was switched off in Cut. A
+  passive indicator reports global
   scope only after it is observed; conflict, failure, or an explicit opt-out
   leaves focused F9 with its reason. `F12` drops a marker during capture.
+  On Linux with GNOME under Wayland, the Record page has a switch, **Record key
+  works in every app**, while Cut can change GNOME's key settings (it is not
+  shown while a finished take's result is on the page). Switching it on adds
+  Cut's own entry to GNOME's custom shortcuts and remembers the choice;
+  switching it off removes that entry and remembers that Cut must not add it
+  again at launch. After switching on, the key counts as global only once Cut
+  has seen the first F9 press from another app. If GNOME refuses the change,
+  the page says why and F9 keeps working while Cut is focused.
 - **Readiness and source refresh** put the current capture outcome before the
   source controls; open Details to inspect individual checks. Use **Refresh
   sources** after a display, window, or device change. While it rechecks the
   current setup, Start stays unavailable; an unknown result is not ready to
-  record.
+  record. When the screen recording permission is missing, the card offers a
+  button to open the system's privacy page. On a Mac it reads **Ask and open
+  privacy settings**: if Cut has not already asked since it started and macOS has
+  not yet granted access, Cut asks macOS for screen recording access once and
+  then opens System Settings > Privacy & Security > Screen & System Audio
+  Recording. Turning ShellX Cut on there is always the person's choice; then quit
+  and reopen Cut and check again. On Windows the button reads **Open privacy
+  settings** and only opens the page; on Linux it is not offered.
 - **Camera and background** controls sit in Recording settings. Camera offers
   explicit corner, shape, size, and Reset camera layout choices when an admitted
   device and Polished mode make them available. A disabled control shows why.
@@ -987,7 +1016,7 @@ establish a tested editing workflow for the current release.
   to cancel, wait, or check status. After a Stop error, Cut checks
   `screen_record.status{capture_id}` for that exact take. Retry Stop is offered
   only when it is still live; a terminal capture is reported as stopped, and
-  uncertain ownership is labelled unknown. Later polish failure does not
+  uncertain ownership is labeled unknown. Later polish failure does not
   imply a live capture.
 - **Closing or quitting during a recording** saves the take first, as Stop
   would ("Saving your recording before ShellX Cut closes…"); Polished also adds
@@ -1258,7 +1287,7 @@ establish a tested editing workflow for the current release.
   ShellX Cut" setup window, and the Preview monitor shows a direct setup
   notice that opens the Video processing card. On Windows/Linux x86_64 and on
   Apple silicon Macs that card offers Download, with the publisher, version,
-  size, licence (GNU GPL version 3) and source link shown beside it; choosing
+  size, license (GNU GPL version 3) and source link shown beside it; choosing
   Download is the consent. Windows and Linux x86_64 get FFmpeg 9.0.2 from
   FFmpeg-Builds (a GPL 9.0 monthly build), pinned by exact files, sizes and
   SHA-256; only its ffmpeg and ffprobe are unpacked and each is checked again.
@@ -1326,7 +1355,7 @@ establish a tested editing workflow for the current release.
   PQ `smpte2084`), carries PQ HDR10 mastering-display and MaxCLL/MaxFALL static
   metadata when present, converts mismatched HDR clips via `zscale`, and places
   SDR clips into BT.2020 at reference white 203 nits (ITU-R BT.2408). Without an
-  HDR clip or a 10-bit-capable H.265/AV1 format and encoder, Keep HDR is greyed
+  HDR clip or a 10-bit-capable H.265/AV1 format and encoder, Keep HDR is grayed
   out (UI) or refused (verbs) with the reason. Grades and effects that only run in
   SDR (`grade`, `grade_stack`, `grade_window`, `vignette`, `sepia`, `auto_color`,
   `posterize`) run on that clip in SDR and convert back to HDR while naming the

@@ -24,14 +24,18 @@ pub(crate) async fn system_set_ffmpeg(
 
     // Validate a non-empty pick actually runs ffmpeg before persisting it.
     if let Some(p) = chosen {
-        let caps = cut_media::hwencode::probe_ffmpeg_caps(std::path::Path::new(p));
-        if caps.version.is_none() {
+        let path = std::path::Path::new(p);
+        if (cfg!(windows) && !is_windows_program(path))
+            || cut_media::hwencode::probe_ffmpeg_caps(path)
+                .version
+                .is_none()
+        {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{p}' is not a runnable ffmpeg"),
-                "pick the ffmpeg executable (it must answer `ffmpeg -version`), or clear to use automatic",
+                "the chosen video tool did not report a usable version",
             )
-            .with_suggested_action(cut_media::tool_setup::CUSTOM_BUILD_NEEDS));
+            .with_suggested_action("Choose a working FFmpeg executable with ffprobe beside it in Settings > Video tool, or call system.set_ffmpeg without path to use automatic selection."));
         }
         ffprobe_for_choice(
             std::path::Path::new(p),
@@ -43,8 +47,8 @@ pub(crate) async fn system_set_ffmpeg(
         CutError::new(
             error_codes::IO,
             format!("could not save the ffmpeg choice: {e}"),
-            "check the app-data directory is writable",
-        )
+            "the app could not write the selected video tool setting",
+        ).with_suggested_action("Check that Cut can save settings in the current account, then choose the video tool again with system.set_ffmpeg.")
     })?;
 
     // Rescan: the scan notices the new choice, re-probes its hardware encoders
@@ -56,6 +60,25 @@ pub(crate) async fn system_set_ffmpeg(
         "restart_required": false,
         "doctor": serde_json::to_value(report)?,
     })))
+}
+
+// Reject DOS and non-program files before Windows tries to launch them. PE files
+// have an MZ header and a PE signature at the offset stored at 0x3c:
+// https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
+fn is_windows_program(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 64];
+    if file.read_exact(&mut header).is_err() || &header[..2] != b"MZ" {
+        return false;
+    }
+    let offset = u32::from_le_bytes(header[60..64].try_into().unwrap());
+    let mut signature = [0u8; 4];
+    file.seek(SeekFrom::Start(u64::from(offset))).is_ok()
+        && file.read_exact(&mut signature).is_ok()
+        && &signature == b"PE\0\0"
 }
 
 /// A chosen ffmpeg is only useful with an ffprobe: Cut reads every clip with
@@ -83,6 +106,25 @@ fn ffprobe_for_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_program_header_rejects_text_and_short_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("ffmpeg.exe");
+        std::fs::write(&path, b"not an executable").unwrap();
+        assert!(!is_windows_program(&path));
+        std::fs::write(&path, b"MZ").unwrap();
+        assert!(!is_windows_program(&path));
+        let mut pe = [0u8; 132];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&128u32.to_le_bytes());
+        pe[128..].copy_from_slice(b"PE\0\0");
+        std::fs::write(&path, pe).unwrap();
+        assert!(is_windows_program(&path));
+        if cfg!(windows) {
+            assert!(is_windows_program(&std::env::current_exe().unwrap()));
+        }
+    }
 
     #[test]
     fn a_choice_needs_an_ffprobe_beside_it_or_elsewhere() {

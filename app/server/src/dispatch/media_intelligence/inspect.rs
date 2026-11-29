@@ -24,16 +24,22 @@ fn validate_evidence_ids(ids: &[String]) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "invalid evidence attachment count",
-            format!("attach between 1 and {MAX_EVIDENCE_ATTACHMENTS} cited moments"),
-        ));
+            format!(
+                "{} cited moments were supplied; the limit is {MAX_EVIDENCE_ATTACHMENTS}",
+                ids.len()
+            ),
+        )
+        .with_suggested_action(format!(
+            "Pass between 1 and {MAX_EVIDENCE_ATTACHMENTS} cited moment ids in evidence_ids."
+        )));
     }
     let unique = ids.iter().collect::<BTreeSet<_>>();
     if unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "invalid evidence attachments",
-            "use unique opaque evidence ids returned by media.intelligence_search",
-        ));
+            "the evidence list repeats an id or contains a blank id",
+        ).with_suggested_action("Call media.intelligence_search and pass distinct, nonempty evidence ids from its results."));
     }
     Ok(())
 }
@@ -50,8 +56,11 @@ pub(super) fn inspect_media_value(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "too many media inspection targets",
-            format!("inspect at most {MAX_MEDIA_INSPECTIONS} registered assets at once"),
-        ));
+            format!("asset_ids has more than {MAX_MEDIA_INSPECTIONS} entries"),
+        )
+        .with_suggested_action(format!(
+            "Pass at most {MAX_MEDIA_INSPECTIONS} asset ids from project.state to inspect.media."
+        )));
     }
     if let Some(ids) = &requested {
         for id in ids {
@@ -59,7 +68,10 @@ pub(super) fn inspect_media_value(
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("unknown asset '{id}'"),
-                    "use registered asset ids from project.state",
+                    "the requested asset is not registered in this project",
+                )
+                .with_suggested_action(
+                    "Call project.state and pass a current asset id, or omit the asset selection.",
                 ));
             }
         }
@@ -135,15 +147,15 @@ pub(super) fn inspect_range_value(
         CutError::new(
             error_codes::NOT_FOUND,
             "media intelligence index is not built",
-            "run media.intelligence_rebuild, then select current cited moments",
-        )
+            "this project's moments have not been prepared for search",
+        ).with_suggested_action("Call media.intelligence_rebuild, wait for its job to finish, then select current cited moments from media.intelligence_search.")
     })?;
     if expected_index_id.is_some_and(|expected| expected != index.index_id) {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the attached evidence snapshot changed",
-            "return to Find > Moment and select current cited moments",
-        ));
+            "the cited moments belong to a different evidence index",
+        ).with_suggested_action("Call media.intelligence_search again and pass its current evidence_index_id with selected evidence_ids."));
     }
     let current = current_bindings(snapshot, None)?;
     let bindings = binding_map(&current);
@@ -158,21 +170,24 @@ pub(super) fn inspect_range_value(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("evidence '{id}' is not in the current index"),
-                "return to Find > Moment and select a current cited moment",
-            )
+                "the cited moment id is absent from the current evidence index",
+            ).with_suggested_action("Call media.intelligence_search again and pass a current evidence_id from its hits." )
         })?;
         let binding = bindings.get(entry.asset_id.as_str()).ok_or_else(|| {
             CutError::new(
                 error_codes::CONFLICT,
                 format!("evidence '{id}' no longer belongs to a registered asset"),
-                "refresh the evidence index before inspecting this range",
-            )
+                "the cited moment's source asset is no longer registered",
+            ).with_suggested_action("Call media.intelligence_rebuild, wait for the job, then select a current moment with media.intelligence_search.")
         })?;
         if !entry_is_current(entry, &index, binding, &snapshot.revision) {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 format!("evidence '{id}' is stale"),
-                "rebuild changed evidence, then select it again",
+                "the cited moment no longer matches its source or project revision",
+            )
+            .with_suggested_action(
+                "Call media.intelligence_rebuild, then search and select the moment again.",
             ));
         }
         hits.push(evidence_hit_value(

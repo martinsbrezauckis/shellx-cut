@@ -5,13 +5,13 @@
     {
       "name": "ui.state",
       "domain": "ui",
-      "description": "Revisioned, path-safe state from the connected UI: active workspace and left/right/review tabs, overlays/dialogs, available and agent-openable surface ids, playhead, selection, export range, safe project identity, the currently rendered About version when its visible text has committed, the operating-system dialogs the app waits behind (overlays.native_dialogs), the record shortcut registration (record_hotkey) and the person-facing notices shown now (notices). Errors no_ui_client after the last UI socket disconnects.",
+      "description": "Revisioned, path-safe state from the selected window. The engine writes schema, state_window, state_message, cause, suggested_action, connected, ui_clients, desktop_connected, and update; every other field is reported by the window named in state_window and should be read as that window's own report. state_window identifies its kind, and state_message explains when it has not shared state yet, with cause and suggested_action for the next step; desktop_connected says whether a verified desktop is connected. window_visible reports whether the desktop window is minimized or hidden, or whether a browser page is visible; window_covered reports whether the desktop window is fully covered where this can be read. When a picture action is refused because the window is hidden or covered, its next step names the action to retry. On a Mac, bring a covered ShellX Cut window to the front with open -b lv.shellx.cut in a terminal. Fields include: active workspace and left/right/review tabs, overlays/dialogs, available and agent-openable surface ids, playhead, selection, export range, safe project identity, the currently rendered About version when its visible text has committed, the operating-system dialogs the app waits behind (overlays.native_dialogs), the record shortcut registration (record_hotkey), the person-facing notices shown now (notices) and the controls and groups on screen that cannot run now, each with the person's reason and next step (controls). Errors no_ui_client after the last UI socket disconnects.",
       "args": {
         "type": "object",
         "additionalProperties": false,
         "properties": {}
       },
-      "result": "{schema:'shellx-cut/ui-state/2', connected:true, ui_clients, state_revision, active_workspace, left, right:{collapsed,pinned,active_tab,body_status:'loaded'|'loading'|'blocked'|'failed'|null,recovery_selector:string|null}, review, about?:{displayed_version:string|null}, preview?:{media_problem:{kind:'cannot_decode',asset_ids,message}|null, mode:'composed'|'live', showing:'composed_frame'|'live_preview'|'source_frame'|'none', hidden_elements, media:'proxy'|'original'|null, composed_frame:{state,at_ms,reason,latency_ms,requests}|null}, overlays:{wizard,settings,comments,drawer,highlight,dialogs,native_dialogs:[{kind:'open'|'save'|'confirm'|'message',opened_by,title?}], quit_question:{message, running:string[], choices:['keep_working','quit_and_stop']}|null}, record_hotkey:{state,scope,reason}, export_folder:{destination:'chosen'|'project_exports',usable,folder:name|null}|null, notices:[{kind:'action_feedback'|'odd_project_size'|'recording_recovery'|'recording_recovery_more'|'failed_job'|'failed_jobs_more',...}], open_surface_ids, available_surface_ids, agent_openable_surface_ids, playhead_ms, selected_clip_ids, export_range?, project:{open,name?,active_sequence?}}",
+      "result": "{schema:'shellx-cut/ui-state/2', connected:true, ui_clients, desktop_connected, state_window:'desktop'|'browser', state_message?, cause?, suggested_action?, state_revision, window_visible?:boolean, window_covered?:boolean, theme?:'dark'|'light', keymap?:{active_profile:null,changed_count}, active_workspace, left, right:{collapsed,pinned,active_tab,body_status:'loaded'|'loading'|'blocked'|'failed'|null,recovery_selector:string|null}, review, about?:{displayed_version:string|null}, preview?:{media_problem:{kind:'cannot_decode',asset_ids,message}|null, mode:'composed'|'live', showing:'composed_frame'|'live_preview'|'source_frame'|'none', hidden_elements, media:'proxy'|'original'|null, composed_frame:{state,at_ms,reason,latency_ms,requests}|null}, overlays:{wizard,settings,comments,drawer,highlight,dialogs,native_dialogs:[{kind:'open'|'save'|'confirm'|'message',opened_by,title?}], quit_question:{message, running:string[], choices:['keep_working','quit_and_stop']}|null}, record_hotkey:{state,scope,reason,problem:{cause,next_step,detail}|null}, export_folder:{destination:'chosen'|'project_exports',usable,folder:name|null}|null, notices:[{kind:'action_feedback'|'odd_project_size'|'recording_recovery'|'recording_recovery_more'|'failed_job'|'failed_jobs_more',...}], controls:[{id, scope:'control'|'group', state:'not-now'|'busy', rule, reason, next?:{label?, surface?, verb?}}], open_surface_ids, available_surface_ids, agent_openable_surface_ids, playhead_ms, selected_clip_ids, export_range?, project:{open,name?,active_sequence?}}",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {
@@ -34,7 +34,7 @@
     {
       "name": "ui.screenshot",
       "domain": "ui",
-      "description": "Ask the connected UI client to capture itself. returns {path, mime}; inline:true adds base64. Errors no_ui_client when no UI is connected, or job_failed when the UI returns no image or invalid base64.",
+      "description": "Ask the connected UI client to capture itself. On Windows and Linux the desktop app uses its painted view when available; otherwise the page makes the picture. Notes say which route was used and why it fell back. If the preview frame cannot be verified in the picture, notes say so and suggest render.frame. If the view changes while the picture is taken, try the picture again. If the window is minimized or hidden, restore it and call ui.screenshot again, or use render.frame for the composed frame. On a Mac, restore or bring the window to the front with open -b lv.shellx.cut in a terminal, then try again. Returns {path, mime}; inline:true adds base64. Errors no_ui_client when no UI is connected, or job_failed when the UI returns no image or invalid base64.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -46,7 +46,7 @@
           }
         }
       },
-      "result": "{path, mime, base64?, notes?} — notes? rides along when panels were composited from live pixels",
+      "result": "{window:'desktop'|'browser', path, mime, base64?, notes?} — notes name the picture route and any fallback or missing content",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {

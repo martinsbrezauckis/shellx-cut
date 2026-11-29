@@ -22,13 +22,17 @@
 // element carries data-cut-* for the debug API + interaction tests.
 //
 // Callers: App.tsx (activeDrawer === 'assemble'). Deps: lib/client (callVerb +
-// Project/Asset types), ../drawer.css (shared cd-* styles).
+// Project/Asset types), the shared Drawer (ds/overlays).
 
 import { useEffect, useMemo, useState } from 'react'
 import { callVerb, type Project } from '../../lib/client'
-import NativeFolderPicker from '../../components/NativeFolderPicker'
-import { Icon } from '../../icons'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
+import { Button } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { AvailabilityGroup } from '../../lib/availability'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { stepFor } from '../drawers/StartState'
+import { BrollForm, ModeTabs, SourceSelect } from './AssembleParts'
 import { AssemblePlanControls } from './AssemblePlanControls'
 import { AssembleResults } from './AssembleResults'
 import { acceptAppliedPlan, acceptPlanBinding } from './assemblePlanAcceptance'
@@ -39,7 +43,7 @@ import {
   type ShortsItem, type ShortsMaterialization, type ShortsRequest,
 } from './assemblePlanModel'
 import { type AssembleApplyCompletion, useAssembleRequestEpoch } from './useAssembleRequestEpoch'
-import '../drawer.css'
+import '../drawers/drawers.css'
 import './assemble.css'
 
 type Mode = AssembleMode
@@ -53,15 +57,7 @@ export interface AssembleDrawerProps {
   onClose: () => void
 }
 
-const MODES = [
-  { id: 'shorts', label: 'Short ranges', icon: 'effect' },
-  { id: 'repurpose', label: 'Best moments', icon: 'split' },
-  { id: 'from_script', label: 'From script', icon: 'text' },
-  { id: 'broll', label: 'B-roll', icon: 'videoClip' },
-] as const
-
 export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClose }: AssembleDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const [mode, setMode] = useState<Mode>('shorts')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -135,7 +131,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
     if (completion === 'stale') {
       reset()
       setBusy(false)
-      setErr('The reviewed plan is no longer current. Review it again before applying.')
+      setErr('The plan is out of date. Find it again before adding it.')
       return
     }
     setApplyState('idle')
@@ -167,7 +163,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
   }, [brollAtTouched, playheadMs])
 
   const runShorts = async () => {
-    if (!effectiveAsset) { setErr('Import + transcribe a clip first — auto-shorts reads the transcript.'); return }
+    if (!effectiveAsset) { setErr('Import and transcribe a clip first.'); return }
     const token = requestEpoch.start()
     setBusy(true); reset()
     try {
@@ -181,16 +177,16 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
         setShorts(shorts)
         setShortsPlan({ request, binding, materialization: planned.materialization })
         if (shorts.length === 0) setNote('No strong moments found in this source.')
-      } else setErr(r.ok ? 'The server returned a short plan without a valid review binding. Review the plan again.' : r.error?.message ?? 'could not build shorts (is the source transcribed?)')
+      } else setErr(r.ok ? 'The plan could not be checked. Find it again.' : humanFailureMessage(r.error, 'Short ranges could not be found. Try again.'))
     } catch {
-      if (requestEpoch.current(token)) setErr('server unreachable')
+      if (requestEpoch.current(token)) setErr('Cut did not answer. Try again.')
     } finally {
       if (requestEpoch.current(token)) setBusy(false)
     }
   }
 
   const runRepurpose = async () => {
-    if (!effectiveAsset) { setErr('Import + transcribe a clip first — repurpose reads the transcript.'); return }
+    if (!effectiveAsset) { setErr('Import and transcribe a clip first.'); return }
     const token = requestEpoch.start()
     setBusy(true); reset()
     try {
@@ -204,17 +200,17 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
         setRepurposeClips(clips)
         setRepurposePlan({ request, binding })
         if (clips.length === 0) setNote('No strong moments found in this source.')
-      } else setErr(r.ok ? 'The server returned a plan without a valid review binding. Review the plan again.' : r.error?.message ?? 'could not find moments (is the source transcribed?)')
+      } else setErr(r.ok ? 'The plan could not be checked. Find it again.' : humanFailureMessage(r.error, 'Moments could not be found. Try again.'))
     } catch {
-      if (requestEpoch.current(token)) setErr('server unreachable')
+      if (requestEpoch.current(token)) setErr('Cut did not answer. Try again.')
     } finally {
       if (requestEpoch.current(token)) setBusy(false)
     }
   }
 
   const runFromScript = async () => {
-    if (!effectiveAsset) { setErr('Import + transcribe a clip first — script matching reads the transcript.'); return }
-    if (!script.trim()) { setErr('Paste a script first (one talking point per line).'); return }
+    if (!effectiveAsset) { setErr('Import and transcribe a clip first.'); return }
+    if (!script.trim()) { setErr('Paste a script first.'); return }
     const token = requestEpoch.start()
     setBusy(true); reset()
     try {
@@ -227,9 +223,9 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
         setSegments(planned.segments ?? [])
         setScriptPlan({ request, binding })
         setNote(`Matched ${planned.matched ?? 0} / ${planned.total_lines ?? 0} lines.`)
-      } else setErr(r.ok ? 'The server returned a match plan without a valid review binding. Review the plan again.' : r.error?.message ?? 'could not match the script (is the source transcribed?)')
+      } else setErr(r.ok ? 'The plan could not be checked. Find it again.' : humanFailureMessage(r.error, 'The script could not be matched. Try again.'))
     } catch {
-      if (requestEpoch.current(token)) setErr('server unreachable')
+      if (requestEpoch.current(token)) setErr('Cut did not answer. Try again.')
     } finally {
       if (requestEpoch.current(token)) setBusy(false)
     }
@@ -240,7 +236,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
     const token = requestEpoch.startApply(repurposePlan.binding.project_revision)
     if (token === null) {
       invalidateReviewedPlan()
-      setErr('The reviewed plan is no longer current. Review it again before applying.')
+      setErr('The plan is out of date. Find it again before adding it.')
       return
     }
     setBusy(true); setErr(null); setNote(null); setApplyState('applying')
@@ -254,7 +250,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
       if (completion === 'accepted' && receipt) {
         setApplyState('applied')
         setNote(`Added ${receipt.spans_placed} reviewed range(s) as one editable timeline action.`)
-      } else showApplyFailure(completion, r.ok ? 'The server response did not prove one complete timeline action.' : r.error?.message ?? 'could not add the reviewed plan to the timeline')
+      } else showApplyFailure(completion, r.ok ? 'The timeline was not changed as planned. Find the plan again.' : humanFailureMessage(r.error, 'The plan could not be added. Try again.'))
     } catch { showApplyFailure(requestEpoch.failApply(token), 'server unreachable') }
     finally { if (requestEpoch.current(token)) setBusy(false) }
   }
@@ -264,7 +260,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
     const token = requestEpoch.startApply(shortsPlan.binding.project_revision)
     if (token === null) {
       invalidateReviewedPlan()
-      setErr('The reviewed plan is no longer current. Review it again before applying.')
+      setErr('The plan is out of date. Find it again before adding it.')
       return
     }
     setBusy(true); setErr(null); setNote(null); setApplyState('applying')
@@ -278,7 +274,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
       if (completion === 'accepted' && receipt) {
         setApplyState('applied')
         setNote(`Added ${receipt.video_clip_ids.length} editable short(s) and ${receipt.caption_clip_ids.length} transcript caption cue(s) as one timeline action.`)
-      } else showApplyFailure(completion, r.ok ? 'The server response did not prove one complete timeline action.' : r.error?.message ?? 'could not add the reviewed short plan to the timeline')
+      } else showApplyFailure(completion, r.ok ? 'The timeline was not changed as planned. Find the plan again.' : humanFailureMessage(r.error, 'The plan could not be added. Try again.'))
     } catch { showApplyFailure(requestEpoch.failApply(token), 'server unreachable') }
     finally { if (requestEpoch.current(token)) setBusy(false) }
   }
@@ -288,7 +284,7 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
     const token = requestEpoch.startApply(scriptPlan.binding.project_revision)
     if (token === null) {
       invalidateReviewedPlan()
-      setErr('The reviewed plan is no longer current. Review it again before applying.')
+      setErr('The plan is out of date. Find it again before adding it.')
       return
     }
     setBusy(true); setErr(null); setNote(null); setApplyState('applying')
@@ -302,15 +298,15 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
       if (completion === 'accepted' && receipt) {
         setApplyState('applied')
         setNote(`Added ${receipt.spans_placed} matched script range(s) as one editable timeline action.`)
-      } else showApplyFailure(completion, r.ok ? 'The server response did not prove one complete timeline action.' : r.error?.message ?? 'could not add the matched script plan to the timeline')
+      } else showApplyFailure(completion, r.ok ? 'The timeline was not changed as planned. Find the plan again.' : humanFailureMessage(r.error, 'The plan could not be added. Try again.'))
     } catch { showApplyFailure(requestEpoch.failApply(token), 'server unreachable') }
     finally { if (requestEpoch.current(token)) setBusy(false) }
   }
 
   const runBroll = async () => {
-    if (!query.trim()) { setErr('Describe the b-roll to find (e.g. "city traffic at night").'); return }
-    if (!brollDir.trim()) { setErr('Choose the folder to search for b-roll.'); return }
-    if (!project) { setErr('Open a project first — the b-roll is placed on its timeline.'); return }
+    if (!query.trim()) { setErr('Describe the b-roll to find first.'); return }
+    if (!brollDir.trim()) { setErr('Choose a folder to search first.'); return }
+    if (!project) { setErr('Open or create a project first.'); return }
     const token = requestEpoch.startIdentityRequest()
     if (token === null) return
     setBusy(true); reset()
@@ -333,170 +329,130 @@ export default function AssembleDrawer({ project, playheadMs = 0, onSeek, onClos
           const error = typeof res.error === 'string'
             ? res.error
             : res.error?.message ?? res.error?.code ?? 'unknown error'
-          setErr(`b-roll failed at ${res.failed_step ?? 'a step'}: ${error}`)
+          setErr(humanFailureMessage({ message: error }, 'B-roll could not be placed. Try another folder or description.'))
           setPlaced(res.placed ?? null)
         } else {
           setPlaced(res.placed ?? [])
           setNote(`Placed ${res.placed?.length ?? 0} b-roll clip(s). It's on the timeline (undoable).`)
         }
       } else {
-        setErr(r.error?.message ?? 'b-roll search/fetch failed')
+        setErr(humanFailureMessage(r.error, 'B-roll could not be placed. Try another folder or description.'))
       }
     } catch {
-      if (requestEpoch.completeIdentityRequest(token)) setErr('server unreachable')
+      if (requestEpoch.completeIdentityRequest(token)) setErr('Cut did not answer. Try again.')
     } finally {
       if (requestEpoch.current(token)) setBusy(false)
     }
   }
 
   const needsAsset = mode === 'shorts' || mode === 'repurpose' || mode === 'from_script'
+  const sourceTranscribed = assetOptions.find((o) => o.id === effectiveAsset)?.transcribed ?? true
+  const sourceConditions = {
+    'project.none': project === null && needsAsset,
+    'project.no-media': project !== null && assetOptions.length === 0 && needsAsset,
+  }
+  const brollConditions = { 'project.none': project === null && mode === 'broll' }
 
   return (
-    <div className="cd-scrim" data-cut-assemble-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-assemble
-        data-cut-assemble-open="true"
-        data-cut-assemble-mode={mode}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Assemble (AI)"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Assemble (AI)</h2>
-            <p className="cd-sub">
-              Find short-worthy ranges, surface the best moments, match a script to the
-              footage, or fill a slot with b-roll
-              (assemble.shorts / repurpose / from_script / broll).
-            </p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-assemble-close onClick={onClose}>Close</button>
-        </header>
+    <Drawer
+      title="Assemble (AI)"
+      description="Find short clips, the best moments, match a script to your footage, or fill a slot with b-roll."
+      onClose={onClose}
+      closeProps={{ 'data-cut-assemble-close': '' }}
+      scrimProps={{ 'data-cut-assemble-scrim': '' }}
+      data-cut-assemble
+      data-cut-assemble-open="true"
+      data-cut-assemble-mode={mode}
+    >
+      <div className="dr-body" data-cut-assemble-body>
+        <div className="dr-group">
+          <AvailabilityGroup id="assemble-work" conditions={{ 'operation.running': busy }} blocked="grey" linePlace="end">
+            <ModeTabs mode={mode} onMode={switchMode} />
 
-        <div className="cd-body" data-cut-assemble-body>
-          {/* mode toggle */}
-          <div className="cd-seg" role="tablist" data-cut-assemble-modes>
-            {MODES.map((m) => (
-              <button
-                key={m.id}
-                role="tab"
-                aria-selected={mode === m.id}
-                className={`cd-seg-btn ${mode === m.id ? 'cd-seg-btn--on' : ''}`}
-                data-cut-assemble-mode-opt={m.id}
-                disabled={busy}
-                onClick={() => switchMode(m.id)}
-              >
-                <Icon name={m.icon} size={14} tone="brand" /> {m.label}
-              </button>
-            ))}
-          </div>
-
-          {/* source asset (repurpose / from_script) */}
-          {needsAsset && (
-            <label className="cd-field">
-              <span className="cd-field-label">Source (transcribed)</span>
-              <select
-                className="cd-sel"
-                data-cut-assemble-asset
-                value={effectiveAsset}
-                disabled={busy || assetOptions.length === 0}
-                onChange={(e) => { setAsset(e.target.value); invalidateReviewedPlan() }}
-              >
-                {assetOptions.length === 0 && <option value="">No assets — import + transcribe a clip</option>}
-                {assetOptions.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}{o.transcribed ? '' : ' — (transcribe first)'}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {mode !== 'broll' && <AssemblePlanControls
-            mode={mode}
-            busy={busy}
-            effectiveAsset={effectiveAsset}
-            count={count}
-            targetS={targetS}
-            prompt={prompt}
-            script={script}
-            minScore={minScore}
-            aspect={aspect}
-            shortsPlan={shortsPlan}
-            repurposePlan={repurposePlan}
-            scriptPlan={scriptPlan}
-            applyState={applyState}
-            onCount={(value) => { setCount(value); invalidateReviewedPlan() }}
-            onTargetS={(value) => { setTargetS(value); invalidateReviewedPlan() }}
-            onPrompt={(value) => { setPrompt(value); invalidateReviewedPlan() }}
-            onScript={(value) => { setScript(value); invalidateReviewedPlan() }}
-            onMinScore={(value) => { setMinScore(value); invalidateReviewedPlan() }}
-            onAspect={(value) => { setAspect(value); invalidateReviewedPlan() }}
-            onRunShorts={() => void runShorts()}
-            onRunRepurpose={() => void runRepurpose()}
-            onRunFromScript={() => void runFromScript()}
-            onApplyShorts={() => void applyShorts()}
-            onApplyRepurpose={() => void applyRepurpose()}
-            onApplyFromScript={() => void applyFromScript()}
-          />}
-
-          {/* ── B-ROLL ────────────────────────────────────────────────── */}
-          {mode === 'broll' && (
-            <>
-              <label className="cd-field">
-                <span className="cd-field-label">What b-roll to find</span>
-                <input className="cd-input" data-cut-assemble-query placeholder="e.g. city traffic at night"
-                  value={query} disabled={busy} onChange={(e) => { setQuery(e.target.value); invalidateReviewedPlan() }} />
-              </label>
-              <NativeFolderPicker kind="assemble" label="Media folder" dialogTitle="Choose b-roll folder — ShellX Cut"
-                value={brollDir} disabled={busy} onChooseStart={() => setErr(null)}
-                onDesktopRequired={() => setNote('Open the desktop app to choose a local b-roll folder.')}
-                onSelected={(selected) => { invalidateReviewedPlan(); setBrollDir(selected); setNote('B-roll folder selected.') }} />
-              <div className="cd-row">
-                <label className="cd-field cd-field--inline">
-                  <span className="cd-field-label">Place at (s)</span>
-                  <input className="cd-input cd-input--num" type="number" min={0}
-                    data-cut-assemble-at value={brollAtS} disabled={busy}
-                    onChange={(e) => {
-                      setBrollAtTouched(true)
-                      setBrollAtS(Math.max(0, Number(e.target.value) || 0))
-                      invalidateReviewedPlan()
-                    }} />
-                </label>
-                <label className="cd-field cd-field--inline">
-                  <span className="cd-field-label">Length (s)</span>
-                  <input className="cd-input cd-input--num" type="number" min={1} max={120}
-                    data-cut-assemble-dur value={brollDurS} disabled={busy}
-                    onChange={(e) => { setBrollDurS(Math.max(1, Math.min(120, Number(e.target.value) || 5))); invalidateReviewedPlan() }} />
-                </label>
-              </div>
-              <button className="cd-btn cd-btn--primary" data-cut-assemble-run disabled={busy || !project || !brollDir.trim()}
-                onClick={() => void runBroll()}>
-                {busy ? 'Fetching…' : <><Icon name="videoClip" size={14} tone="media" /> Fill with b-roll</>}
-              </button>
-              <p className="cd-note">Searches that folder and inserts the matching clip at the chosen spot — a normal, undoable edit.</p>
-            </>
-          )}
-
-          {err && <div className="cd-err" data-cut-assemble-error role="alert">{err}</div>}
-          {note && <p className="cd-note" data-cut-assemble-note>{note}</p>}
-
-          <AssembleResults
-            shorts={shorts}
-            repurposeClips={repurposeClips}
-            segments={segments}
-            placed={placed}
-            aspect={aspect}
-            onSeek={onSeek}
-          />
+            <AvailabilityGroup
+              id="assemble-source-start" conditions={sourceConditions} blocked="replace"
+              renderEmpty={(answer, line) => {
+                const step = stepFor(answer)
+                return (
+                  <EmptyState
+                    form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                    action={step ? <Button variant="cut" data-cut-action="assemble-source-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+                  />
+                )
+              }}
+            >
+            <AvailabilityGroup
+              id="assemble-broll-start" conditions={brollConditions} blocked="replace"
+              renderEmpty={(answer, line) => {
+                const step = stepFor(answer)
+                return (
+                  <EmptyState
+                    form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                    action={step ? <Button variant="cut" data-cut-action="assemble-broll-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+                  />
+                )
+              }}
+            >
+            {needsAsset ? (
+              <>
+                <SourceSelect options={assetOptions} value={effectiveAsset} onChange={(id) => { setAsset(id); invalidateReviewedPlan() }} />
+                <AssemblePlanControls
+                  mode={mode}
+                  busy={busy}
+                  effectiveAsset={effectiveAsset}
+                  sourceTranscribed={sourceTranscribed}
+                  count={count}
+                  targetS={targetS}
+                  prompt={prompt}
+                  script={script}
+                  minScore={minScore}
+                  aspect={aspect}
+                  shortsPlan={shortsPlan}
+                  repurposePlan={repurposePlan}
+                  scriptPlan={scriptPlan}
+                  applyState={applyState}
+                  onCount={(value) => { setCount(value); invalidateReviewedPlan() }}
+                  onTargetS={(value) => { setTargetS(value); invalidateReviewedPlan() }}
+                  onPrompt={(value) => { setPrompt(value); invalidateReviewedPlan() }}
+                  onScript={(value) => { setScript(value); invalidateReviewedPlan() }}
+                  onMinScore={(value) => { setMinScore(value); invalidateReviewedPlan() }}
+                  onAspect={(value) => { setAspect(value); invalidateReviewedPlan() }}
+                  onRunShorts={() => void runShorts()}
+                  onRunRepurpose={() => void runRepurpose()}
+                  onRunFromScript={() => void runFromScript()}
+                  onApplyShorts={() => void applyShorts()}
+                  onApplyRepurpose={() => void applyRepurpose()}
+                  onApplyFromScript={() => void applyFromScript()}
+                />
+              </>
+            ) : (
+              <BrollForm
+                query={query} dir={brollDir} atS={brollAtS} durS={brollDurS} busy={busy}
+                onQuery={(value) => { setQuery(value); invalidateReviewedPlan() }}
+                onFolderStart={() => setErr(null)}
+                onFolder={(selected) => { invalidateReviewedPlan(); setBrollDir(selected); setNote('B-roll folder selected.') }}
+                onAt={(value) => { setBrollAtTouched(true); setBrollAtS(Math.max(0, value)); invalidateReviewedPlan() }}
+                onDur={(value) => { setBrollDurS(Math.max(1, Math.min(120, value))); invalidateReviewedPlan() }}
+                onRun={() => void runBroll()}
+              />
+            )}
+            </AvailabilityGroup>
+            </AvailabilityGroup>
+          </AvailabilityGroup>
         </div>
-      </aside>
-    </div>
+
+        {err && <Notice tone="error" live="assertive" data-cut-assemble-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-assemble-error-dismiss': '' }}>{err}</Notice>}
+        {note && <p className="dr-note" data-cut-assemble-note>{note}</p>}
+
+        <AssembleResults
+          shorts={shorts}
+          repurposeClips={repurposeClips}
+          segments={segments}
+          placed={placed}
+          aspect={aspect}
+          onSeek={onSeek}
+        />
+      </div>
+    </Drawer>
   )
 }

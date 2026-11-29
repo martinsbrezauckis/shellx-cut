@@ -39,8 +39,11 @@ impl OutputAuthorization {
         if project_dir.canonicalize()? != self.fence.project_dir() {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "queued render output authorization belongs to a different project",
-                "the project changed after render.queue admission",
+                "Cut may write only to folders you chose",
+                "the project changed after the render was queued",
+            )
+            .with_suggested_action(
+                "Reopen the original project, choose an output folder, and queue the render again.",
             ));
         }
         Ok(self.fence.clone())
@@ -105,7 +108,11 @@ mod tests {
                 OutputPathPolicy::MP4
             )
             .is_err());
-            assert!(make_fence(foreign_project.path()).is_err());
+            let error = make_fence(foreign_project.path()).unwrap_err();
+            assert_eq!(
+                error.suggested_action.as_deref(),
+                Some("Reopen the original project, choose an output folder, and queue the render again.")
+            );
             let resolved = fence_output_path(
                 project_root.as_path(),
                 None,
@@ -152,5 +159,27 @@ mod tests {
             Some(later.path())
         );
         set_session_output_dir(None);
+    }
+}
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[test]
+    fn changed_project_explains_chosen_folders() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let auth = super::OutputAuthorization {
+            fence: super::super::make_fence(project.path()).unwrap(),
+            default_dir: None,
+        };
+        let error = auth.fence_for(other.path()).err().unwrap();
+        assert_eq!(error.message, "Cut may write only to folders you chose");
+        assert!(!error.message.contains("authorization"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some(
+                "Reopen the original project, choose an output folder, and queue the render again."
+            )
+        );
     }
 }

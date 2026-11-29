@@ -1,0 +1,11 @@
+/* The start countdown window: the content only. The layer, the backdrop and the focus ring belong to the shared Dialog. */
+.rec-count__number {
+  display: block;
+  text-align: center;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: calc(var(--fs-2xl) * 3);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-none);
+  font-variant-numeric: tabular-nums;
+}

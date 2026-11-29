@@ -102,19 +102,23 @@ pub(super) fn finish_queue(
     });
     if failed > 0 && failed == count {
         let first = tally.first_error.unwrap_or_else(|| {
-            CutError::new(error_codes::JOB_FAILED, "the render did not start", "")
+            CutError::new(
+                error_codes::JOB_FAILED,
+                "the render did not start",
+                "the delivery ended without reporting why it failed",
+            )
+            .with_suggested_action(
+                "inspect jobs[].error in the queue result before starting render.queue again",
+            )
         });
-        let error = CutError::new(
-            error_codes::JOB_FAILED,
-            format!(
-                "None of the {count} deliveries was written: {}",
-                first.message
-            ),
-            summary_line,
-        )
-        .with_suggested_action(first.suggested_action.unwrap_or_else(|| {
-            "Read each delivery's error in the queue result (jobs[].error), fix it, then run the queue again.".into()
-        }));
+        let mut error = first;
+        error.message = format!(
+            "None of the {count} deliveries was written: {}",
+            error.message
+        );
+        if error.suggested_action.is_none() {
+            error.suggested_action = Some("Read each delivery's error in the queue result (jobs[].error), fix it, then run the queue again.".into());
+        }
         st.jobs.fail_with_result(job_id, error, result);
     } else if failed > 0 {
         st.jobs
@@ -127,6 +131,32 @@ pub(super) fn finish_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_queue_keeps_the_delivery_refusal() {
+        let state = AppState::new();
+        let job = state.jobs.create("render_queue");
+        let mut tally = QueueTally::default();
+        tally.fail(
+            0,
+            Some(
+                CutError::new("conflict", "Track is locked", "Track 'v1' is locked.")
+                    .with_suggested_action("Unlock v1 and try again."),
+            ),
+        );
+        finish_queue(&state, &job.job_id, 1, tally, vec![], None);
+        let error = state.jobs.get(&job.job_id).unwrap().error.unwrap();
+        assert_eq!(error.code, "conflict");
+        assert_eq!(
+            error.message,
+            "None of the 1 deliveries was written: Track is locked"
+        );
+        assert_eq!(error.cause, "Track 'v1' is locked.");
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Unlock v1 and try again.")
+        );
+    }
 
     #[test]
     fn the_summary_names_every_kind_of_delivery() {

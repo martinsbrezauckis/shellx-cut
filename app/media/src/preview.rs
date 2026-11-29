@@ -62,17 +62,19 @@ pub fn render_preview_incremental(
     let cache_parent = cache_dir.parent().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "preview cache has no parent",
-            cache_dir.display().to_string(),
+            "The preview folder cannot be used",
+            format!("{} has no parent folder", cache_dir.display()),
         )
+        .with_suggested_action("Reopen the project and try the preview again; if this persists, report the folder shown.")
     })?;
     crate::render::ensure_plain_internal_child(cache_parent, cache_dir)?;
     edl.base_video_track().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "no base video track to preview",
-            "the timeline has no video segments",
+            "There is no video to preview",
+            "the timeline has no video clips",
         )
+        .with_suggested_action("Add a video clip to the timeline, then try the preview again.")
     })?;
 
     crate::render::render_draft(project, edl, project_dir, cache_dir, preset)

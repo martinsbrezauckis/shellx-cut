@@ -104,9 +104,12 @@ async fn server_end_to_end() {
         );
     };
     BOUND_ADDR.set(bound).expect("address set once");
+    let child_pid = child.id();
 
     // Everything in a closure so the child is killed even on panic.
     let result = std::panic::AssertUnwindSafe(async {
+        let info = http("GET", "/api/agent", None);
+        assert_eq!(info["process_id"].as_u64(), Some(u64::from(child_pid)));
         // --- 2. WS client on /api/events (the real upgrade path) ----------
         // Plain (non-TLS) websocket scheme is correct here: the server binds
         // 127.0.0.1 only (server contract) and this is a loopback test — no TLS in
@@ -285,3 +288,41 @@ async fn server_end_to_end() {
 }
 
 cut_core::isolate_test_process!();
+
+#[test]
+fn desktop_bind_collision_exits_with_retry_signal() {
+    // Take a selected address in the gap between the probe and the bind.
+    // If an unrelated parallel test gets there first, choose another probe.
+    let (addr, _competitor) = (0..100)
+        .find_map(|_| {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = probe.local_addr().unwrap();
+            drop(probe);
+            std::net::TcpListener::bind(addr)
+                .ok()
+                .map(|competitor| (addr, competitor))
+        })
+        .expect("take a selected address");
+    let state = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_cutd"))
+        .args(["serve", "--headless", "--addr", &addr.to_string()])
+        .env("SHELLX_CUT_HOME", state.path())
+        .env("SHELLX_CUT_DESKTOP_PORT_RETRY", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server did not report the occupied address in time");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(75), "the shell needs a retry signal");
+}

@@ -1,6 +1,6 @@
 //! Motion product-template discovery for Cut Generate.
 
-use crate::motion_runtime::{find_motion_root, ENV_MOTION_ROOT};
+use crate::motion_runtime::find_motion_root;
 use cut_core::{error_codes, CutError};
 use std::path::{Path, PathBuf};
 
@@ -13,8 +13,9 @@ pub(crate) fn resolve_motion_template_package(template: &str) -> Result<PathBuf,
             CutError::new(
                 error_codes::NOT_FOUND,
                 "Motion template package was not found",
-                template,
+                format!("no usable Motion template was found at {template}"),
             )
+            .with_suggested_action("Choose an existing Motion template folder and try again.")
         });
     }
 
@@ -32,7 +33,7 @@ pub(crate) fn resolve_motion_template_package(template: &str) -> Result<PathBuf,
     Err(CutError::new(
         error_codes::NOT_FOUND,
         format!("Motion template alias '{template}' could not be resolved"),
-        format!("set {ENV_MOTION_TEMPLATE_ROOT} or {ENV_MOTION_ROOT}"),
+        "the named template was not found in the configured template folders",
     )
     .with_suggested_action(
         "Install ShellX Motion and point ShellX Cut at its product-template root",

@@ -10,6 +10,8 @@ import {
   type OutputCheckRerun,
   type RenderReceipt,
 } from '../../lib/client'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
 import {
   isRerunHandle,
   isRerunResult,
@@ -94,6 +96,10 @@ export default function ReceiptRerunControl({ receipt }: { receipt: RenderReceip
   const [error, setError] = useState<string | null>(null)
   const [cancelNotice, setCancelNotice] = useState<string | null>(null)
   const activeJob = useRef<string | null>(null)
+  // D39: a Cancel pressed before the start request returned a job is remembered and sent once the job exists.
+  const cancelWanted = useRef(false)
+  // D37: known from the receipt itself.
+  const rerunAnswer = useControl('receipt-rerun', { 'review.rerun-needs-profile': !identity.profile })
   const timer = useRef<number | null>(null)
 
   const clearTimer = useCallback(() => {
@@ -162,13 +168,24 @@ export default function ReceiptRerunControl({ receipt }: { receipt: RenderReceip
     return () => { activeJob.current = null; clearTimer() }
   }, [clearTimer, identity, poll])
 
+  const cancelJob = useCallback(async (jobId: string) => {
+    setCancelNotice('Cancellation requested; waiting for the job to stop safely.')
+    try {
+      const response = await callVerb('jobs.cancel', { job_id: jobId })
+      if (!response.ok || response.result?.cancelled !== true) {
+        setCancelNotice(errorText(response.error?.message, response.error?.suggested_action))
+        return
+      }
+      poll(jobId, 0)
+    } catch { setCancelNotice('Could not request cancellation. The job is still being monitored.') }
+  }, [poll])
   const start = useCallback(async () => {
     if (state === 'running') return
     if (!identity.profile) {
       terminalFailure('failed', 'This render receipt has incomplete footage-profile evidence. Render again before re-running output checks.')
       return
     }
-    clearTimer(); activeJob.current = null
+    clearTimer(); activeJob.current = null; cancelWanted.current = false
     setResult(null); setError(null); setCancelNotice(null); setState('running')
     try {
       const started = await callVerb('verify.rerun', { render_id: identity.renderId })
@@ -180,42 +197,43 @@ export default function ReceiptRerunControl({ receipt }: { receipt: RenderReceip
       }
       activeJob.current = started.result.job_id
       storeJob(identity, started.result.job_id)
+      if (cancelWanted.current) {
+        cancelWanted.current = false
+        void cancelJob(started.result.job_id)
+        return
+      }
       poll(started.result.job_id)
     } catch {
       terminalFailure('failed', 'Could not start output checks. Check the Cut engine connection and try again.')
     }
-  }, [clearTimer, identity, poll, state, terminalFailure])
+  }, [cancelJob, clearTimer, identity, poll, state, terminalFailure])
 
   const cancel = useCallback(async () => {
+    if (state !== 'running') return
     const jobId = activeJob.current
-    if (!jobId || state !== 'running') return
-    setCancelNotice('Cancellation requested; waiting for the job to stop safely.')
-    try {
-      const response = await callVerb('jobs.cancel', { job_id: jobId })
-      if (!response.ok || response.result?.cancelled !== true) {
-        setCancelNotice(errorText(response.error?.message, response.error?.suggested_action))
-        return
-      }
-      poll(jobId, 0)
-    } catch { setCancelNotice('Could not request cancellation. The job is still being monitored.') }
-  }, [poll, state])
+    if (!jobId) {
+      cancelWanted.current = true
+      setCancelNotice('Cancellation requested; stopping as soon as the job starts.')
+      return
+    }
+    await cancelJob(jobId)
+  }, [cancelJob, state])
 
   const resultLabel = result?.pass ? 'OUTPUT CHECKS PASSED' : 'OUTPUT CHECKS NEED REVIEW'
   return <div className="rr-rc__profile rr-rc__rerun" data-cut-receipt-rerun-state={state}>
     {state === 'running' ? (
-      <button type="button" className="rr-rc__download" data-cut-action="receipt-rerun-cancel"
-        data-cut-receipt-rerun-cancel={identity.renderId} onClick={() => void cancel()}
-        title="Cancel this output-check job; its owned sidecar and probe will stop safely">Cancel output checks</button>
+      <Button size="sm" data-cut-action="receipt-rerun-cancel" data-cut-receipt-rerun-cancel={identity.renderId}
+        tooltip="Cancel this output-check job; its owned sidecar and probe will stop safely" onClick={() => void cancel()}>Cancel output checks</Button>
     ) : (
-      <button type="button" className="rr-rc__download" data-cut-action="receipt-rerun"
-        data-cut-receipt-rerun={identity.renderId} onClick={() => void start()}
-        title="Run output checks against this exact rendered file; does not re-render or replace the receipt">Re-run output checks</button>
+      <Button size="sm" data-cut-action="receipt-rerun" data-cut-receipt-rerun={identity.renderId}
+        availability={rerunAnswer} reasonPlace="inline"
+        tooltip="Run output checks against this exact rendered file; does not re-render or replace the receipt" onClick={() => void start()}>Re-run output checks</Button>
     )}
-    <span> checks this exact render; no re-render</span>
-    <span data-cut-receipt-rerun-scope=""> · loudness, black/frozen, border, edge-silence, and receipt-duration only; no source, caption, word-cut, or current-timeline checks</span>
-    {state === 'running' && <span data-cut-receipt-rerun-progress=""> · {cancelNotice ?? 'checking artifact identity and output'}</span>}
+    <span> Checks this exact render; nothing is rendered again.</span>
+    <span data-cut-receipt-rerun-scope=""> It checks loudness, black or frozen picture, picture border, silence at the start and end, and length. It does not check sources, captions, word cuts or the current timeline.</span>
+    {state === 'running' && <span data-cut-receipt-rerun-progress=""> · {cancelNotice ?? 'Checking the file and its identity'}</span>}
     {state === 'success' && <span data-cut-receipt-rerun-result={result?.pass ? 'pass' : 'fail'}> · {resultLabel}</span>}
     {state === 'failed' && <span data-cut-receipt-rerun-error=""> · {error}</span>}
-    {state === 'cancelled' && <span data-cut-receipt-rerun-cancelled=""> · Output checks cancelled — {error}</span>}
+    {state === 'cancelled' && <span data-cut-receipt-rerun-cancelled=""> · Output checks canceled — {error}</span>}
   </div>
 }

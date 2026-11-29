@@ -35,12 +35,20 @@ fn checked_destination(path: &Path) -> Result<(), CutError> {
 fn unsafe_leaf(cause: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        "unsafe recorder cache entry",
+        "a recording work file cannot be used safely",
         cause.to_string(),
+    )
+    .with_suggested_action(
+        "Keep the project folder and report this message to support before trying again.",
     )
 }
 
 fn plain_leaf(path: &Path) -> Result<bool, CutError> {
+    #[cfg(windows)]
+    cut_core::store::plain_file_state_detailed(path).map_err(|error| {
+        CutError::new(error_codes::IO, "a recording work file cannot be read", error.to_string())
+            .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, keep the project folder and report this message to support.")
+    })?;
     cut_core::matte_cache::plain_file_exists(path).map_err(unsafe_leaf)
 }
 
@@ -100,8 +108,11 @@ impl StagedOutput {
         if !plain_leaf(&self.path)? || std::fs::metadata(&self.path)?.len() == 0 {
             return Err(CutError::new(
                 error_codes::IO,
-                "recorder renderer completed without plain output bytes",
-                "the owned recorder stage must contain a nonempty regular file",
+                "the recording edit produced no usable video",
+                "the finished work file is empty or is not a regular file",
+            )
+            .with_suggested_action(
+                "Try the recording edit again; if it still fails, report this message to support.",
             ));
         }
         Ok(())

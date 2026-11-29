@@ -264,6 +264,9 @@ async fn place_at(
                 error_codes::NO_PROJECT,
                 "no project is open",
                 "the project closed while the recording was being recovered",
+            )
+            .with_suggested_action(
+                "Reopen the project containing the recording, then try recovery again.",
             ));
         };
         let placed = store
@@ -299,6 +302,9 @@ async fn place_at(
             return Err(error);
         }
     }
+    // Imports enrich probes outside the journal. Persist the known source
+    // window so this recovery can replay before those caches are restored.
+    let src_range_ms = src_range_ms.or(asset_duration_ms(state, asset_id).await.map(|d| [0, d]));
     let mut insert = json!({
         "asset": asset_id,
         "track": track,
@@ -454,9 +460,10 @@ pub(crate) async fn recover_handler(
                 .map_err(|error| {
                     CutError::new(
                         error_codes::IO,
-                        "recovery worker stopped",
+                        "recording recovery stopped",
                         error.to_string(),
                     )
+                    .with_suggested_action("Keep the recording files and try recovery again; if it still fails, report this message to support.")
                 })??;
                 publish(&staged, &joined).map_err(|refused| {
                     refusal(
@@ -510,13 +517,23 @@ pub(crate) async fn recover_handler(
     let all_markers = super::clip_markers::read_capture_markers(&capture_dir);
     let mut attached_markers = 0usize;
     let mut remaining_markers = all_markers;
+    // Markers whose sidecar could not be written: the person is told, never silent.
+    let mut sidecar_notice: Option<String> = None;
     if media.video.is_some() {
         let take_dur = cut_media::probe(&take).ok().and_then(|p| p.duration_ms);
         let (video_markers, after_video): (Vec<_>, Vec<_>) = remaining_markers
             .into_iter()
             .partition(|m| take_dur.is_some_and(|d| m.source_ms < d));
         attached_markers += video_markers.len();
-        let _ = super::clip_markers::write_file_sidecar(&take, video_markers.clone(), None);
+        if let Err(error) =
+            super::clip_markers::write_file_sidecar(&take, video_markers.clone(), None)
+        {
+            sidecar_notice = sidecar_notice.or(super::clip_markers::sidecar_failure_notice(
+                video_markers.len(),
+                "the recovered recording",
+                &error,
+            ));
+        }
         let asset = import_and_wait(state, &actor, &take).await?;
         clips.push(
             place_at(
@@ -603,7 +620,15 @@ pub(crate) async fn recover_handler(
             }
             remaining_markers = next_remaining;
             attached_markers += for_audio.len();
-            let _ = super::clip_markers::write_file_sidecar(path, for_audio.clone(), None);
+            if let Err(error) =
+                super::clip_markers::write_file_sidecar(path, for_audio.clone(), None)
+            {
+                sidecar_notice = sidecar_notice.or(super::clip_markers::sidecar_failure_notice(
+                    for_audio.len(),
+                    "the recovered recording",
+                    &error,
+                ));
+            }
             let asset = import_and_wait(state, &actor, path).await?;
             clips.push(
                 place_at(
@@ -651,7 +676,13 @@ pub(crate) async fn recover_handler(
             " System sound was recorded but could not be recovered: none of it had been saved to disk when the recording was interrupted.",
         );
     }
-    let clip_markers_notice = super::clip_markers::recover_unplaced_notice(&remaining_markers);
+    let clip_markers_notice = [
+        super::clip_markers::recover_unplaced_notice(&remaining_markers),
+        sidecar_notice,
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|first, second| format!("{first} {second}"));
     if let Some(ref notice) = clip_markers_notice {
         message.push(' ');
         message.push_str(notice);

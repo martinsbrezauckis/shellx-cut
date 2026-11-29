@@ -118,9 +118,10 @@ pub fn runtime() -> Result<Option<Runtime>, CutError> {
     let script = siglip_script(&sidecar.script).ok_or_else(|| {
         CutError::new(
             error_codes::SIDECAR,
-            "visual-search indexer script is unavailable",
-            "repair the bundled perception payload before using SigLIP visual search",
+            "Visual search is unavailable",
+            "the installed visual search files are incomplete",
         )
+        .with_suggested_action("Repair or reinstall Cut, then try visual search again.")
     })?;
     if sidecar.native_context.is_none() && (!sidecar.python.is_file() || !script.is_file()) {
         return Ok(None);
@@ -208,9 +209,10 @@ pub(super) fn native_regular_file(path: &Path, resource: &str) -> Result<(), Cut
     }
     Err(CutError::new(
         error_codes::SIDECAR,
-        format!("prepared native runtime requires regular {resource}"),
-        format!("the installed application payload is missing {resource}"),
-    ))
+        format!("Visual search is missing a regular {resource} file"),
+        format!("the installed application is missing a regular {resource} file"),
+    )
+    .with_suggested_action("Repair or reinstall Cut, then try visual search again."))
 }
 
 fn siglip_script(instruments: &Path) -> Option<PathBuf> {
@@ -304,15 +306,23 @@ fn clean_flat_name(name: &str) -> bool {
 fn native_model_error(reason: impl Into<String>) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
-        format!("prepared SigLIP model rejected: {}", reason.into()),
-        "repair RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT or its SigLIP model group before visual search",
+        "Visual search is unavailable",
+        format!(
+            "the prepared visual search model was rejected: {}",
+            reason.into()
+        ),
     )
+    .with_suggested_action("Repair or reinstall the visual search resources, then try again.")
 }
 
 fn native_runtime_error(reason: impl Into<String>) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
-        format!("prepared SigLIP runtime rejected: {}", reason.into()),
-        "repair RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT before media intelligence status or visual search",
+        "Visual search is unavailable",
+        format!(
+            "the prepared visual search resources were rejected: {}",
+            reason.into()
+        ),
     )
+    .with_suggested_action("Repair or reinstall the visual search resources, then try again.")
 }

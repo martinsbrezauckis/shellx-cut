@@ -74,8 +74,11 @@ impl StagedOutput {
         {
             return Err(CutError::new(
                 error_codes::IO,
-                "matte runner completed without plain output bytes",
-                "the owned matte stage must contain a nonempty regular file",
+                "Background Removal produced no usable output",
+                "the completed output is missing, empty, or not a regular file",
+            )
+            .with_suggested_action(
+                "Try Background Removal again; report the failure if it continues.",
             ));
         }
         Ok(())

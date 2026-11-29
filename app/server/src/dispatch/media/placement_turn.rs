@@ -109,7 +109,7 @@ impl Drop for PlacementTurn {
 /// Test hook: hold one source's probe back, to force the order in which probes
 /// finish. Keyed by the exact source path, so parallel tests do not interact.
 #[cfg(test)]
-pub(super) fn delay_probe_of(source: std::path::PathBuf, delay: std::time::Duration) {
+pub(in crate::dispatch) fn delay_probe_of(source: std::path::PathBuf, delay: std::time::Duration) {
     probe_delays()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

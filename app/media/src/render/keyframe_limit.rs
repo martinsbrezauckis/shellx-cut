@@ -92,7 +92,8 @@ pub(super) fn require_keyframe_counts_bounded(
                     error_codes::INVALID_ARGS,
                     "invalid keyframe curve lead-in",
                     "a clipped easing needs a finite preceding point before local zero",
-                ));
+                )
+                .with_suggested_action("clear this clip's keyframes with edit.keyframe, then set finite points inside the clip duration"));
             }
         }
     }
@@ -272,10 +273,10 @@ fn check_total(clip: &str, points: impl Iterator<Item = usize>) -> Result<(), Cu
             format!(
                 "clip '{clip}' has {count} keyframe points in total; the limit is {MAX_KEYFRAME_TOTAL_POINTS}"
             ),
-            "reduce this clip's keyframe points and try again",
+            "this clip exceeds the total keyframe point limit",
         )
         .with_clip(clip)
-        .with_suggested_action("reduce this clip's keyframe points and try again"));
+        .with_suggested_action("remove some points with edit.keyframe for this clip, then render again"));
     }
     Ok(())
 }

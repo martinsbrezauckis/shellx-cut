@@ -149,7 +149,7 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
   const status = state === 'loading'
     ? 'Loading audio waveform…'
     : state === 'unavailable'
-      ? 'Audio waveform unavailable for this source.'
+      ? 'No waveform could be drawn for this source.'
       : 'Click to seek · Arrow keys move 1s · Shift + Arrow moves 5s'
 
   return (

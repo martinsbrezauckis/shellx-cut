@@ -1,6 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react'
 import { shouldIgnoreGlobalShortcut } from '../lib/dom'
 import { matchesFixedAction } from '../lib/keymap'
+import { explainIfUnavailable } from '../lib/availability/controlRegistry'
 import type { RequestLayout } from './useRecordingWorkspaceNavigation'
 
 interface AppKeyboardControllerArgs {
@@ -37,11 +38,15 @@ export function useAppKeyboardController({ setLayout, setCommentsOpen, onUndo, o
       if (!(e.ctrlKey || e.metaKey)) return
       const isZ = e.key === 'z' || e.key === 'Z'
       const isY = e.key === 'y' || e.key === 'Y'
+      // A visible, greyed Undo/Redo says its reason instead (GREYING.md section 6);
+      // when the button is not on screen the engine answers as before.
       if (isZ && !e.shiftKey) {
         e.preventDefault()
+        if (explainIfUnavailable('undo')) return
         onUndo()
       } else if ((isZ && e.shiftKey) || (isY && !e.shiftKey)) {
         e.preventDefault()
+        if (explainIfUnavailable('redo')) return
         onRedo()
       }
     }

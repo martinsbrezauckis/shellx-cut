@@ -1,4 +1,13 @@
-// main.tsx — React entrypoint. Mounts App into #root; theme.css is global.
+// main.tsx — React entrypoint. Mounts App into #root.
+//
+// STYLESHEET ORDER (a rule that holds in the dev server and in the built bundle, tested by ds-css-order*.test.mjs): the shared layer
+// loads FIRST. The three imports below come before any import that pulls a screen's stylesheet (App brings every panel's CSS), so at
+// equal specificity a screen's own rule beats a shared `ds-*` rule, never the other way round. Shared components import no CSS of
+// their own. The app shell keeps its place after the screens (it holds screen-level rules).
+// theme.css stays the one file the test fixtures import (the same pieces); keep both lists in step (ds-css-order.test.mjs checks it).
+import './styles/tokens.css'
+import './styles/base.css'
+import './ds/ds.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
@@ -6,7 +15,7 @@ import { initTheme } from './lib/themePref'
 import ManualShell from './manual/ManualShell'
 import { isManualShell } from './manual/protocol'
 import { isMockRuntime, loadMockRuntime } from './mockBootstrap'
-import './theme.css'
+import './app/shell.css'
 
 // Apply the persisted colour theme BEFORE first paint so a light-theme reload
 // never flashes the dark default. Dark = no attribute (the :root baseline).

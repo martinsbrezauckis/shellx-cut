@@ -80,7 +80,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
             if (job.ownerKey !== ownerRef.current) setNote('Previous recording copy finished. You can copy this recording now.')
             else if (status.state === 'done') setNote('Copy saved.')
             else setNote(status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
-              ? 'Copy cancelled.' : `Copy failed: ${status.error?.message ?? 'unknown error'}`)
+              ? 'Copy canceled.' : `Copy failed: ${status.error?.message ?? 'unknown error'}`)
             return
           }
           if (job.ownerKey === ownerRef.current) {
@@ -133,7 +133,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
         return
       }
       if (!path) {
-        if (ownerKey === ownerRef.current) setNote('Copy cancelled. The original MP4 is saved.')
+        if (ownerKey === ownerRef.current) setNote('Copy canceled. The original MP4 is saved.')
         return
       }
       if (ownerKey === ownerRef.current) setNote('Queueing raw MP4 copy…')
@@ -182,7 +182,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
     const admitted = admittedRef.current
     if (!admitted || admitted.projectKey !== projectRef.current || cancelRef.current) return
     cancelRef.current = true
-    setNote('Cancelling copy…')
+    setNote('Canceling copy…')
     try {
       const reply = await callVerb('jobs.cancel', { job_id: admitted.id, expected_origin_path_sha256: admitted.projectKey })
       if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current && !reply.ok) {

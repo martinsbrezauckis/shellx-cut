@@ -1,0 +1,6 @@
+# The selected Cut UI can request only a named recording permission page.
+# The shell owns every address and does not accept a URL or command.
+[[permission]]
+identifier = "allow-open-permission-settings"
+description = "Allows opening a fixed recording privacy settings page."
+commands.allow = ["open_permission_settings"]

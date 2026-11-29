@@ -2,6 +2,11 @@ import { engineMediaUrl } from '../../lib/mediaUrl'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { callVerb, exportUrl } from '../../lib/client'
 import { Icon } from '../../icons'
+import { useControl } from '../../lib/availability'
+import { Button, Checkbox, Chip } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
+import { NumberField } from '../../ds/inputs'
+import { lastScopeKind } from './reviewConditions'
 
 type ScopeKind = 'vectorscope' | 'waveform' | 'histogram'
 
@@ -30,8 +35,8 @@ const FLAG_COPY: Record<string, string> = {
   clipped_highlights: 'clipped highlights',
   crushed_shadows: 'crushed shadows',
   illegal_levels: 'broadcast levels outside range',
-  colour_cast: 'visible colour cast',
-  over_saturated: 'over-saturated colour',
+  colour_cast: 'visible color cast',
+  over_saturated: 'over-saturated color',
 }
 
 function scopeWarning(flag: string): string {
@@ -100,54 +105,43 @@ export default function Scopes({ playheadMs }: { playheadMs: number }) {
   return (
     <div className="scopes" data-cut-scopes>
       <div className="scopes__bar" data-cut-scopes-bar>
-        <label className="scopes__time">
-          <span>Frame</span>
-          <input
-            type="number"
-            min={0}
-            step={250}
-            value={atMs}
-            data-cut-scopes-at-ms
-            onChange={(e) => setAtMs(Number(e.target.value) || 0)}
-          />
-          <span>ms</span>
-        </label>
-        <label className="scopes__toggle">
-          <input
-            type="checkbox"
-            checked={includeImages}
-            data-cut-scopes-images
-            onChange={(e) => setIncludeImages(e.target.checked)}
-          />
-          Images
-        </label>
-        <button className="qc__run" data-cut-action="scopes-run" disabled={busy} onClick={() => void runScopes()}>
-          {busy ? 'checking…' : <><Icon name="waveform" size={14} /> Check scopes</>}
-        </button>
+        <NumberField
+          size="sm"
+          min={0}
+          step={250}
+          unit="ms"
+          label="Frame (follows the playhead)"
+          value={atMs}
+          data-cut-scopes-at-ms=""
+          onCommit={(v) => setAtMs(Math.max(0, Math.round(v)))}
+        />
+        <Checkbox
+          label="Images"
+          checked={includeImages}
+          data-cut-scopes-images=""
+          onChange={(e) => setIncludeImages(e.target.checked)}
+        />
+        <Button variant="cut" size="sm" data-cut-action="scopes-run" busy={busy} icon={<Icon name="waveform" size={14} />} onClick={() => void runScopes()}>
+          {busy ? 'Checking' : 'Check scopes'}
+        </Button>
       </div>
 
-      <div className="scopes__kinds" aria-label="Scope images" data-cut-scopes-kinds>
-        {(Object.keys(KIND_LABELS) as ScopeKind[]).map((kind) => (
-          <button
-            key={kind}
-            type="button"
-            className={`scopes__kind${kinds.has(kind) ? ' scopes__kind--on' : ''}`}
-            data-cut-scopes-kind={kind}
-            aria-pressed={kinds.has(kind)}
-            onClick={() => toggleKind(kind)}
-          >
-            {KIND_LABELS[kind]}
-          </button>
-        ))}
-      </div>
+      {/* D83: the kind chips only matter with Images, so the person's own option opens them. */}
+      {includeImages && (
+        <div className="scopes__kinds" aria-label="Scope images" data-cut-scopes-kinds>
+          {(Object.keys(KIND_LABELS) as ScopeKind[]).map((kind) => (
+            <KindChip key={kind} kind={kind} on={kinds.has(kind)} last={lastScopeKind(kinds, kind)} onToggle={toggleKind} />
+          ))}
+        </div>
+      )}
 
-      {error && <div className="qc__err" data-cut-scopes-error>{error}</div>}
+      {error && <Notice tone="error" data-cut-scopes-error="">{error}</Notice>}
 
       {report === undefined ? (
         <div className="qc__card" data-cut-scopes-empty>
           <div className="qc__card-head">
             <span className="qc__card-title">Video Scopes</span>
-            <span className="qc__card-tag">Colour scopes</span>
+            <span className="qc__card-tag">Color scopes</span>
           </div>
           <div className="qc__dim">not run</div>
         </div>
@@ -156,7 +150,7 @@ export default function Scopes({ playheadMs }: { playheadMs: number }) {
           <div className="qc__card-head">
             <span className="qc__card-title">Video Scopes</span>
             <span className="qc__verdict">CHECK FAILED</span>
-            <span className="qc__card-tag">Colour scopes</span>
+            <span className="qc__card-tag">Color scopes</span>
           </div>
         </div>
       ) : (
@@ -205,5 +199,22 @@ function Metric({ title, value, detail }: { title: string; value: string; detail
       <span className="scopes__metric-value">{value}</span>
       <span className="scopes__metric-detail">{detail}</span>
     </div>
+  )
+}
+
+/** D84: the chip that is the last one on is greyed with its reason (before: a click did nothing). */
+function KindChip({ kind, on, last, onToggle }: { kind: ScopeKind; on: boolean; last: boolean; onToggle: (kind: ScopeKind) => void }) {
+  const answer = useControl('scopes-kind', { 'review.last-scope-kind': last })
+  return (
+    <Chip
+      size="sm"
+      pressed={on}
+      availability={answer}
+      data-cut-action="scopes-kind"
+      data-cut-scopes-kind={kind}
+      onClick={() => onToggle(kind)}
+    >
+      {KIND_LABELS[kind]}
+    </Chip>
   )
 }

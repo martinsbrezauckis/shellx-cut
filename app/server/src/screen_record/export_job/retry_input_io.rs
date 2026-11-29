@@ -15,7 +15,8 @@ pub(super) fn copy_input(
 ) -> Result<(PathBuf, JobInputFingerprint, PrivateStaging), CutError> {
     if !is_plain_regular_file(source).map_err(|error| retry_io_error(source, error))? {
         return Err(retry_conflict(
-            "retry inputs must remain local regular files",
+            "an export input is linked or is not a local regular file",
+            "Restore the original recording file inside the project, then start a new export.",
         ));
     }
     let logical_path = input_path(project_dir, role, source)?;
@@ -43,7 +44,12 @@ pub(super) fn copy_input(
             .map_err(|error| retry_io_error(stage.path(), error))?;
         bytes = bytes
             .checked_add(u64::try_from(count).expect("read count fits u64"))
-            .ok_or_else(|| retry_conflict("retry input byte count overflowed"))?;
+            .ok_or_else(|| {
+                retry_conflict(
+                    "the export input is too large to count",
+                    "Report this message to support and start a new export.",
+                )
+            })?;
     }
     output
         .sync_all()
@@ -81,7 +87,12 @@ pub(super) fn fingerprint_input(
         hash.update(&buffer[..count]);
         bytes = bytes
             .checked_add(u64::try_from(count).expect("read count fits u64"))
-            .ok_or_else(|| retry_conflict("retry input byte count overflowed"))?;
+            .ok_or_else(|| {
+                retry_conflict(
+                    "the export input is too large to count",
+                    "Report this message to support and start a new export.",
+                )
+            })?;
     }
     Ok(JobInputFingerprint {
         role: role.to_string(),
@@ -106,7 +117,8 @@ pub(super) fn stage_leaf(role: &str, path: &Path) -> String {
 fn open_regular_nofollow(path: &Path) -> Result<File, CutError> {
     if !is_plain_regular_file(path).map_err(|error| retry_io_error(path, error))? {
         return Err(retry_conflict(
-            "retry inputs must remain local regular files",
+            "an export input is linked or is not a local regular file",
+            "Restore the original recording file inside the project, then start a new export.",
         ));
     }
     let mut options = OpenOptions::new();
@@ -132,6 +144,7 @@ fn open_regular_nofollow(path: &Path) -> Result<File, CutError> {
     } else {
         Err(retry_conflict(
             "retry input changed while opening without following links",
+            "Restore the original recording file, then start a new export.",
         ))
     }
 }
@@ -155,7 +168,12 @@ pub(super) fn project_relative_path(dir: &Path, path: &Path) -> Result<String, C
         .canonicalize()
         .map_err(|error| retry_io_error(path, error))?;
     path.strip_prefix(dir)
-        .map_err(|_| retry_conflict("retry inputs must remain inside the active project"))
+        .map_err(|_| {
+            retry_conflict(
+                "an export input is outside the open project",
+                "Restore the recording file inside the project, then start a new export.",
+            )
+        })
         .map(|path| path.to_string_lossy().replace('\\', "/"))
 }
 
@@ -163,8 +181,8 @@ fn retry_io_error(path: &Path, error: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
         format!("could not stage retry input {}: {error}", path.display()),
-        "restore the recorder export input or start a new export",
-    )
+        format!("the recording export input could not be accessed: {error}"),
+    ).with_suggested_action("Restore access to the recording source, then call jobs.retry for the failed screen_record.export job; otherwise start a new export." )
 }
 pub(super) fn retry_staging_join_error(error: tokio::task::JoinError) -> CutError {
     CutError::new(
@@ -172,19 +190,20 @@ pub(super) fn retry_staging_join_error(error: tokio::task::JoinError) -> CutErro
         if error.is_panic() {
             "recorder retry input staging worker panicked"
         } else {
-            "recorder retry input staging worker was cancelled"
+            "recorder retry input staging worker was canceled"
         },
         error.to_string(),
     )
     .with_suggested_action("retry the export after project storage is available")
 }
 
-fn retry_conflict(cause: impl Into<String>) -> CutError {
+fn retry_conflict(cause: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::CONFLICT,
         "screen-record export retry is not safe to admit",
         cause.into(),
     )
+    .with_suggested_action(action)
 }
 
 fn input_path(dir: &Path, role: &str, path: &Path) -> Result<String, CutError> {

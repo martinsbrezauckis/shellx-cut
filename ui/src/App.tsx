@@ -6,18 +6,19 @@ import { createPlayheadSeeks } from './app/playheadSeeks'
 // three draggable, persisted dividers, and routes panel callbacks into VERBS
 // (the UI is an API client; no panel mutates
 // state locally).
-// Dependencies: lib/client (verbs), lib/events (WS), layout/* (dividers +
-// persisted sizes), topbar/, panels/*, statusbar/. Callers: main.tsx.
+// Dependencies: lib/client (verbs), lib/events (WS), the layout
+// folder (splitters + persisted sizes), topbar/, the panels folder, statusbar/. Callers: main.tsx.
 
 import { RecordingInputHookWarning } from './panels/Record/RecordingInputHookWarning'
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   callVerb,
   type OpRecord,
   type RenderReceipt,
   type Transcript as TranscriptData,
 } from './lib/client'
-import { events, doctorReportFrom, renderReceiptFrom, type CutEvent } from './lib/events'
+import { events, doctorReportFrom, type CutEvent } from './lib/events'
+import { readLatestReceipt, withReceipt } from './lib/latestReceipt'
 import {
   applyProjectDelta,
   fetchProjectSync,
@@ -55,6 +56,7 @@ import { useAppAsyncBoundary } from './app/useAppAsyncBoundary'
 import { useAppLayoutController } from './app/useAppLayoutController'
 import { useRecordingWorkspaceNavigation, type RequestLayout } from './app/useRecordingWorkspaceNavigation'
 import { recordingNoticeBelongsElsewhere } from './app/recordingSessionModel'
+import { projectIdentityKey, projectOriginChanged } from './lib/projectIdentity'
 import { useRecordingSession, type FallbackProjectStartOutcome } from './app/useRecordingSession'
 import { useShellOpenProject } from './app/useShellOpenProject'
 import { RecordingDeliveryProvider } from './app/RecordingDeliveryContext'
@@ -62,6 +64,11 @@ import { useRenderQueueOwner } from './topbar/useRenderQueueOwner'
 import { RecordingSessionProvider } from './app/RecordingSessionContext'
 import RecordingRecoveryNotice from './app/RecordingRecoveryNotice'
 import QuitQuestion from './app/QuitQuestion'
+import SurfaceLoading from './app/SurfaceLoading'
+import { recordExitAnswer } from './app/recordExitAnswer'
+import { useRegionCycling } from './ds/containers'
+import { announceReason } from './lib/availability/controlRegistry'
+import { Button } from './ds/controls'
 import './app/quitQuestion.css'
 import './app/recordingSession.css'
 import { useSourceNavigationController } from './app/useSourceNavigationController'
@@ -72,7 +79,8 @@ import { useUiCommandController } from './app/useUiCommandController'
 import { useUiStatePublisher } from './app/useUiStatePublisher'
 import { createCutAppRootMountReporter } from './app/startupReadiness'
 import { preferredProjectLeftTab, shouldReturnToProjectsAfterResync } from './app/model'
-import { useManualFrontendBridge } from './manual/useManualFrontendBridge'
+import { maySelectDemoClip, useManualFrontendBridge } from './manual/useManualFrontendBridge'
+import { demoClipId } from './manual/demoClip'
 import LocalManualPanel from './manual/LocalManualPanel'
 import {
   INITIAL_LOCAL_MANUAL_STATE,
@@ -83,12 +91,15 @@ import {
 import { isEmbeddedManualFrontend } from './manual/protocol'
 import UserActionFeedback from './components/UserActionFeedback'
 import OddProjectSizeNotice from './components/OddProjectSizeNotice'
+import ProjectChangeRefusalBanner from './components/ProjectChangeRefusalBanner'
 import { publishUserActionMessage, runUserVerb } from './lib/userActionFeedback'
+import { historyRefusalSentence } from './panels/Review/useUndoRedoAvailability'
 import { mediaScopeOf, setActiveMediaScope } from './lib/mediaScope'
 import type { AgentChatPrefill } from './lib/evidenceAttachments'
 import { OfflineMediaProvider } from './app/OfflineMediaContext'
 import { VolumeAutomationProvider } from './app/VolumeAutomationContext'
 import { AppAvailabilityProvider } from './lib/availability'
+import { ProjectSessionFenceContext } from './ds/inputs/ProjectSessionFence'
 import { createStockImportCoordinator, type StockImportCoordinator } from './panels/Stock/importCoordinator'
 
 const EnvironmentPanel = lazy(() =>
@@ -98,11 +109,9 @@ const StartWizard = lazy(() =>
   import('./panels/Environment').then((module) => ({ default: module.StartWizard })),
 )
 
-function SurfaceLoading({ label = 'Loading' }: { label?: string }) {
-  return <div className="app__loading" data-cut-loading>{label}</div>
-}
-
 export default function App() {
+  // F6 and Shift+F6 move between the panels (once, here).
+  useRegionCycling()
   // The manual shell already owns the documentation rail around its embedded
   // real editor. A nested local panel there would be redundant and obscure the
   // exact control the outer manual is revealing.
@@ -147,6 +156,20 @@ export default function App() {
   // changes on a confirmed switch/close, never on ordinary project deltas.
   const [projectSession, setProjectSession] = useState(0)
   const projectSessionRef = useRef(0)
+  const committedProjectSession = useRef(projectSession)
+  useLayoutEffect(() => { committedProjectSession.current = projectSession }, [projectSession])
+  useLayoutEffect(() => {
+    // Until the reset commits, an old form's separate Save/Apply button is also
+    // stale. Stop user input at document capture before it reaches that button.
+    const stopStaleInput = (event: Event) => {
+      if (projectSessionRef.current === committedProjectSession.current) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    const types = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup', 'beforeinput', 'input', 'change', 'focusout', 'submit']
+    types.forEach((type) => document.addEventListener(type, stopStaleInput, true))
+    return () => types.forEach((type) => document.removeEventListener(type, stopStaleInput, true))
+  }, [])
   // Frame, proxy, filmstrip and waveform URLs/caches are keyed by asset id, and
   // asset ids repeat between projects: scope them to the open project before any
   // child renders (see lib/mediaScope).
@@ -268,20 +291,28 @@ export default function App() {
     void refreshDoctor(false)
   }, [refreshDoctor])
 
-  const { layout, setLayout: setRawLayout, middleRef, mainRef, splitRef, txWidth, dragSplit, dragTimeline, dragRail } =
-    useAppLayoutController(selectedClipIds)
+  const { layout, setLayout: setRawLayout, middleRef, mainRef, splitRef, txWidth, railPx, railReserve, dragSplit, dragTimeline, dragRail, keyboardSplitters } =
+    useAppLayoutController(projectSession)
   const { admission: recordingWorkspaceAdmission, reportAdmission: reportRecordingWorkspaceAdmission, requestLayout: requestSystemLayout } =
     useRecordingWorkspaceNavigation(layout, setRawLayout)
   // A project switch can finish pulling state after the editor becomes
   // clickable. Count every accepted navigation, including a same-mode click,
   // while lifecycle resets below use the system request without claiming intent.
   const workspaceNavigationEpoch = useRef(0)
+  // Whatever route asks (a button, a key, the palette, an agent call to ui.open) and Record must not be
+  // left, the refusal says the Record exit sentence once, never silently.
+  const exitPhaseRef = useRef(recordingWorkspaceAdmission.phase)
+  exitPhaseRef.current = recordingWorkspaceAdmission.phase
   const requestLayout = useCallback<RequestLayout>((update) => {
     const accepted = requestSystemLayout(update)
     if (accepted) workspaceNavigationEpoch.current += 1
+    else {
+      const answer = recordExitAnswer(exitPhaseRef.current)
+      if (answer) announceReason(answer)
+    }
     return accepted
   }, [requestSystemLayout])
-  const sourceNavigation = useSourceNavigationController(requestLayout)
+  const { navigation: sourceNavigation, clearProjectNavigation } = useSourceNavigationController(requestLayout)
   const { clipboardHasContent, clipboardKind, clipboardClipId, clipboardNotice, copyClip, cutClip, pasteClip, clearClipboard } = useAppClipboardController({
     project,
     playheadMs,
@@ -306,7 +337,22 @@ export default function App() {
     setAgentChatPrefill,
     claimAgentChatPrefill,
   })
-  useManualFrontendBridge({ openSurface: openUiSurface })
+  const selectedClipIdsRef = useRef<string[]>([])
+  selectedClipIdsRef.current = selectedClipIds
+  // Only an empty selection is filled: a person's own selection is never replaced by a help entry.
+  const selectDemoClip = useCallback((): boolean => {
+    if (!maySelectDemoClip(selectedClipIdsRef.current)) return false
+    const id = demoClipId(projectRef.current)
+    if (!id) return false
+    setSelectedClipIds([id])
+    return true
+  }, [])
+  const closeManualDrawer = useCallback((id: string) => setActiveDrawer((cur) => (cur === id ? null : cur)), [])
+  useManualFrontendBridge({ openSurface: openUiSurface, selectDemoClip, closeDrawer: closeManualDrawer })
+  // Closing the in-app Manual takes back what its entries opened (a menu, a drawer), and nothing of the person's.
+  useEffect(() => {
+    if (!localManual.open) document.dispatchEvent(new CustomEvent('cut:manual-leave'))
+  }, [localManual.open])
   const uiStateRef = useUiStatePublisher({
     layout,
     generateTab,
@@ -337,6 +383,7 @@ export default function App() {
         label: a.label,
         description: a.description,
         duration_ms: a.duration_ms,
+        dismissOnInteraction: a.dismissOnInteraction,
         scroll: a.scroll,
         n: highlightNonce.current,
       })
@@ -365,6 +412,7 @@ export default function App() {
   // A confirmed project change still happened at the backend. While Record
   // owns a capture, defer only the UI/provider reset that would unmount it.
   const deferredProjectChange = useRef(false)
+  const resyncAfterIdentityChange = useRef<() => void>(() => undefined)
   const syncRunner = useRef<(request: RevisionSyncRequest) => Promise<RevisionSyncOutcome<SyncedProject | null | undefined>>>(
     async (request) => ({ value: undefined, generation: request.generation }),
   )
@@ -393,6 +441,9 @@ export default function App() {
     projectSessionRef.current += 1
     stockImportCoordinator.setProjectScope(projectSessionRef.current)
     setProjectSession(projectSessionRef.current)
+    // Do not render old project fields under the new session while the forced
+    // snapshot pull is pending. Their old listeners are fenced until removal.
+    setProject(null)
     setOps([])
     setReceipts([])
     setSelectedClipIds([])
@@ -401,6 +452,10 @@ export default function App() {
     setCommentsOpen(false)
     setFocusComment(null)
     setActiveDrawer(null)
+    setHighlight(null)
+    agentChatPrefillRef.current = null
+    setAgentChatPrefill(null)
+    clearProjectNavigation()
     clearClipboard()
     if (showProjects) {
       requestSystemLayout((current) => ({
@@ -410,7 +465,7 @@ export default function App() {
         leftCollapsed: false,
       }))
     }
-  }, [clearClipboard, requestSystemLayout, stockImportCoordinator])
+  }, [clearClipboard, clearProjectNavigation, requestSystemLayout, stockImportCoordinator])
 
   /** Follow one page at a time and merge only when this same project remains
    * current. Cold loads may transfer full history once; reconnects call this
@@ -442,6 +497,20 @@ export default function App() {
   const loadFullHistory = useCallback((): Promise<boolean> => {
     return loadProjectHistoryOnce(fullHistoryLoad, loadHistoryAfter)
   }, [loadHistoryAfter])
+
+  const resetForIncomingProject = (incoming: SyncedProject | { project_identity?: SyncedProject['project_identity'] }): boolean => {
+    if (!projectOriginChanged(projectRef.current, incoming)) return false
+    if (layout.workspaceMode === 'record' && recordingWorkspaceAdmission.blocked) {
+      deferredProjectChange.current = true
+      return true
+    }
+    resetProjectScopedUi()
+    projectRef.current = null
+    // The current pull belongs to the old generation. Once it settles, make
+    // a cold pull under the new generation and load that project's history.
+    queueMicrotask(() => resyncAfterIdentityChange.current())
+    return true
+  }
 
   /** Apply one bounded server-certified pull. ProjectSyncCoalescer owns the
    * one-in-flight plus one-pending policy around this runner. */
@@ -479,6 +548,7 @@ export default function App() {
       return finish(nextProject)
     }
     if (response.mode === 'snapshot') {
+      if (resetForIncomingProject(response.project)) return stale()
       const previousRevision = projectRef.current?.project_revision
       deltaSinceSnapshot.current = 0
       if (reconciliationTimer.current) clearTimeout(reconciliationTimer.current)
@@ -496,6 +566,7 @@ export default function App() {
     }
     const previous = projectRef.current
     if (!previous) return finish(null)
+    if (resetForIncomingProject(response.delta)) return stale()
     // Empty deltas merely acknowledge our cached revision. Do not manufacture a
     // new Project object or advance the periodic snapshot counter for them.
     if (!projectDeltaChangesState(response.delta)) return finish(previous)
@@ -565,6 +636,14 @@ export default function App() {
     initialHistoryLoaded.current = false
   }, [])
 
+  /** Read the project's newest saved receipt into Review's list, unless the
+   * project changed meanwhile (`isCurrent`) or the history was reset (`generation`). */
+  const pullLatestReceipt = useCallback(async (isCurrent: () => boolean, generation: number) => {
+    const receipt = await readLatestReceipt(() => callVerb('verify.checks', {}))
+    if (!receipt || !isCurrent() || generation !== historyLoadGeneration.current) return
+    setReceipts((prev) => (generation !== historyLoadGeneration.current ? prev : withReceipt(prev, receipt)))
+  }, [])
+
   /** Full state resync — on connect and after reconnect (WS may have lagged). */
   const resync = useCallback(async () => {
     const token = asyncBoundary.beginResync()
@@ -591,16 +670,7 @@ export default function App() {
       // verdict (open the UI at any moment and see live state).
       // verify.checks{} returns the latest receipt; errors (no project / no
       // renders yet) are the normal empty case.
-      try {
-        const rc = await callVerb('verify.checks', {})
-        const receipt = rc.ok ? renderReceiptFrom(rc.result) : null
-        if (receipt && asyncBoundary.isCurrentResync(token) && generation === historyLoadGeneration.current) {
-          setReceipts((prev) => generation !== historyLoadGeneration.current || prev.some((p) => p.render_id === receipt.render_id) ? prev : [...prev, receipt])
-        }
-      } catch {
-        // The cached receipt is optional; a rejected or malformed response must
-        // not prevent the independent Doctor pull or reject detached resyncs.
-      }
+      await pullLatestReceipt(() => asyncBoundary.isCurrentResync(token), generation)
       if (!asyncBoundary.isCurrentResync(token) || generation !== historyLoadGeneration.current) return
       // Pull the cached environment doctor on (re)connect. Auto-surface the first-run
       // wizard ONCE this session ONLY when the essential dep (ffmpeg) is CONFIRMED
@@ -617,9 +687,13 @@ export default function App() {
       // Event and panel callbacks intentionally detach resync. A transient
       // transport failure must settle this App-owned task.
     }
-  }, [asyncBoundary, loadFullHistory, refreshDoctor, requestSystemLayout, syncProject])
+  }, [asyncBoundary, loadFullHistory, pullLatestReceipt, refreshDoctor, requestSystemLayout, syncProject])
+  resyncAfterIdentityChange.current = () => { void resync() }
 
   const [recoveryNoticeVisible, setRecoveryNoticeVisible] = useState(false)
+  // The odd-size banner shares that one grid row under the top bar (it never floats over the toasts).
+  const [oddSizeNoticeVisible, setOddSizeNoticeVisible] = useState(false)
+  const [refusalNoticeVisible, setRefusalNoticeVisible] = useState(false)
   // A project named at launch, or by a second launch of the app.
   useShellOpenProject()
   const recordingSession = useRecordingSession({
@@ -631,6 +705,7 @@ export default function App() {
   const recordingBannerShown = recordingSession.state.phase !== 'idle' && layout.workspaceMode !== 'record'
     && !recordingNoticeBelongsElsewhere(recordingSession.state, project?.project_identity)
   const renderQueueOwner = useRenderQueueOwner(project, projectSession)
+  const bannerRowShown = recordingBannerShown || recoveryNoticeVisible || oddSizeNoticeVisible || refusalNoticeVisible
 
   const playheadSeeks = useMemo(() => createPlayheadSeeks(setPlayheadMs, setSeekRevision), [])
   const onSeek = playheadSeeks.seek
@@ -648,7 +723,13 @@ export default function App() {
     const generation = historyLoadGeneration.current
     asyncBoundary.enqueueHistory(() => generation === historyLoadGeneration.current, async () => {
       const result = await callVerb(verbName, {})
-      if (!result.ok || generation !== historyLoadGeneration.current) return
+      if (generation !== historyLoadGeneration.current) return
+      if (!result.ok) {
+        // Never a silent refusal (the greying contract (GREYING.md) P6): the same
+        // words as the greyed Edit history button, or the engine's plain reason.
+        publishUserActionMessage(historyRefusalSentence(verbName, result.error), { source: verbName, code: result.error?.code ?? null })
+        return
+      }
       // History navigation only changes project state. Keep it serialized,
       // but do not put the next undo/redo behind reconnect-only receipt and
       // environment-doctor probes from the broader resync routine.
@@ -690,8 +771,12 @@ export default function App() {
     if (nextProject) {
       const loaded = await loadFullHistory()
       if (asyncBoundary.isCurrentOwner(owner) && switchSeq === projectSwitchSeq.current && generation === historyLoadGeneration.current) initialHistoryLoaded.current = loaded
+      // The switch emptied Review's render history; the project keeps its
+      // receipts on disk, so read the newest one back (receipt_ready fires only
+      // for renders made while the app is open).
+      await pullLatestReceipt(() => asyncBoundary.isCurrentOwner(owner) && switchSeq === projectSwitchSeq.current, generation)
     }
-  }, [asyncBoundary, layout.workspaceMode, loadFullHistory, recordingWorkspaceAdmission.blocked, resetProjectScopedUi, requestSystemLayout, syncProject])
+  }, [asyncBoundary, layout.workspaceMode, loadFullHistory, pullLatestReceipt, recordingWorkspaceAdmission.blocked, resetProjectScopedUi, requestSystemLayout, syncProject])
   useEffect(() => {
     if (recordingWorkspaceAdmission.blocked || !deferredProjectChange.current) return
     deferredProjectChange.current = false
@@ -831,6 +916,7 @@ export default function App() {
   // column (transcript|preview split over timeline) + full-height review
   // rail right. Three draggable dividers; sizes persisted via useLayout.
   return (
+    <ProjectSessionFenceContext.Provider value={{ rendered: projectSession, current: () => projectSessionRef.current }}>
     <AppAvailabilityProvider doctor={doctor}>
     <OfflineMediaProvider project={project} onProjectChanged={resync}>
     <RecordingSessionProvider session={recordingSession}>
@@ -841,7 +927,7 @@ export default function App() {
       className="app"
       data-cut-app-root
       data-cut-workspace-mode={layout.workspaceMode}
-      data-cut-recording-banner={recordingBannerShown || recoveryNoticeVisible ? 'true' : undefined}
+      data-cut-recording-banner={bannerRowShown ? 'true' : undefined}
       data-cut-drawer={activeDrawer ?? undefined}
     >
       {layout.workspaceMode === 'record' ? (
@@ -854,6 +940,7 @@ export default function App() {
           onMode={(mode) => { requestLayout((current) => ({ ...current, workspaceMode: mode })) }}
           backDisabled={recordingWorkspaceAdmission.blocked}
           backReason={recordingWorkspaceAdmission.reason}
+          backPhase={recordingWorkspaceAdmission.phase}
           onOpenSetup={() => openSettings('general')}
           onOpenManual={() => {
             if (!embeddedManualFrontend) setLocalManual(toggleLocalManual)
@@ -896,7 +983,7 @@ export default function App() {
       )}
 
       {/* One grid row for the recording status and the recovery notice. */}
-      <div style={recordingBannerShown || recoveryNoticeVisible ? undefined : { display: 'none' }}>
+      <div style={bannerRowShown ? undefined : { display: 'none' }}>
       {recordingBannerShown && (
         <div
           className="app__recording-session"
@@ -908,24 +995,28 @@ export default function App() {
           <RecordingInputHookWarning input={recordingSession.state.inputHook} saved={Boolean(recordingSession.state.rawPath)} />
           {recordingSession.state.indicatorWarning && <span> · {recordingSession.state.indicatorWarning}</span>}
           {(recordingSession.state.phase === 'recording' || recordingSession.state.phase === 'recovery' || (recordingSession.state.phase === 'starting' && recordingSession.state.captureId)) && (
-            <button type="button" data-cut-action="record-session-stop" onClick={() => void (recordingSession.state.recoveryAction === 'check_status' ? recordingSession.refreshStopStatus() : recordingSession.stop())}>
+            <Button size="sm" data-cut-action="record-session-stop" onClick={() => void (recordingSession.state.recoveryAction === 'check_status' ? recordingSession.refreshStopStatus() : recordingSession.stop())}>
               {recordingSession.state.phase !== 'recovery' ? 'Stop' : recordingSession.state.recoveryAction === 'retry_stop' ? 'Retry Stop' : 'Check status'}
-            </button>
+            </Button>
           )}
-          {project && <button type="button" data-cut-action="record-session-open" onClick={() => requestLayout((current) => ({ ...current, workspaceMode: 'record' }))}>Open Record</button>}
+          {/* Record opens without a project too: it makes its own when a capture starts */}
+          <Button size="sm" data-cut-action="record-session-open" onClick={() => requestLayout((current) => ({ ...current, workspaceMode: 'record' }))}>Open Record</Button>
         </div>
       )}
 
-      <RecordingRecoveryNotice projectKey={project?.name ?? null} onVisibleChange={setRecoveryNoticeVisible} />
+      <RecordingRecoveryNotice projectKey={projectIdentityKey(project)} onVisibleChange={setRecoveryNoticeVisible} />
+      <OddProjectSizeNotice settings={project?.settings} onVisibleChange={setOddSizeNoticeVisible} />
+      <ProjectChangeRefusalBanner projectKey={projectIdentityKey(project)} onVisibleChange={setRefusalNoticeVisible} />
       </div>
 
       <div
         className={`app__middle${layout.workspaceMode === 'record' ? ' app__middle--record' : ''}`}
         ref={middleRef}
         data-cut-overlay-rail-open={!layout.railCollapsed && !layout.railPinned ? 'true' : undefined}
-        style={{ '--cut-overlay-rail-width': `${layout.railW}px` } as CSSProperties}
+        style={{ '--cut-overlay-rail-width': `${railPx}px`, '--cut-overlay-rail-reserve': `${railReserve}px` } as CSSProperties}
       >
         <AppWorkspace
+          key={project?.project_identity?.origin_path_sha256 ?? 'closed'}
           layout={layout}
           setLayout={requestLayout}
           onRecordWorkspaceAdmission={reportRecordingWorkspaceAdmission}
@@ -935,6 +1026,7 @@ export default function App() {
           txWidth={txWidth}
           dragSplit={dragSplit}
           dragTimeline={dragTimeline}
+          splitterKeys={keyboardSplitters}
           project={project}
           projectScope={projectSession}
           doctor={doctor}
@@ -973,8 +1065,11 @@ export default function App() {
           layout={layout}
           setLayout={requestLayout}
           dragRail={dragRail}
+          railPx={railPx}
+          railKeys={keyboardSplitters.rail}
           project={project}
           projectSession={projectSession}
+          currentProjectSession={() => projectSessionRef.current}
           projectRevision={project?.project_revision ?? null}
           doctor={doctor}
           ops={ops}
@@ -1005,9 +1100,9 @@ export default function App() {
       {/* `?` keyboard-map modal — self-contained, any scope */}
       <KeymapOverlay />
 
-      {/* Cmd-K / Ctrl-K command palette — the agent-first verb launcher.
+      {/* Cmd-K / Ctrl-K command palette — the agent-native verb launcher.
           Self-contained: owns its open state and the global hotkey. */}
-      <CommandPalette />
+      <CommandPalette recordExitPhase={recordingWorkspaceAdmission.phase} />
 
       {/* Agent-driven element highlight (ui.highlight) — an outline + description
           chip over whatever control the agent is driving (guided demos / debug). */}
@@ -1069,7 +1164,6 @@ export default function App() {
         onClose={closeDrawer}
       />
       <UserActionFeedback />
-      <OddProjectSizeNotice settings={project?.settings} />
       {/* At the root, so no bar or panel clips the question. */}
       <QuitQuestion />
     </div>
@@ -1078,5 +1172,6 @@ export default function App() {
     </RecordingSessionProvider>
     </OfflineMediaProvider>
     </AppAvailabilityProvider>
+    </ProjectSessionFenceContext.Provider>
   )
 }

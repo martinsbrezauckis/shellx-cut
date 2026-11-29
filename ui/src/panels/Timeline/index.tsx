@@ -44,7 +44,7 @@
 //   • split at the playhead on S and the canonical Cmd/Ctrl+B (conventions ref);
 //   • a snapping toggle on the N key (Shift still bypasses per-mousemove).
 //
-// Callers: App.tsx. Dependencies: lib/client (verbs), layout.ts, timeline.css.
+// Callers: App.tsx. Dependencies: lib/client (verbs), layout.ts, timeline-chrome.css, timeline-clips.css, timeline-popovers.css.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { matchesAction } from '../../lib/keymap'
@@ -111,7 +111,16 @@ import { sourceTrimAtTimelinePosition } from './rippleTrim'
 import { mediaBasename } from '../../lib/mediaPath'
 import { createTimelineChatTarget } from '../../lib/chatTimelineTarget'
 import { baseVideoTrackId } from '../../lib/layerStack'
-import './timeline.css'
+import { SENTENCES, clipPhraseById, couldNotBe, ruleSentence } from './timelineSentences'
+import { refuseInWords, useLockedClipAttempt } from './useLockedClipAttempt'
+import { TOOLBAR_KEY_IDS, jumpToMarker, markRangeKey, lockedSelectionTracks, slipSelectedByKey, useClipKeySelect } from './timelineKeyActions'
+import { explainIfUnavailable } from '../../lib/availability'
+import { trackPresentation } from './trackControlsModel'
+import { trackDisplayName } from './trackNames'
+// Order matters: chrome, then clips, then popovers (the order of the former single timeline.css).
+import './timeline-chrome.css'
+import './timeline-clips.css'
+import './timeline-popovers.css'
 
 export interface TimelineProps {
   project: Project | null
@@ -229,6 +238,7 @@ export default function Timeline(props: TimelineProps) {
   // Live readout during a gesture — trim duration tooltip, drag target /
   // overwrite/insert move-mode hint. Positioned at the cursor; pointer-events none.
   const [hud, setHud] = useState<TimelineGestureHudState | null>(null)
+  const { watchDrag: watchLockedDrag, refuseNow: refuseLocked } = useLockedClipAttempt(setHud)
   // Which track row the cursor is over during a move (drop highlight) and
   // whether the engine would accept the drop (same-kind only).
   const [dropTrackId, setDropTrackId] = useState<string | null>(null)
@@ -239,27 +249,16 @@ export default function Timeline(props: TimelineProps) {
   // The seam (clip-to-clip cut) the user is editing a crossfade on
   // — selected by clicking a seam handle; opens the duration popover.
   const [activeSeam, setActiveSeam] = useState<Seam | null>(null)
-  // Close the crossfade popover on an outside click or Escape (it had no
-  // dismiss-on-click-away, so it stayed open after editing.
-  // Exclude clicks on the popover itself and on a seam handle (which toggles it).
+  // The crossfade popover is the shared Popover: it closes itself on Escape and on a press outside it (a list opened from inside it, such as
+  // its style list, counts as inside by the owner chain), and says so through onClose. This file keeps only one fact the popover cannot
+  // know: a press on a seam handle is the handle's own toggle (it closes the popover of that seam, or opens another), so the close that
+  // the same press reports as "outside" is not applied here.
+  const pressedSeamRef = useRef(false)
   useEffect(() => {
     if (!activeSeam) return
-    const onDown = (e: MouseEvent) => {
-      const t = e.target instanceof HTMLElement ? e.target : null
-      if (t?.closest('.tl-xfade-pop') || t?.closest('[data-cut-seam]')) return
-      setActiveSeam(null)
-    }
-    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') setActiveSeam(null) }
-    // CAPTURE phase: fires on the way DOWN, before any element's bubble-phase
-    // stopPropagation (e.g. the resize dividers stop it), so clicking ANY outside
-    // element still dismisses the popover — a real-mouse click on a divider did
-    // not close it with a bubble-phase listener.
-    document.addEventListener('mousedown', onDown, true)
-    document.addEventListener('keydown', onEsc)
-    return () => {
-      document.removeEventListener('mousedown', onDown, true)
-      document.removeEventListener('keydown', onEsc)
-    }
+    const mark = (e: Event) => { pressedSeamRef.current = e.target instanceof Element && Boolean(e.target.closest('[data-cut-seam]')) }
+    document.addEventListener('pointerdown', mark, true)
+    return () => document.removeEventListener('pointerdown', mark, true)
   }, [activeSeam])
   // Asset drag-in (from the Assets tray): the proposed drop point while dragging
   // an asset card over the timeline — drives the insertion line + track tint.
@@ -292,7 +291,7 @@ export default function Timeline(props: TimelineProps) {
   // Keyed by track id so each lane draws its own seam handles.
   const seamsByTrack = useMemo(() => {
     const map: Record<string, Seam[]> = {}
-    for (const { track, items } of laidTracks) map[track.id] = trackSeams(items)
+    for (const { track, items } of laidTracks) map[track.id] = track.locked ? trackSeams(items).filter((s) => s.xfadeMs > 0) : trackSeams(items)
     return map
   }, [laidTracks])
   // The renderer's first NON-EMPTY video track is the base canvas. Reuse the
@@ -322,8 +321,8 @@ export default function Timeline(props: TimelineProps) {
 
   // configRef: gesture/wheel handlers read CURRENT values without re-binding
   // listeners every render.
-  const cfg = useRef({ zoom, durationMs, allItems, markers, playheadMs, fps, selectedClipIds, onSeek, onSelect, minZoom, rows, snapEnabled, razorMode, trimTool, exportRange, onExportRange })
-  cfg.current = { zoom, durationMs, allItems, markers, playheadMs, fps, selectedClipIds, onSeek, onSelect, minZoom, rows, snapEnabled, razorMode, trimTool, exportRange, onExportRange }
+  const cfg = useRef({ project, zoom, durationMs, allItems, markers, playheadMs, fps, selectedClipIds, onSeek, onSelect, minZoom, rows, snapEnabled, razorMode, trimTool, exportRange, onExportRange, names: assetLabels, hasProject: !!project })
+  cfg.current = { project, zoom, durationMs, allItems, markers, playheadMs, fps, selectedClipIds, onSeek, onSelect, minZoom, rows, snapEnabled, razorMode, trimTool, exportRange, onExportRange, names: assetLabels, hasProject: !!project }
   const { savingRange, savingGif, saveNote, onSaveRange, onSaveGif } = useTimelineRangeSaves(cfg)
   const clipActions = useTimelineClipActions({ cfg, setActiveSeam })
   const {
@@ -332,6 +331,7 @@ export default function Timeline(props: TimelineProps) {
     addTrack,
     rippleTrimAtPlayhead,
     deleteSelection,
+    duplicateClips,
     splitItemAt,
     splitAtPlayhead,
     syncByAudio,
@@ -657,14 +657,14 @@ export default function Timeline(props: TimelineProps) {
       if (row && row.id !== it.trackId) {
         if (row.locked) {
           invalid = true
-          invalidReason = `${row.id} is locked`
+          invalidReason = ruleSentence('track.locked-target')
         } else if (row.kind === srcKind) {
           destTrack = row.id
           trackChanged = true
         } else {
           // hovering a different-KIND track: the engine would refuse — disable.
           invalid = true
-          invalidReason = `can't drop on ${row.kind} track`
+          invalidReason = SENTENCES.dropSameKind
         }
       }
       setDropTrackId(row?.id ?? null)
@@ -680,7 +680,8 @@ export default function Timeline(props: TimelineProps) {
       const secs = (delta / 1000).toFixed(2)
       const signed = `${delta >= 0 ? '+' : '−'}${Math.abs(Number(secs)).toFixed(2)}s`
       const modeHint = MOVE_MODE_HINT[rippleOn ? 'insert' : 'overwrite']
-      const where = trackChanged ? `→ ${destTrack}` : `on ${destTrack}`
+      const destRow = (project?.tracks ?? []).find((tr) => tr.id === destTrack); const destName = destRow ? trackDisplayName(destRow, project?.tracks ?? [], trackPresentation(destRow).camera) : destTrack
+      const where = trackChanged ? `→ ${destName}` : `on ${destName}`
       setHud({
         x: g.lastClientX,
         y: g.lastClientY,
@@ -709,7 +710,7 @@ export default function Timeline(props: TimelineProps) {
       setHud({ x: g.lastClientX, y: g.lastClientY, label: shortDur(durMs), sub: 'trim out', tone: 'info' })
       setGhost({ trackId: it.trackId, srcTrackId: it.trackId, startMs: it.startMs, durMs, pending: false })
     }
-  }, [clientXToMs, clientYToRow, applyMarqueeSelection])
+  }, [clientXToMs, clientYToRow, applyMarqueeSelection, project])
 
   const onWinMove = useCallback((e: MouseEvent) => {
     const g = gestureRef.current
@@ -763,7 +764,7 @@ export default function Timeline(props: TimelineProps) {
         void runUserVerb('edit.move_marker', {
           id: g.marker.id, at_ms: mg.atMs,
           rationale: `user drag: marker ${g.marker.id} ${delta >= 0 ? '+' : '−'}${Math.abs(delta / 1000).toFixed(2)}s → ${timecode(mg.atMs)}`,
-        }, `Could not move marker ${g.marker.id}.`)
+        }, couldNotBe('The marker', 'moved'))
       } else if (!wasDrag && dx <= DRAG_THRESHOLD_PX && dy <= DRAG_THRESHOLD_PX && dt <= CLICK_MAX_MS) {
         // A pure click on a marker jumps the playhead to it
         // (the standard NLE bookmark behaviour). Seek to its grab-time at_ms via
@@ -783,16 +784,16 @@ export default function Timeline(props: TimelineProps) {
           setGhost((gh) => (gh ? { ...gh, pending: true } : gh))
           const secs = `${by >= 0 ? '+' : '−'}${Math.abs(by / 1000).toFixed(2)}s`
           if (g.mode === 'slip') {
-            void runUserVerb('edit.slip', { clip: it.id, by_ms: by, rationale: `user slip drag: ${it.id} ${secs}` }, `Could not slip clip ${it.id}.`).then((result) => { if (!result?.ok) setGhost(null) })
+            void runUserVerb('edit.slip', { clip: it.id, by_ms: by, rationale: `user slip drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slipped')).then((result) => { if (!result?.ok) setGhost(null) })
           } else if (g.mode === 'slide') {
-            void runUserVerb('edit.slide_edit', { clip: it.id, by_ms: by, rationale: `user slide drag: ${it.id} ${secs}` }, `Could not slide clip ${it.id}.`).then((result) => { if (!result?.ok) setGhost(null) })
+            void runUserVerb('edit.slide_edit', { clip: it.id, by_ms: by, rationale: `user slide drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slid')).then((result) => { if (!result?.ok) setGhost(null) })
           } else {
             // edit.roll keys the cut on EDITORIAL time (cumulative clip-
             // duration sum, app/core/src/trim_edit.rs roll) — the laid edge
             // (drawn position) drifts left of it after an upstream crossfade.
             // The live HUD/snap-line during the drag stays laid (display).
             const seam = g.mode === 'roll-l' ? it.editorialStartMs : it.editorialStartMs + it.durMs
-            void runUserVerb('edit.roll', { track: it.trackId, at_ms: seam, by_ms: by, rationale: `user roll drag: cut @ ${timecode(seam)} ${secs}` }, 'Could not roll this edit.').then((result) => { if (!result?.ok) setGhost(null) })
+            void runUserVerb('edit.roll', { track: it.trackId, at_ms: seam, by_ms: by, rationale: `user roll drag: cut @ ${timecode(seam)} ${secs}` }, SENTENCES.editNotRolled).then((result) => { if (!result?.ok) setGhost(null) })
           }
         } else setGhost(null)
       } else setGhost(null)
@@ -816,7 +817,7 @@ export default function Timeline(props: TimelineProps) {
             clip: it.id,
             range_ms: [newStart, newEnd],
             rationale: `user ${verbWord}: caption ${it.id} → ${timecode(newStart)}–${timecode(newEnd)}`,
-          }, `Could not ${verbWord} caption ${it.id}.`).then((result) => { if (!result?.ok) setGhost(null) })
+          }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), verbWord === 'retime' ? 'retimed' : 'trimmed')).then((result) => { if (!result?.ok) setGhost(null) })
         } else setGhost(null)
       }
     } else if (wasDrag && g.item) {
@@ -857,9 +858,9 @@ export default function Timeline(props: TimelineProps) {
                 linked: true,
                 rationale: dragRationale(it.id, final.startMs - it.startMs, final.trackId, trackChanged, ripple ? 'insert' : 'overwrite'),
               }).then((result) => {
-                if (showVerbFailure(result, 'Could not move the linked clip.')) setGhost(null)
+                if (showVerbFailure(result, SENTENCES.linkedNotMoved)) setGhost(null)
               }).catch(() => {
-                showVerbFailure({ ok: false }, 'Could not move the linked clip: server unreachable.')
+                showVerbFailure({ ok: false }, SENTENCES.linkedNotMoved)
                 setGhost(null)
               })
             }
@@ -875,9 +876,9 @@ export default function Timeline(props: TimelineProps) {
                 linked: true,
                 rationale: `user trim: clip ${it.id} in ${delta >= 0 ? '+' : '−'}${Math.abs(delta / 1000).toFixed(2)}s → ${shortDur(final.durMs)}`,
               }).then((result) => {
-                if (showVerbFailure(result, 'Could not trim the linked clip start.')) setGhost(null)
+                if (showVerbFailure(result, SENTENCES.linkedStartNotTrimmed)) setGhost(null)
               }).catch(() => {
-                showVerbFailure({ ok: false }, 'Could not trim the linked clip start: server unreachable.')
+                showVerbFailure({ ok: false }, SENTENCES.linkedStartNotTrimmed)
                 setGhost(null)
               })
             } else setGhost(null)
@@ -893,9 +894,9 @@ export default function Timeline(props: TimelineProps) {
                 linked: true,
                 rationale: `user trim: clip ${it.id} out ${delta >= 0 ? '+' : '−'}${Math.abs(delta / 1000).toFixed(2)}s → ${shortDur(final.durMs)}`,
               }).then((result) => {
-                if (showVerbFailure(result, 'Could not trim the linked clip end.')) setGhost(null)
+                if (showVerbFailure(result, SENTENCES.linkedStartNotTrimmed)) setGhost(null)
               }).catch(() => {
-                showVerbFailure({ ok: false }, 'Could not trim the linked clip end: server unreachable.')
+                showVerbFailure({ ok: false }, SENTENCES.linkedStartNotTrimmed)
                 setGhost(null)
               })
             } else setGhost(null)
@@ -1000,8 +1001,11 @@ export default function Timeline(props: TimelineProps) {
       if (pointerIntent.selection) c.onSelect(pointerIntent.selection)
     }
     if (isTrackLocked(item.trackId)) {
+      // Selecting works; an attempt to change the clip is refused in words, nothing is sent.
       e.preventDefault()
       updateSelection()
+      if (c.razorMode && item.kind !== 'caption') refuseLocked(item.trackId)
+      else watchLockedDrag(e, item.trackId)
       return
     }
     // --- Razor click-mode: a clip click splits it at the cursor time ---------
@@ -1042,7 +1046,7 @@ export default function Timeline(props: TimelineProps) {
       if (m !== mode) e.preventDefault() // tool gestures never text-select
     }
     beginGesture(e, m, item)
-  }, [beginGesture, clientXToMs, isTrackLocked, splitItemAt])
+  }, [beginGesture, clientXToMs, isTrackLocked, splitItemAt, refuseLocked, watchLockedDrag])
 
   // Click handler suppression after a drag — the click event fires
   // after mouseup; the flag outlives the session.
@@ -1050,6 +1054,7 @@ export default function Timeline(props: TimelineProps) {
     if (lastGestureWasDrag.current) lastGestureWasDrag.current = false
   }, [])
 
+  useClipKeySelect(scrollRef, cfg)
   // Ruler / playhead handle: seek immediately + scrub session (no element
   // snap on the initial press — timeline behavior contract asymmetry). Used by the PLAYHEAD
   // HANDLE (drag = scrub); the ruler BODY uses onRulerRangeDown below.
@@ -1129,17 +1134,17 @@ export default function Timeline(props: TimelineProps) {
   // Delete a marker by id → edit.remove_marker. The marker disappears from
   // project.markers once the op_applied snapshot lands (panel never owns truth).
   const removeMarkerById = useCallback((id: string, label: string) => {
-    void runUserVerb('edit.remove_marker', { id, rationale: `user delete marker ${id} (“${label}”) (context menu)` }, `Could not delete marker “${label}”.`)
+    void runUserVerb('edit.remove_marker', { id, rationale: `user delete marker ${id} (“${label}”) (context menu)` }, couldNotBe(`The marker “${label}”`, 'deleted'))
   }, [])
   // Rename/recolor/note → edit.update_marker (ONE op, id + position preserved).
   const renameMarkerById = useCallback((id: string, label: string) => {
-    void runUserVerb('edit.update_marker', { id, label, rationale: `user rename marker ${id} → “${label}” (context menu)` }, 'Could not rename the marker.')
+    void runUserVerb('edit.update_marker', { id, label, rationale: `user rename marker ${id} → “${label}” (context menu)` }, couldNotBe('The marker', 'renamed'))
   }, [])
   const noteMarkerById = useCallback((id: string, note: string) => {
-    void runUserVerb('edit.update_marker', { id, note, rationale: note ? `user saved marker ${id} note (context menu)` : `user cleared marker ${id} note (context menu)` }, 'Could not save the marker note.')
+    void runUserVerb('edit.update_marker', { id, note, rationale: note ? `user saved marker ${id} note (context menu)` : `user cleared marker ${id} note (context menu)` }, couldNotBe('The marker note', 'saved'))
   }, [])
   const colorMarkerById = useCallback((id: string, color: MarkerColor | 'none') => {
-    void runUserVerb('edit.update_marker', { id, color, rationale: `user set marker ${id} color ${color} (context menu)` }, 'Could not change the marker color.')
+    void runUserVerb('edit.update_marker', { id, color, rationale: `user set marker ${id} color ${color} (context menu)` }, couldNotBe('The marker color', 'changed'))
   }, [])
   // Close the marker menu on Escape (the backdrop handles click-away).
   useEffect(() => {
@@ -1155,8 +1160,9 @@ export default function Timeline(props: TimelineProps) {
   const onSeamDown = useCallback((e: React.MouseEvent, seam: Seam) => {
     e.stopPropagation()
     e.preventDefault()
+    if (isTrackLocked(seam.trackId)) { refuseLocked(seam.trackId); return }
     setActiveSeam((cur) => (cur && cur.leftId === seam.leftId && cur.rightId === seam.rightId ? null : seam))
-  }, [])
+  }, [isTrackLocked, refuseLocked])
 
   // Event delegation keeps clip rows memoized. The resolver owns the mutually
   // exclusive target contract: locked > gap > clip > empty timeline.
@@ -1235,6 +1241,7 @@ export default function Timeline(props: TimelineProps) {
       if (shouldIgnoreGlobalShortcut(e)) return
       if (document.documentElement.dataset.cutKbscope === 'rail') return
       const c = cfg.current
+      const needsProject = () => !c.hasProject && (refuseInWords(ruleSentence('project.none')), true)
       // Split at the playhead — the hook's splitAtPlayhead owns the whole job:
       // selected clips' tracks (else all video tracks), laid→EDITORIAL at_ms
       // conversion per track, and linked A/V propagation. Shared by the bare
@@ -1264,13 +1271,14 @@ export default function Timeline(props: TimelineProps) {
       // not handled here.
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        void runUserVerb('project.save', {}, 'Could not save the project.')
+        void runUserVerb('project.save', {}, SENTENCES.projectNotSaved)
         return
       }
       // Cut at the playhead — Cmd/Ctrl+B, the common editor shortcut.
       // "cut here" key (alias of the bare S key). Conventions reference.
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'b') {
         e.preventDefault()
+        if (needsProject()) return
         splitAtPlayhead()
         return
       }
@@ -1282,6 +1290,7 @@ export default function Timeline(props: TimelineProps) {
       // linked-A/V expansion, EDITORIAL range_ms, one undo group.
       if (((e.altKey && !e.ctrlKey && !e.metaKey) || (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey)) && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
+        if (needsProject() || explainIfUnavailable(TOOLBAR_KEY_IDS.liftDel)) return
         void deleteSelection(false)
         return
       }
@@ -1312,8 +1321,15 @@ export default function Timeline(props: TimelineProps) {
       // as Alt+1 and Ctrl+K, and the old blanket guard made those saved remaps
       // unreachable despite accepting them in Settings and profile import.
       if (matchesAction(e, 'timeline.split')) {
-        splitAtPlayhead() // split at the playhead (also Cmd/Ctrl+B)
         e.preventDefault()
+        if (needsProject()) return
+        splitAtPlayhead() // split at the playhead (also Cmd/Ctrl+B)
+        return
+      }
+      if (matchesAction(e, 'timeline.duplicate')) {
+        e.preventDefault()
+        if (needsProject()) return
+        void duplicateClips()
         return
       }
       if (matchesAction(e, 'timeline.razor')) {
@@ -1329,53 +1345,40 @@ export default function Timeline(props: TimelineProps) {
       }
       if (matchesAction(e, 'timeline.rippleTrimStart')) {
         e.preventDefault()
+        if (needsProject()) return
         void rippleTrimAtPlayhead('start')
         return
       }
       if (matchesAction(e, 'timeline.rippleTrimEnd')) {
         e.preventDefault()
+        if (needsProject()) return
         void rippleTrimAtPlayhead('end')
         return
       }
       if (matchesAction(e, 'timeline.marker')) {
-        void runUserVerb('edit.add_marker', { at_ms: c.playheadMs, label: `m @ ${timecode(c.playheadMs)}` }, 'Could not add a marker.')
+        if (needsProject()) { e.preventDefault(); return }
+        void runUserVerb('edit.add_marker', { at_ms: c.playheadMs, label: `m @ ${timecode(c.playheadMs)}` }, SENTENCES.markerNotAdded)
         e.preventDefault()
         return
       }
       if (matchesAction(e, 'timeline.prevMarker') || matchesAction(e, 'timeline.nextMarker')) {
-        // JUMP the playhead to the prev/next marker (NLE bookmark-step keys).
-        // edit.seek_marker is a pure READ; the playhead moves via onSeek.
         const direction = matchesAction(e, 'timeline.prevMarker') ? 'prev' : 'next'
-        void runUserVerb('edit.seek_marker', { from_ms: Math.round(c.playheadMs), direction }, 'Could not find the next marker.').then((r) => {
-          const at = r?.ok ? (r.result as { marker?: { at_ms?: number } | null })?.marker?.at_ms : undefined
-          if (typeof at === 'number') cfg.current.onSeek(at)
-        })
         e.preventDefault()
+        if (!needsProject()) jumpToMarker(direction, c)
         return
       }
-      if (matchesAction(e, 'timeline.markIn')) {
-        // Mark IN at the playhead — export-range START (canonical NLE "I").
-        const cur = c.exportRange
-        const inMs = Math.round(c.playheadMs)
-        const outMs = cur && cur[1] > inMs ? cur[1] : Math.round(c.durationMs)
-        if (outMs - inMs >= 50) c.onExportRange([inMs, outMs])
-        e.preventDefault()
-        return
-      }
-      if (matchesAction(e, 'timeline.markOut')) {
-        // Mark OUT at the playhead — export-range END (NLE "O").
-        const cur = c.exportRange
-        const outMs = Math.round(c.playheadMs)
-        const inMs = cur && cur[0] < outMs ? cur[0] : 0
-        if (outMs - inMs >= 50) c.onExportRange([inMs, outMs])
+      if (matchesAction(e, 'timeline.markIn') || matchesAction(e, 'timeline.markOut')) {
+        markRangeKey(matchesAction(e, 'timeline.markIn') ? 'in' : 'out', c)
         e.preventDefault()
         return
       }
       switch (e.key) {
         case '+': case '=':
+          if (explainIfUnavailable(TOOLBAR_KEY_IDS.zoomIn)) break
           applyZoom(c.zoom * ZOOM_KEY_FACTOR, c.playheadMs) // anchor playhead
           break
         case '-':
+          if (explainIfUnavailable(TOOLBAR_KEY_IDS.zoomOut)) break
           applyZoom(c.zoom / ZOOM_KEY_FACTOR, c.playheadMs)
           break
         case 'Delete': case 'Backspace': {
@@ -1386,6 +1389,7 @@ export default function Timeline(props: TimelineProps) {
           // an orphaned audio half kept the timeline long → black-tail
           // export), EDITORIAL range_ms, and one group id so a single Ctrl+Z
           // restores the whole set.
+          if (needsProject() || explainIfUnavailable(TOOLBAR_KEY_IDS.rippleDel)) return
           void deleteSelection(true)
           break
         }
@@ -1396,7 +1400,7 @@ export default function Timeline(props: TimelineProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [applyZoom, deleteSelection, endGesture, fitToWindow, isTrackLocked, rippleTrimAtPlayhead, splitAtPlayhead])
+  }, [applyZoom, deleteSelection, duplicateClips, endGesture, fitToWindow, isTrackLocked, rippleTrimAtPlayhead, splitAtPlayhead])
 
   // laidTracks snapshot for the keyboard handler (avoids re-binding on data).
   const laidTracksRef = useRef(laidTracks)
@@ -1412,7 +1416,10 @@ export default function Timeline(props: TimelineProps) {
     const seams = laidTracksRef.current
       .filter(({ track }) => !isTrackLocked(track.id))
       .flatMap(({ items }) => trackSeams(items))
-    if (!seams.length) return
+    if (!seams.length) {
+      refuseInWords(laidTracksRef.current.some(({ items }) => trackSeams(items).length > 0) ? ruleSentence('track.locked') : SENTENCES.twoClipsFirst)
+      return
+    }
     const sel = c.selectedClipIds
     const nearSelection = sel.length
       ? seams.filter((s) => sel.includes(s.leftId) || sel.includes(s.rightId))
@@ -1452,6 +1459,7 @@ export default function Timeline(props: TimelineProps) {
       if (document.documentElement.dataset.cutKbscope === 'rail') return
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 't') {
         e.preventDefault()
+        if (!cfg.current.hasProject) { refuseInWords(ruleSentence('project.none')); return }
         applyDefaultTransition()
       }
       // The TRIM TOOL cycle key (default T) is remappable via lib/keymap.
@@ -1464,26 +1472,12 @@ export default function Timeline(props: TimelineProps) {
         e.preventDefault()
         openPasteAttributes()
       }
-      // Alt+←/→ SLIPS the single selected clip by 1 frame (Shift+Alt = 10).
-      // Alt+arrows were unbound (Preview's transport handler returns on Alt).
-      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-        const c = cfg.current
-        if (c.selectedClipIds.length !== 1) return
-        const it = c.allItems.find((i) => i.id === c.selectedClipIds[0])
-        if (!it || isTrackLocked(it.trackId)) return
-        e.preventDefault()
-        const frame = Math.max(1, Math.round(1000 / (c.fps || 30)))
-        const frames = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowRight' ? 1 : -1)
-        void runUserVerb('edit.slip', {
-          clip: c.selectedClipIds[0],
-          by_ms: frames * frame,
-          rationale: `user slip ${c.selectedClipIds[0]} ${frames > 0 ? '+' : ''}${frames}f (Alt+arrow)`,
-        }, `Could not slip clip ${c.selectedClipIds[0]}.`)
-      }
+      // Alt+←/→ slips the single selected clip by a frame (Shift+Alt = 10).
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) slipSelectedByKey(e, cfg.current, isTrackLocked, refuseLocked)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [applyDefaultTransition, openPasteAttributes, isTrackLocked])
+  }, [applyDefaultTransition, openPasteAttributes, isTrackLocked, refuseLocked])
 
   // --- render -----------------------------------------------------------------
   const ticks = useMemo(() => {
@@ -1515,6 +1509,7 @@ export default function Timeline(props: TimelineProps) {
       ? selectedMedia[0].speed ?? 1
       : undefined
     : undefined
+  const lockedSelectionTrackIds = useMemo(() => lockedSelectionTracks(allItems, selectedClipIds, rows), [allItems, selectedClipIds, rows])
   const askAgent = useCallback(() => {
     const target = createTimelineChatTarget({
       project,
@@ -1522,7 +1517,7 @@ export default function Timeline(props: TimelineProps) {
       selectedRange: exportRange,
       positionMs: playheadMs,
     })
-    if (!target) return
+    if (!target) { refuseInWords(SENTENCES.waitProjectLoading); return }
     document.dispatchEvent(new CustomEvent('cut:open-chat', { detail: { target } }))
   }, [exportRange, playheadMs, project, selectedClipIds])
 
@@ -1545,6 +1540,7 @@ export default function Timeline(props: TimelineProps) {
         onCycleTrimTool={() => setTrimTool((cur) => (cur === 'select' ? 'slip' : cur === 'slip' ? 'slide' : cur === 'slide' ? 'roll' : 'select'))}
         snapEnabled={snapEnabled}
         selectedClipCount={selectedClipIds.length}
+        minZoom={minZoom} lockedSelectionTrackIds={lockedSelectionTrackIds}
         selectedMedia={selectedMedia}
         selectionSpeed={selectionSpeed}
         hasBeatMarkers={hasBeatMarkers}
@@ -1647,6 +1643,7 @@ export default function Timeline(props: TimelineProps) {
             tracksH={tracksH}
             fullH={fullH}
             snapLineMs={snapLineMs}
+            hasProject={!!project}
             playheadRef={playheadRef}
             onPlayheadMouseDown={onRulerDown}
           />
@@ -1666,7 +1663,7 @@ export default function Timeline(props: TimelineProps) {
                 leftPx={left}
                 topPx={top}
                 onApply={(ms, transition) => applyCrossfade(activeSeam, ms, transition)}
-                onClose={() => setActiveSeam(null)}
+                onClose={(reason) => { if (reason === 'outside' && pressedSeamRef.current) return; setActiveSeam(null) }}
               />
             )
           })()}
@@ -1690,6 +1687,7 @@ export default function Timeline(props: TimelineProps) {
         actions={clipActions}
         onPasteAttributes={openPasteAttributes}
         onOpenTrim={openTrimPopover}
+        onImport={() => document.dispatchEvent(new CustomEvent('cut:open-import'))}
       />
 
       {/* Paste-attributes dialog */}

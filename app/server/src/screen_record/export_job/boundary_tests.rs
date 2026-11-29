@@ -152,11 +152,14 @@ async fn polish_rejects_imported_dangling_raw_and_normal_bakes_before_ffmpeg() {
         )
         .await;
         assert!(!result.ok);
-        assert!(result
-            .error
-            .unwrap()
+        let error = result.error.unwrap();
+        assert!(error
             .message
-            .contains("unsafe recorder cache"));
+            .contains("recording work file cannot be used safely"));
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("Keep the project folder"));
         assert!(!target.exists());
     }
 }

@@ -242,7 +242,10 @@ test('Chat tab migrates local history, shows live agent-started conversations, s
     await page.locator('[data-cut-chat-conversation="chat_unknown_99"]').click()
     await page.locator('[data-cut-chat-unreadable-detail]').waitFor({ timeout: 5_000 })
     assert.ok(((await page.locator('[data-cut-chat-unreadable-detail]').textContent()) ?? '').includes('Saved in a newer format (version 99)'))
-    assert.equal(await page.locator('[data-cut-chat-input]').isDisabled(), true, 'an unreadable conversation cannot take a new message')
+    // The box is read-only (not disabled) and Send says why it waits (WP20 greying).
+    assert.notEqual(await page.locator('[data-cut-chat-input]').getAttribute('readonly'), null, 'an unreadable conversation cannot take a new message')
+    assert.equal(await page.locator('[data-cut-action="chat-send"]').getAttribute('aria-disabled'), 'true')
+    assert.equal(await page.locator('[data-cut-action="chat-send"]').getAttribute('data-cut-availability-rule'), 'transcript.chat-unreadable')
     // Its one button leaves the unreadable conversation and starts a new one.
     await page.locator('[data-cut-chat-unreadable-detail] [data-cut-chat-new]').click()
     await page.locator('[data-cut-chat-unreadable-detail]').waitFor({ state: 'detached', timeout: 5_000 })

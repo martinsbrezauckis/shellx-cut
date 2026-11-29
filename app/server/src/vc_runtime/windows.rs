@@ -307,7 +307,7 @@ fn run_installer(installer: &Path, log: &Path) -> Result<u32, CutError> {
                     error_codes::JOB_FAILED,
                     "lost track of Microsoft's installer",
                     e.to_string(),
-                ))
+                ).with_suggested_action("check Windows Apps for the Visual C++ runtime; if present choose Check again, otherwise choose Install again"))
             }
         }
     }
@@ -328,7 +328,7 @@ pub(super) fn install(
             error_codes::UNSUPPORTED_PLATFORM,
             "Microsoft publishes no Visual C++ Redistributable for this processor",
             std::env::consts::ARCH.to_string(),
-        )
+        ).with_suggested_action("use a supported x64 or ARM64 Windows computer for captions and other features that need this runtime")
     })?;
     let staging = staging_dir()?;
     let installer = staging.path().join("vc_redist.exe");
@@ -344,8 +344,11 @@ pub(super) fn install(
     if cancelled() {
         return Err(CutError::new(
             error_codes::JOB_FAILED,
-            "cancelled before Microsoft's installer started",
+            "canceled before Microsoft's installer started",
             "nothing was installed; the download was discarded",
+        )
+        .with_suggested_action(
+            "choose Install again when you are ready to approve the Windows installer prompt",
         ));
     }
     progress(0.5, "checking Microsoft's signature");

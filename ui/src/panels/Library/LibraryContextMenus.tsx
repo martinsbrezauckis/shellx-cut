@@ -1,8 +1,8 @@
-import { useState } from 'react'
-import { Availability } from '../../lib/availability'
+import { greyAnswer } from '../../lib/availability'
 import type { LibItem } from '../../lib/client'
-import ContextMenuFrame from '../../components/ContextMenuFrame'
+import { ContextMenu, type MenuEntry } from '../../ds/overlays'
 import { Icon } from '../../icons'
+import { itemFacts } from './model'
 
 export type LibraryFolderMenuState = { x: number; y: number; name: string }
 export type LibraryCardMenuState = { x: number; y: number; id: string }
@@ -12,7 +12,6 @@ export interface LibraryContextMenusProps {
   cardMenu: LibraryCardMenuState | null
   cardMenuItem: LibItem | null
   hasProject: boolean
-  busy: string | null
   folders: string[]
   onCloseFolderMenu: () => void
   onCloseCardMenu: () => void
@@ -26,14 +25,21 @@ export interface LibraryContextMenusProps {
   onRelink: (item: LibItem) => void
   onMakePortable: (item: LibItem) => void
   onRemove: (item: LibItem) => void
+  /** The desktop build can choose a file to relink (the web build never draws Relink). */
+  canRelink: boolean
 }
 
+/**
+ * The Library's two context menus on the shared ContextMenu. Each is built FOR its thing: an item that does not apply to
+ * what was right-clicked is not drawn (no project: no Add to project / Insert at playhead; no folder: no Move; a source that
+ * is online or a stored copy: no Relink; a stored copy or a missing source: no Keep a copy). A missing source greys Add to project
+ * and Insert at playhead with its reason. While another operation runs the items stay ready; the handler refuses after the click.
+ */
 export function LibraryContextMenus({
   folderMenu,
   cardMenu,
   cardMenuItem,
   hasProject,
-  busy,
   folders,
   onCloseFolderMenu,
   onCloseCardMenu,
@@ -47,164 +53,111 @@ export function LibraryContextMenus({
   onRelink,
   onMakePortable,
   onRemove,
+  canRelink,
 }: LibraryContextMenusProps) {
-  const [moveOpen, setMoveOpen] = useState(false)
-  const canUseCard = !!cardMenuItem && hasProject && busy !== cardMenuItem.id && cardMenuItem.media_ok !== false
-  const cardUseReason = !hasProject ? 'Open a project first'
-    : cardMenuItem?.media_ok === false ? 'Relink the missing source first'
-      : busy === cardMenuItem?.id ? 'This Library item is already being updated'
-        : 'Use this Library item in the open project'
+  const item = cardMenuItem
+  const facts = item ? itemFacts(item, hasProject) : null
+  const sourceMissingAnswer = facts?.sourceMissing ? greyAnswer({ 'source.offline': true }) : undefined
+
   return (
     <>
       {folderMenu && (
-        <ContextMenuFrame
-          x={folderMenu.x}
-          y={folderMenu.y}
-          menuId="data-cut-library-folder-menu"
-          backdropId="data-cut-library-folder-ctx-backdrop"
-          className="lb-ctx"
-          backdropClassName="lb-ctx-backdrop"
-          ariaLabel={`Folder ${folderMenu.name} menu`}
+        <ContextMenu
+          at={{ x: folderMenu.x, y: folderMenu.y }}
+          label={`Folder ${folderMenu.name} menu`}
+          data-cut-library-folder-menu=""
+          items={[
+            {
+              label: 'Rename folder',
+              icon: <Icon name="edit" size={14} />,
+              'data-cut-library-folder-ctx': 'rename',
+              onSelect: () => onStartRename(folderMenu.name),
+            },
+            {
+              label: 'Remove folder',
+              icon: <Icon name="trash" size={14} />,
+              danger: true,
+              'data-cut-library-folder-ctx': 'delete',
+              onSelect: () => onRemoveFolder(folderMenu.name),
+            },
+          ]}
           onClose={onCloseFolderMenu}
-        >
-            <button className="lb-ctx__item" data-cut-library-folder-ctx="rename" role="menuitem" onClick={() => onStartRename(folderMenu.name)}>
-              <Icon name="edit" size={14} /> Rename folder
-            </button>
-            <button
-              className="lb-ctx__item lb-ctx__item--danger"
-              data-cut-library-folder-ctx="delete"
-              role="menuitem"
-              onClick={() => {
-                onRemoveFolder(folderMenu.name)
-                onCloseFolderMenu()
-              }}
-            >
-              <Icon name="trash" size={14} /> Delete folder
-            </button>
-        </ContextMenuFrame>
+        />
       )}
-
-      {cardMenu && cardMenuItem && (
-        <ContextMenuFrame
-          x={cardMenu.x}
-          y={cardMenu.y}
-          menuId="data-cut-library-card-menu"
-          backdropId="data-cut-library-card-ctx-backdrop"
-          className="lb-ctx"
-          backdropClassName="lb-ctx-backdrop"
-          ariaLabel={`${cardMenuItem.name} Library menu`}
+      {cardMenu && item && facts && (
+        <ContextMenu
+          at={{ x: cardMenu.x, y: cardMenu.y }}
+          label={`${item.name} Library menu`}
+          data-cut-library-card-menu=""
+          items={[
+            {
+              label: 'Add to project',
+              icon: <Icon name="import" size={14} />,
+              hidden: !facts.showProjectActions,
+              availability: sourceMissingAnswer,
+              'data-cut-action': 'library-ctx-toproject',
+              'data-cut-library-card-ctx': 'toproject',
+              onSelect: () => onAddToProject(item),
+            },
+            {
+              label: 'Insert at playhead',
+              icon: <Icon name="plus" size={14} />,
+              hidden: !facts.showProjectActions,
+              availability: sourceMissingAnswer,
+              'data-cut-action': 'library-ctx-insert',
+              'data-cut-library-card-ctx': 'insert',
+              onSelect: () => onInsertAtPlayhead(item),
+            },
+            {
+              label: item.favorite ? 'Unpin' : 'Pin to top',
+              icon: <Icon name="favorite" size={14} />,
+              'data-cut-library-card-ctx': 'favorite',
+              onSelect: () => onToggleFavorite(item),
+            },
+            {
+              label: 'Edit tags',
+              icon: <Icon name="bookmark" size={14} />,
+              'data-cut-library-card-ctx': 'tag',
+              onSelect: () => onEditTags(item),
+            },
+            {
+              type: 'submenu',
+              label: 'Move to folder…',
+              icon: <Icon name="folder" size={14} />,
+              hidden: folders.length === 0,
+              'data-cut-library-card-ctx': 'move',
+              items: [
+                { label: 'No folder', 'data-cut-library-card-move': '', onSelect: () => onMoveTo(item, '') },
+                ...folders.map((folder): MenuEntry => ({ label: folder, 'data-cut-library-card-move': folder, onSelect: () => onMoveTo(item, folder) })),
+              ],
+            },
+            {
+              label: 'Relink source…',
+              icon: <Icon name="link" size={14} />,
+              hidden: !facts.showRelink || !canRelink,
+              'data-cut-action': 'library-card-ctx',
+              'data-cut-library-card-ctx': 'relink',
+              onSelect: () => onRelink(item),
+            },
+            {
+              label: 'Keep a copy',
+              icon: <Icon name="copy" size={14} />,
+              hidden: !facts.showKeepCopy,
+              'data-cut-action': 'library-ctx-portable',
+              'data-cut-library-card-ctx': 'portable',
+              onSelect: () => onMakePortable(item),
+            },
+            { type: 'separator' },
+            {
+              label: 'Remove',
+              icon: <Icon name="trash" size={14} />,
+              danger: true,
+              'data-cut-library-card-ctx': 'remove',
+              onSelect: () => onRemove(item),
+            },
+          ]}
           onClose={onCloseCardMenu}
-        >
-            <button
-              className="lb-ctx__item"
-              data-cut-library-card-ctx="toproject"
-              role="menuitem"
-              disabled={!canUseCard}
-              title={cardUseReason}
-              aria-description={!canUseCard ? cardUseReason : undefined}
-              onClick={() => {
-                onAddToProject(cardMenuItem)
-                onCloseCardMenu()
-              }}
-            >
-              <Icon name="import" size={14} /> Add to project
-            </button>
-            <button
-              className="lb-ctx__item"
-              data-cut-library-card-ctx="insert"
-              role="menuitem"
-              disabled={!canUseCard}
-              title={cardUseReason}
-              aria-description={!canUseCard ? cardUseReason : undefined}
-              onClick={() => {
-                onInsertAtPlayhead(cardMenuItem)
-                onCloseCardMenu()
-              }}
-            >
-              <Icon name="plus" size={14} /> Insert at playhead
-            </button>
-            <button
-              className="lb-ctx__item"
-              data-cut-library-card-ctx="favorite"
-              role="menuitem"
-              onClick={() => {
-                onToggleFavorite(cardMenuItem)
-                onCloseCardMenu()
-              }}
-            >
-              <Icon name="favorite" size={14} /> {cardMenuItem.favorite ? 'Unpin' : 'Pin to top'}
-            </button>
-            <button
-              className="lb-ctx__item"
-              data-cut-library-card-ctx="tag"
-              role="menuitem"
-              onClick={() => {
-                onEditTags(cardMenuItem)
-                onCloseCardMenu()
-              }}
-            >
-              <Icon name="bookmark" size={14} /> Edit tags
-            </button>
-            <button
-              className="lb-ctx__item"
-              data-cut-library-card-ctx="move"
-              role="menuitem"
-              aria-expanded={moveOpen}
-              title="Move this item to a Library folder"
-              onClick={() => setMoveOpen((current) => !current)}
-            >
-              <Icon name="folder" size={14} /> Move to folder…
-            </button>
-            {moveOpen && (
-              <div className="lb-ctx__sub" data-cut-library-card-move-list role="group">
-                <button className="lb-ctx__item lb-ctx__item--sub" data-cut-library-card-move="" role="menuitem" onClick={() => { onMoveTo(cardMenuItem, ''); onCloseCardMenu() }}>No folder</button>
-                {folders.map((folder) => <button key={folder} className="lb-ctx__item lb-ctx__item--sub" data-cut-library-card-move={folder} role="menuitem" onClick={() => { onMoveTo(cardMenuItem, folder); onCloseCardMenu() }}>{folder}</button>)}
-              </div>
-            )}
-            {cardMenuItem.media_ok === false && cardMenuItem.src_path && !cardMenuItem.blob && (
-              <Availability rule="shell.desktop">
-                <button
-                  className="lb-ctx__item"
-                  data-cut-action="library-card-ctx"
-                  data-cut-library-card-ctx="relink"
-                  role="menuitem"
-                  disabled={busy === cardMenuItem.id}
-                  title={busy === cardMenuItem.id ? 'This Library item is already being updated' : 'Choose the same media file at its new location'}
-                  aria-description={busy === cardMenuItem.id ? 'This Library item is already being updated' : undefined}
-                  onClick={() => { onRelink(cardMenuItem); onCloseCardMenu() }}
-                >
-                  <Icon name="link" size={14} /> Relink source…
-                </button>
-              </Availability>
-            )}
-            {cardMenuItem.media_ok !== false && cardMenuItem.src_path && !cardMenuItem.blob && (
-              <button
-                className="lb-ctx__item"
-                data-cut-library-card-ctx="portable"
-                role="menuitem"
-                disabled={busy === cardMenuItem.id}
-                title={busy === cardMenuItem.id ? 'This Library item is already being updated' : 'Store a copy in the Library so the item still works if the original moves'}
-                aria-description={busy === cardMenuItem.id ? 'This Library item is already being updated' : undefined}
-                onClick={() => {
-                  onMakePortable(cardMenuItem)
-                  onCloseCardMenu()
-                }}
-              >
-                <Icon name="copy" size={14} /> Keep a copy
-              </button>
-            )}
-            <button
-              className="lb-ctx__item lb-ctx__item--danger"
-              data-cut-library-card-ctx="remove"
-              role="menuitem"
-              onClick={() => {
-                onRemove(cardMenuItem)
-                onCloseCardMenu()
-              }}
-            >
-              <Icon name="trash" size={14} /> Remove
-            </button>
-        </ContextMenuFrame>
+        />
       )}
     </>
   )

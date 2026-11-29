@@ -7,8 +7,34 @@ pub(super) fn no_lib_item(id: &str) -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         format!("no library item '{id}'"),
-        "list items with library.list".to_string(),
+        format!("item '{id}' is absent from the current library"),
     )
+    .with_suggested_action("Call library.list and choose an item id from its results.")
+}
+
+/// A missing recorded path cannot identify an unrelated selected file. Other
+/// identity failures must be reported rather than treated as no match.
+fn same_source(a: &Path, b: &Path) -> Result<bool, CutError> {
+    match a.canonicalize() {
+        Ok(canonical) if canonical == b => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(source_identity_error(a, b, error)),
+        Ok(_) => {}
+    }
+    same_file::is_same_file(a, b).map_err(|error| source_identity_error(a, b, error))
+}
+
+fn source_identity_error(a: &Path, b: &Path, error: std::io::Error) -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cannot identify this Library source",
+        format!(
+            "Cannot compare {} with {}: {error}",
+            a.display(),
+            b.display()
+        ),
+    )
+    .with_suggested_action("Check access to both files, then try adding the source again.")
 }
 
 /// Resolve library.add's source: a `path` (a file to add) OR an `asset` id in the
@@ -17,35 +43,114 @@ async fn resolve_library_source(
     state: &AppState,
     path: Option<String>,
     asset: Option<String>,
-) -> Result<(PathBuf, Option<String>), CutError> {
+) -> Result<(PathBuf, Vec<crate::project_copy_source::Admission>), CutError> {
     match (path, asset) {
         (Some(_), Some(_)) => {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "library.add needs exactly one of path or asset",
-                "pass a file path, or an in-project asset id, not both",
+                "both path and asset were supplied for one library item",
+            )
+            .with_suggested_action("Pass only path or only asset to library.add."));
+        }
+        (Some(p), None) => {
+            let path = PathBuf::from(p);
+            let canonical = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                // A path that does not exist is no project asset's source and cannot be copied:
+                // the add itself refuses it with its own "does not exist" answer, as before.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok((path, Vec::new()));
+                }
+                Err(error) => {
+                    return Err(CutError::new(
+                        error_codes::CONFLICT,
+                        "Cannot identify this Library source",
+                        format!("{} could not be identified: {error}", path.display()),
+                    )
+                    .with_suggested_action(
+                        "Choose an existing, accessible media file and try again.",
+                    ));
+                }
+            };
+            let records = {
+                let guard = state.project.read().await;
+                if let Some(store) = guard.as_ref() {
+                    let mut records = Vec::new();
+                    for asset in store.project.assets.values() {
+                        let recorded = Path::new(&asset.path);
+                        let resolved = if recorded.is_absolute() {
+                            recorded.to_path_buf()
+                        } else {
+                            store.dir.join(recorded)
+                        };
+                        if same_source(&resolved, &canonical)? {
+                            records.push((asset.path.clone(), asset.hash.clone()));
+                        }
+                    }
+                    Some((store.dir.clone(), records))
+                } else {
+                    None
+                }
+            };
+            let mut admissions = Vec::new();
+            if let Some((project_dir, records)) = records {
+                for (recorded_path, recorded_hash) in records {
+                    let admission = crate::project_copy_source::admit(
+                        &project_dir, &recorded_path, &recorded_hash,
+                        "Relink this file or add it to the project again, then add it to the Library.",
+                    )?;
+                    if !same_source(&admission.canonical, &canonical)? {
+                        return Err(CutError::new(
+                            error_codes::CONFLICT,
+                            format!("{} changed location while being checked.", Path::new(&recorded_path).file_name().unwrap_or_default().to_string_lossy()),
+                            format!("{recorded_path} resolved to a different file during the Library check"),
+                        ).with_suggested_action("Relink this file or add it to the project again, then add it to the Library."));
+                    }
+                    admissions.push(admission);
+                }
+            }
+            return Ok((
+                if admissions.is_empty() {
+                    path
+                } else {
+                    canonical
+                },
+                admissions,
             ));
         }
-        (Some(p), None) => return Ok((PathBuf::from(p), None)),
         (None, Some(aid)) => {
-            let guard = state.project.read().await;
-            let store = guard.as_ref().ok_or_else(no_project)?;
-            let a = store.project.assets.get(&aid).ok_or_else(|| {
-                CutError::new(
-                    error_codes::NOT_FOUND,
-                    format!("no asset '{aid}' in the open project"),
-                    "pass a path, or an asset id from project.state".to_string(),
-                )
-            })?;
-            return Ok((PathBuf::from(&a.path), Some(a.hash.clone())));
+            let (project_dir, recorded_path, recorded_hash) = {
+                let guard = state.project.read().await;
+                let store = guard.as_ref().ok_or_else(no_project)?;
+                let a = store.project.assets.get(&aid).ok_or_else(|| {
+                    CutError::new(
+                        error_codes::NOT_FOUND,
+                        format!("no asset '{aid}' in the open project"),
+                        "the open project has no asset with that id",
+                    )
+                    .with_suggested_action(
+                        "Call project.state for current asset ids, or pass a file path to library.add.",
+                    )
+                })?;
+                (store.dir.clone(), a.path.clone(), a.hash.clone())
+            };
+            let admission = crate::project_copy_source::admit(
+                &project_dir,
+                &recorded_path,
+                &recorded_hash,
+                "Relink this file or add it to the project again, then add it to the Library.",
+            )?;
+            return Ok((admission.canonical.clone(), vec![admission]));
         }
         (None, None) => {}
     }
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         "library.add needs path or asset".to_string(),
-        "pass a file path, or an in-project asset id".to_string(),
-    ))
+        "neither path nor asset was supplied",
+    )
+    .with_suggested_action("Pass a file path or an in-project asset id to library.add."))
 }
 
 /// library.add{path?|asset?, name?, tags?, folder?, copy?, source?} — validate +
@@ -73,9 +178,10 @@ pub(in crate::dispatch) async fn library_add(
             error_codes::INVALID_ARGS,
             format!("unknown library.add source '{source}'"),
             "source must be 'user' or 'agent'",
-        ));
+        )
+        .with_suggested_action("Pass source as 'user' or 'agent' to library.add."));
     }
-    let (path, known_hash) = resolve_library_source(state, a.path, a.asset).await?;
+    let (path, admission) = resolve_library_source(state, a.path, a.asset).await?;
     let item = run_blocking("library.add", move || {
         crate::library::add_from_path(
             &path,
@@ -84,13 +190,17 @@ pub(in crate::dispatch) async fn library_add(
             folder,
             copy,
             &source,
-            known_hash,
+            admission,
             crate::library::now_ms(),
         )
     })
     .await?;
     Ok(VerbResult::ok(json!({ "item": item })))
 }
+
+#[cfg(test)]
+#[path = "library_handlers_tests.rs"]
+mod source_tests;
 
 /// library.relink{id,path} — repoint a missing linked item to the same media
 /// bytes at a new path. Managed copies and different content are rejected.
@@ -131,6 +241,9 @@ pub(in crate::dispatch) async fn library_list(args: Value) -> Result<VerbResult,
             error_codes::INVALID_ARGS,
             format!("unknown library collection '{collection}'"),
             "collection must be 'all', 'favorites', or 'missing'",
+        )
+        .with_suggested_action(
+            "Pass collection as 'all', 'favorites', or 'missing' to library.list.",
         ));
     }
     let offset = a.offset.unwrap_or(0);
@@ -144,8 +257,12 @@ pub(in crate::dispatch) async fn library_list(args: Value) -> Result<VerbResult,
                 "library.list limit must be between 1 and {}",
                 crate::library::LIBRARY_LIST_MAX_LIMIT
             ),
-            "request a bounded page",
-        ));
+            format!("the requested limit is {limit}"),
+        )
+        .with_suggested_action(format!(
+            "Pass a limit from 1 through {} to library.list.",
+            crate::library::LIBRARY_LIST_MAX_LIMIT
+        )));
     }
     if a.ids
         .as_ref()
@@ -157,8 +274,15 @@ pub(in crate::dispatch) async fn library_list(args: Value) -> Result<VerbResult,
                 "library.list accepts at most {} exact ids",
                 crate::library::LIBRARY_LIST_MAX_IDS
             ),
-            "split larger exact-membership checks into bounded batches",
-        ));
+            format!(
+                "the request contains {} exact ids",
+                a.ids.as_ref().map_or(0, Vec::len)
+            ),
+        )
+        .with_suggested_action(format!(
+            "Split the ids into groups of at most {} and call library.list for each group.",
+            crate::library::LIBRARY_LIST_MAX_IDS
+        )));
     }
     let ids = a
         .ids

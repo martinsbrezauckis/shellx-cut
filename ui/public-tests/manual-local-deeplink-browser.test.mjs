@@ -81,7 +81,7 @@ test('built mock editor opens contextual manual articles locally without reveali
       const panel = page.locator('[data-cut-local-manual]').first()
       const article = page.locator(`[data-cut-local-manual-feature="${featureId}"]`).first()
       await article.waitFor({ state: 'visible' })
-      assert.equal(await article.getAttribute('aria-current'), 'page', `${featureId} is selected in the local panel`)
+      assert.equal(await article.getAttribute('aria-current'), 'true', `${featureId} is selected in the local panel`)
       assert.equal(await page.locator('[data-cut-highlight]').count(), 0, `${featureId} does not reveal Cut before Show in Cut`)
       assert.equal(await page.locator('[data-cut-environment]').count(), 0, `${featureId} does not open an editor panel before Show in Cut`)
       await page.locator('[data-cut-local-manual-close]').first().click()

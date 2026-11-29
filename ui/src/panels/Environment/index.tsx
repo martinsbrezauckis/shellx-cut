@@ -11,14 +11,15 @@
 // download action goes through system.fetch_tool (handled inside EnvCards).
 // Callers: App.tsx. Deps: EnvCards, lib/doctor, environment.css.
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { DoctorReport } from '../../lib/doctor'
 import { openCutManual } from '../../lib/manual'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
+import { Button } from '../../ds/controls'
+import { Dialog, Drawer } from '../../ds/overlays'
 import EnvCards from './EnvCards'
 import SettingsCategoryContent from './SettingsCategoryContent'
 import SettingsShell from './SettingsShell'
-import type { SettingsCategoryId } from './settingsModel'
+import { settingsCategory, type SettingsCategoryId } from './settingsModel'
 import './environment.css'
 
 interface CommonProps {
@@ -63,15 +64,15 @@ function SetupPath({ essentialMissing }: { essentialMissing: boolean }) {
           <span>Connect Codex, Claude, or Grok when you want Generate or chat workflows.</span>
         </div>
       </div>
-      <button
-        type="button"
-        className="env-btn env-btn--ghost env-setup-manual"
+      <Button
+        className="env-setup-manual"
+
         data-cut-setup-manual
+        tooltip="Open the setup guide in the bundled manual"
         onClick={() => openCutManual('cut.preview.ffmpeg_setup')}
-        title="Open the setup guide in the bundled manual"
       >
         Setup guide
-      </button>
+      </Button>
     </section>
   )
 }
@@ -82,54 +83,39 @@ function SetupPath({ essentialMissing }: { essentialMissing: boolean }) {
 
 /** First-run wizard. Shown when an essential dep is missing. Dismissible. */
 export function StartWizard({ report, onRefresh, onClose }: CommonProps) {
-  const overlay = useBlockingOverlay<HTMLDivElement>(onClose, Boolean(report))
-
   if (!report) return null
   const essentialMissing = !report.essential_ok
 
   return (
-    <div className="env-scrim" data-cut-wizard-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <div
-        ref={overlay.dialogRef}
-        className="env-modal"
-        data-cut-wizard
-        data-cut-wizard-open="true"
-        data-cut-env-scanned-at={report.scanned_at}
-        data-cut-blocking-overlay
-        data-cut-wizard-essential-ok={report.essential_ok}
-        role="dialog"
-        aria-modal="true"
-        aria-label="ShellX Cut setup"
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-      >
-        <header className="env-modal-head">
-          <div>
-            <h2 className="env-modal-title">Welcome to ShellX Cut</h2>
-            <p className="env-modal-sub">
-              {essentialMissing
-                ? 'One essential tool is missing. Install it to start editing — the rest is optional.'
-                : 'Your environment is ready. Here is what ShellX Cut found.'}
-            </p>
-          </div>
-          <button className="env-btn env-btn--ghost" data-cut-wizard-refresh onClick={onRefresh} title="Check this machine again">
+    <Dialog
+      size="lg"
+      title="Welcome to ShellX Cut"
+      description={essentialMissing
+        ? 'One essential tool is missing. Install it to start editing — the rest is optional.'
+        : 'Your environment is ready. Here is what ShellX Cut found.'}
+      className="env-modal"
+      data-cut-wizard
+      data-cut-wizard-open="true"
+      data-cut-env-scanned-at={report.scanned_at}
+      data-cut-wizard-essential-ok={report.essential_ok}
+      scrimProps={{ 'data-cut-wizard-scrim': '' }}
+      closeProps={{ 'data-cut-wizard-close': '' }}
+      onClose={() => onClose()}
+      footer={(
+        <>
+          <Button data-cut-wizard-refresh tooltip="Check this machine again" onClick={() => void onRefresh()}>
             Re-scan
-          </button>
-        </header>
-
-        <div className="env-modal-body">
-          <SetupPath essentialMissing={essentialMissing} />
-          <EnvCards report={report} onChanged={onRefresh} groups={['tools']} showMeta={false} />
-        </div>
-
-        <footer className="env-modal-foot">
-          {/* never blocks the editor — non-essentials are skippable */}
-          <button className="env-btn env-btn--secondary" data-cut-wizard-dismiss onClick={onClose}>
+          </Button>
+          {/* never blocks the editor: non-essentials are skippable */}
+          <Button variant="primary" data-cut-wizard-dismiss onClick={onClose}>
             {essentialMissing ? 'Continue without' : 'Start editing'}
-          </button>
-        </footer>
-      </div>
-    </div>
+          </Button>
+        </>
+      )}
+    >
+      <SetupPath essentialMissing={essentialMissing} />
+      <EnvCards report={report} onChanged={onRefresh} groups={['tools']} showMeta={false} />
+    </Dialog>
   )
 }
 
@@ -150,9 +136,25 @@ export function EnvironmentPanel({
   initialCategory = 'overview',
   onCategoryChange,
 }: EnvironmentPanelProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const [active, setActive] = useState<SettingsCategoryId>(initialCategory)
   const [query, setQuery] = useState('')
+  // A scan that answers with nothing is a failed read (known, not guessed):
+  // the pages say so with a Re-scan step instead of "Checking..." forever.
+  const [scanFailed, setScanFailed] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const rescan = useCallback(async () => {
+    setScanning(true)
+    try {
+      const next = await onRefresh()
+      setScanFailed(next === null)
+      return next
+    } catch {
+      setScanFailed(true)
+      return null
+    } finally {
+      setScanning(false)
+    }
+  }, [onRefresh])
   // ui.open can navigate between Settings destinations while this drawer is
   // already mounted. Keep the internal category synchronized with that route.
   useEffect(() => setActive(initialCategory), [initialCategory])
@@ -162,41 +164,37 @@ export function EnvironmentPanel({
   }
 
   return (
-    <div className="env-scrim" data-cut-environment-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="env-drawer env-settings-shell"
-        data-cut-environment
-        data-cut-environment-open="true"
-        data-cut-env-scanned-at={report?.scanned_at}
-        data-cut-blocking-overlay
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-      >
-        <SettingsShell
+    <Drawer
+      size="lg"
+      title="Settings"
+      description={settingsCategory(active).description}
+      className="env-settings-shell settings-drawer"
+      data-cut-environment
+      data-cut-environment-open="true"
+      data-cut-env-scanned-at={report?.scanned_at}
+      scrimProps={{ 'data-cut-environment-scrim': '' }}
+      closeProps={{ 'data-cut-environment-close': '' }}
+      onClose={() => onClose()}
+      headerActions={(
+        <Button data-cut-environment-refresh busy={scanning} tooltip="Check tools and services again" onClick={() => void rescan()}>
+          {scanning ? 'Checking…' : 'Re-scan'}
+        </Button>
+      )}
+    >
+      <SettingsShell active={active} onActive={navigateCategory} query={query} onQuery={setQuery}>
+        <SettingsCategoryContent
           active={active}
-          onActive={navigateCategory}
-          query={query}
-          onQuery={setQuery}
-          onRefresh={onRefresh}
-          onClose={onClose}
-        >
-          <SettingsCategoryContent
-            active={active}
-            report={report}
-            onRefresh={onRefresh}
-            onNavigate={navigateCategory}
-            onOpenRecording={onOpenRecording}
-            onOpenAssets={onOpenAssets}
-            assetPaths={assetPaths}
-            hasProject={hasProject}
-            projectSession={projectSession}
-          />
-        </SettingsShell>
-      </aside>
-    </div>
+          report={report}
+          scanFailed={scanFailed && !report}
+          onRefresh={rescan}
+          onNavigate={navigateCategory}
+          onOpenRecording={onOpenRecording}
+          onOpenAssets={onOpenAssets}
+          assetPaths={assetPaths}
+          hasProject={hasProject}
+          projectSession={projectSession}
+        />
+      </SettingsShell>
+    </Drawer>
   )
 }

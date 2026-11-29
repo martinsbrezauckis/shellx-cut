@@ -4,7 +4,14 @@ import type { DoctorReport } from '../lib/doctor'
 import type { AgentChatPrefill } from '../lib/evidenceAttachments'
 import { isEditableTarget } from '../lib/dom'
 import { Icon } from '../icons'
-import Divider from '../layout/Divider'
+import { Resizer } from '../ds/containers'
+import { Button, IconButton, Tabs, tabPanelProps } from '../ds/controls'
+import { EmptyState } from '../ds/feedback'
+import { AvailabilityGroup } from '../lib/availability'
+import EdgeTab from './EdgeTab'
+import SurfaceLoading from './SurfaceLoading'
+import { pressClosesRail } from './railDismiss'
+import type { SplitterKeys } from './useAppLayoutController'
 import {
   armPanelAttempt,
   confirmPanelPainted,
@@ -31,9 +38,14 @@ interface AppRightRailProps {
   layout: LayoutState
   setLayout: Dispatch<SetStateAction<LayoutState>>
   dragRail: (clientX: number, clientY: number) => void
+  /** The rail's width after the shell's give-way (app/shellColumns.ts); the saved width when absent. */
+  railPx?: number
+  /** Keyboard range and double-click reset of the rail splitter. */
+  railKeys: SplitterKeys
   project: Project | null
   /** App increments this before every confirmed project open/close. */
   projectSession: number
+  currentProjectSession: () => number
   /** Ephemeral project.state revision; do not fold it into durable Project. */
   projectRevision?: string | null
   doctor: DoctorReport | null
@@ -45,14 +57,6 @@ interface AppRightRailProps {
   agentChatPrefill: AgentChatPrefill | null
   onUndo: () => void
   onRedo: () => void
-}
-
-function SurfaceLoading({ label = 'Loading' }: { label?: string }) {
-  return (
-    <div className="app__loading" data-cut-loading>
-      {label}
-    </div>
-  )
 }
 
 const rightTabs: ReadonlyArray<readonly [RightTab, string]> = [
@@ -103,8 +107,11 @@ export default function AppRightRail({
   layout,
   setLayout,
   dragRail,
+  railPx,
+  railKeys,
   project,
   projectSession,
+  currentProjectSession,
   projectRevision,
   doctor,
   ops,
@@ -200,10 +207,7 @@ export default function AppRightRail({
     if (hidden || !railOpen || railPinned) return
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null
-      if (!target) return
-      if (railRef.current?.contains(target)) return
-      if (target.closest('[data-cut-action="expand-rail"]')) return
-      if (target.closest('[data-cut-timeline-automation]')) return
+      if (!pressClosesRail(target, (inside) => railRef.current?.contains(inside as unknown as Node) ?? false)) return
       setLayout((l) => ({ ...l, railCollapsed: true }))
     }
     document.addEventListener('pointerdown', onPointerDown, true)
@@ -221,107 +225,96 @@ export default function AppRightRail({
 
   return (
     <>
-      {railOpen && railPinned && <Divider orient="v" id="rail" onDrag={dragRail} />}
+      {railOpen && railPinned && <Resizer axis="x" id="rail" data-cut-divider="rail" invert label="Resize the tools rail" onDrag={dragRail} {...railKeys} />}
       {layout.railCollapsed && (
-        <button
-          className={`app__side-expand app__side-expand--right${selectedClipId ? ' app__side-expand--has-selection' : ''}`}
-          data-cut-action="expand-rail"
+        <EdgeTab
+          side="right"
+          word="Tools"
+          badge={selectedClipId ? '1' : undefined}
+          tooltip={selectedClipId ? 'Tools — a clip is selected; open Properties, Color, or Audio' : 'Tools — Properties · Color · Audio · Chat'}
+          aria-label={selectedClipId ? 'Open tools for selected clip' : 'Open selected-clip tools'}
           data-cut-selected-clip={selectedClipId ?? undefined}
           onClick={() => setLayout((l) => ({ ...l, railCollapsed: false }))}
-          title={selectedClipId ? 'Tools — a clip is selected; open Properties, Color, or Audio' : 'Tools — Properties · Color · Audio · Chat'}
-          aria-label={selectedClipId ? 'Open tools for selected clip' : 'Open selected-clip tools'}
-        >
-          <Icon name="collapseLeft" size={14} />
-          {selectedClipId && <span className="app__side-expand-selection" aria-hidden="true">1</span>}
-          <span className="app__side-expand-label">Tools</span>
-        </button>
+        />
       )}
       <div
         ref={railRef}
         className={railClass}
-        style={{ width: layout.railCollapsed ? undefined : layout.railW }}
+        style={{ width: layout.railCollapsed ? undefined : railPx ?? layout.railW }}
         data-cut-rail-overlay={railOpen && !railPinned ? 'true' : undefined}
         data-cut-rail-pinned={railOpen && railPinned ? 'true' : undefined}
       >
         {!layout.railCollapsed && layout.workspaceMode === 'edit' && (
           <div className="app__inspector">
             <div className="app__rtab-bar">
-              <div className="app__rtabs" role="tablist" aria-label="Selected-clip tool tabs" data-cut-right-tabs={layout.rightTab}>
-                {rightTabs.map(([id, label]) => (
-                  <button
-                    key={id}
-                    role="tab"
-                    aria-selected={layout.rightTab === id}
-                    className={`app__rtab ${layout.rightTab === id ? 'app__rtab--active' : ''}`}
-                    data-cut-right-tab={id}
-                    onClick={() => setLayout((l) => ({ ...l, rightTab: id }))}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="app__rail-controls" aria-label="Selected-clip tool layout">
-                <button
-                  type="button"
-                  className={`app__rail-control ${railPinned ? 'app__rail-control--active' : ''}`}
+              <Tabs
+                className="app__rtabs"
+                tabs={rightTabs.map(([id, label]) => ({ value: id, label, props: { 'data-cut-right-tab': id } }))}
+                label="Selected-clip tool tabs"
+                idBase="app-rtab"
+                data-cut-right-tabs={layout.rightTab}
+                value={layout.rightTab}
+                onChange={(id) => setLayout((l) => ({ ...l, rightTab: id as RightTab }))}
+              />
+              <div className="app__rail-controls" role="group" aria-label="Selected-clip tool layout">
+                <IconButton
+                  size="xs"
+                  variant="quiet"
                   data-cut-rail-pin
-                  aria-pressed={railPinned}
-                  title={railPinned ? 'Unpin tools from the layout' : 'Pin tools beside the editor'}
-                  aria-label={railPinned ? 'Unpin selected-clip tools' : 'Pin selected-clip tools'}
+                  pressed={railPinned}
+                  label="Pin selected-clip tools"
+                  tooltip={railPinned ? 'Unpin tools from the layout' : 'Pin tools beside the editor'}
+                  icon={<Icon name={railPinned ? 'panelRight' : 'lock'} size={14} />}
                   onClick={() => setLayout((l) => ({ ...l, railPinned: !l.railPinned, railCollapsed: false }))}
-                >
-                  <Icon name={railPinned ? 'panelRight' : 'lock'} size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="app__rail-control"
+                />
+                <IconButton
+                  size="xs"
+                  variant="quiet"
                   data-cut-rail-close
-                  title="Close tools"
-                  aria-label="Close selected-clip tools"
+                  label="Close selected-clip tools"
+                  tooltip="Close tools"
+                  icon={<Icon name="close" size={14} />}
                   onClick={() => setLayout((l) => ({ ...l, railCollapsed: true }))}
-                >
-                  <Icon name="close" size={14} />
-                </button>
+                />
               </div>
             </div>
-            <div className="app__rtab-body">
-              {tabBlocked ? (
-                /* This tab's last mount never confirmed a paint (or its render
-                   threw): under software rendering it can blank the whole
-                   WebView, so it stays OFF until explicitly requested. Same
-                   cd-* grammar as the drawers; both selectors are stable agent
-                   handles (Debuggability Rule). */
-                <section
-                  className="cd-embed"
-                  data-cut-panel-render-blocked={activeTab}
-                  aria-label={`${activeTabLabel} tools not loaded`}
-                >
-                  <div className="cd-body">
-                    <div className="cd-empty">
-                      The {activeTabLabel} tools didn&apos;t finish drawing last time, so they stayed off
-                      to keep the editor usable. This usually happens under software rendering
-                      (virtual machines and remote desktops). Your project and edits are safe.
-                    </div>
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--primary"
-                      data-cut-panel-render-retry={activeTab}
-                      onClick={() => setRetryTabs((prev) => new Set(prev).add(activeTab))}
-                    >
-                      Load {activeTabLabel} tools
-                    </button>
-                  </div>
-                </section>
-              ) : (
-                /* keyed by tab: a tab switch resets a tripped boundary. The
-                   PanelPaintConfirm sibling commits together with the lazy
-                   panel, so its paint proof covers the panel's actual mount. */
+            <div className="app__rtab-body" {...tabPanelProps('app-rtab', activeTab)}>
+              {/* This tab's last mount never confirmed a paint (or its render threw): under software
+                  rendering it can blank the whole WebView, so it stays OFF until explicitly requested.
+                  The group replaces the body by one sentence and its start button. */}
+              <AvailabilityGroup
+                id="right-tab-body"
+                conditions={{ 'shell.tools-stayed-off': tabBlocked }}
+                blocked="replace"
+                renderEmpty={(answer, line) => (
+                  <EmptyState
+                    form="rail"
+                    variant="no-content"
+                    answer={answer}
+                    group={line.group}
+                    id={line.id}
+                    detail="Your project and edits are safe."
+                    data-cut-panel-render-blocked={activeTab}
+                    aria-label={`${activeTabLabel} tools not loaded`}
+                    action={(
+                      <Button
+                        variant="cut"
+                        data-cut-panel-render-retry={activeTab}
+                        onClick={() => setRetryTabs((prev) => new Set(prev).add(activeTab))}
+                      >
+                        Load {activeTabLabel} tools
+                      </Button>
+                    )}
+                  />
+                )}
+              >
                 <PanelErrorBoundary key={activeTab} tab={activeTab} label={activeTabLabel}>
                   <Suspense fallback={<SurfaceLoading />}>
                     {activeTab === 'properties' && (
                       <Inspector
                         project={project}
                         projectSession={projectSession}
+                        currentProjectSession={currentProjectSession}
                         projectRevision={projectRevision}
                         selectedClipId={selectedClipId}
                         playheadMs={playheadMs}
@@ -353,7 +346,7 @@ export default function AppRightRail({
                     <PanelPaintConfirm tab={activeTab} />
                   </Suspense>
                 </PanelErrorBoundary>
-              )}
+              </AvailabilityGroup>
             </div>
           </div>
         )}

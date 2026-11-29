@@ -384,17 +384,12 @@ export function cardLabel(card: DoctorCard): { title: string; role: string } {
         const prov = card.id.slice('judge.'.length)
         const legacy = card.details?.legacy === true
         return {
-          title: `Judge: ${prov}${legacy ? ' (legacy)' : ''}`,
-          role: 'render review via your own CLI subscription (no API key)',
+          title: `Assistant: ${prov}${legacy ? ' (legacy)' : ''}`,
+          role: 'Chat edits and visual review through your own subscription (no API key)',
         }
       }
       return { title: card.id, role: '' }
   }
-}
-
-/** Is this card an ESSENTIAL dependency (ffmpeg)? Drives the wizard gate. */
-export function isEssential(card: DoctorCard): boolean {
-  return card.id === 'ffmpeg'
 }
 
 /** readiness tri-state: should the first-run wizard AUTO-POP? ONLY when an essential tool is

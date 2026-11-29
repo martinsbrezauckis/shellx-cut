@@ -94,9 +94,7 @@ pub fn reveal_registered_source(project: &Value, asset_id: &str) -> SourceReveal
 
 #[cfg(windows)]
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
-    Command::new("explorer.exe")
-        .args(windows_reveal_args(path))
-        .spawn()
+    crate::spawn_gate::spawn(Command::new("explorer.exe").args(windows_reveal_args(path)))
         .map(|_| "Revealed the registered source file in File Explorer")
         .map_err(|_| ())
 }
@@ -113,10 +111,7 @@ fn windows_reveal_args(path: &Path) -> Vec<std::ffi::OsString> {
 
 #[cfg(target_os = "macos")]
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
-    Command::new("open")
-        .arg("-R")
-        .arg(path)
-        .spawn()
+    crate::spawn_gate::spawn(Command::new("open").arg("-R").arg(path))
         .map(|_| "Revealed the registered source file in Finder")
         .map_err(|_| ())
 }
@@ -124,9 +119,7 @@ fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
 #[cfg(target_os = "linux")]
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
     let parent = path.parent().ok_or(())?;
-    Command::new("xdg-open")
-        .arg(parent)
-        .spawn()
+    crate::spawn_gate::spawn(Command::new("xdg-open").arg(parent))
         .map(|_| "Opened the registered source folder; this Linux file manager may not preselect the file")
         .map_err(|_| ())
 }

@@ -62,8 +62,11 @@ export function receiptSummary(receipt: RenderReceipt): ReceiptSummary {
   }
   if (unmeasured > 0) {
     const reason = unmeasuredReason(checks)
+    const context = reason === 'captions and transcription are not installed'
+      ? 'captions and transcription were not installed at render time'
+      : reason ? `at render time: ${reason}` : null
     return {
-      text: `${duration}s · ${unmeasured} unmeasured${reason ? ` (${reason})` : ''}`,
+      text: `${duration}s · ${unmeasured} unmeasured${context ? ` (${context})` : ''}`,
       tone: 'unmeasured',
       waived,
       toFix,

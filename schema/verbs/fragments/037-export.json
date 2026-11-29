@@ -382,7 +382,9 @@
             "type": "string"
           },
           "rationale": {
-            "type": "string"
+            "type": "string",
+            "deprecated": true,
+            "description": "Deprecated compatibility option, accepted so old callers keep working. It is not recorded anywhere (this verb writes no op and starts no job), so there is no reason to send it."
           }
         }
       },

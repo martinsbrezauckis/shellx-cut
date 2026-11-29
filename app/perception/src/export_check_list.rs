@@ -545,6 +545,7 @@ fn failure_of(attempt: &AnalysisAttempt, instrument: &str) -> Option<CutError> {
                         raw.to_string()
                     },
                 )
+                .with_suggested_action(format!("call media.perception for this asset and wait for its job, then repeat the {instrument} export check"))
             })
         })
 }
@@ -605,6 +606,7 @@ fn asset_state(instrument: &str, a: &AssetEvidence, captions: &ToolFact) -> Asse
                         "The captions tools could not start",
                         "the installation is present but its probe failed",
                     )
+                    .with_suggested_action("open Settings > AI & transcription, repair the captions tools, then repeat the export check")
                 }))
             }
             _ => AssetState::NotRun,
@@ -852,6 +854,9 @@ impl Ctx<'_> {
                 "A placed source could not be read",
                 "the source file could not be probed",
             )
+            .with_suggested_action(
+                "relink or replace the missing source in Media, then repeat the export check",
+            )
         });
         let mut failed = self.failed(def, &first, true);
         failed.coverage.applicable_assets = errors.keys().cloned().collect();
@@ -922,7 +927,8 @@ impl Ctx<'_> {
                         cut_core::error_codes::IO,
                         "The check could not measure the file",
                         why.to_string(),
-                    );
+                    )
+                    .with_suggested_action("inspect the finished export file and run verify.pregate again after repairing it");
                     self.failed(def, &e, true)
                 }
             };

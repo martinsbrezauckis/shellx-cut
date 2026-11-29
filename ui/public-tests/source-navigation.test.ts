@@ -53,7 +53,7 @@ const assets = readFileSync(new URL('../src/panels/Assets/index.tsx', import.met
 const libraryCard = readFileSync(new URL('../src/panels/Library/LibraryCard.tsx', import.meta.url), 'utf8')
 for (const action of ['reveal-source-project', 'reveal-source-library', 'reveal-source-file']) {
   assert.match(sourceMonitor, new RegExp(`data-cut-action="${action}"`), `Source Monitor exposes ${action}`)
-  assert.match(clipMenu, new RegExp(`data-cut-action="${action}"`), `timeline context menu exposes ${action}`)
+  assert.match(clipMenu, new RegExp(`'data-cut-action': '${action}'`), `timeline context menu exposes ${action}`)
 }
 assert.match(assets, /data-cut-asset-selected/, 'Project Assets has a visible exact reveal marker')
 assert.match(libraryCard, /data-cut-library-card/, 'Library reveal targets its existing keyboard-aware cards')

@@ -233,8 +233,8 @@ pub(crate) async fn apply_editable_motion_import(
             CutError::new(
                 error_codes::CONFLICT,
                 "Could not checkpoint before Motion editable import",
-                "project.checkpoint returned no error details",
-            )
+                "the project could not create a checkpoint and returned no details",
+            ).with_suggested_action("Check the project storage and try the import again; report the failure if it continues.")
         }));
     }
     let checkpoint_value = checkpoint_result
@@ -246,8 +246,8 @@ pub(crate) async fn apply_editable_motion_import(
             CutError::new(
                 error_codes::CONFLICT,
                 "Motion import checkpoint is missing",
-                "project.checkpoint returned no checkpoint",
-            )
+                "the project did not return the requested checkpoint",
+            ).with_suggested_action("Check project history before retrying the import; report the failure if it continues.")
         })?;
     let checkpoint: Checkpoint =
         serde_json::from_value(checkpoint_value.clone()).map_err(|error| {
@@ -255,7 +255,7 @@ pub(crate) async fn apply_editable_motion_import(
                 error_codes::CONFLICT,
                 "Motion import checkpoint is invalid",
                 error.to_string(),
-            )
+            ).with_suggested_action("Check project history before retrying the import; report the failure if it continues.")
         })?;
     let mut op_ids = checkpoint_result.op_ids.unwrap_or_default();
     let mut bindings = Vec::with_capacity(steps.len());
@@ -270,7 +270,7 @@ pub(crate) async fn apply_editable_motion_import(
                         error_codes::CONFLICT,
                         "Motion editable reimport failed",
                         format!("{} returned no error details", step.cut_verb),
-                    )
+                    ).with_suggested_action("Check the project after the attempted rollback, then retry the import or report the failure.")
                 }));
             }
             let body = result.result.unwrap_or(Value::Null);
@@ -351,7 +351,7 @@ pub(crate) async fn apply_editable_motion_import(
                         error_codes::CONFLICT,
                         "Motion editable lowering failed",
                         format!("{} returned no error details", step.cut_verb),
-                    )
+                    ).with_suggested_action("Check the project after the attempted rollback, then retry the import or report the failure.")
                 }));
             }
             let body = result.result.unwrap_or(Value::Null);
@@ -400,13 +400,7 @@ pub(crate) async fn apply_editable_motion_import(
 
     let mapping_result = {
         let mut guard = state.project.write().await;
-        let store = guard.as_mut().ok_or_else(|| {
-            CutError::new(
-                error_codes::NO_PROJECT,
-                "no project open",
-                "open or create a project first",
-            )
-        })?;
+        let store = guard.as_mut().ok_or_else(no_project_for_import)?;
         store.record_motion_editable_import(
             plan_hash,
             package_id,
@@ -440,6 +434,15 @@ pub(crate) async fn apply_editable_motion_import(
     })
 }
 
+fn no_project_for_import() -> CutError {
+    CutError::new(
+        error_codes::NO_PROJECT,
+        "no project open",
+        "Motion import has no open project to receive its clips",
+    )
+    .with_suggested_action("Open or create a project, then call motion.apply_import again.")
+}
+
 #[derive(Debug)]
 struct ExistingBinding {
     plan_hash: String,
@@ -454,13 +457,7 @@ async fn latest_identity_binding(
     motion_id: &str,
 ) -> Result<Option<ExistingBinding>, CutError> {
     let guard = state.project.read().await;
-    let store = guard.as_ref().ok_or_else(|| {
-        CutError::new(
-            error_codes::NO_PROJECT,
-            "no project open",
-            "open or create a project first",
-        )
-    })?;
+    let store = guard.as_ref().ok_or_else(no_project_for_import)?;
     let active_mapping_ids = store
         .undo_history
         .iter()
@@ -520,20 +517,14 @@ async fn latest_identity_binding(
 
 async fn bindings_are_live(state: &AppState, bindings: &[Value]) -> Result<bool, CutError> {
     let guard = state.project.read().await;
-    let store = guard.as_ref().ok_or_else(|| {
-        CutError::new(
-            error_codes::NO_PROJECT,
-            "no project open",
-            "open or create a project first",
-        )
-    })?;
+    let store = guard.as_ref().ok_or_else(no_project_for_import)?;
     Ok(bindings.iter().all(|binding| {
         let Some(clip_id) = binding.get("clipId").and_then(Value::as_str) else {
             return false;
         };
-        store
-            .project
-            .all_sequence_tracks()
+        cut_core::asset_references::tracks(&store.project)
+            .into_iter()
+            .map(|(track, _)| track)
             .any(|track| track.clips.iter().any(|clip| clip.id() == Some(clip_id)))
     }))
 }
@@ -705,13 +696,7 @@ async fn verify_reimport_range(
         )
     };
     let guard = state.project.read().await;
-    let store = guard.as_ref().ok_or_else(|| {
-        CutError::new(
-            error_codes::NO_PROJECT,
-            "no project open",
-            "open or create a project first",
-        )
-    })?;
+    let store = guard.as_ref().ok_or_else(no_project_for_import)?;
     let edl = cut_core::edl_from_project(&store.project);
     let segment = edl
         .segments
@@ -767,8 +752,8 @@ async fn apply_keyframe_tracks(
                 CutError::new(
                     error_codes::CONFLICT,
                     format!("Motion native {param} lowering failed"),
-                    "edit.keyframe returned no error details",
-                )
+                    "the keyframe edit returned no error details",
+                ).with_suggested_action("Check the imported clip and report the failed parameter if the problem continues.")
             }));
         }
         op_ids.extend(result.op_ids.unwrap_or_default());
@@ -780,14 +765,31 @@ fn dynamic_params_value(tracks: &[NativeKeyframeTrack]) -> Value {
     Value::Array(tracks.iter().map(|track| json!(track.param)).collect())
 }
 
+/// Roll a failed import back to its checkpoint. This is not a Restore the
+/// person asked for, so it is no history step: the history is left as if the
+/// failed import never happened (`ProjectStore::rollback_to`).
 async fn rollback_to_checkpoint(state: &AppState, checkpoint_id: &str, actor: Actor) {
-    let _ = dispatch_send(
-        state,
-        "project.revert",
-        json!({ "to": checkpoint_id, "rationale": "rollback failed ShellX Motion editable import" }),
-        actor,
-    )
-    .await;
+    let ops = {
+        let mut guard = state.project.write().await;
+        let Some(store) = guard.as_mut() else {
+            return;
+        };
+        let Ok(ids) = store.rollback_to(checkpoint_id, actor) else {
+            return;
+        };
+        store
+            .log
+            .read_all()
+            .map(|all| {
+                all.into_iter()
+                    .filter(|op| ids.contains(&op.op_id))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    for op in ops {
+        state.events.publish(Event::OpApplied { op });
+    }
 }
 
 fn parse_document(value: &Value) -> Result<EditableDocument, CutError> {

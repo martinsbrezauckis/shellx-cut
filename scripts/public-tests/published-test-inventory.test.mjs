@@ -63,8 +63,9 @@ function fixture(t, { tests = ['scripts/public-tests/fixture.test.mjs'], resourc
 test('published test inventory names the exact public CI scope and every declared resource', () => {
   const inventory = loadPublishedTestInventory({ repoRoot: ROOT })
   assert.equal(inventory.version, JSON.parse(readFileSync(resolve(ROOT, 'ui/package.json'), 'utf8')).version)
-  assert.deepEqual(inventory.contract, { node_test_count: 18, python_test_count: 11, ui_library_test_count: inventory.uiLibraryTests.tests.length })
+  assert.deepEqual(inventory.contract, { node_test_count: 19, python_test_count: 11, ui_library_test_count: inventory.uiLibraryTests.tests.length })
   assert.deepEqual(inventory.tests.map((entry) => entry.path), [
+    'scripts/public-tests/ci-watchdog.test.mjs',
     'scripts/public-tests/cross-host-media.test.mjs',
     'scripts/public-tests/dependency-audit.test.mjs',
     'scripts/public-tests/fit-to-fill-fixture.test.mjs',

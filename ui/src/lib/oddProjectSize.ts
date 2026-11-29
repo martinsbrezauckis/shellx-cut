@@ -9,8 +9,6 @@
 
 import { callVerb } from './client'
 
-/** The engine's code for a video export refused at an odd project size. */
-export const ODD_PROJECT_SIZE = 'odd_project_size'
 /** Fired by `callVerb` when any verb is refused with that code. */
 export const ODD_PROJECT_SIZE_EVENT = 'cut:odd-project-size'
 
@@ -28,20 +26,6 @@ export function oddProjectSize(settings: { width?: number; height?: number } | n
   if (!Number.isInteger(width) || !Number.isInteger(height) || !width || !height) return null
   if (width % 2 === 0 && height % 2 === 0) return null
   return { width, height, evenWidth: width - (width % 2), evenHeight: height - (height % 2) }
-}
-
-/** The even size from a refusal's suggested_action (`project.format {"width":640,"height":360}`). */
-export function evenSizeFromAction(action: string | null | undefined): { evenWidth: number; evenHeight: number } | null {
-  const match = /^project\.format\s+(\{.*\})\s*$/.exec(action?.trim() ?? '')
-  if (!match) return null
-  try {
-    const args = JSON.parse(match[1]) as { width?: unknown; height?: unknown }
-    const { width, height } = args
-    if (typeof width === 'number' && typeof height === 'number' && width % 2 === 0 && height % 2 === 0) {
-      return { evenWidth: width, evenHeight: height }
-    }
-  } catch { /* not the engine's call */ }
-  return null
 }
 
 export function oddSizeMessage(size: OddSize): string {

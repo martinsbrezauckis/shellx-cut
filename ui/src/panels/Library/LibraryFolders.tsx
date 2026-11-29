@@ -1,4 +1,8 @@
+import { useEffect, useRef } from 'react'
 import { Icon } from '../../icons'
+import { Button, IconButton } from '../../ds/controls'
+import { TextField } from '../../ds/inputs'
+import { explainIfUnavailable, useControl } from '../../lib/availability'
 
 export interface LibraryFoldersProps {
   folders: string[]
@@ -14,8 +18,7 @@ export interface LibraryFoldersProps {
   onCancelRename: () => void
   onNewFolderChange: (value: string) => void
   onAddFolder: () => void | Promise<void>
-  /** Visible ✕ on each chip — folder remove was context-menu-only and
-   *  undiscoverable. Non-destructive: items move to All. */
+  /** Visible cross on each chip: its items move back to All, nothing is deleted. */
   onRemoveFolder: (folder: string) => void
 }
 
@@ -35,28 +38,59 @@ export function LibraryFolders({
   onAddFolder,
   onRemoveFolder,
 }: LibraryFoldersProps) {
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameFinishedRef = useRef(false)
+  useEffect(() => {
+    renameFinishedRef.current = false
+  }, [renaming])
+  const commitRename = (name: string) => {
+    if (renameFinishedRef.current) return
+    renameFinishedRef.current = true
+    void onCommitRename(name)
+  }
+  const cancelRename = () => {
+    if (renameFinishedRef.current) return
+    renameFinishedRef.current = true
+    onCancelRename()
+  }
+  useEffect(() => {
+    if (!renaming) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button === 0 && !renameInputRef.current?.contains(event.target as Node)) commitRename(renaming)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [renaming, onCommitRename])
+  // The Add folder button greys while the name is empty (the common "required field" rule, as the chat's Send does).
+  const addFolder = useControl('library-folder-add', { 'field.required-missing': newFolder.trim() === '' })
   return (
     <div className="lb-folders" data-cut-library-folders>
       {folders.map((folder) =>
         renaming === folder ? (
-          <input
+          <TextField
             key={folder}
+            size="sm"
             className="lb-folder-rename"
             data-cut-library-folder-rename={folder}
+            ref={renameInputRef}
             autoFocus
+            aria-label={`New name for folder ${folder}`}
             value={renameDraft}
             onChange={(event) => onRenameDraftChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') void onCommitRename(folder)
-              else if (event.key === 'Escape') onCancelRename()
+              if (event.key === 'Enter') commitRename(folder)
+              else if (event.key === 'Escape') cancelRename()
             }}
-            onBlur={onCancelRename}
+            onBlur={() => commitRename(folder)}
           />
         ) : (
           <span className={`lb-chip-wrap ${activeFolder === folder ? 'lb-chip-wrap--on' : ''}`} key={folder}>
-            <button
-              className={`lb-chip ${activeFolder === folder ? 'lb-chip--on' : ''}`}
+            <Button
+              size="sm"
+              variant="quiet"
+              className="lb-chip"
               data-cut-library-folder={folder}
+              pressed={activeFolder === folder}
               onClick={() => onSelectFolder(folder)}
               onContextMenu={(event) => { event.preventDefault(); onOpenMenu(event.clientX, event.clientY, folder) }}
               onKeyDown={(event) => {
@@ -66,37 +100,55 @@ export function LibraryFolders({
                 onOpenMenu(rect.left + Math.min(16, rect.width / 2), rect.top + Math.min(16, rect.height / 2), folder)
               }}
               aria-keyshortcuts="Shift+F10 ContextMenu"
-              title={folder}
             >
               {folder}
-            </button>
-            <button
+            </Button>
+            <IconButton
+              size="xs"
               className="lb-chip-edit"
               data-cut-library-folder-rename-btn={folder}
-              title={`Rename "${folder}"`}
+              label={`Rename folder "${folder}"`}
+              icon={<Icon name="edit" size={14} />}
               onClick={() => onStartRename(folder)}
-            >
-              <Icon name="edit" size={14} label="Rename folder" />
-            </button>
-            <button
+            />
+            <IconButton
+              size="xs"
               className="lb-chip-edit lb-chip-remove"
               data-cut-library-folder-remove-btn={folder}
-              title={`Remove folder "${folder}" — its items move back to All (nothing is deleted)`}
+              label={`Remove folder "${folder}"`}
+              tooltip={`Remove folder "${folder}": its items move back to All, nothing is deleted`}
+              icon={<Icon name="close" size={14} />}
               onClick={() => onRemoveFolder(folder)}
-            >
-              <Icon name="close" size={14} label="Remove folder" />
-            </button>
+            />
           </span>
         ),
       )}
-      <input
-        className="lb-folder-new"
-        data-cut-library-newfolder
-        placeholder="+ folder"
-        value={newFolder}
-        onChange={(event) => onNewFolderChange(event.target.value)}
-        onKeyDown={(event) => { if (event.key === 'Enter') void onAddFolder() }}
-      />
+      <div className="lb-folder-add">
+        <TextField
+          size="sm"
+          className="lb-folder-new"
+          data-cut-library-newfolder
+          aria-label="New folder name"
+          placeholder="+ folder"
+          value={newFolder}
+          onChange={(event) => onNewFolderChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            // An empty name says why instead of doing nothing; a name adds the folder.
+            if (explainIfUnavailable('library-folder-add')) return
+            void onAddFolder()
+          }}
+        />
+        <IconButton
+          size="sm"
+          variant="secondary"
+          data-cut-action="library-folder-add"
+          label="Add folder"
+          icon={<Icon name="plus" size={14} />}
+          availability={addFolder}
+          onClick={() => { void onAddFolder() }}
+        />
+      </div>
     </div>
   )
 }

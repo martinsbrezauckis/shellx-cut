@@ -99,6 +99,7 @@ fn autoedit_config_rejects_unknown_keys() {
         err.message.contains("max_zom"),
         "unknown key should be named: {err:?}"
     );
+    assert!(err.suggested_action.unwrap().contains("Remove 'max_zom'"));
 }
 
 #[test]
@@ -282,6 +283,10 @@ fn capture_settings_reject_invalid_duration_and_fps() {
     for fps in [0.0, -1.0, 240.1, f64::INFINITY, f64::NAN] {
         let error = validate_capture_settings(None, fps).unwrap_err();
         assert_eq!(error.code, error_codes::INVALID_ARGS);
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("fps between 1 and 240"));
     }
     let error = validate_capture_settings(Some(0), 30.0).unwrap_err();
     assert_eq!(error.code, error_codes::INVALID_ARGS);
@@ -298,6 +303,12 @@ fn record_err_maps_all_fields() {
     assert_eq!(v["message"], "boom");
     assert_eq!(v["cause"], "bad pipe");
     assert_eq!(v["suggested_action"], "install ffmpeg");
+    assert!(
+        record_err(record_core::RecordError::new("io", "failed", "unavailable"))
+            .suggested_action
+            .unwrap()
+            .contains("report the message")
+    );
 }
 
 /// cutd-RESTART fallback: stopping a capture id that was never registered (or

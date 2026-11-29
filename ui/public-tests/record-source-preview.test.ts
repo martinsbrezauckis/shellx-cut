@@ -166,8 +166,8 @@ for (const action of [
 }
 assert.match(component, /onClick=\{onPause\}.*onClick=\{onResume\}.*onClick=\{onHide\}.*onClick=\{onStop\}/s,
   'all lifecycle controls delegate rather than mutate locally')
-assert.match(component, /const ownsPreview = active \|\| paused[\s\S]*\{ownsPreview && <>[\s\S]*onClick=\{onHide\} disabled=\{busy\}[\s\S]*onClick=\{onStop\} disabled=\{busy\}/,
-  'lease-only controls are shown only for an owned native preview and remain disabled while busy')
+assert.match(component, /const ownsPreview = active \|\| paused[\s\S]*\{ownsPreview && <>[\s\S]*availability=\{hideAnswer\} busy=\{quiet\} onClick=\{onHide\}[\s\S]*availability=\{stopAnswer\} busy=\{quiet\} onClick=\{onStop\}/,
+  'lease-only controls are shown only for an owned native preview and ignore a second press while busy')
 assert.doesNotMatch(component, /<select|onSelectSource|sources:/, 'Screen & sound remains the only source selector')
 assert.doesNotMatch(component, /getDisplayMedia|canvas\.toDataURL/, 'the UI has no browser/synthetic capture fallback')
 
@@ -229,7 +229,7 @@ assert.match(studio, /data-cut-rec-native-preview-frame/, 'the native image has 
 assert.match(studio, /rec-studio-preview__camera/, 'camera composition remains over the source image')
 const studioProps = {
   studio: defaultStudioState(), phase: 'idle' as const, elapsed: '0:00', sceneName: 'Screen only',
-  sceneState: 'ready', sourcePreviewCanStart: true, onSourcePreviewStart: () => {},
+  sceneState: 'ready', onSourcePreviewStart: () => {},
 }
 const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, entries: [] }, server: { middlewareMode: true }, appType: 'custom' })
 const { StudioPreview } = await vite.ssrLoadModule('/src/panels/Record/StudioPreview.tsx') as typeof import('../src/panels/Record/StudioPreview')
@@ -241,7 +241,7 @@ const renderStudio = (preview: RecordingSourcePreviewPresentation) => renderToSt
 const idleHtml = renderStudio(idlePreview)
 assert.match(idleHtml, /data-cut-rec-preview-unavailable[^>]*>[\s\S]*data-cut-action="record-source-preview"/, 'the one start action is inside the black preview')
 assert.equal((idleHtml.match(/data-cut-action="record-source-preview"/g) ?? []).length, 1)
-assert.match(idleHtml, />Preview source<\/button>/, 'the preview action uses the approved label')
+assert.match(idleHtml, />(?:<[^>]*>)*Preview source<\/(?:span|button)>/, 'the preview action uses the approved label')
 assert.doesNotMatch(renderStudio({ ...idlePreview, state: 'ready', frameUrl: 'data:image/bmp;base64,Qk0B' }), /data-cut-action="record-source-preview"/, 'real native pixels replace the idle action')
 assert.doesNotMatch(renderStudio({ ...idlePreview, state: 'paused' }), /data-cut-action="record-source-preview"/, 'paused preview retains its Resume route without an extra start action')
 const lifecycleHtml = renderToStaticMarkup(createElement(RecordingSourcePreview, {
@@ -259,7 +259,7 @@ assert.match(record, /useRecordingSourcePreview\(/, 'Record mounts the bounded n
 assert.match(record, /<RecordingSourceSetup/, 'Record mounts the single source setup field')
 assert.match(sourceSetup, /<RecordingSourceControl/, 'Screen & sound keeps the only source selector')
 assert.doesNotMatch(sourceSetup, /<RecordingSourcePreview/, 'preview actions are not duplicated in Screen & sound')
-assert.match(record, /<StudioPreview[\s\S]*onSourcePreviewStart=\{\(\) => \{ void sourcePreview\.start\(\) \}\}/,
+assert.match(record, /<StudioPreview[\s\S]*onSourcePreviewStart=\{sourcePreview\.presentation\.available \? \(\) => \{ void sourcePreview\.start\(\) \} : undefined\}/,
   'the Studio action delegates to the existing native preview owner')
 assert.match(record, /1 · Screen and sound/, 'the source rail uses the approved heading')
 assert.match(record, /Polished clip in Edit/, 'the polished mode names the Edit destination')

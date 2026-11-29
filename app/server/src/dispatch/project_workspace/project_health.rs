@@ -29,7 +29,10 @@ pub(super) async fn project_health(state: &AppState, args: Value) -> Result<Verb
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project.health cursor requires a project revision",
-            "send the opaque project_revision returned by the first page with every cursor continuation",
+            "the cursor alone cannot identify the project version for this page",
+        )
+        .with_suggested_action(
+            "Pass the project_revision from the first project.health page alongside this cursor.",
         ));
     }
 
@@ -75,8 +78,11 @@ fn health_limit(limit: Option<usize>) -> Result<usize, CutError> {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Health & Recovery page limit is outside the supported range",
-            format!("limit must be an integer from 1 through {MAX_HEALTH_LIMIT}"),
-        ))
+            format!("the requested limit is {limit}"),
+        )
+        .with_suggested_action(format!(
+            "Pass a limit from 1 through {MAX_HEALTH_LIMIT} to project.health."
+        )))
     }
 }
 

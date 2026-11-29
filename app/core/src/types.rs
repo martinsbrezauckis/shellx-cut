@@ -1607,7 +1607,7 @@ pub fn transition_specs() -> Vec<TransitionSpec> {
             "radial",
             "dissolve",
             None,
-            "Radial clock-wipe sweep around the centre.",
+            "Radial clock-wipe sweep around the center.",
         ),
         // --- wipe (a hard edge sweeps across) -----------------------------------
         t(
@@ -1748,7 +1748,7 @@ pub fn transition_specs() -> Vec<TransitionSpec> {
             "circleopen",
             "shape",
             None,
-            "Circle opens out from the centre to reveal B.",
+            "Circle opens out from the center to reveal B.",
         ),
         t("circleclose", "shape", None, "Circle closes in to B."),
         t(

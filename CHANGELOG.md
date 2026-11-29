@@ -1,5 +1,32 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.200 - 2026-11-29
+- One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
+- A control that cannot work right now stays in its place, grayed, and says why in a short sentence.
+- Duplicate a clip: in the clip menu or with Ctrl+D.
+- A locked track is locked for everything: agents and the command palette can no longer change its clips, and a ripple that would move a locked track is refused with the reason.
+- A recording with a camera is one Undo step.
+- Restore this point is one step in the history: one Undo takes it back.
+- Project size and insert results appear in notices above the status bar.
+- The Projects list shows a project's current length and clip count.
+- Render history and checks are there again after a project is closed and opened.
+- Adding a second color layer keeps the first.
+- Portable copy and copying a project asset into the Library check a media file outside the project folder against the record made when it was added. When they differ, the file is not copied and Cut asks to relink it or add it again. The threat model says what this check does not notice.
+- Record page on a Mac: a button asks macOS for the screen recording permission.
+- Record page on Linux with GNOME: a switch turns the global record key on and off.
+- Windows: the update question's button reads "Install & restart"; uninstalling leaves no empty work folder.
+- Text in the app uses American spelling.
+- For agents: commands to read and set keyboard shortcuts and the theme, and to read whether an update is available; every refusal gives its cause and the next step; the reference describes commands and the schema gives their contract; the editing guides can be read through MCP.
+- The preview shows a clip that has another shape than the project (a 4:3 or vertical clip in a wide project) at the size the export will have.
+- Agent screenshots no longer use more and more memory on Windows and Linux.
+- Relinking one missing media file no longer makes the others appear ready.
+- Crossfade reopens on the style you last applied.
+- More media and folder fields on Windows show ordinary paths.
+- Find moment keeps your search and its results while the project stays open.
+- Windows: when the installer refuses an install folder because another account owns it, it explains why and what to do.
+- A preview image that fails to load is retried automatically.
+- Many smaller fixes.
+
 ## 0.6.122 - 2026-11-24
 - HDR videos can be exported as HDR: choose Keep HDR in the export options to get a 10-bit H.265 or AV1 file with the clip's own HDR type (HLG or PQ). The normal export is unchanged.
 - Markers you flag while recording appear on the recording clip in Edit and move, trim and split with it. A short note confirms each marker while you record.

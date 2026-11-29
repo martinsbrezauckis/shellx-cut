@@ -1,3 +1,4 @@
+import { Tabs } from '../../ds/controls'
 import type { GenerateWorkspaceTab } from './model'
 
 interface WorkspaceTabsProps {
@@ -14,20 +15,13 @@ const TABS: Array<{ id: GenerateWorkspaceTab; label: string }> = [
 
 export default function WorkspaceTabs({ tab, onTab }: WorkspaceTabsProps) {
   return (
-    <div className="gt-tabs" role="tablist" aria-label="Generate workspace">
-      {TABS.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="tab"
-          aria-selected={tab === item.id}
-          className={tab === item.id ? 'gt-tab gt-tab--on' : 'gt-tab'}
-          data-cut-generate-tab={item.id}
-          onClick={() => onTab(item.id)}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
+    <Tabs
+      label="Generate workspace"
+      variant="underline"
+      className="gt-tabs"
+      value={tab}
+      onChange={(value) => onTab(TABS.find((item) => item.id === value)?.id ?? tab)}
+      tabs={TABS.map((item) => ({ value: item.id, label: item.label, props: { 'data-cut-generate-tab': item.id } }))}
+    />
   )
 }

@@ -16,7 +16,7 @@ import {
   // ── transport ──
   Play, Pause, Square, SkipBack, SkipForward, Rewind, FastForward, Repeat,
   // ── timeline tools ──
-  Scissors, Magnet, ZoomIn, ZoomOut, Flag, Bookmark, Maximize2, Minimize2, SquareDashed,
+  Scissors, Slice, Magnet, ZoomIn, ZoomOut, Flag, Bookmark, Maximize2, Minimize2, SquareDashed,
   // ── media / clips ──
   Film, AudioLines, AudioWaveform, Image, Type, Shapes, Sticker, Layers,
   // ── edit ops ──
@@ -55,7 +55,7 @@ export const REGISTRY = {
   play: Play, pause: Pause, stop: Square, skipBack: SkipBack, skipForward: SkipForward,
   rewind: Rewind, fastForward: FastForward, loop: Repeat,
   // timeline tools
-  split: Scissors, snap: Magnet, zoomIn: ZoomIn, zoomOut: ZoomOut,
+  split: Scissors, razor: Slice, snap: Magnet, zoomIn: ZoomIn, zoomOut: ZoomOut,
   marker: Flag, bookmark: Bookmark, playhead: PlayheadScrub, rippleDelete: RippleDelete,
   liftDelete: SquareDashed, fitTimeline: Maximize2, collapseTimeline: Minimize2,
   // media / clips

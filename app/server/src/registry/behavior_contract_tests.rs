@@ -40,3 +40,23 @@ fn stale_behavior_field_fails_against_the_generated_contract() {
         "{error}"
     );
 }
+
+#[test]
+fn agent_only_verbs_remain_registered() {
+    let registry = VerbRegistry::load();
+    for name in [
+        "comment.list",
+        "media.index_status",
+        "library.use",
+        "screen_record.autoedit",
+    ] {
+        let verb = registry
+            .get(name)
+            .unwrap_or_else(|| panic!("missing callable verb {name}"));
+        assert_eq!(
+            verb.behavior.ui_exposure,
+            cut_core::UiExposure::AgentOnly,
+            "{name}"
+        );
+    }
+}

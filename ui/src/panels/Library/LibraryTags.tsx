@@ -1,3 +1,5 @@
+import { Button } from '../../ds/controls'
+import { TextField } from '../../ds/inputs'
 import type { LibItem } from '../../lib/client'
 
 type SaveTagsAction = (item: LibItem, draft: string) => void | Promise<void>
@@ -31,10 +33,12 @@ export function LibraryTags({
 }: LibraryTagsProps) {
   if (editing) {
     return (
-      <input
+      <TextField
+        size="sm"
         className="lb-taginput"
         data-cut-library-taginput
         autoFocus
+        aria-label={`Tags of ${item.name}`}
         value={draft}
         placeholder="comma, separated, tags"
         onChange={(event) => onDraftChange(event.target.value)}
@@ -56,15 +60,17 @@ export function LibraryTags({
   return (
     <div className={className} {...hookProps}>
       {item.tags.map((tag) => (
-        <button
-          className={`lb-tag ${activeTagFilter === tag ? 'lb-tag--on' : ''}`}
+        <Button
+          size="sm"
+          className="lb-tag"
           data-cut-library-tag={tag}
           key={tag}
-          title={`Filter by #${tag}`}
+          pressed={activeTagFilter === tag}
+          tooltip={`Filter by #${tag}`}
           onClick={() => onToggleTagFilter(tag)}
         >
           {tag}
-        </button>
+        </Button>
       ))}
     </div>
   )

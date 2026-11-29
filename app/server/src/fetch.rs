@@ -161,20 +161,19 @@ fn tool_spec(tool: &str, os: &str, arch: &str) -> Option<ToolSpec> {
 /// The tool id is valid; the platform is the reason, and the action says how
 /// to get ffmpeg here instead.
 pub(crate) fn no_builtin_download(tool: &str, os: &str, arch: &str) -> CutError {
-    let error = CutError::new(
+    let action = if tool == "ffmpeg" {
+        let guide = cut_media::tool_setup::ffmpeg_setup_guide_for(os, arch);
+        cut_media::tool_setup::ffmpeg_setup_action_for(&guide)
+    } else {
+        "Install Cut on a supported Windows, Linux or macOS x86_64/aarch64 system, or install uv manually for this platform and set SHELLX_CUT_UV to its absolute path before trying captions setup again".into()
+    };
+    CutError::new(
         error_codes::UNSUPPORTED_PLATFORM,
         format!("ShellX Cut has no built-in {tool} download for {os}/{arch}"),
         "built-in downloads exist only where a verified publisher build is registered \
          (ffmpeg: Windows and Linux x86_64, macOS on Apple silicon; uv: Windows, Linux and macOS on x86_64 or aarch64)",
-    );
-    if tool == "ffmpeg" {
-        let guide = cut_media::tool_setup::ffmpeg_setup_guide_for(os, arch);
-        error.with_suggested_action(cut_media::tool_setup::ffmpeg_setup_action_for(&guide))
-    } else {
-        error.with_suggested_action(
-            "Install Cut on a supported Windows, Linux or macOS x86_64/aarch64 system, or install uv manually for this platform and set SHELLX_CUT_UV to its absolute path before trying captions setup again",
-        )
-    }
+    )
+    .with_suggested_action(action)
 }
 
 /// The refusal when `system.fetch_tool` is called without the person's
@@ -291,6 +290,9 @@ pub fn install_tool(tool: &str, progress: &ProgressFn) -> Result<InstallOutcome,
             "no app-data tools directory available (HOME/LOCALAPPDATA unset)",
             "cannot determine where to install the tool",
         )
+        .with_suggested_action(
+            "Restore the account home or app-data folder, then install the tool again.",
+        )
     })?;
     let install_dir = tools_dir.join(spec.id);
 
@@ -331,6 +333,9 @@ pub fn install_tool(tool: &str, progress: &ProgressFn) -> Result<InstallOutcome,
                 spec.binaries,
                 extract_root.display()
             ),
+        )
+        .with_suggested_action(
+            "Try installing the tool again; if it still fails, report the download and tool name.",
         )
     })?;
 
@@ -530,11 +535,14 @@ fn reject_oversized_length(
 }
 
 fn size_limit_error(label: &str, limit: u64) -> FetchAttemptError {
-    FetchAttemptError::permanent(CutError::new(
-        error_codes::JOB_FAILED,
-        format!("{label} exceeds the download size limit"),
-        format!("maximum accepted size: {}", human(limit)),
-    ))
+    FetchAttemptError::permanent(
+        CutError::new(
+            error_codes::JOB_FAILED,
+            format!("{label} exceeds the download size limit"),
+            format!("maximum accepted size: {}", human(limit)),
+        )
+        .with_suggested_action("Check the connection and free space, then try again."),
+    )
 }
 
 /// Reject any non-https URL up front (the base override could in theory be
@@ -556,8 +564,9 @@ fn require_https(url: &str) -> Result<(), CutError> {
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         "refusing a non-https download URL",
-        format!("url must be https (or http to loopback for tests): {url}"),
-    ))
+        format!("the download address does not use HTTPS: {url}"),
+    )
+    .with_suggested_action("Use an HTTPS download address and try again."))
 }
 
 // ---------------------------------------------------------------------------
@@ -596,8 +605,11 @@ fn extract(kind: &str, archive: &Path, dest: &Path) -> Result<(), CutError> {
         other => Err(CutError::new(
             error_codes::JOB_FAILED,
             format!("unknown archive kind '{other}'"),
-            "the fetch registry and the extractor disagree — a code bug",
-        )),
+            "this download uses an unsupported archive type",
+        )
+        .with_suggested_action(format!(
+            "Report the unsupported archive type {other} and the tool you tried to install."
+        ))),
     }
 }
 
@@ -622,6 +634,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), CutError> {
             "could not extract the downloaded zip",
             format!("neither tar nor PowerShell Expand-Archive ran: {e}"),
         )
+        .with_suggested_action("Restore the Windows archive tools, then try installing again.")
     })?;
     if status.status.success() {
         Ok(())
@@ -630,7 +643,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), CutError> {
             error_codes::JOB_FAILED,
             "zip extraction failed",
             format!("Expand-Archive exited {}", status.status),
-        ))
+        ).with_suggested_action("Check available disk space and try installing again; report the failure if it continues."))
     }
 }
 
@@ -668,7 +681,7 @@ fn run_extract(args: &[&std::ffi::OsStr], archive: &Path) -> Result<(), CutError
             error_codes::JOB_FAILED,
             "archive extraction failed",
             format!("'{prog}' exited {} on {}", status.status, archive.display()),
-        ))
+        ).with_suggested_action("Check available disk space and try installing again; report the failure if it continues."))
     }
 }
 
@@ -772,7 +785,10 @@ fn probe_version(bin: &Path) -> Option<String> {
 
 /// IO error → actionable CutError, with the operation named.
 fn io_err(op: &'static str) -> impl Fn(std::io::Error) -> CutError {
-    move |e| CutError::new(error_codes::IO, format!("{op} failed"), e.to_string())
+    move |e| {
+        CutError::new(error_codes::IO, format!("{op} failed"), e.to_string())
+            .with_suggested_action("Check disk space and write access to the account app-data folder, then try installing again.")
+    }
 }
 
 /// Network/ureq error → actionable CutError.
@@ -889,7 +905,11 @@ mod tests {
         assert!(require_https("http://127.0.0.1:9000/x").is_ok()); // loopback fixture
         assert!(require_https("http://localhost:9000/x").is_ok());
         assert!(require_https("http://[::1]:9000/x").is_ok());
-        assert!(require_https("http://evil.example.com/x").is_err());
+        let error = require_https("http://evil.example.com/x").unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Use an HTTPS download address and try again.")
+        );
         assert!(require_https("ftp://x").is_err());
         // S1: prefix-lookalike hosts that the old starts_with() check accepted
         // must now be REJECTED (parsed host, not a substring).
@@ -911,5 +931,18 @@ mod tests {
         assert!(!script.contains("Write-Host"));
         assert_eq!(args[4], archive.as_os_str());
         assert_eq!(args[5], dest.as_os_str());
+    }
+}
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[test]
+    fn fixed_download_does_not_suggest_a_smaller_one() {
+        let error = super::size_limit_error("Tool", 100).error;
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Check the connection and free space, then try again.")
+        );
+        assert!(!error.suggested_action.unwrap().contains("smaller download"));
     }
 }

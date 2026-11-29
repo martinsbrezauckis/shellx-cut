@@ -2,42 +2,66 @@
 // app was closing, at start and whenever the open project changes, and offers
 // to add what was saved to the timeline. Uses the recording banner style.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { projectIdentityKey } from '../lib/projectIdentity'
+import { displayMediaPath } from '../lib/mediaPath'
 import { events } from '../lib/events'
 import { callVerb } from '../lib/client'
 import { usePublishedUiNotices, type UiNotice } from '../lib/uiNotices'
+import { greyAnswer } from '../lib/availability/greyRules'
+import { Button } from '../ds/controls'
+import { projectChangeRefusal, publishProjectChangeRefusal, type ProjectChangeRefusal, type RetryChange } from '../lib/projectChangeRefusal'
 import { pendingNotices, projectCaptureNotices, recoverOutcome, type RecoveryNotice } from './recordingRecoveryModel'
 
 export const OPEN_RECORDING_RECOVERY_EVENT = 'cut:open-recording-recovery'
 
-export type Row = RecoveryNotice & { busy?: boolean; result?: string }
-export type Outcome = Partial<Pick<Row, 'busy' | 'result' | 'canRecover'>>
+/** `ownerKey` identifies the project owning a capture offer or finished outcome; `startKey` tracks synchronization after an open. */
+export type Row = RecoveryNotice & { busy?: boolean; result?: string; ownerKey?: string | null; startKey?: string | null }
+export type Outcome = Partial<Pick<Row, 'busy' | 'result' | 'canRecover' | 'ownerKey' | 'startKey'>>
 
 /** What the two row actions need from the app, passed in so the actions can be
  *  tested without a mounted page. */
 export interface RecoveryEffects {
   call: typeof callVerb
   update: (row: Row, patch: Outcome) => void
+  /** The engine refused to open the recording's project because the old project's work is still stopping: the refusal and the retry of this
+   *  same recovery (the banner shows both; the row keeps its Add to timeline). */
+  refused?: (refusal: ProjectChangeRefusal, retry: RetryChange) => void
 }
 
 /** "Add to timeline": open the recording's project when it is another one,
  *  then recover the capture and show what happened. */
-export async function recoverRecording(row: Row, { call, update }: RecoveryEffects): Promise<void> {
+export async function recoverRecording(row: Row, effects: RecoveryEffects, announce = true): Promise<ProjectChangeRefusal | null> {
+  const { call, update } = effects
   update(row, { busy: true, result: row.projectPath ? `Opening “${row.projectName ?? 'the project'}”…` : 'Recovering…' })
   try {
     if (row.projectPath) {
       const opened = await call('project.open', { path: row.projectPath })
       if (!opened.ok) {
+        const refusal = projectChangeRefusal(opened.error)
+        if (refusal && effects.refused) {
+          // Nothing is lost: the row goes back to offering Add to timeline, and the refusal shows with a Try again that repeats this recovery.
+          update(row, { busy: false, result: undefined })
+          if (announce) effects.refused(refusal, () => recoverRecording(row, effects, false))
+          return refusal
+        }
         update(row, { busy: false, result: `The project could not be opened: ${opened.error?.message ?? 'unknown error'}.` })
-        return
+        return null
       }
-      update(row, { result: 'Recovering…' })
+      // project.open returns a project without its origin identity; project.state
+      // supplies the same identity used by App, independently of React's timing.
+      const state = await call('project.state', {})
+      if (!state.ok) throw new Error('the opened project could not be identified')
+      const ownerKey = projectIdentityKey(state.result)
+      if (!ownerKey) throw new Error('the opened project could not be identified')
+      update(row, { result: 'Recovering…', ownerKey })
     }
     const reply = await call('screen_record.recover', { capture_id: row.captureId })
     update(row, { busy: false, canRecover: !reply.ok && row.canRecover, result: recoverOutcome(reply) })
   } catch (error) {
     update(row, { busy: false, result: `Recovery failed: ${error instanceof Error ? error.message : 'server unavailable'}.` })
   }
+  return null
 }
 
 /** "Dismiss" / "Later" / "OK": tell the engine the note was seen (app-wide
@@ -63,6 +87,8 @@ export function RecoveryRowView({ row, onRecover, onDismiss }: {
   onRecover: () => void
   onDismiss: () => void
 }) {
+  // Dismiss waits while this row's recovery runs (the row's own button shows its work as busy).
+  const dismissAnswer = greyAnswer({ 'record.recovery-running': row.busy === true })
   return (
     <div
       className="app__recording-session"
@@ -73,16 +99,16 @@ export function RecoveryRowView({ row, onRecover, onDismiss }: {
     >
       <span>
         {row.result ?? row.message}
-        {!row.result && !row.canRecover && row.filesFolder && <> The files stay in {row.filesFolder}.</>}
+        {!row.result && !row.canRecover && row.filesFolder && <> The files stay in {displayMediaPath(row.filesFolder)}.</>}
       </span>
       {!row.result && row.canRecover && (
-        <button type="button" data-cut-action="recording-recover" disabled={row.busy} onClick={onRecover}>
+        <Button size="sm" variant="quiet" data-cut-action="recording-recover" busy={row.busy === true} onClick={onRecover}>
           Add to timeline
-        </button>
+        </Button>
       )}
-      <button type="button" data-cut-action="recording-recovery-dismiss" disabled={row.busy} onClick={onDismiss}>
+      <Button size="sm" variant="quiet" data-cut-action="recording-recovery-dismiss" availability={dismissAnswer} onClick={onDismiss}>
         {row.result ? 'OK' : row.situation === 'project_capture' ? 'Later' : 'Dismiss'}
-      </button>
+      </Button>
     </div>
   )
 }
@@ -126,6 +152,8 @@ export default function RecordingRecoveryNotice({ projectKey, onVisibleChange }:
   onVisibleChange?: (visible: boolean) => void
 }) {
   const [rows, setRows] = useState<Row[]>([])
+  const keyRef = useRef(projectKey)
+  keyRef.current = projectKey
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
 
   const refresh = useCallback(async () => {
@@ -136,12 +164,12 @@ export default function RecordingRecoveryNotice({ projectKey, onVisibleChange }:
       let local: RecoveryNotice[] = []
       if (projectKey) {
         const status = await callVerb('screen_record.recovery_status', { limit: 100 })
-        if (status.ok) local = projectCaptureNotices(status.result, known)
+        if (status.ok) local = projectCaptureNotices(status.result, known).map((notice) => ({ ...notice, ownerKey: projectKey }))
       }
+      if (keyRef.current !== projectKey) return
       setRows(() => {
         const listed = [...notices, ...local]
-        // Keep rows that have an outcome (in progress or finished) even when
-        // the engine no longer lists them, so the person sees the result.
+        // Retain in-flight or completed outcomes even after the engine stops listing them.
         const kept = [...outcomes.values()].filter((row) => !listed.some((notice) => notice.captureId === row.captureId))
         return [...kept, ...listed].map((row) => ({ ...row, ...outcomes.get(row.captureId) }))
       })
@@ -156,6 +184,22 @@ export default function RecordingRecoveryNotice({ projectKey, onVisibleChange }:
     return () => window.clearInterval(timer)
   }, [recoveryOffered, refresh])
 
+  // A remount may still carry the pre-open key while the app is synchronizing.
+  const priorKey = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    const initial = priorKey.current === undefined
+    priorKey.current = projectKey
+    for (const [id, row] of outcomes) {
+      if (row.busy || !row.result) continue
+      if (row.ownerKey === projectKey) outcomes.set(id, { ...row, startKey: projectKey })
+      else if (!(initial && row.startKey === projectKey) && !(projectKey === null && row.startKey !== row.ownerKey)) outcomes.delete(id)
+    }
+    setRows((current) => current.filter((row) => {
+      if (row.busy) return true
+      if (row.result) return outcomes.has(row.captureId)
+      return row.situation !== 'project_capture' || row.ownerKey === projectKey
+    }))
+  }, [projectKey])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => subscribeRecoveryPreparation(() => { void refresh() }), [refresh])
   useEffect(() => {
@@ -173,19 +217,26 @@ export default function RecordingRecoveryNotice({ projectKey, onVisibleChange }:
   }, [refresh])
 
   const update = (row: Row, patch: Outcome) => {
+    const combined = { ...row, ...outcomes.get(row.captureId), ...patch }
+    if (!combined.busy && combined.result && keyRef.current !== combined.ownerKey && keyRef.current !== combined.startKey && !(keyRef.current === null && combined.ownerKey !== combined.startKey)) {
+      outcomes.delete(row.captureId)
+      void refresh()
+      return
+    }
     setRows((current) => current.map((item) => (item.captureId === row.captureId ? { ...item, ...patch } : item)))
     setOutcome(row, patch)
   }
 
-  const effects: RecoveryEffects = { call: callVerb, update }
-  const recover = (row: Row) => recoverRecording(row, effects)
+  const effects: RecoveryEffects = { call: callVerb, update, refused: (refusal, retry) => publishProjectChangeRefusal({ refusal, retry }) }
+  const recover = (row: Row) => recoverRecording({ ...row, ownerKey: projectKey, startKey: projectKey }, effects)
   const dismiss = (row: Row) => dismissRecording(row, {
     ...effects,
     forget: (captureId) => { outcomes.delete(captureId) },
     hide: (captureId) => setHidden((current) => new Set([...current, captureId])),
   })
 
-  const visible = rows.filter((row) => !hidden.has(row.captureId))
+  const visible = rows.filter((row) => !hidden.has(row.captureId)
+    && (row.busy || !row.result || row.ownerKey === projectKey || (projectKey !== null && row.startKey === projectKey)))
   const shown = visible.length > 0
   useEffect(() => { onVisibleChange?.(shown) }, [onVisibleChange, shown])
   usePublishedUiNotices('recording-recovery', recoveryNotices(visible))

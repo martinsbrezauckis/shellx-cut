@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- ShellX Cut — agent-first video editor UI shell. Served by cutd at / in
+<!-- ShellX Cut — agent-native video editor UI shell. Served by cutd at / in
      production (server contract); `npm run dev` proxies /api to a live cutd. -->
 <html lang="en">
   <head>
@@ -7,6 +7,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>ShellX Cut</title>
+    <script type="module" src="/src/lib/cspStartup.mjs"></script>
   </head>
   <body>
     <div id="root"></div>

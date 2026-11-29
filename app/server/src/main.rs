@@ -1,7 +1,10 @@
 //! cutd server entrypoint: serve, MCP stdio, and one-shot verb dispatch.
 mod cache_lifecycle;
 mod chat;
+mod csp_diagnostic;
+mod desktop_identity_pipe;
 mod desktop_parent;
+mod desktop_port;
 mod diarize;
 mod dispatch;
 mod doctor;
@@ -52,6 +55,7 @@ mod paste_attributes;
 mod perception_setup;
 mod picture_checks;
 mod plugins;
+mod project_copy_source;
 mod project_materialization;
 mod project_origin;
 mod projects_index;
@@ -69,6 +73,7 @@ mod screen_record_studio;
 mod screen_record_studio_camera_timeline;
 mod screen_record_studio_journal;
 mod server_shutdown;
+mod source_attestation;
 mod startup_tasks;
 mod state;
 mod stt_settings;
@@ -85,7 +90,7 @@ use clap::{Parser, Subcommand};
 use cut_core::{Actor, ActorKind, ProjectStore};
 use state::AppState;
 use std::path::PathBuf;
-/// cutd — agent-first server; every surface routes through the same verb dispatcher.
+/// cutd — agent-native server; every surface routes through the same verb dispatcher.
 #[derive(Parser)]
 #[command(name = "cutd", version, about)]
 struct Cli {
@@ -139,7 +144,11 @@ enum Command {
         standalone: bool,
     },
 }
-fn main() -> anyhow::Result<()> {
+fn main() {
+    desktop_port::exit_after(run_main());
+}
+fn run_main() -> anyhow::Result<()> {
+    ui_bridge::initialize_desktop_identity();
     // Prevent Python sidecars from writing `__pycache__` into signed bundles.
     // Keep this synchronous guard ahead of command parsing, child-environment
     // admission, and construction of the Tokio worker runtime.
@@ -148,6 +157,10 @@ fn main() -> anyhow::Result<()> {
     cut_media::toolpath::harden_process_search_path();
     engine_lifeline::run_if_requested();
     let cli = Cli::parse();
+    #[cfg(unix)]
+    if let Some(home) = userdata::shellx_cut_home() {
+        userdata::create_private_state_home_at(&home)?;
+    }
     engine_lifeline::begin(matches!(&cli.command, Command::Serve { .. }));
     screen_record::initialize_private_foreground_region_bridge(matches!(
         &cli.command,
@@ -165,7 +178,6 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     server_shutdown::block_on_bounded(runtime, run(cli))
 }
-
 // AVCaptureMovieFileOutput may need the process main run loop while a camera
 // worker synchronously stops its session. Only Serve moves its Tokio runtime;
 // MCP and Verb retain their original process-main execution path.
@@ -228,6 +240,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
     panic_log::install_panic_hook();
+    #[cfg(not(unix))]
+    if let Some(home) = userdata::shellx_cut_home() {
+        if let Err(error) = userdata::create_private_state_home_at(&home) {
+            tracing::warn!(kind = ?error.kind(), "Cut data folder could not be prepared");
+        }
+    }
     match cli.command {
         Command::Serve {
             project,
@@ -252,9 +270,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 ),
                 None => tracing::info!("headless mode — API only"),
             }
-            // Stamp the configured bind address onto Doctor reports. The
-            // environment scan itself starts only after a real Cut app root
-            // mounts, so automatic FFmpeg discovery cannot delay the UI.
+            // Stamp the configured bind address onto Doctor reports.
             state.set_addr(&addr).await;
             // Refuse a non-loopback bind by default (server trust boundary).
             // BEFORE opening the socket — the header guard alone is not a network
@@ -263,12 +279,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 anyhow::bail!(reason);
             }
             let router = http::build_router(state.clone(), dist);
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
+            let listener = desktop_port::bind(&addr).await?;
             // Publish the actual bound address (resolves :0 or a fallback port).
-            // so `cutd mcp` / `cutd verb` proxies reach this engine even when it
-            // is not on the default :6161. Cleared on graceful shutdown; a stale
-            // file after a crash is made harmless by the liveness probe in
-            // httpc::server_addr.
+            // Discovery is cleared on shutdown and checked for liveness after a crash.
             let bound = listener
                 .local_addr()
                 .map(|a| a.to_string())
@@ -282,9 +295,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             // exports/; remove them (only the engine's own names) at start.
             let _interrupted_cleanup =
                 tokio::task::spawn_blocking(jobs::interrupted::interrupted_after_cleanup);
+            let csp_timer = csp_diagnostic::start_timer();
             let result = axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown)
                 .await;
+            csp_timer.abort();
+            csp_diagnostic::flush();
             startup_doctor.abort();
             let _ = startup_doctor.await;
             httpc::clear_discovery();

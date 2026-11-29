@@ -1,12 +1,16 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
-`skill/shellx-cut/reference.md` (the full per-verb argument reference).
-This reference describes the Debug API in v0.6.122 source; v0.6.122 is the latest published release.
+`skill/shellx-cut/reference.md` (the per-verb guide).
+This reference describes the Debug API in v0.6.200 source; v0.6.200 is the latest published release.
+
+For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
+
+On Windows, a stored path in a reply can start with `\\?\` or `\\?\UNC\`. It is valid as returned; send it back unchanged. When showing it to a person, show a drive path without `\\?\`, and show `\\?\UNC\server\share` as `\\server\share`, as the interface does.
 
 ## Starting the server
 
@@ -127,11 +131,11 @@ All verbs go through one route; the rest are read-side support surfaces.
 | `/api/verb/{name}` | POST | dispatch any of the schema's verbs; body = args JSON; returns the envelope `{ok, result?, op_ids?, project_revision?, warnings?[], error?{code,message,cause,…}}` |
 | `/api/state` | GET | current project/timeline state snapshot |
 | `/api/verbs` | GET | the live verb registry (generated from `schema/verbs.json`) |
-| `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or cancelled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
+| `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or canceled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
 | `/api/frame?at_ms=[&h=][&compose=1]` | GET | bounded composited/scrub JPEG at a timeline position — `h` defaults to 540 and may not exceed 2160; derived width and pixels are capped at 4K UHD. Use `export.frame` for an explicit full-resolution still. |
 | `/api/agent` | GET | `shellx-cut/agent-docs/2`: machine-readable API/docs discovery, exact running executable, MCP proxy/standalone metadata, copyable client config, and self-test contract |
 | `/api/agent-doc/*path` | GET | serves the agent docs (e.g. `skill/shellx-cut/SKILL.md`) over HTTP for installed-app onboarding |
-| `/api/third-party-notices` | GET | the bundled `THIRD-PARTY-NOTICES.txt` (libraries compiled into ShellX Cut with copyright lines and licence texts) as plain text; Settings > About shows it |
+| `/api/third-party-notices` | GET | the bundled `THIRD-PARTY-NOTICES.txt` (libraries compiled into ShellX Cut with copyright lines and license texts) as plain text; Settings > About shows it |
 | `/api/export/*path` | GET | download rendered artifacts by PROJECT-RELATIVE path, resolved against the open project's `exports/` subtree. Refuses (409) when the same relative name also matches a different file in the chosen output folder — an ambiguous request is never answered with a guess |
 | `/api/export-file?path=` | GET | download ONE exact export by absolute path — the shape that can name a file in the folder chosen with `project.set_output_dir`. Fenced to the authorized export roots (project `exports/` subtree, `CUTD_OUTPUTS_DIR`, the chosen output folder); a path that is missing or outside them is refused, never substituted |
 | `/api/source/{asset}` | GET | stream a registered asset's original source (seekable, chunked; fenced to the asset registry) |
@@ -402,10 +406,10 @@ downloads) silently: without `cancel_running_jobs:true` it is refused up front w
 changes, so the project stays open and the work keeps running; the Projects panel
 asks the person and repeats the call with the flag. Only the automatic
 follow-ups of an import (import chain, proxy, enrichment) and a cache purge are
-cancelled without asking, and the result lists them
+canceled without asking, and the result lists them
 as `cancelled_jobs:[{job_id,kind,progress,message?}]`. If the old workers still
 have not stopped after the wait, the change is refused with `job_cancel_pending`:
-the jobs were already cancelled and are stopping, the project stays open, and a
+the jobs were already canceled and are stopping, the project stays open, and a
 retry completes the change once they have stopped. File-writing
 verbs are fenced to the project/export directories (schema the output-fencing contract).
 `JobRecord.state` remains compatible (`queued`, `running`, `done`, `failed`).
@@ -514,7 +518,10 @@ Local media uses self-contained video, audio and image formats supported by the 
 does not populate the global cross-project Library. Automation that is importing
 user media for later reuse should explicitly follow a successful import with
 `library.add {asset:<asset_id>, source:"agent"}`. Generated and internal pipeline
-imports should remain project-local.
+imports should remain project-local. With `asset`, or with a `path` to the same source file as an asset in the open project (even under another name),
+a file outside the project folder must still match the record made when it was added, or the call is refused
+(`conflict`) naming the file and telling to relink it or add it to the project
+again; the threat model says what this check does not notice.
 
 The agent-only plugin gateway is a permission fence over this same registry,
 not a parallel API. Use `plugins.list` to inspect the built-in
@@ -527,6 +534,8 @@ atomically repair it; that explicit grant enables only the named plugin and
 leaves all other plugins disabled until separately approved.
 
 ## Confirmed UI control
+
+With the app window open, `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` requires the app window.
 
 `ui.open`, `ui.playhead`, `ui.select`, `ui.highlight`, and `ui.preview` are correlated
 request/response operations, not fire-and-forget notifications. Success means
@@ -555,6 +564,36 @@ commands return the normal `ok:false` envelope and retain a bounded
 tab, stale request id, wrong frame type, or wrong verb cannot satisfy the
 pending request.
 
+Three more `ui.*` verbs act on the selected window the same way; each reply
+carries `applied`, `changed`, `verb`, `request_id`, `requested` and `state`. The
+refusals of `ui.keymap` and `ui.update` carry `cause` and `suggested_action`:
+
+- `ui.theme {theme:"dark"|"light"}` sets the window's appearance, as the
+  appearance button does, and the choice is remembered when storage is
+  available. The reply has `window:"desktop"|"browser"`. A theme that is already
+  active succeeds with `changed:false`. Read the current appearance in
+  `ui.state.theme`.
+- `ui.keymap {operation, action?, binding?, profile?, preset?}` reads and
+  manages keyboard shortcuts like the Settings editor. `operation` is `read`,
+  `bind`, `clear`, `reset`, `reset_all`, `export`, `import` or `preset`. The
+  reply has `window` and `keymap`: the `actions` and `presets` for `read`, the
+  `profile` JSON for `export`, and the changed `action` row for `bind`, `clear`
+  and `reset`. `import` takes profile JSON text, not a file path; rejected
+  entries are listed in `keymap.issues`. A `reset` restores the default even
+  when another action now uses that key; `keymap.action.conflict` is then true,
+  as Settings shows it.
+- `ui.update {operation:"read"|"check"}` reads the update status or asks the
+  update server for the latest release, and needs the app window
+  (`window:"desktop"`). The reply's `update` holds `current`, `checked`,
+  `checked_at`, `next_check_after`, `checking`, `offered_version`,
+  `check_on_launch` (`false` on Linux, where the app makes no update checks and
+  the preference cannot be set), `sentence` and `install`. `check` is rate-limited to one
+  completed agent check per 60 seconds; `next_check_after` is the Unix time in
+  milliseconds when another can run, or `null`. Nothing here downloads or
+  installs an update: changing Settings > Storage & privacy > Check for app
+  updates automatically and pressing Install & restart in About stay the
+  person's actions.
+
 The `ui.open.panel` enum from `GET /api/verbs` is generated from one typed UI
 surface registry. It covers editor panels, workspaces, left/right/Review tabs,
 Comments, every Settings destination, and editing drawers. Human-only dialogs
@@ -575,6 +614,8 @@ it is `null` while the doctor report is pending and absent on older connected UI
 clients. The server adds `connected:true` and `ui_clients`; after the last UI
 socket disconnects it returns `no_ui_client` instead of stale state.
 
+The optional `theme` field is `dark` or `light` on current clients. `state_window` says which window supplied the ordinary state fields; `state_message`, `cause`, and `suggested_action` explain when the selected window has not shared state yet and what to do. `ui.theme {theme}` sets the selected window's appearance and returns `window`; an already-current choice succeeds with `changed:false`.
+
 More fields say what the person faces outside the panels:
 
 - `preview` is `{mode:"composed"|"live", showing, hidden_elements, media,
@@ -594,8 +635,8 @@ More fields say what the person faces outside the panels:
   agent cannot press it: use the verb that takes the path or the answer
   directly (for "Work is still running", `project.open {path,
   cancel_running_jobs:true}`).
-- `record_hotkey {state, scope, reason}` is how the global F9 shortcut is
-  registered; `reason` is the sentence Record shows when it is not.
+- `record_hotkey {state, scope, reason, problem}` is how the global F9 shortcut is
+  registered; `reason` is the shell's own sentence, cleaned (no control characters, at most 160 characters, home folders cut to their last part); `problem {cause, next_step, detail}` is the plain-words version Record shows (what went wrong, what to do next, the short system text only for a cause the page does not know), or `null`.
 - `export_folder {destination, usable, folder}` is where exports go, as the
   status bar shows it (`chosen` or `project_exports`; `usable:false` when the
   chosen folder is gone or locked); `folder` is its name only, the path is
@@ -612,6 +653,22 @@ More fields say what the person faces outside the panels:
   job_kind}` and `failed_jobs_more {count}` (the status bar's failed-job rows;
   read the reason with `jobs.status` or `jobs.list`). The wording itself comes
   from the verb or record each entry names.
+- `controls` lists the controls and groups on screen that cannot run now, the
+  same answer that grays them for the person: `{id, scope:"control"|"group",
+  state:"not-now"|"busy", rule, reason, next?:{label?, surface?, verb?}}`.
+  `id` is the control's `data-cut-action` (or the group's
+  `data-cut-availability-group`), `reason` is the sentence the person reads,
+  `next` the step that resolves it (a `ui.open` surface or a verb to call).
+  `busy` means wait (work is running); `not-now` means something must change
+  first. Controls that can run, and controls hidden because they never apply,
+  are not listed. A grayed control never blocks an engine verb: the verbs keep
+  their own refusals.
+
+A `ui.*` command whose person-equivalent control is grayed (for example
+`ui.open` of an Edit surface while Record's Edit tab is grayed) returns
+`applied:false` with that control's `reason` as `message` and `cause`, its next
+step as `suggested_action`, and its selector. A request for what is already
+shown returns `applied:false` with `suggested_action` "nothing to do".
 
 ## Linked A/V timeline edits
 
@@ -720,7 +777,7 @@ playback keeps the previous zooms until the update finishes. Old polished clips
 and Raw MP4s do not gain editable recording zooms.
 
 A separate camera track is on by default. Select the Camera track clip for the
-Inspector Camera section: corners/centre, size, Circle / Rounded / Rectangle,
+Inspector Camera section: corners/center, size, Circle / Rounded / Rectangle,
 ring, and Back to as recorded. Drag the bubble on the preview; split at both ends
 and delete a piece to hide it for a stretch. Before recording, turn off Edit the
 camera later (own track) on the Record page to bake the bubble in instead.
@@ -755,7 +812,7 @@ outside the clip refuse (move inside or use at_ms), and frozen stretches refuse
 The default add is a two-second, 2× pointer-target zoom.
 
 `screen_record.zoom_update{clip,id,target:"pointer"}` resets cx/cy to the last
-recorded pointer sample at start_ms (centre fallback), normalized and clamped at
+recorded pointer sample at start_ms (center fallback), normalized and clamped at
 the chosen scale. It overrides explicit cx/cy and pins the segment as manual.
 Editing any automatic zoom pins it as Mine; automatic redo keeps manual zooms by
 default and accepts the same config as autoedit. Empty zoom_set disables zoom.
@@ -953,9 +1010,7 @@ sidecar waits for its shared clock and a real native first frame. The Start
 acknowledgement alone does not prove that camera frames or output exist. Stop
 returns camera media only as a validated
 `CameraArtifact` with its capture id, relative video leaf, content hash, terminal
-state, and shared-clock range. Cut retains the camera take separately on a
-hidden track. Its layout is set during recording and baked into the polished
-clip, so editing the retained take does not update the bubble. Cut never
+state, and shared-clock range. When no saved choice overrides it, the Record page enables **Edit the camera later (own track)** by default. The camera is placed on its own editable Camera track, where it can be moved, resized, cut or hidden. Turning that option off draws the camera into the recorded video. Cut never
 substitutes a different camera after permission,
 busy-device, disappearance, or no-frame failure.
 
@@ -975,8 +1030,7 @@ later internal scene switches. A camera `reset` event with only `t_ms`,
 `source:"camera"`, and `kind:"reset"` restores the active frozen scene layout
 without changing camera visibility or the recording timer. This metadata
 changes the polished composition; the separate raw camera take stays intact.
-The resulting polished camera bubble is baked and does not follow later edits
-to the retained take.
+With **Edit the camera later** enabled, the camera remains editable on its own track. With the option off, the camera is drawn into the video and cannot be edited separately.
 
 On Windows, `screen_record.start` calculates the exact compact WGC checkpoint output
 path before it creates a capture marker or starts a worker. A project whose checkpoint
@@ -1008,8 +1062,8 @@ continues, or returns the completed Stop result if saving has already finished.
 Poll `jobs.status{job_id}` with a deadline of at most 15 minutes. Before using saved
 paths, require `state:"done"` and the full Stop `VerbResult` envelope in the job's
 `result`, with `ok:true` and the same `capture_id`; when `mux_raw:true`, also require
-a nonempty `raw_path`. Failed, cancelled, missing or timed-out jobs do not confirm
-a saved file. The save cannot be cancelled, and Quit waits for it to finish.
+a nonempty `raw_path`. Failed, canceled, missing or timed-out jobs do not confirm
+a saved file. The save cannot be canceled, and Quit waits for it to finish.
 Linux, macOS and `reason:"app_exit"` wait for the completed Stop result.
 
 The complete Stop pipeline waits with a bounded capture-work-derived budget: twice the
@@ -1526,7 +1580,9 @@ depend on source words, captions, edit boundaries, or the current timeline.
 summaries so the payload stays comfortably within client size limits, while MCP
 `resources/list` and `resources/read` expose the full untruncated verb registry
 and docs (`shellx-cut://verbs`, `shellx-cut://verb/{name}`,
-`shellx-cut://docs/skill`, `shellx-cut://docs/reference`). It proxies to the running
+`shellx-cut://docs/skill`, `shellx-cut://docs/reference`, and each craft guide as
+`shellx-cut://docs/craft/<name>`, for example `shellx-cut://docs/craft/review-discipline`;
+`resources/list` names them all, so a client with only MCP can read them). It proxies to the running
 `cutd serve` found via port discovery. Read-only discovery such as
 `system.mcp_test`, `system.doctor`, and `project.list` works with no project
 open; project-scoped verbs operate on the one live project authority.
@@ -1659,8 +1715,13 @@ run. It walks every sequence, hashes only referenced source media with complete
 SHA-256, and returns a destination-bound `plan_hash`, byte/file totals, dedupe
 plan, package-relative member names, and any `recordings_not_carried` with
 plain-word reasons. Offline timeline media, symlinks/reparse points,
-unsafe destinations, and Motion-linked provenance refuse. It never searches for
-or relinks media. If the current project revision is B5's grouped relink, its
+unsafe destinations, and Motion-linked provenance refuse. A media file outside
+the project folder that no longer matches the record made when it was added, or
+that has no record Cut can check on this computer, also refuses (`conflict`); the
+refusal names the file and its `suggested_action` says to relink it or add it to
+the project again. A file inside the project folder is not compared. The threat
+model (`shellx-cut-threat-model.md`) says what this check does not notice. It
+never searches for or relinks media. If the current project revision is B5's grouped relink, its
 exact immutable receipt is required; do not reuse that receipt after any later
 project operation. Cut checks its project identity, post-revision, grouped
 journal operation, exact hashes, and chosen paths before retaining only the

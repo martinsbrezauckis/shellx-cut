@@ -40,10 +40,10 @@ async function verifySchemaReferenceParity(): Promise<void> {
   const schemaNames = schema.verbs.map((verb) => verb.name)
   const referenceNames = [...reference.matchAll(/^\| `([^`]+)`/gm)].map((match) => match[1])
 
-  assert.equal(schemaNames.length, 333, 'the public verb schema remains the deliberate 333-verb contract')
-  assert.equal(new Set(schemaNames).size, 333, 'schema verb names remain unique')
-  assert.equal(referenceNames.length, 333, 'the full agent reference remains a 333-verb table')
-  assert.equal(new Set(referenceNames).size, 333, 'agent-reference verb names remain unique')
+  assert.equal(schemaNames.length, 336, 'the public verb schema remains the deliberate 336-verb contract')
+  assert.equal(new Set(schemaNames).size, 336, 'schema verb names remain unique')
+  assert.equal(referenceNames.length, 336, 'the full agent reference remains a 336-verb table')
+  assert.equal(new Set(referenceNames).size, 336, 'agent-reference verb names remain unique')
   assert.deepEqual([...referenceNames].sort(), [...schemaNames].sort(), 'schema and full agent reference retain exact verb parity')
 }
 
@@ -187,7 +187,7 @@ await verifyEmbeddedMockIsReadOnly()
 console.log(JSON.stringify({
   result: 'PASS',
   indexedFeatureCount: MANUAL_FEATURES.length,
-  schemaReferenceVerbCount: 317,
+  schemaReferenceVerbCount: 336,
   ...targetCoverage,
   exactTargetCoverage: `${targetCoverage.exactTargetCount}/${MANUAL_FEATURES.length}`,
 }, null, 2))

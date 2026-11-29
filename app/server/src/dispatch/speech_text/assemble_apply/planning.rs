@@ -50,8 +50,8 @@ pub(super) fn source_spans(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "every reviewed transcript range is ignored",
-            "unignore a matched transcript range or review a different Assemble plan",
-        ));
+            "all selected words are marked to be skipped",
+        ).with_suggested_action("Include at least one selected word range that is not ignored, then review the Assemble plan again."));
     }
     Ok(spans)
 }
@@ -69,21 +69,11 @@ pub(super) fn destination_track(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no {label} track is available for Assemble"),
-                "create the required timeline track before applying this plan",
-            )
+                "the project has no available destination track of this kind",
+            ).with_suggested_action(format!("Call edit.add_track to create a {label} track, then review the Assemble plan again."))
         })?;
-    if track.locked {
-        return Err(locked_track_error(&track.id));
-    }
+    cut_core::locked_track::require_unlocked(track)?;
     Ok(track.id.clone())
-}
-
-pub(super) fn locked_track_error(track: &str) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        format!("track '{track}' is locked"),
-        "unlock the destination track before applying this Assemble plan",
-    )
 }
 
 pub(super) fn ensure_short_geometry(
@@ -104,8 +94,8 @@ pub(super) fn ensure_short_geometry(
                 "project aspect {} does not match the reviewed short aspect {aspect}",
                 aspect_label(settings.width, settings.height)
             ),
-            "change the project format to the reviewed short aspect, then plan again",
-        ));
+            "the project width and height have a different aspect from the reviewed short",
+        ).with_suggested_action("Call project.format with the reviewed short aspect, then review a new assemble.shorts plan."));
     }
     Ok(())
 }
@@ -115,8 +105,8 @@ pub(super) fn crop_pixels(source: &cut_core::Asset, crop: [f64; 4]) -> Result<[u
         CutError::new(
             error_codes::INVALID_ARGS,
             "the reviewed short source has no frame geometry",
-            "run media.probe, then review the short plan again before applying it",
-        )
+            "the source has no saved frame width and height",
+        ).with_suggested_action("Call media.probe for the source, then review a new assemble.shorts plan before applying." )
     })?;
     let dimension = |name: &str| {
         probe
@@ -131,8 +121,8 @@ pub(super) fn crop_pixels(source: &cut_core::Asset, crop: [f64; 4]) -> Result<[u
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "the reviewed short source has invalid frame geometry",
-                "run media.probe, then review the short plan again before applying it",
-            ));
+                "the saved source width or height is missing or zero",
+            ).with_suggested_action("Call media.probe for the source, then review a new assemble.shorts plan before applying."));
         }
     };
     let quantize = |fraction: f64, extent: u32| -> Result<u32, CutError> {
@@ -140,7 +130,10 @@ pub(super) fn crop_pixels(source: &cut_core::Asset, crop: [f64; 4]) -> Result<[u
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "the reviewed crop is not a valid source fraction",
-                "review the short plan again before applying it",
+                "a crop value is outside the source frame or is not a number",
+            )
+            .with_suggested_action(
+                "Review a new short plan with crop values between 0 and 1, then apply it.",
             ));
         }
         Ok((fraction * f64::from(extent)).round() as u32)

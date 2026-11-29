@@ -14,9 +14,8 @@
 
 import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react'
 import { recordPanelRenderFailure } from '../layout/panelPersistGuard'
-// Shared drawer visual language (cd-*): the notice must style itself even when
-// the failed panel never got to import its own stylesheet.
-import '../panels/drawer.css'
+import { Button } from '../ds/controls'
+import { EmptyState } from '../ds/feedback'
 
 export interface PanelErrorBoundaryProps {
   /** Persisted tab id ('properties' | 'color' | …) — the blocklist key. */
@@ -50,21 +49,22 @@ export default class PanelErrorBoundary extends Component<PanelErrorBoundaryProp
     if (this.state.failed) {
       const { tab, label } = this.props
       return (
-        <section className="cd-embed" data-cut-panel-render-failed={tab} aria-label={`${label} unavailable`}>
-          <div className="cd-body">
-            <div className="cd-empty">
-              The {label} tools hit a drawing error and were turned off. Your project and edits are safe.
-            </div>
-            <button
-              type="button"
-              className="cd-btn cd-btn--ghost"
+        <EmptyState
+          form="rail"
+          variant="error"
+          text="These tools hit a drawing error and were turned off."
+          detail="Your project and edits are safe."
+          data-cut-panel-render-failed={tab}
+          aria-label={`${label} unavailable`}
+          action={(
+            <Button
               data-cut-panel-render-retry={tab}
               onClick={() => this.setState((s) => ({ failed: false, attempt: s.attempt + 1 }))}
             >
               Try again
-            </button>
-          </div>
-        </section>
+            </Button>
+          )}
+        />
       )
     }
     // key remounts the subtree on retry so the failed component tree is rebuilt

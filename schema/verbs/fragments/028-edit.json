@@ -119,7 +119,7 @@
     {
       "name": "edit.track_lock",
       "domain": "edit",
-      "description": "Lock or unlock a timeline track against accidental editing. on:true blocks timeline drag/trim/drop/delete/split/context edits and disables the selected clip's Layer drawer and Inspector controls while preserving selection, clips, audibility, visibility, and render output; on:false unlocks the track. Direct agent/API mutation remains explicit and is not silently blocked by this human-UI guard. Replay-safe: the flag lives on Track.locked and defaults false for old projects.",
+      "description": "Lock or unlock a timeline track. on:true disables the corresponding controls and refuses many clip edits and placements, including agent requests. Some combined operations may still affect locked clips. Selection, track mute, solo, visibility, history and render remain available. Use edit.track_lock with the track id and on:false to unlock it. The lock is saved and defaults false for older projects.",
       "args": {
         "type": "object",
         "required": [

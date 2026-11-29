@@ -112,8 +112,8 @@ pub(crate) async fn begin_turn(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "this conversation already has a turn running",
-                "wait for the active turn in this conversation to finish",
-            ));
+                "another turn is still running in this conversation",
+            ).with_suggested_action("Wait for the active agent.chat turn to finish, then send the next turn to this conversation."));
         }
         match storage::read_conversation_file(project_dir, cid)? {
             storage::LoadedRecord::Readable(existing) => {
@@ -124,8 +124,8 @@ pub(crate) async fn begin_turn(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     reason,
-                    "start a new conversation instead",
-                ));
+                    "this saved conversation could not be read",
+                ).with_suggested_action("Call agent.chat_list and choose another readable conversation, or start a new conversation with agent.chat."));
             }
             storage::LoadedRecord::Missing => {
                 return Err(CutError::new(
@@ -281,6 +281,46 @@ mod tests {
             source_legacy_key: None,
             turns,
         }
+    }
+
+    #[cfg(windows)]
+    fn hold_without_sharing(path: &std::path::Path) -> std::process::Child {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"$f = [IO.File]::Open($env:CUT_TEST_LOCK, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('READY'); [System.Threading.Thread]::Sleep(50); $f.Dispose()"#])
+            .env("CUT_TEST_LOCK", path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "READY");
+        child
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_conversation_is_read_fifty_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = test_record(Vec::new());
+        storage::write_conversation_file(dir.path(), &mut record).unwrap();
+        let path = storage::conversation_path(dir.path(), &record.id);
+        let mut wrong = 0;
+        for _ in 0..50 {
+            let mut holder = hold_without_sharing(&path);
+            if !matches!(
+                storage::read_conversation_file(dir.path(), &record.id),
+                Ok(storage::LoadedRecord::Readable(_))
+            ) {
+                wrong += 1;
+            }
+            assert!(holder.wait().unwrap().success());
+        }
+        println!("conversation wrong={wrong}/50");
+        assert_eq!(wrong, 0);
     }
 
     fn make_turn(id: &str, role: &str, text: &str) -> ChatTurnRecord {

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
+import { Button } from '../../ds/controls'
+import { Progress } from '../../ds/feedback'
+import { Card } from '../../ds/containers'
+import { useControl } from '../../lib/availability'
+import { cacheCleanupConditions, type HealthCheckState } from './settingsConditions'
+import { formatSize } from './recordingRenderSize'
 import type { JobRecord } from '../../lib/clientModel'
 import type { ProjectCachePreviewResult, ProjectCacheRebuildResult } from '../../lib/clientResults'
 import { purgeReconciliation } from './cacheLifecyclePresentation'
@@ -12,6 +18,10 @@ interface CacheLifecycleProps {
   projectSession: number
   /** Null until Health & Recovery has a complete revision-bound media aggregate. */
   rebuildAssetIds: string[] | null
+  /** The Health & recovery check: running, not finished, or finished. */
+  health: HealthCheckState
+  /** The step of "Run the health check": the page's own Check again. */
+  onCheckAgain: () => void
   onComplete: () => Promise<void>
 }
 
@@ -31,7 +41,7 @@ function isTerminalJob(record: JobRecord): boolean {
   return record.state === 'done' || record.state === 'failed' || record.outcome === 'cancelled' || record.outcome === 'interrupted' || record.outcome === 'superseded'
 }
 
-export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSession, rebuildAssetIds, onComplete }: CacheLifecycleProps) {
+export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSession, rebuildAssetIds, health, onCheckAgain, onComplete }: CacheLifecycleProps) {
   // Promise completions can arrive after the editor switches/reopens a project.
   // Cache plans and job ids are project-scoped, so never project one session's
   // result into another session's Health & Recovery surface.
@@ -100,14 +110,14 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
       if (currentSession.current !== session) return
       if (!response.ok || !response.result) {
         setPreview(null)
-        setCleanupError(response.error?.message ?? 'Cache ownership could not be verified. Nothing was deleted.')
+        setCleanupError(response.error?.message ?? 'Cut could not check the files. Nothing was deleted.')
         return
       }
       setPreview(response.result)
     } catch {
       if (currentSession.current !== session) return
       setPreview(null)
-      setCleanupError('Cache cleanup preview could not be read. Nothing was deleted.')
+      setCleanupError('Cut could not look for old files. Nothing was deleted.')
     } finally {
       if (currentSession.current === session) setPreviewLoading(false)
     }
@@ -127,14 +137,14 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
       if (currentSession.current !== session) return
       if (!response.ok || !response.result) {
         setRebuildResult(null)
-        setRebuildError(response.error?.message ?? 'Cache rebuild work could not be verified.')
+        setRebuildError(response.error?.message ?? 'Cut could not check the rebuild size.')
         return
       }
       setRebuildResult(response.result)
     } catch {
       if (currentSession.current !== session) return
       setRebuildResult(null)
-      setRebuildError('Cache rebuild work could not be verified.')
+      setRebuildError('Cut could not check the rebuild size.')
     } finally {
       if (currentSession.current === session) setRebuildEstimateLoading(false)
     }
@@ -205,13 +215,13 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
       const response = await callVerb('jobs.cancel', { job_id: activeJob.id })
       if (currentSession.current !== session) return
       if (!response.ok) {
-        const message = response.error?.message ?? `${jobLabel(activeJob.kind)} could not be cancelled.`
+        const message = response.error?.message ?? `${jobLabel(activeJob.kind)} could not be canceled.`
         if (activeJob.kind === 'rebuild') setRebuildError(message)
         else setCleanupError(message)
       }
     } catch {
       if (currentSession.current !== session) return
-      const message = `${jobLabel(activeJob.kind)} could not be cancelled.`
+      const message = `${jobLabel(activeJob.kind)} could not be canceled.`
       if (activeJob.kind === 'rebuild') setRebuildError(message)
       else setCleanupError(message)
     } finally {
@@ -241,11 +251,11 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
         if (isTerminalJob(record)) {
           setActiveJob(null)
           if (record.state === 'done') {
-            if (activeJob.kind === 'rebuild') setRebuildSuccess('Cache rebuild completed. Editing cache status was refreshed.')
-            else setCleanupSuccess('Cache cleanup completed. Recheck the preview before any later cleanup.')
+            if (activeJob.kind === 'rebuild') setRebuildSuccess('Rebuild finished. The editing cache status was refreshed.')
+            else setCleanupSuccess('Cleanup finished. Find old files again before any later cleanup.')
           } else {
             const message = record.message ?? (record.outcome === 'cancelled'
-              ? `${jobLabel(activeJob.kind)} was cancelled. You can safely try again.`
+              ? `${jobLabel(activeJob.kind)} was canceled. You can safely try again.`
               : `${jobLabel(activeJob.kind)} did not finish. You can safely try again.`)
             if (activeJob.kind === 'rebuild') setRebuildError(message)
             else setCleanupError(message)
@@ -270,7 +280,12 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
     }
   }, [activeJob, onComplete, projectSession])
 
-  const cleanupDisabled = !stateIsCurrent || !hasProject || previewLoadingForSession || activeJobForSession !== null
+  const taskRunning = activeJobForSession !== null
+  const cleanup = cacheCleanupConditions({ taskRunning })
+  const previewAnswer = useControl('cache-preview', cleanup)
+  const purgeAnswer = useControl('cache-purge', cleanup)
+  const confirmKeepAnswer = useControl('cache-confirm-cancel', cleanup)
+  const confirmPurgeAnswer = useControl('cache-confirm-purge', cleanup)
   const completedPurgeReconciliation = jobForSession?.kind === 'cache_purge'
     ? purgeReconciliation(jobForSession.result)
     : null
@@ -280,12 +295,13 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
       <OldRecordingRenders key={projectSession} hasProject={hasProject} />
       <CacheRebuildLifecycle
         assetPaths={assetPaths}
-        hasProject={hasProject}
         sessionCurrent={stateIsCurrent}
-        hasCompleteInventory={rebuildAssetIds !== null}
-        hasBatch={rebuildBatch.length > 0}
+        health={health}
+        nothingMissing={rebuildAssetIds !== null && rebuildBatch.length === 0}
         remainingAssets={remainingRebuildAssets}
-        activeJobLabel={activeJobForSession ? jobLabel(activeJobForSession.kind) : null}
+        taskRunning={taskRunning}
+        onCheckAgain={onCheckAgain}
+        onCancelTask={() => void cancelActiveJob()}
         estimateLoading={rebuildEstimateLoadingForSession}
         loading={rebuildLoadingForSession}
         result={rebuildResultForSession}
@@ -295,36 +311,50 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
         onRebuild={rebuildCache}
       />
 
-      <section className="settings-cache-lifecycle-cleanup" aria-labelledby="settings-cache-cleanup-title" data-cut-cache-cleanup>
-        <div>
-          <strong id="settings-cache-cleanup-title">Cleanup preview</strong>
-          <p>Preview only checks ledger-owned, aged, unreferenced proxies and filmstrips. Sources, exports, captures, and receipts are never eligible.</p>
-        </div>
+      <Card
+        as="article"
+        className="settings-cache-lifecycle-cleanup"
+        aria-labelledby="settings-cache-cleanup-title"
+        data-cut-cache-cleanup
+        title={<span id="settings-cache-cleanup-title">Free up space</span>}
+      >
+        <p>See which old preview files can be deleted to free space. Your media, exports and recordings are never touched.</p>
         <div className="settings-cache-lifecycle-actions">
-          <button type="button" className="env-btn env-btn--ghost" data-cut-cache-preview onClick={() => void previewCache()} disabled={cleanupDisabled}>
-            {previewLoadingForSession ? 'Previewing…' : 'Preview cache cleanup'}
-          </button>
-          {previewForSession && <span data-cut-cache-preview-status>{previewForSession.purgeable.files} aged file{previewForSession.purgeable.files === 1 ? '' : 's'} / {previewForSession.purgeable.bytes.toLocaleString()} bytes eligible</span>}
+          <Button data-cut-action="cache-preview" data-cut-cache-preview availability={previewAnswer} busy={previewLoadingForSession} onClick={() => void previewCache()}>
+            {previewLoadingForSession ? 'Finding…' : 'Find old files'}
+          </Button>
+          {previewForSession && <span data-cut-cache-preview-status>{previewForSession.purgeable.files} old file{previewForSession.purgeable.files === 1 ? '' : 's'} ({formatSize(previewForSession.purgeable.bytes)}) can be deleted.</span>}
         </div>
         {cleanupErrorForSession && <p className="settings-cache-lifecycle-error" data-cut-cache-error role="alert">{cleanupErrorForSession}</p>}
         {cleanupSuccessForSession && <p className="settings-cache-lifecycle-success" data-cut-cache-cleanup-success aria-live="polite">{cleanupSuccessForSession}</p>}
-        {previewForSession && previewForSession.purgeable.files === 0 && <p data-cut-cache-empty>No ledger-owned cache files are eligible for cleanup.</p>}
-        {previewForSession && previewForSession.purgeable.files > 0 && !confirmationOpenForSession && <button type="button" className="env-btn" data-cut-cache-purge onClick={() => setConfirmationOpen(true)} disabled={activeJobForSession !== null}>Review and confirm purge</button>}
+        {previewForSession && previewForSession.purgeable.files === 0 && <p data-cut-cache-empty>No cache files are old enough to clean up.</p>}
+        {previewForSession && previewForSession.purgeable.files > 0 && !confirmationOpenForSession && <Button data-cut-action="cache-purge" data-cut-cache-purge availability={purgeAnswer} onClick={() => setConfirmationOpen(true)}>Review what will be deleted</Button>}
         {previewForSession && previewForSession.purgeable.files > 0 && confirmationOpenForSession && (
           <div className="settings-cache-lifecycle-confirm" data-cut-cache-confirm>
-            <p>Remove only the {previewForSession.purgeable.files} previewed ledger-owned cache file{previewForSession.purgeable.files === 1 ? '' : 's'}? This cannot delete source media, exports, captures, or receipts.</p>
+            <p>Delete only these {previewForSession.purgeable.files} file{previewForSession.purgeable.files === 1 ? '' : 's'}? This never deletes your media, exports or recordings.</p>
             <div className="settings-cache-lifecycle-actions">
-              <button type="button" className="env-btn env-btn--ghost" data-cut-cache-confirm-cancel onClick={() => setConfirmationOpen(false)}>Keep cache</button>
-              <button type="button" className="env-btn" data-cut-cache-confirm-purge onClick={() => void confirmPurge()} disabled={activeJobForSession !== null}>Purge previewed cache</button>
+              <Button data-cut-action="cache-confirm-cancel" data-cut-cache-confirm-cancel availability={confirmKeepAnswer} onClick={() => setConfirmationOpen(false)}>Keep files</Button>
+              <Button data-cut-action="cache-confirm-purge" data-cut-cache-confirm-purge availability={confirmPurgeAnswer} onClick={() => void confirmPurge()}>Delete these files</Button>
             </div>
           </div>
         )}
-      </section>
+      </Card>
 
       {(activeJobForSession || jobForSession) && (
         <div data-cut-cache-job data-cut-cache-job-kind={activeJobForSession?.kind ?? (jobForSession?.kind === 'cache_rebuild' ? 'rebuild' : 'cleanup')} data-cut-cache-job-state={jobForSession?.state ?? 'queued'} aria-live="polite">
-          <p>{jobForSession?.message ?? `${jobLabel(activeJobForSession?.kind ?? 'cleanup')} is queued.`} {jobForSession ? `${Math.round(jobForSession.progress * 100)}%` : ''}</p>
-          {activeJobForSession && <button type="button" className="env-btn env-btn--ghost" data-cut-cache-cancel onClick={() => void cancelActiveJob()} disabled={cancelPendingForSession}>{cancelPendingForSession ? 'Cancelling…' : `Cancel ${activeJobForSession.kind}`}</button>}
+          {activeJobForSession ? (
+            <Progress
+              label={jobForSession?.message ?? `${jobLabel(activeJobForSession.kind)} is queued.`}
+              value={jobForSession ? Math.round(jobForSession.progress * 100) : undefined}
+              phase="Working"
+              cancelLabel={activeJobForSession.kind === 'rebuild' ? 'Cancel rebuild' : 'Cancel cleanup'}
+              cancelBusy={cancelPendingForSession}
+              cancelProps={{ 'data-cut-cache-cancel': true }}
+              onCancel={() => void cancelActiveJob()}
+            />
+          ) : (
+            <p>{jobForSession?.message} {jobForSession ? `${Math.round(jobForSession.progress * 100)}%` : ''}</p>
+          )}
           {!activeJobForSession && completedPurgeReconciliation && (() => {
             const { status, reconciliation } = completedPurgeReconciliation
             const {
@@ -337,11 +367,15 @@ export default function CacheLifecycle({ assetPaths = {}, hasProject, projectSes
               after_basis,
               ledger_recovery_required,
             } = reconciliation
-            return <p data-cut-cache-reconciliation data-cut-cache-reconciliation-status={status} data-cut-cache-reconciliation-balanced={balanced ? 'true' : 'false'}>
-              Before: {before.files} files / {before.bytes.toLocaleString()} bytes. Planned: {planned.files} / {planned.bytes.toLocaleString()}. Removed: {removed.files} / {removed.bytes.toLocaleString()}. After: {after.files} / {after.bytes.toLocaleString()} bytes. {balanced ? after_basis === 'strict_scan' ? 'Counts reconcile exactly.' : 'Counts reconcile through the exclusive cleanup lease.' : 'Counts did not reconcile; preview again before any later cleanup.'}{partial_progress ? ' Cancellation occurred after partial cleanup.' : ''}{ledger_recovery_required ? ' The ownership record needs recovery; later cleanup is blocked.' : ''}
-            </p>
+            const sizeOf = (part: { files: number; bytes: number }) => `${part.files} file${part.files === 1 ? '' : 's'} (${formatSize(part.bytes)})`
+            return <div data-cut-cache-reconciliation data-cut-cache-reconciliation-status={status} data-cut-cache-reconciliation-balanced={balanced ? 'true' : 'false'}>
+              <p>
+                Deleted {sizeOf(removed)}.{balanced ? '' : ' Cut could not confirm that this matches what it planned to delete. Find old files again before cleaning again.'}{partial_progress ? ' It stopped partway, so some old files are still there.' : ''}{ledger_recovery_required ? ' Cleanup is paused while Cut repairs its list of preview files.' : ''}
+              </p>
+              <small data-cut-cache-reconciliation-details>Before: {sizeOf(before)}. Planned to delete: {sizeOf(planned)}. Deleted: {sizeOf(removed)}. Left: {sizeOf(after)}. {after_basis === 'strict_scan' ? 'Checked by looking at the files on disk.' : 'Checked while nothing else was cleaning.'}</small>
+            </div>
           })()}
-          {!activeJobForSession && jobForSession?.kind === 'cache_purge' && <button type="button" className="env-btn env-btn--ghost" data-cut-cache-remeasure onClick={() => void previewCache()}>Remeasure cache</button>}
+          {!activeJobForSession && jobForSession?.kind === 'cache_purge' && <Button data-cut-cache-remeasure onClick={() => void previewCache()}>Find old files again</Button>}
         </div>
       )}
     </aside>

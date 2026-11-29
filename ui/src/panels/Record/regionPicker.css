@@ -1,0 +1,60 @@
+/* The region picker window: the content only. The layer, the backdrop, the focus trap and the close button belong to the shared Dialog.
+   Everything drawn ON the picture of the display uses the fixed media tokens (it sits on footage-like ground in both themes). */
+.rec-region__display { display: flex; align-items: center; gap: var(--space-3); color: var(--ink-2); font: var(--type-control); }
+.rec-region__status {
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font: var(--type-ui);
+}
+.rec-region__stage {
+  position: relative;
+  align-self: center;
+  width: min(100%, 760px);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--media-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--media-well);
+  cursor: crosshair;
+  touch-action: none;
+}
+.rec-region__display-label,
+.rec-region__canvas-hint {
+  position: absolute;
+  z-index: var(--z-marker);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--media-scrim);
+  color: var(--media-ink);
+  font: var(--type-caption-strong);
+}
+.rec-region__display-label { top: var(--space-3); left: var(--space-3); display: grid; gap: var(--space-0_5); }
+.rec-region__display-label span { color: var(--media-ink-3); }
+.rec-region__canvas-hint { right: var(--space-3); bottom: var(--space-3); color: var(--media-ink-2); }
+.rec-region__selection {
+  position: absolute;
+  z-index: var(--z-handle);
+  min-width: 1px;
+  min-height: 1px;
+  border: 2px solid var(--media-focus);
+  background: var(--media-hover);
+  box-shadow: 0 0 0 200vmax var(--media-scrim);
+  pointer-events: none;
+}
+.rec-region__selection span {
+  position: absolute;
+  bottom: var(--space-2);
+  left: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--media-ink);
+  color: var(--media-well);
+  font: var(--type-caption-strong);
+  white-space: nowrap;
+}
+.rec-region__guidance { display: grid; gap: var(--space-2); color: var(--ink-3); font: var(--type-caption); }
+.rec-region__guidance p { margin: 0; }
+.rec-region__keys { color: var(--ink-4); }

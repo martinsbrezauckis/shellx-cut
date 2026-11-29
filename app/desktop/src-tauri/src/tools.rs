@@ -22,6 +22,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 mod pinned_executable_bundle;
+#[cfg(unix)]
+#[path = "../../../server/src/private_state_home.rs"]
+mod private_state_home;
 
 use cut_native_runtime_context::{
     context_schema_from_env, RuntimeContext, RuntimeContextSet, CONTEXT_CONTRACT, CONTEXT_ENV,
@@ -364,12 +367,11 @@ fn runnable_on_path(stem: &str, version_flag: &str) -> bool {
     else {
         return false;
     };
-    std::process::Command::new(program)
+    crate::spawn_gate::status(std::process::Command::new(program)
         .arg(version_flag)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null()))
         .map(|s| s.success())
         .unwrap_or(false)
 }
@@ -710,6 +712,10 @@ impl ToolResolution {
             std::env::var_os("SHELLX_CUT_HOME").as_deref(),
             appdata_tools_dir().and_then(|t| t.parent().map(Path::to_path_buf)),
         )?;
+        #[cfg(unix)]
+        if std::env::var_os("SHELLX_CUT_HOME").is_some_and(|home| !home.is_empty()) {
+            private_state_home::create_private_state_home_at(&root).ok()?;
+        }
         let _ = std::fs::create_dir_all(&root);
         let path = root.join("tools-doctor.json");
         let body = serde_json::to_string_pretty(&self.to_json()).ok()?;
@@ -821,7 +827,7 @@ mod tests {
             std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = std::env::join_paths([PathBuf::from("."), safe_dir]).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = crate::spawn_gate::output(std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "tools::tests::ffmpeg_path_probe_ignores_relative_entry",
@@ -838,8 +844,7 @@ mod tests {
             .env("HOME", root.join("home"))
             .env_remove(CONTEXT_ENV)
             .env_remove(ENV_FFMPEG_EXE)
-            .env_remove(ENV_FFMPEG_DIR)
-            .output()
+            .env_remove(ENV_FFMPEG_DIR))
             .unwrap();
         let report = format!(
             "{}{}",
@@ -1037,6 +1042,32 @@ mod tests {
         std::env::set_var("SHELLX_CUT_HOME", tmp.join("missing-home"));
         assert!(doctor.write_doctor_file().is_none());
         assert!(!tmp.join("missing-home").exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tools_doctor_protects_existing_attempt_home_before_writing() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let _guard = lock_test_env();
+        let _restore = EnvRestore::capture(&["SHELLX_CUT_HOME"]);
+        let tmp =
+            std::env::temp_dir().join(format!("scut-doctor-private-test-{}", std::process::id()));
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::env::set_var("SHELLX_CUT_HOME", &home);
+        assert!(ToolResolution::default().write_doctor_file().is_some());
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let link = tmp.join("link");
+        symlink(&home, &link).unwrap();
+        std::env::set_var("SHELLX_CUT_HOME", &link);
+        std::fs::remove_file(home.join("tools-doctor.json")).unwrap();
+        assert!(ToolResolution::default().write_doctor_file().is_none());
+        assert!(!home.join("tools-doctor.json").exists());
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

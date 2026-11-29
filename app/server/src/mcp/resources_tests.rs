@@ -22,7 +22,8 @@ fn initialize_advertises_resources_and_summary_instructions() {
 
 #[test]
 fn resources_list_and_templates_expose_full_registry_and_respect_containment() {
-    let unrestricted = list_resources(false);
+    let state = AppState::new();
+    let unrestricted = list_resources(&state, false);
     let uris: Vec<_> = unrestricted["resources"]
         .as_array()
         .unwrap()
@@ -33,7 +34,7 @@ fn resources_list_and_templates_expose_full_registry_and_respect_containment() {
     assert!(uris.contains(&SKILL_DOC_URI));
     assert!(uris.contains(&REFERENCE_DOC_URI));
 
-    let restricted = list_resources(true);
+    let restricted = list_resources(&state, true);
     let restricted_uris: Vec<_> = restricted["resources"]
         .as_array()
         .unwrap()
@@ -128,4 +129,132 @@ fn full_verbs_resource_and_docs_enforce_containment_and_reject_unknown_uris() {
     )
     .unwrap();
     assert_eq!(missing_uri["error"]["code"], -32602);
+}
+
+fn listed(restricted: bool) -> Vec<Value> {
+    let state = AppState::new();
+    list_resources(&state, restricted)["resources"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn reference_resource_text_carries_the_registry_verb_count() {
+    let state = AppState::new();
+    let reference = listed(false)
+        .into_iter()
+        .find(|item| item["uri"] == REFERENCE_DOC_URI)
+        .expect("the reference resource is listed");
+    assert_eq!(
+        reference["description"],
+        format!(
+            "Complete {}-verb table with arguments, returns, ops/job facts, and requirements.",
+            state.registry.verbs.len()
+        )
+    );
+    // The number comes from the argument, not from a literal.
+    assert!(reference_description(7).starts_with("Complete 7-verb table"));
+    assert!(reference_description(1000).starts_with("Complete 1000-verb table"));
+}
+
+/// An MCP-only client must be able to read every craft guide the skill ships:
+/// each file of the craft folder is listed with a name and description, and
+/// reading it returns the file's own text.
+#[test]
+fn every_craft_guide_is_listed_and_readable_through_mcp() {
+    let state = AppState::new();
+    let root = agent_docs_root().expect("tests run from the checkout, which holds the agent docs");
+    let craft_dir = root.join(CRAFT_DOC_DIR);
+    let mut files: Vec<String> = std::fs::read_dir(&craft_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let mut table: Vec<String> = CRAFT_DOCS.iter().map(|entry| entry.1.to_string()).collect();
+    table.sort();
+    assert_eq!(
+        files, table,
+        "a craft guide was added or removed: update CRAFT_DOCS in mcp/resources.rs"
+    );
+
+    let items = listed(false);
+    let mut names = std::collections::BTreeSet::new();
+    for (name, file, title, description) in CRAFT_DOCS {
+        let uri = format!("{CRAFT_DOC_URI_PREFIX}{name}");
+        let item = items
+            .iter()
+            .find(|item| item["uri"] == uri.as_str())
+            .unwrap_or_else(|| panic!("{uri} is not listed"));
+        assert_eq!(item["name"], title);
+        assert_eq!(item["description"], description);
+        assert_eq!(item["mimeType"], "text/markdown");
+        assert!(!title.is_empty() && description.len() > 30, "{uri}");
+        assert!(names.insert(title), "duplicate resource name {title}");
+
+        let read = read_resource(&state, &uri, false).unwrap();
+        assert_eq!(read["contents"][0]["uri"], uri.as_str());
+        let text = read["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(text, std::fs::read_to_string(craft_dir.join(file)).unwrap());
+        assert!(
+            text.starts_with("# "),
+            "{uri} should start with its heading"
+        );
+    }
+
+    // The restricted Agent Chat environment sees none of them and cannot read them.
+    assert!(listed(true).iter().all(|item| !item["uri"]
+        .as_str()
+        .unwrap()
+        .starts_with(CRAFT_DOC_URI_PREFIX)));
+    let denied = read_resource(
+        &state,
+        &format!("{CRAFT_DOC_URI_PREFIX}review-discipline"),
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(denied.0, -32002);
+
+    // A name outside the table is not a file path.
+    for bad in [
+        "",
+        "SKILL",
+        "../SKILL",
+        "..%2FSKILL",
+        "review-discipline.md",
+        "INDEX",
+    ] {
+        let err =
+            read_resource(&state, &format!("{CRAFT_DOC_URI_PREFIX}{bad}"), false).unwrap_err();
+        assert_eq!(err.0, -32002, "craft name {bad:?}: {err:?}");
+    }
+}
+
+#[test]
+fn craft_resources_are_reachable_through_the_json_rpc_methods() {
+    let state = AppState::new();
+    let list = handle_sync_method(
+        &state,
+        McpMode::Proxy,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list"}),
+        false,
+    )
+    .unwrap();
+    let uri = format!("{CRAFT_DOC_URI_PREFIX}pacing-and-rhythm");
+    assert!(list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["uri"] == uri.as_str()));
+    let read = handle_sync_method(
+        &state,
+        McpMode::Proxy,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": uri}}),
+        false,
+    )
+    .unwrap();
+    assert!(read["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("# Pacing and rhythm"));
 }

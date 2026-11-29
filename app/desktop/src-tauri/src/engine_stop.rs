@@ -7,7 +7,10 @@
 //! while, kills it only if it does not stop, and then removes the discovery file
 //! if it still names this engine.
 
+#[cfg(windows)]
+use crate::windows_identity_pipe::Child;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Child;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -194,11 +197,8 @@ mod tests {
     #[test]
     fn a_responsive_engine_is_asked_to_stop_not_killed() {
         use std::os::unix::process::ExitStatusExt;
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child =
+            crate::spawn_gate::spawn(Command::new("sleep").arg("30").stdin(Stdio::null())).unwrap();
         let started = Instant::now();
         assert!(stop_child(&mut child, Duration::from_secs(5)));
         assert!(started.elapsed() < Duration::from_secs(4));
@@ -213,12 +213,13 @@ mod tests {
     #[test]
     fn an_engine_that_ignores_the_request_is_killed_after_the_grace() {
         use std::io::Read;
-        let mut child = Command::new("sh")
-            .args(["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = crate::spawn_gate::spawn(
+            Command::new("sh")
+                .args(["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped()),
+        )
+        .unwrap();
         // Wait until the trap is installed, or the TERM would just kill the shell.
         let mut ready = [0u8; 6];
         child

@@ -41,7 +41,8 @@ function markerAttrs(html: string): Array<{ id: string; title: string; leftPx: n
   const matches = [...html.matchAll(/<span[^>]*data-cut-clip-marker="([^"]+)"[^>]*>/g)]
   return matches.map((m) => {
     const tag = m[0]
-    const title = tag.match(/title="([^"]*)"/)?.[1] ?? ''
+    // The marker's words are its accessible name and its hover hint (no native title).
+    const title = tag.match(/aria-label="([^"]*)"/)?.[1] ?? ''
     const left = tag.match(/left:\s*([0-9.]+)px/)?.[1]
     return {
       id: m[1],
@@ -115,10 +116,11 @@ assert.ok(Math.abs(revTicks[0].leftPx - 250) < 0.5)
 assert.ok(Math.abs(revTicks[1].leftPx - 100) < 0.5)
 
 // 6. Both dark and light theme readability CSS & non-blocking click/drag check.
-const css = readFileSync(resolve(uiRoot, 'src/panels/Timeline/timeline.css'), 'utf8')
+const css = readFileSync(resolve(uiRoot, 'src/panels/Timeline/timeline-clips.css'), 'utf8')
 const clipViewSrc = readFileSync(resolve(uiRoot, 'src/panels/Timeline/ClipView.tsx'), 'utf8')
-assert.match(css, /\.tl-clip-marker\b/, 'timeline.css must define .tl-clip-marker')
-assert.match(css, /\[data-theme=["']light["']\]\s*\.tl-clip-marker/, 'timeline.css must define light-theme .tl-clip-marker readability rule')
+assert.match(css, /\.tl-clip-marker\b/, 'timeline-clips.css must define .tl-clip-marker')
+assert.match(css, /\.tl-clip-marker::before\s*\{[^}]*color-mix\(in srgb, var\(--surface\)/, 'the clip marker halo follows the theme (the surface colour flips between Dark and Light), so no per-theme rule is needed')
+assert.doesNotMatch(css, /\[data-theme=["']light["']\]\s*\.tl-clip-marker/, 'no hand-written light-theme marker rule is left')
 assert.doesNotMatch(clipViewSrc, /tl-clip-marker[^>]*onMouseDown/, 'clip marker tick must not intercept mousedown')
 
 console.log('PASS clip-markers unit contract')

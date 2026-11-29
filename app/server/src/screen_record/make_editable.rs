@@ -354,7 +354,7 @@ fn find_matching_capture_and_plan(
             error_codes::IO,
             "Could not inspect cache/screen_record",
             "reading the recording cache folder failed",
-        )
+        ).with_suggested_action("check that the project folder is accessible and restore its recording files from backup, then call screen_record.make_editable")
     })?;
 
     let mut matching_captures = Vec::new();
@@ -370,7 +370,7 @@ fn find_matching_capture_and_plan(
                 error_codes::IO,
                 "Could not read recording cache entry",
                 "inspecting a recording cache entry failed",
-            )
+            ).with_suggested_action("check access to the project recording files, then call screen_record.make_editable again")
         })?;
         let Ok(ft) = entry.file_type() else {
             continue;
@@ -551,7 +551,7 @@ fn resolve_legacy_camera(
     let expected_abs = capture_dir.join(&validated.artifact.video);
     let capture_rel = capture_dir
         .strip_prefix(project_dir)
-        .map_err(|_| super::take_edit::bad("capture folder is outside the project"))?;
+        .map_err(|_| super::take_edit::bad("capture folder is outside the project", "the recording capture folder is not contained in the open project", "Keep the recording capture folder inside this project, then call screen_record.make_editable or screen_record.take_refresh again."))?;
     let expected_rel = capture_rel.join(&validated.artifact.video);
 
     let mut matched: Option<(String, String, String)> = None;
@@ -793,7 +793,7 @@ pub(crate) async fn handle(
             error_codes::IO,
             "Could not resolve project folder",
             "the open project directory could not be accessed",
-        )
+        ).with_suggested_action("reconnect the drive containing the project and open it again before calling screen_record.make_editable")
     })?;
     let resolved =
         find_matching_capture_and_plan(&canonical_project_dir, &cache, &asset_path, &parsed_asset)
@@ -864,7 +864,9 @@ pub(crate) async fn handle(
 
     plan.validate()
         .map_err(|error| {
-            super::take_edit::bad(&error.to_string()).with_suggested_action(
+            super::take_edit::bad(
+                &error.to_string(),
+                "the recording edit plan did not pass its checks",
                 "Keep using the existing video as-is, or restore an undamaged plan file.",
             )
         })
@@ -920,7 +922,7 @@ pub(crate) async fn handle(
     let capture_relative = resolved
         .capture_dir
         .strip_prefix(&canonical_project_dir)
-        .map_err(|_| super::take_edit::bad("capture folder is outside the project"))?;
+        .map_err(|_| super::take_edit::bad("capture folder is outside the project", "the recording capture folder is not contained in the open project", "Keep the recording capture folder inside this project, then call screen_record.make_editable or screen_record.take_refresh again."))?;
     let take_id = format!(
         "take-{:x}",
         Sha256::digest(capture_relative.to_string_lossy().as_bytes())

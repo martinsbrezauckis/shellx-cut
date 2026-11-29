@@ -37,14 +37,26 @@ assert.equal(transcriptActionFailure('filler pass', { code: 'io', message: 'disk
 // error still shows "Could not load timeline words", and the doctor-pending
 // state no longer says Transcribing.
 const panel = readFileSync(new URL('../src/panels/Transcript/index.tsx', import.meta.url), 'utf8')
+const emptyPlace = readFileSync(new URL('../src/panels/Transcript/TranscriptEmptyPlace.tsx', import.meta.url), 'utf8')
 assert.match(panel, /if \(!r\.ok && noTranscriptKind\(r\.error\)\) \{[\s\S]*?error: false/)
 assert.match(panel, /Could not load timeline words\./)
-assert.match(panel, /data-cut-transcript-checking/)
-assert.match(panel, /data-cut-transcript-none/)
-assert.match(panel, /emptyState === 'install'/)
+assert.match(emptyPlace, /data-cut-transcript-checking/)
+assert.match(emptyPlace, /data-cut-transcript-none/)
+assert.match(emptyPlace, /place === 'install'/)
 assert.doesNotMatch(panel, /Engine ready \(or still probing\)/, 'probing no longer reads as transcribing')
 // Other callers of the refused verbs read the structure too.
 for (const file of ['Clips/index.tsx', 'Kinetic/index.tsx', 'Review/QC.tsx', 'Timeline/TimelineGlobalTools.tsx']) {
   assert.match(readFileSync(new URL(`../src/panels/${file}`, import.meta.url), 'utf8'), /noTranscriptKind/, file)
 }
+
+// The place the pane is (WP20): an empty place with its starting action until a file has words.
+import { transcriptPlace } from '../src/panels/Transcript/transcriptAvailability'
+const base = { hasProject: true, hasAssets: true, hasWords: false, captionsReady: true, transcribingNow: false }
+assert.equal(transcriptPlace({ ...base, hasProject: false }), 'no-project')
+assert.equal(transcriptPlace({ ...base, hasAssets: false }), 'no-media')
+assert.equal(transcriptPlace({ ...base, hasWords: true, captionsReady: false }), 'words', 'words win over a missing captions tool')
+assert.equal(transcriptPlace({ ...base, captionsReady: null }), 'checking')
+assert.equal(transcriptPlace({ ...base, captionsReady: false }), 'install')
+assert.equal(transcriptPlace({ ...base, transcribingNow: true }), 'transcribing')
+assert.equal(transcriptPlace(base), 'no-words', 'captions ready, nothing transcribing: say so and offer Transcribe')
 console.log('PASS transcript empty states')

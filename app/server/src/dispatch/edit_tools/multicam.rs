@@ -24,7 +24,10 @@ pub(in crate::dispatch) async fn edit_multicam_sync(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.multicam_sync needs at least 2 clips",
-            "pass clips: [clip_id, clip_id, …] of the same event",
+            "fewer than two clip ids were supplied",
+        )
+        .with_suggested_action(
+            "Pass at least two clips from the same event in clips to edit.multicam_sync.",
         ));
     }
     let reference = a.reference.clone().unwrap_or_else(|| a.clips[0].clone());
@@ -32,14 +35,17 @@ pub(in crate::dispatch) async fn edit_multicam_sync(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("reference '{reference}' is not in clips"),
-            "reference must be one of the clips (default = the first)",
+            "the reference clip is missing from the selected clips",
+        )
+        .with_suggested_action(
+            "Choose a reference from clips, or omit reference to use the first clip.",
         ));
     }
     if a.max_offset_ms.is_some_and(|ms| ms < 100) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "max_offset_ms must be at least 100",
-            "schema/verbs.json declares max_offset_ms minimum: 100",
+            "the requested maximum offset is below 100 ms",
         )
         .with_suggested_action(
             "omit max_offset_ms for the 15000ms default or pass a value >= 100",
@@ -57,17 +63,23 @@ pub(in crate::dispatch) async fn edit_multicam_sync(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no clip '{cid}'"),
-                    "clip ids come from project.state",
+                    "the clip id is absent from the current timeline",
                 )
                 .with_clip(cid)
+                .with_suggested_action(
+                    "Choose a current clip id from project.state and retry the camera sync.",
+                )
             })?;
         let cut_core::Clip::Media(c) = &project.track(&track_id).unwrap().clips[idx] else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{cid}' is not a media clip"),
-                "multicam sync needs media clips with audio",
+                "the selected clip is not a video or audio media clip",
             )
-            .with_clip(cid));
+            .with_clip(cid)
+            .with_suggested_action(
+                "Choose video clips from project.state that contain the camera recordings.",
+            ));
         };
         let (p, _hash) = asset_info(state, &c.asset.clone()).await?;
         paths.push((cid.clone(), p));
@@ -237,7 +249,10 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown multicam mode '{m}'"),
-                "mode: \"speaker\" (cut to the active speaker's camera, needs media.diarize) | \"energy\" (loudest mic)",
+                "the requested camera switching mode is unsupported",
+            )
+            .with_suggested_action(
+                "Pass speaker or energy in mode, or omit mode to let Cut choose.",
             ));
         }
     }
@@ -287,10 +302,10 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
                     "multicam switching needs ≥2 camera angles, found {}",
                     track_ids.len()
                 ),
-                "put each synced angle on its own video track (or pass tracks:[id,id,…])",
+                "fewer than two video tracks contain camera clips",
             )
             .with_suggested_action(
-                "import each camera, place them time-aligned (edit.multicam_sync), then retry",
+                "Use edit.multicam_sync to measure offsets, place each camera on its own video track with edit.move, then retry the multicamera switch.",
             ));
         }
 
@@ -301,14 +316,17 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no track '{tid}'"),
-                    "track ids come from project.state",
-                )
+                    "the camera track is absent from the current project",
+                ).with_suggested_action("Choose a current video track id from project.state and retry the camera switch.")
             })?;
             if track.kind != cut_core::TrackKind::Video {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("track '{tid}' is not a video track"),
-                    "multicam angles are video tracks (the switch composites the picture)",
+                    "the named camera angle is on a track that is not video",
+                )
+                .with_suggested_action(
+                    "Choose a video track id from project.state for each camera angle.",
                 ));
             }
             let mut segs: Vec<McSeg> = Vec::new();
@@ -357,7 +375,10 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("camera track '{tid}' has no media clips"),
-                    "each angle needs at least one media clip on its track",
+                    "the selected camera track contains no playable media clips",
+                )
+                .with_suggested_action(
+                    "Place a camera clip on the shown video track, then retry the camera switch.",
                 ));
             }
             if env.is_empty() {
@@ -402,8 +423,8 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("reference_track '{r}' is not one of the camera angles"),
-                    "reference_track must be one of the resolved tracks",
-                )
+                    "the reference track is not among the selected camera angles",
+                ).with_suggested_action("Choose a reference_track from the selected camera tracks, or omit it to use the first angle.")
             })?,
             None => 0,
         };
@@ -607,6 +628,14 @@ pub(in crate::dispatch) async fn edit_multicam_switch(
             mode_info,
         )
     };
+
+    {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        if let Some(track) = store.project.track(program_track) {
+            cut_core::locked_track::require_unlocked(track)?;
+        }
+    }
 
     // -- Build pass: orchestrate the build (auto-checkpoint → fresh program track →
     // the lowered inserts), exactly like assemble.broll. No op of our own.

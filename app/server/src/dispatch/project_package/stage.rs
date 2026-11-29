@@ -20,9 +20,9 @@ fn create_stage(parent: &Path, name: &str) -> Result<StageDirectory, CutError> {
     }
     Err(CutError::new(
         error_codes::CONFLICT,
-        "could not reserve a private portable package stage",
-        "multiple random stage names already existed",
-    ))
+        "Could not prepare a folder for the portable copy",
+        "several temporary folder names were already taken",
+    ).with_suggested_action("Make the portable copy again; if this repeats, report the chosen copy name."))
 }
 
 fn ensure_plain_dir(path: &Path) -> Result<(), CutError> {
@@ -32,9 +32,9 @@ fn ensure_plain_dir(path: &Path) -> Result<(), CutError> {
     } else {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package path is not a plain local directory",
-            path.display().to_string(),
-        ))
+            "The portable copy folder is not a normal local folder",
+            format!("{} is a link or is not a folder", path.display()),
+        ).with_suggested_action(format!("Choose a normal local folder instead of {} for the portable copy.", path.display())))
     }
 }
 
@@ -204,16 +204,16 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
     let from = CString::new(stage.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package stage path contains NUL",
-            "unsafe stage path",
-        )
+            "A temporary copy path contains a hidden zero character",
+            format!("temporary copy path {} contains a hidden zero character", stage.display()),
+        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
     })?;
     let to = CString::new(target.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package target path contains NUL",
-            "unsafe destination path",
-        )
+            "The portable copy path contains a hidden zero character",
+            format!("selected copy path {} contains a hidden zero character", target.display()),
+        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
     })?;
     let result = unsafe {
         libc::renameat2(
@@ -240,16 +240,16 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
     let from = CString::new(stage.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package stage path contains NUL",
-            "unsafe stage path",
-        )
+            "A temporary copy path contains a hidden zero character",
+            format!("temporary copy path {} contains a hidden zero character", stage.display()),
+        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
     })?;
     let to = CString::new(target.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package target path contains NUL",
-            "unsafe destination path",
-        )
+            "The portable copy path contains a hidden zero character",
+            format!("selected copy path {} contains a hidden zero character", target.display()),
+        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
     })?;
     let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
     if result != 0 {
@@ -287,7 +287,7 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
 fn publish_new_directory(_stage: &Path, _target: &Path) -> Result<(), CutError> {
     Err(CutError::new(
         error_codes::UNIMPLEMENTED,
-        "portable package publication is unavailable on this platform",
+        "Portable copies cannot be finished on this system",
         "Cut has no verified no-replace directory primitive for this target",
-    ))
+    ).with_suggested_action("Make the portable copy on Linux, macOS, or Windows instead."))
 }

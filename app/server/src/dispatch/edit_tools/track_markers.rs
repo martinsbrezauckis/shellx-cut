@@ -34,7 +34,10 @@ pub(in crate::dispatch) async fn edit_track(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "edit.track needs a seed region: one of bbox [x,y,w,h] or point [x,y]",
-                "all values are fractions of the frame (top-left origin)",
+                "neither a box nor a point was supplied for the tracking start",
+            )
+            .with_suggested_action(
+                "Pass bbox as [x,y,w,h] or point as [x,y], using fractions of the frame.",
             ))
         }
     };
@@ -46,7 +49,10 @@ pub(in crate::dispatch) async fn edit_track(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown tracker engine '{engine}'"),
-            "engine: auto | csrt | kcf | mil | template",
+            "the requested tracking method is unsupported",
+        )
+        .with_suggested_action(
+            "Pass auto, csrt, kcf, mil, or template in engine, or omit engine.",
         ));
     }
     let track_scale = a.track_scale.unwrap_or(false);
@@ -61,18 +67,22 @@ pub(in crate::dispatch) async fn edit_track(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no clip '{}'", a.clip),
-                "clip ids come from project.state / edit.* results",
+                "the clip id is absent from the current timeline",
             )
             .with_clip(&a.clip)
+            .with_suggested_action(
+                "Choose a current video clip id from project.state and retry edit.track.",
+            )
         })?;
     let clip = &project.track(&track_id).unwrap().clips[idx];
     let cut_core::Clip::Media(c) = clip else {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("'{}' is not a media clip", a.clip),
-            "motion tracking needs a media clip (it tracks the source pixels)",
+            "the selected clip has no video or audio source to track",
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action("Choose a video clip id from project.state and retry edit.track."));
     };
     let (asset_id, src_in_ms, src_out_ms, speed) =
         (c.asset.clone(), c.src_in_ms, c.src_out_ms, c.speed);
@@ -86,9 +96,12 @@ pub(in crate::dispatch) async fn edit_track(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("edit.track window is empty (start {start_local}ms ≥ end {end_local}ms)"),
-            "give a start_ms/end_ms inside the clip's duration",
+            "the selected start is at or after the selected end",
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action(
+            "Pass start_ms before end_ms within the selected clip's duration.",
+        ));
     }
     let src_start = src_in_ms + (start_local as f64 * speed).round() as u64;
     let src_end = (src_in_ms + (end_local as f64 * speed).round() as u64).min(src_out_ms);
@@ -158,7 +171,10 @@ pub(in crate::dispatch) async fn edit_add_track(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown track kind '{}'", a.kind),
-            "must be video|audio (caption tracks are created by captions.* verbs)",
+            "the requested track kind is unsupported here",
+        )
+        .with_suggested_action(
+            "Pass video or audio in kind; use a captions command for caption tracks.",
         ));
     }
     commit_core(state, "edit.add_track", args, actor).await

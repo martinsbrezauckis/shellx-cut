@@ -188,6 +188,27 @@ pub(in crate::dispatch) async fn edit_trim_edges(
     } else {
         None
     };
+    // Preview both cuts before committing either, so a locked clip in the
+    // second range is reported before the first range changes the timeline.
+    {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        let mut preview = store.project.clone();
+        if do_trailing {
+            cut_core::apply_edit_verb(
+                &mut preview,
+                "edit.ripple_delete",
+                &json!({"range_ms":[trailing_start,timeline_ms]}),
+            )?;
+        }
+        if do_leading {
+            cut_core::apply_edit_verb(
+                &mut preview,
+                "edit.ripple_delete",
+                &json!({"range_ms":[0,leading_end]}),
+            )?;
+        }
+    }
     // TRAILING first: deleting the tail does not shift earlier content, so the
     // leading range stays valid for the second ripple.
     if do_trailing {
@@ -296,16 +317,20 @@ pub(in crate::dispatch) async fn edit_mark_scenes(
     positions.sort_unstable();
     positions.dedup();
     let mut op_ids: Vec<String> = Vec::new();
+    let mut errors: Vec<CutError> = Vec::new();
     for (i, pos) in positions.iter().enumerate() {
         let args = json!({"at_ms": pos, "label": format!("{prefix} {}", i + 1)});
-        if let Ok(r) = commit_core(state, "edit.add_marker", args, actor.clone()).await {
-            if let Some(ids) = r.op_ids {
-                op_ids.extend(ids);
+        match commit_core(state, "edit.add_marker", args, actor.clone()).await {
+            Ok(r) => {
+                if let Some(ids) = r.op_ids {
+                    op_ids.extend(ids);
+                }
             }
+            Err(error) => errors.push(error),
         }
     }
     Ok(VerbResult::ok_with_ops(
-        json!({"asset": a.asset, "scene_cuts": scenes.len(), "markers_added": op_ids.len()}),
+        json!({"asset": a.asset, "scene_cuts": scenes.len(), "markers_added": op_ids.len(), "errors": errors}),
         op_ids,
     ))
 }
@@ -416,8 +441,9 @@ pub(in crate::dispatch) async fn edit_cut_to_beat(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown mode '{mode}'"),
-            "mode must be \"split\" (default) or \"snap\"",
-        ));
+            "the requested beat-edit mode is neither split nor snap",
+        )
+        .with_suggested_action("Pass mode as split or snap to edit.cut_to_beat."));
     }
     let every_n = a.every_n.unwrap_or(1).max(1);
     let max_snap_ms = a.max_snap_ms.unwrap_or(BEAT_SNAP_DEFAULT_MS);
@@ -426,7 +452,10 @@ pub(in crate::dispatch) async fn edit_cut_to_beat(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("range_ms [{r0}, {r1}) is empty or inverted"),
-                "range start must be < end",
+                "range_ms starts at or after its end",
+            )
+            .with_suggested_action(
+                "Pass range_ms with a start earlier than its end to edit.cut_to_beat.",
             ));
         }
     }
@@ -474,8 +503,7 @@ pub(in crate::dispatch) async fn edit_cut_to_beat(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 "no beat markers on the timeline",
-                "add a music bed with beats first: audio.add_music{asset, beat_markers:true} \
-                 (transcript-onset / downbeat detection are future beat sources)",
+                "this timeline has no beat markers from a music bed",
             )
             .with_suggested_action(
                 "call audio.add_music{asset:<music>, beat_markers:true} on a beat-bearing asset",
@@ -496,8 +524,8 @@ pub(in crate::dispatch) async fn edit_cut_to_beat(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         format!("no track '{t}'"),
-                        "pass an existing track id, or omit `track` to use the base video track",
-                    ));
+                        "the requested track id is absent from this project",
+                    ).with_suggested_action("Pass a track id from project.state, or omit track to use the base video track."));
                 }
                 t.clone()
             }
@@ -1069,7 +1097,10 @@ pub(in crate::dispatch) async fn edit_seek_marker(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("unknown direction '{other}'"),
-                    "direction must be next | prev | first | last (or pass an id)",
+                    "the requested marker direction is not supported",
+                )
+                .with_suggested_action(
+                    "Pass direction as next, prev, first, or last, or pass a marker id.",
                 ))
             }
         }
@@ -1270,14 +1301,14 @@ pub(in crate::dispatch) async fn edit_insert_at(
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "duration_ms must be > 0",
-                        "a zero-length clip would be empty",
-                    ))
+                        "duration_ms is zero, so the still image would have no time on the timeline",
+                    ).with_suggested_action("Pass a positive duration_ms to edit.insert for this still image."))
                 }
                 (Some(_), Some(_)) => return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "pass either duration_ms or src_range_ms, not both",
-                    "for a still image they mean the same thing — duration_ms is the idiomatic arg",
-                )),
+                    "both fields set the still image's timeline length",
+                ).with_suggested_action("Pass either duration_ms or src_range_ms to edit.insert for this still image, leaving the other out.")),
                 (None, None) => return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!(
@@ -1422,9 +1453,12 @@ pub(in crate::dispatch) async fn edit_duplicate(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no clip '{}' on the timeline", a.clip),
-                "clip must be an existing clip id (project.state lists clips)",
+                "the requested source clip id is absent from this timeline",
             )
             .with_clip(&a.clip)
+            .with_suggested_action(
+                "Choose a current media clip id from project.state for edit.duplicate.",
+            )
         })?;
         let track_id = track_id.to_string();
         let from_kind = project.track(&track_id).expect("track exists").kind;
@@ -1432,18 +1466,22 @@ pub(in crate::dispatch) async fn edit_duplicate(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("clip '{}' is a caption clip", a.clip),
-                "caption clips are managed via captions.* verbs, not edit.duplicate",
+                "the selected clip is a caption, which has no media source to duplicate",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action("Use captions.add_text to create another text card, or captions.set_range and captions.set_text to edit an existing caption."));
         }
         // Must be a media clip (find_clip never returns a gap — defensive).
         let cut_core::Clip::Media(mc) = &project.track(&track_id).expect("track").clips[idx] else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("clip '{}' is not a media clip", a.clip),
-                "edit.duplicate copies a media (video/audio) clip",
+                "the selected clip is a gap or another non-media item",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action(
+                "Choose a video or audio media clip id from project.state for edit.duplicate.",
+            ));
         };
         let asset = mc.asset.clone();
 
@@ -1482,6 +1520,17 @@ pub(in crate::dispatch) async fn edit_duplicate(
         };
         (video_ripple, audio_link)
     };
+
+    // Check both halves before either edit is committed.
+    if let Some(link) = &audio_link {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        if let Some((track_id, _)) = store.project.find_clip(&link.clip) {
+            if let Some(track) = store.project.track(track_id) {
+                cut_core::locked_track::require_unlocked(track)?;
+            }
+        }
+    }
 
     // One group id when a linked-audio half will ALSO be duplicated, so a single
     // Ctrl+Z undoes the whole pair using the next globally unique op id.
@@ -1589,7 +1638,7 @@ pub(in crate::dispatch) async fn edit_duplicate(
                             "the clip duplicated, but its linked audio did not: {}",
                             e.message
                         ),
-                        detail: json!({"audio_clip": link.clip, "error": e.message})
+                        detail: json!({"audio_clip": link.clip, "error": e.message, "code": e.code, "cause": e.cause, "suggested_action": e.suggested_action})
                             .as_object()
                             .cloned()
                             .unwrap_or_default(),
@@ -1630,15 +1679,18 @@ fn resolve_fill_source(
         (Some(_), Some(_)) | (None, None) => Err(CutError::new(
             error_codes::INVALID_ARGS,
             "pass exactly one source: `asset` or `source_clip`",
-            "give the replacement footage as either an imported asset id or an existing clip id",
+            "both source fields were supplied, or neither was supplied",
+        )
+        .with_suggested_action(
+            "Pass exactly one of asset or source_clip to edit.replace or edit.fit_to_fill.",
         )),
         (Some(aid), None) => {
             if !project.assets.contains_key(aid) {
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no asset '{aid}' in the project"),
-                    "the source asset is not (or no longer) imported",
-                ));
+                    "the requested asset id is absent from the open project",
+                ).with_suggested_action("Choose an imported asset id from project.state, or import the media with media.import before edit.replace or edit.fit_to_fill."));
             }
             Ok((aid.to_string(), source_in_ms, source_out_ms))
         }
@@ -1647,18 +1699,20 @@ fn resolve_fill_source(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no source clip '{cid}' on the timeline"),
-                    "source_clip must be an existing clip id (project.state lists clips)",
+                    "the requested source clip id is absent from this timeline",
                 )
                 .with_clip(cid)
+                .with_suggested_action("Choose a media clip id from project.state for source_clip in edit.replace or edit.fit_to_fill.")
             })?;
             let cut_core::Clip::Media(mc) = &project.track(track).expect("track exists").clips[idx]
             else {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("source clip '{cid}' is not a media clip"),
-                    "the source must be a media (video/audio) clip with a source window",
+                    "the selected source is a gap or caption without a media source window",
                 )
-                .with_clip(cid));
+                .with_clip(cid)
+                .with_suggested_action("Choose a video or audio media clip id for source_clip, or pass an imported asset id instead."));
             };
             // Default the source window to the clip's own range; explicit args win.
             Ok((
@@ -1704,8 +1758,8 @@ pub(in crate::dispatch) async fn edit_nest(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.nest needs at least one clip",
-            "pass clips:[...] — a contiguous run of media clips on one track to collapse into a nest",
-        ));
+            "the clips list is empty",
+        ).with_suggested_action("Pass clips with at least one media clip id from a contiguous run on one track to edit.nest."));
     }
     commit_core(state, "edit.nest", args, actor).await
 }
@@ -1778,9 +1832,10 @@ pub(in crate::dispatch) async fn edit_replace(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no clip '{}' on the timeline", a.target_clip),
-                "target_clip must be an existing clip id (project.state lists clips)",
+                "the requested target clip id is absent from this timeline",
             )
             .with_clip(&a.target_clip)
+            .with_suggested_action("Choose a current media clip id from project.state for target_clip in edit.replace.")
         })?;
         let track_id = track_id.to_string();
         let from_kind = project.track(&track_id).expect("track exists").kind;
@@ -1788,9 +1843,10 @@ pub(in crate::dispatch) async fn edit_replace(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("clip '{}' is a caption clip", a.target_clip),
-                "caption clips are managed via captions.* verbs, not edit.replace",
+                "the selected target is a caption rather than a media clip",
             )
-            .with_clip(&a.target_clip));
+            .with_clip(&a.target_clip)
+            .with_suggested_action("Use captions.set_text or captions.set_range to change this caption; choose a media clip for edit.replace."));
         }
         // The target's OLD asset — the linked-audio sibling shares it (before swap).
         let old_asset = match &project.track(&track_id).expect("track").clips[idx] {
@@ -1799,9 +1855,12 @@ pub(in crate::dispatch) async fn edit_replace(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("clip '{}' is not a media clip", a.target_clip),
-                    "edit.replace swaps a media (video/audio) clip's source",
+                    "the selected target is a gap or another non-media item",
                 )
-                .with_clip(&a.target_clip))
+                .with_clip(&a.target_clip)
+                .with_suggested_action(
+                    "Choose a video or audio media clip id for target_clip in edit.replace.",
+                ))
             }
         };
 
@@ -1925,7 +1984,7 @@ pub(in crate::dispatch) async fn edit_replace(
                             "the clip was replaced, but its linked audio was not: {}",
                             e.message
                         ),
-                        detail: json!({"audio_clip": link.clip, "error": e.message})
+                        detail: json!({"audio_clip": link.clip, "error": e.message, "code": e.code, "cause": e.cause, "suggested_action": e.suggested_action})
                             .as_object()
                             .cloned()
                             .unwrap_or_default(),
@@ -1995,15 +2054,15 @@ pub(in crate::dispatch) async fn edit_fit_to_fill(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no track '{}'", a.track),
-                "track must be an existing track id (project.state lists tracks)",
-            )
+                "the requested destination track id is absent from this project",
+            ).with_suggested_action("Choose a video or audio track id from project.state for track in edit.fit_to_fill.")
         })?;
         if track.kind == cut_core::TrackKind::Caption {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "cannot fit_to_fill onto a caption track",
-                "caption clips are created via captions.* verbs",
-            ));
+                "caption tracks cannot hold media clips from edit.fit_to_fill",
+            ).with_suggested_action("Choose a video or audio track for edit.fit_to_fill; use captions.add_text for a text card."));
         }
 
         let (src_asset, src_in_opt, src_out_opt) = resolve_fill_source(
@@ -2037,7 +2096,10 @@ pub(in crate::dispatch) async fn edit_fit_to_fill(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("source window [{src_in}, {src_out}) is empty or inverted"),
-                "source_in_ms must be strictly less than source_out_ms",
+                "source_in_ms is at or after source_out_ms",
+            )
+            .with_suggested_action(
+                "Pass source_in_ms earlier than source_out_ms to edit.fit_to_fill.",
             ));
         }
 
@@ -2048,9 +2110,10 @@ pub(in crate::dispatch) async fn edit_fit_to_fill(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "duration_ms must be a positive number of ms",
-                    "the slot to fill cannot be zero-length",
+                    "duration_ms is zero, so there is no time slot to fill",
                 )
-                .with_at_ms(a.at_ms))
+                .with_at_ms(a.at_ms)
+                .with_suggested_action("Pass a positive duration_ms to edit.fit_to_fill."))
             }
             None => {
                 // Infer from the gap covering at_ms (the "fill THIS gap" mode).
@@ -2062,9 +2125,10 @@ pub(in crate::dispatch) async fn edit_fit_to_fill(
                             "no gap at {}ms on '{}' to infer a duration from (track ends at {}ms)",
                             a.at_ms, a.track, end
                         ),
-                        "at_ms is at or past the track end — pass an explicit duration_ms to fill the tail",
+                        "at_ms is at or past the track end, so there is no gap to measure",
                     )
-                    .with_at_ms(a.at_ms));
+                    .with_at_ms(a.at_ms)
+                    .with_suggested_action("Pass a positive duration_ms to edit.fit_to_fill when placing media at the track tail."));
                 }
                 let mut cursor = 0u64;
                 let mut found: Option<u64> = None;
@@ -2082,7 +2146,7 @@ pub(in crate::dispatch) async fn edit_fit_to_fill(
                     CutError::new(
                         error_codes::CONFLICT,
                         format!("the slot at {}ms on '{}' is occupied by media", a.at_ms, a.track),
-                        "fit_to_fill fills empty space; pass duration_ms only where a gap (or the tail) is free",
+                        "media occupies the requested time on this track",
                     )
                     .with_at_ms(a.at_ms)
                     .with_suggested_action(
@@ -2195,9 +2259,10 @@ pub(in crate::dispatch) async fn edit_detach_audio(
                 cut_core::DetachReject::ClipNotFound => CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no clip '{}' on the timeline", a.clip),
-                    "clip must be an existing clip id (project.state lists clips)",
+                    "the requested clip id is absent from this timeline",
                 )
-                .with_clip(&a.clip),
+                .with_clip(&a.clip)
+                .with_suggested_action("Choose a current video clip id from project.state for edit.detach_audio."),
                 cut_core::DetachReject::AlreadyAudio => CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("clip '{}' is already an audio clip", a.clip),
@@ -2208,15 +2273,17 @@ pub(in crate::dispatch) async fn edit_detach_audio(
                 cut_core::DetachReject::NotVideoClip { kind } => CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("clip '{}' is a {kind} clip, not a video clip", a.clip),
-                    "edit.detach_audio extracts the audio of a video media clip",
+                    "the selected clip is not video media with a detachable audio source",
                 )
-                .with_clip(&a.clip),
+                .with_clip(&a.clip)
+                .with_suggested_action("Choose a video media clip with sound from project.state for edit.detach_audio."),
                 cut_core::DetachReject::NoAudio => CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("clip '{}' has no audio to detach", a.clip),
-                    "the clip's asset carries no audio stream (probe.has_audio is false)",
+                    "this video clip's source has no audio stream",
                 )
-                .with_clip(&a.clip),
+                .with_clip(&a.clip)
+                .with_suggested_action("Choose a video clip whose source has audio, or use an existing audio track without edit.detach_audio."),
                 cut_core::DetachReject::Retimed { speed } => CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("clip '{}' is retimed ({speed:.3}×) — detaching its audio is not supported in v1", a.clip),
@@ -2294,8 +2361,8 @@ pub(in crate::dispatch) async fn edit_detach_audio(
                             CutError::new(
                                 error_codes::CONFLICT,
                                 "edit.add_track did not return a track id",
-                                "could not place the detached audio",
-                            )
+                                "a new audio track was requested but its id was not returned",
+                            ).with_suggested_action("Check project.state for a newly added audio track, keep the source video, and report the missing track id to support.")
                         })?
                 }
             };
@@ -2392,7 +2459,10 @@ pub(in crate::dispatch) async fn edit_split_edit(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown split-edit kind '{}'", a.kind),
-            "kind must be \"j\" (audio leads / video lags) or \"l\" (video leads / audio lags)",
+            "the requested split-edit kind is neither j nor l",
+        )
+        .with_suggested_action(
+            "Pass kind:j for audio leading or kind:l for video leading to edit.split_edit.",
         )
     })?;
 
@@ -2416,8 +2486,8 @@ pub(in crate::dispatch) async fn edit_split_edit(
                 cut_core::SplitEditReject::ZeroOffset => CutError::new(
                     error_codes::INVALID_ARGS,
                     "offset_ms must be greater than 0",
-                    "a split edit with no offset is a no-op — pass how far to roll the audio",
-                ),
+                    "offset_ms is zero, so the audio cut would not move",
+                ).with_suggested_action("Pass a nonzero offset_ms to edit.split_edit to move the audio cut."),
                 cut_core::SplitEditReject::NoVideoCut { at_ms, video_track } => CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no video cut at {at_ms}ms on track '{video_track}'"),
@@ -2550,7 +2620,7 @@ pub(in crate::dispatch) async fn edit_split_edit(
 
 /// edit.paste{clip?, asset?, to_track, at_ms, src_range_ms?, ripple?, link_audio?}
 /// — Copy/Cut/Paste's PASTE half (UI Ctrl+V + the timeline context menu's
-/// "Paste"; agents get it too — agent-first). A THIN verb (Option 2a): it
+/// "Paste"; agents get it too — agent-native). A THIN verb (Option 2a): it
 /// resolves a SOURCE clip → `(asset, src_in, src_out)`, then LOWERS to the
 /// existing core op via `commit_core("edit.insert", …)`. Zero new
 /// core/replay/rebase code — the logged op is a plain self-contained
@@ -2634,8 +2704,8 @@ pub(in crate::dispatch) async fn edit_paste_at(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no track '{}'", a.to_track),
-                    "to_track must be an existing track id (project.state lists tracks)",
-                )
+                    "the requested destination track id is absent from this project",
+                ).with_suggested_action("Choose an existing destination track id from project.state for to_track in edit.paste.")
             })?
             .kind;
 
@@ -2655,9 +2725,10 @@ pub(in crate::dispatch) async fn edit_paste_at(
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "caption clips cannot be pasted with edit.paste",
-                        "caption clips carry absolute ranges; use captions.* verbs",
+                        "caption clips use absolute timeline ranges rather than media source ranges",
                     )
-                    .with_clip(cid));
+                    .with_clip(cid)
+                    .with_suggested_action("Use captions.set_range to move an existing caption, or captions.add_text to create a text card at the target time."));
                 }
                 // Cross-kind paste is rejected — same rule as move_clip.
                 if from_kind != to_kind {
@@ -2667,17 +2738,18 @@ pub(in crate::dispatch) async fn edit_paste_at(
                             "cannot paste a {from_kind:?} clip onto {to_kind:?} track '{}'",
                             a.to_track
                         ),
-                        "source and destination track kinds must match",
+                        "the source clip and destination track have different kinds",
                     )
-                    .with_clip(cid));
+                    .with_clip(cid)
+                    .with_suggested_action("Choose a to_track of the same video or audio kind as this source clip in edit.paste."));
                 }
                 let clip = &project.track(&from_track).expect("track exists").clips[idx];
                 let cut_core::Clip::Media(mc) = clip else {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         format!("'{cid}' is not a media clip"),
-                        "edit.paste duplicates a media (video/audio) clip",
-                    ));
+                        "the source clip is a gap or another non-media item",
+                    ).with_suggested_action("Choose a video or audio media clip id from project.state for clip in edit.paste."));
                 };
                 // v1: a sub-range override on a RETIMED clip (constant speed≠1 OR a
                 // variable-speed ramp) would map the timeline range through the
@@ -2758,8 +2830,8 @@ pub(in crate::dispatch) async fn edit_paste_at(
                             ),
                             None => "edit.paste needs either a source `clip` or a fallback `asset` + `src_range_ms`".into(),
                         },
-                        "pass `asset` + `src_range_ms` to paste a snapshot whose source clip was deleted",
-                    )
+                        "the source clip is unavailable and no fallback asset was supplied",
+                    ).with_suggested_action("Pass an imported asset id and src_range_ms to edit.paste when the source clip is no longer on the timeline.")
                 })?;
                 let range = a.src_range_ms.ok_or_else(|| {
                     CutError::new(
@@ -2775,8 +2847,8 @@ pub(in crate::dispatch) async fn edit_paste_at(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         format!("no asset '{asset}' in the project"),
-                        "the snapshot's asset is not (or no longer) imported",
-                    ));
+                        "the saved paste snapshot names an asset absent from this project",
+                    ).with_suggested_action("Import the source media with media.import and update the paste snapshot's asset id, or paste a current clip from project.state."));
                 }
                 (asset, range, None)
             }
@@ -2808,6 +2880,14 @@ pub(in crate::dispatch) async fn edit_paste_at(
     } else {
         None
     };
+    // Refuse a locked linked destination before placing the primary clip.
+    if let Some(link) = &audio_link {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        if let Some(track) = store.project.track(&link.track) {
+            cut_core::locked_track::require_unlocked(track)?;
+        }
+    }
     let insert_args = json!({
         "asset": src_asset,
         "track": a.to_track,
@@ -2863,7 +2943,7 @@ pub(in crate::dispatch) async fn edit_paste_at(
                         "the video clip pasted, but its linked audio did not: {}",
                         e.message
                     ),
-                    detail: json!({"track": link.track, "error": e.message})
+                    detail: json!({"track": link.track, "error": e.message, "code": e.code, "cause": e.cause, "suggested_action": e.suggested_action})
                         .as_object()
                         .cloned()
                         .unwrap_or_default(),
@@ -2898,8 +2978,9 @@ pub(in crate::dispatch) async fn edit_gain(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.gain needs exactly one of clip|track",
-            "both or neither were given",
-        ));
+            "both clip and track were supplied, or neither was supplied",
+        )
+        .with_suggested_action("Pass exactly one of clip or track to edit.gain."));
     }
     commit_core(state, "edit.gain", args, actor).await
 }
@@ -2929,8 +3010,9 @@ pub(in crate::dispatch) async fn edit_fade(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.fade needs exactly one of clip|track",
-            "both or neither were given",
-        ));
+            "both clip and track were supplied, or neither was supplied",
+        )
+        .with_suggested_action("Pass exactly one of clip or track to edit.fade."));
     }
     if a.in_ms.is_none() && a.out_ms.is_none() {
         return Err(CutError::new(
@@ -2947,7 +3029,10 @@ pub(in crate::dispatch) async fn edit_fade(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown fade kind '{other}'"),
-                "must be audio|video|both (default both = whatever the track renders)",
+                "the requested fade kind is not audio, video, or both",
+            )
+            .with_suggested_action(
+                "Pass kind as audio, video, or both to edit.fade, or omit kind for both.",
             ))
         }
     };
@@ -2983,7 +3068,10 @@ pub(in crate::dispatch) async fn edit_mute_range(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.mute_range needs exactly one of `range_ms`, `remove_ms`, or `clear:true`",
-            "range_ms adds a mute, remove_ms surgically unmutes an interval, clear removes all",
+            "more than one mute operation was requested, or none was requested",
+        )
+        .with_suggested_action(
+            "Pass exactly one of range_ms, remove_ms, or clear:true to edit.mute_range.",
         ));
     }
     commit_core(state, "edit.mute_range", args, actor).await

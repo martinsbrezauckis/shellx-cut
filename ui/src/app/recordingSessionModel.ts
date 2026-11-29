@@ -59,15 +59,18 @@ export function refusalText(error: EngineError | null | undefined, fallback = 'u
 /** A Stop that came before the first screen frame: there is no take at all. */
 export function isNothingRecorded(error: EngineError | null | undefined): boolean {
   const message = error?.message ?? ''
-  return message === 'nothing was recorded' || message.includes('before the first frame')
+  return error?.code === 'screen_share_cancelled' || message === 'nothing was recorded' || message.includes('before the first frame')
 }
 
 /** The whole truth for an early Stop: nothing to recover, and how to record. */
 export function nothingRecordedText(error: EngineError | null | undefined): string {
+  if (error?.code === 'screen_share_cancelled') {
+    return `Nothing was recorded. The screen sharing question was closed without a choice. ${sentence(error.suggested_action || 'start again, choose a screen or window, and press Share')}`
+  }
   const action = error?.suggested_action
     ? sentence(error.suggested_action)
     : 'Start the recording again and wait until the timer is running before you stop.'
-  return `Nothing was recorded: Stop came before the first screen frame was captured. ${action}`
+  return `Nothing was recorded: no screen was shared or the recording stopped before its first picture. ${action}`
 }
 
 /**

@@ -10,12 +10,6 @@ export function canStartPreviewMedia(readyState: number): boolean {
   return readyState >= 2
 }
 
-/** Keep the normal cadence, but enter the next clip as soon as its start is
- * crossed. Waiting for another 100 ms tick in a gap postpones its parked video. */
-export function shouldPublishPlaybackTick(now: number, lastDispatch: number, positionMs: number, rate: number, nextVideoStartMs: number | null): boolean {
-  return now - lastDispatch >= 100 || (rate === 1 && nextVideoStartMs !== null && positionMs >= nextVideoStartMs)
-}
-
 /** Distinguish the clock's asynchronous React updates from a user seek. */
 export class PlaybackSeekTracker {
   private observed: number
@@ -94,12 +88,6 @@ export function acceptPlaybackFrame(
     && Math.abs(mediaMs - elementMs) <= tolerance
 }
 
-/** Forward media callbacks may describe a decoded frame just before a cut or
- * arrive out of order. Never move the timeline behind this seek epoch. */
-export function forwardPlaybackPosition(positionMs: number, previousMs: number, clipStartMs: number): number {
-  return Math.max(positionMs, previousMs, clipStartMs)
-}
-
 /** Longest time the clock waits for a started or playing media element to
  * advance before the timeline continues on its own. */
 export const MEDIA_STALL_MS = 600
@@ -143,16 +131,7 @@ export function startsInPlace(paused: boolean, seeking: boolean, readyState: num
   return paused ? behindMs >= 0 && behindMs <= limit : Math.abs(behindMs) <= limit
 }
 
-/** The timeline position during forward playback of a media element.
- *
- * While the element advances normally, its presented time leads and the
- * timeline follows it, never backwards. If the element stops advancing (a
- * start or seek that never completes, a stall, a decoder error) for longer
- * than MEDIA_STALL_MS, or reports a position further ahead than the elapsed
- * time allows, the timeline continues on elapsed time instead and the element
- * is asked to resynchronize. It leads again once it is advancing close to the
- * timeline. The timeline therefore never waits indefinitely, never rewinds and
- * never jumps ahead because of the element. */
+/** Minimum time between published playhead ticks (a clip boundary publishes sooner). */
 export const PLAYBACK_PUBLISH_CADENCE_MS = 32
 
 /** Continuous wall-clock transport clock for an active playback session.
@@ -262,83 +241,5 @@ export class MediaProgressMonitor {
     if (this.mode !== 'resyncing' || now - this.resyncAt < MEDIA_RESYNC_INTERVAL_MS) return false
     this.resyncAt = now
     return true
-  }
-}
-
-/** @deprecated Kept for direct unit compatibility; Preview uses PlaybackSessionClock + MediaProgressMonitor. */
-export class TimelineMediaClock {
-  private mode: 'media' | 'timeline' = 'media'
-  private positionMs: number
-  private anchorAt: number
-  private progressAt: number
-  private mediaMs = -Infinity
-  private resyncAt = -Infinity
-  constructor(positionMs: number, now: number) {
-    this.positionMs = positionMs
-    this.anchorAt = now
-    this.progressAt = now
-  }
-  get position(): number { return this.positionMs }
-  get following(): 'media' | 'timeline' { return this.mode }
-  /** When the element was last seen advancing (or the clock last restarted). */
-  get lastProgressAt(): number { return this.progressAt }
-  /** An explicit seek moves the timeline and gives the element a fresh start. */
-  restart(positionMs: number, now: number) {
-    this.mode = 'media'
-    this.positionMs = positionMs
-    this.anchorAt = now
-    this.progressAt = now
-    this.awaitMedia()
-  }
-  /** A start or seek was issued to the element: its next sample counts as
-   * progress. The stall allowance is not extended, so a slow load and a slow
-   * start together still wait at most MEDIA_STALL_MS. */
-  awaitMedia() {
-    this.mediaMs = -Infinity
-  }
-  /** An accepted media sample, already mapped to a timeline position. Progress
-   * means a position beyond the previous sample: a single sample after a seek
-   * only reports where the element stands, not that it is playing. */
-  media(timelineMs: number, now: number): number {
-    if (timelineMs > this.mediaMs) {
-      if (this.mediaMs !== -Infinity) this.progressAt = now
-      this.mediaMs = timelineMs
-    }
-    if (this.mode === 'media') {
-      if (timelineMs > this.positionMs + (now - this.anchorAt) + MEDIA_LEAD_MS) {
-        this.followTimeline(now)
-        return this.positionMs
-      }
-      if (timelineMs > this.positionMs) {
-        this.positionMs = timelineMs
-        this.anchorAt = now
-      }
-      return this.positionMs
-    }
-    const clock = this.tick(now)
-    if (now - this.progressAt <= MEDIA_STALL_MS && Math.abs(timelineMs - clock) <= MEDIA_REJOIN_MS) {
-      this.mode = 'media'
-      if (timelineMs > this.positionMs) this.positionMs = timelineMs
-    }
-    return this.positionMs
-  }
-  /** Advance without a media sample (called on every animation frame). */
-  tick(now: number): number {
-    if (this.mode === 'media' && now - this.progressAt > MEDIA_STALL_MS) this.followTimeline(now)
-    if (this.mode === 'timeline') {
-      this.positionMs += Math.max(0, now - this.anchorAt)
-      this.anchorAt = now
-    }
-    return this.positionMs
-  }
-  /** True (at most once per interval) while the element should be moved to the timeline. */
-  resyncDue(now: number): boolean {
-    if (this.mode !== 'timeline' || now - this.resyncAt < MEDIA_RESYNC_INTERVAL_MS) return false
-    this.resyncAt = now
-    return true
-  }
-  private followTimeline(now: number) {
-    this.mode = 'timeline'
-    this.anchorAt = now
   }
 }

@@ -90,7 +90,6 @@ pub struct AppState {
     pub registry: Arc<VerbRegistry>,
     /// Last known UI-client state JSON (panels/playhead/selection), pushed by
     /// the UI over WS; None when no UI has ever connected this run.
-    pub ui_state: Arc<RwLock<Option<serde_json::Value>>>,
     /// Server→UI command channel + screenshot request correlation.
     pub ui_bridge: UiBridge,
     /// Screenshots without a project remain readable until this app state
@@ -124,6 +123,8 @@ pub struct AppState {
     /// Admission slots for uncached frame rendering. Cache hits do not consume
     /// a slot, while excess misses fail promptly instead of queuing ffmpeg work.
     pub frame_render_limiter: Arc<Semaphore>,
+    /// Changes whenever the current project is removed for a transition.
+    pub(crate) frame_project_generation: Arc<AtomicU64>,
     /// Volatile picture verdicts and a non-queuing gate for one check pass.
     pub(crate) picture_checks: Arc<crate::picture_checks::PictureChecks>,
     /// Bounded cache of source-media verification verdicts keyed by canonical path,
@@ -214,7 +215,6 @@ impl AppState {
             )),
             chat_io_lock: Arc::new(tokio::sync::Mutex::new(())),
             registry: VerbRegistry::shared(),
-            ui_state: Arc::new(RwLock::new(None)),
             ui_bridge: UiBridge::default(),
             screenshot_dir: Arc::new(std::sync::Mutex::new(None)),
             ui_mount_readiness: UiMountReadiness::default(),
@@ -225,6 +225,7 @@ impl AppState {
             server_shutdown_requested: Arc::new(AtomicBool::new(false)),
             frame_cache: Arc::new(FrameCache::new(FRAME_CACHE_CAP, FRAME_CACHE_BYTE_CAP)),
             frame_render_limiter: Arc::new(Semaphore::new(FRAME_RENDER_CONCURRENCY)),
+            frame_project_generation: Arc::new(AtomicU64::new(0)),
             picture_checks: Arc::new(crate::picture_checks::PictureChecks::default()),
             source_media_cache: Arc::new(SourceMediaCache::default()),
         }
@@ -247,6 +248,14 @@ impl AppState {
     /// Clone the shared shutdown probe for a blocking foreground operation.
     pub fn server_shutdown_probe(&self) -> Arc<AtomicBool> {
         self.server_shutdown_requested.clone()
+    }
+
+    pub(crate) fn cancel_project_frames(&self) {
+        self.frame_project_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn frame_generation(&self) -> u64 {
+        self.frame_project_generation.load(Ordering::Acquire)
     }
 
     pub(crate) fn screenshot_temp_dir(&self) -> std::io::Result<std::path::PathBuf> {

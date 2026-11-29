@@ -23,7 +23,10 @@ pub(in crate::dispatch::speech_text) async fn apply_planned_ranges(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "the reviewed Assemble plan has no matched transcript ranges",
-            "review a plan with at least one matched range before applying it",
+            "the plan contains no transcript ranges matched to the source",
+        )
+        .with_suggested_action(
+            "Review a new Assemble plan with at least one matched transcript range, then apply it.",
         ));
     }
 

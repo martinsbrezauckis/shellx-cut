@@ -1,0 +1,355 @@
+/* panels/Timeline/timeline-chrome.css — the frame of the timeline: root, drop and range
+   overlays, toolbar, the one scroll container, ruler, track rows and headers,
+   voiceover control, playhead, empty state and the speed control.
+   Tokens come from theme.css; this file only consumes them. One real scroll
+   container (.tl-scroll) — ruler + track headers are position:sticky INSIDE it,
+   so horizontal/vertical sync is by construction (timeline behavior contract lesson:
+   multi-container scroll sync is fragile).
+   Part of the former timeline.css; import order chrome, clips, popovers
+   (see index.tsx). */
+
+.tl-root { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; position: relative; }
+
+/* Asset drag-in (from the Assets tray): a --cut insertion line marking where the
+   dropped clip will land, with a timecode chip at the top. pointer-events:none so
+   it never intercepts the drop. The scroller tints subtly while an asset hovers. */
+.tl-scroll--asset-dnd { background: var(--cut-dim); }
+.tl-asset-drop {
+  position: absolute;
+  background: var(--cut-dim);
+  border: 2px solid var(--cut);
+  box-sizing: border-box;
+  box-shadow: 0 0 8px var(--cut-glow);
+  pointer-events: none;
+  z-index: calc(var(--z-playhead) + 2);
+}
+.tl-asset-drop[data-cut-asset-placement="insert"] {
+  border-style: dashed;
+}
+.tl-asset-drop__chip {
+  position: absolute;
+  top: 0;
+  left: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--cut);
+  color: var(--on-fill);
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+/* Export RANGE band (drag the ruler to select a span → Save as clip). A
+   translucent accent fill with solid in/out edges, spanning ruler + tracks.
+   pointer-events:none so it never blocks clip gestures (clicks fall through to
+   the ruler, which clears + seeks). */
+.tl-range {
+  position: absolute;
+  pointer-events: none;
+  background: var(--cut-dim);
+  border-left: 2px solid var(--cut);
+  border-right: 2px solid var(--cut);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cut) 22%, transparent);
+  z-index: calc(var(--z-playhead) + 1);
+}
+.tl-range--live { background: color-mix(in srgb, var(--cut) 22%, transparent); }
+.tl-range__flag {
+  position: absolute;
+  top: 1px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--cut);
+  color: var(--on-fill);
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+.tl-range__flag--in { left: 0; transform: translateX(calc(-100% - 2px)); }
+.tl-range__flag--out { right: 0; transform: translateX(calc(100% + 2px)); }
+.tl-range__dur {
+  position: absolute;
+  bottom: 3px; left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--cut-deep);
+  color: var(--on-fill);
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+/* Timeline toolbar — a real flow row ABOVE the scroll area: timecode (left) ·
+   tools (center) · zoom (right). These were three absolute clusters floating at
+   top:6px OVER the sticky ruler, so they occluded the ruler ticks/labels (a
+   reported overlap bug). A flow strip reserves its own height; the ruler now
+   starts cleanly below it. */
+.tl-toolbar {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 10px;
+  border-bottom: 1px solid var(--hairline);
+  position: relative; z-index: calc(var(--z-sticky) + 4);
+}
+/* The unpinned selected-clip rail overlays the editor. Reserve its live width
+   in the toolbar so right-edge controls remain clickable until the outside
+   pointer-down closes the rail. */
+.app__middle[data-cut-overlay-rail-open='true'] .tl-toolbar {
+  padding-right: calc(var(--cut-overlay-rail-width, 340px) + 10px);
+}
+
+/* Time readout: a shared Button (secondary, sm) that keeps the monospace face of a timecode.
+   Click cycles ms, frames, SMPTE. */
+.tl-tc-chip { flex: none; font-family: var(--mono); font-weight: var(--fw-medium); font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
+.tl-tc-chip .ds-btn__label { display: inline-flex; align-items: center; gap: 6px; }
+/* Active-mode badge: dim, smaller, so the number stays the hero. */
+.tl-tc-mode {
+  font: var(--type-mono-micro); color: var(--ink-3);
+  letter-spacing: 0.04em; padding: 0 3px; border-radius: var(--radius-xs);
+  background: var(--surface-3);
+}
+.tl-tc-chip[data-cut-time-display='frames'] .tl-tc-mode,
+.tl-tc-chip[data-cut-time-display='smpte'] .tl-tc-mode { color: var(--accent, var(--ink-2)); }
+
+/* Zoom chip — right of the toolbar, +/- hint. */
+.tl-zoom-chip {
+  flex: none; order: 3;
+  display: flex; align-items: center; gap: 6px;
+  font: var(--type-mono-micro); color: var(--ink-3);
+  background: var(--surface-2); border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-sm); padding: 2px 6px; user-select: none;
+}
+
+/* The tools strip: the always-visible tools, then the items that fit (measured; see
+   TimelineToolbarOverflow), then More with the rest. It never scrolls: what does not
+   fit is in the More menu. */
+.tl-toolbar .tl-tools {
+  flex: 1; order: 2; display: flex; align-items: center; justify-content: flex-start; gap: var(--space-1);
+  user-select: none; min-width: 0; overflow: hidden;
+}
+.tl-tools .ds-btn--sm { padding: 0 var(--space-2); }
+.tl-item { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); }
+.tl-item--right { margin-left: auto; }
+.tl-contents { display: contents; }
+.tl-more { flex: none; display: inline-flex; align-items: center; }
+.tl-global-tools { flex: none; display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.tl-tool {
+  all: unset; cursor: pointer; box-sizing: border-box;
+  flex: none; display: flex; align-items: center; gap: 5px; white-space: nowrap;
+  font: var(--fw-semibold) var(--fs-xs) var(--sans); letter-spacing: .02em;
+  color: var(--ink-3); padding: 3px 8px; border-radius: var(--radius-xs);
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.tl-tool svg { color: var(--ink-4); transition: color var(--motion-fast) ease; }
+.tl-tool:hover { background: var(--surface-3); color: var(--ink-2); }
+.tl-tool:hover svg { color: var(--ink-3); }
+/* "on" = editor blue (selection/position/agent accent — the right semantic) */
+.tl-tool--on { background: var(--cut-dim); color: var(--cut-ink); }
+.tl-tool--on svg { color: var(--cut-ink); }
+.tl-tool:disabled:hover svg { color: var(--ink-4); }
+/* Hairline separator inside the tool cluster (groups razor/snap from delete). */
+.tl-tool-sep { flex: none; width: 1px; align-self: stretch; margin: 2px 2px; background: var(--hairline-2); }
+/* "Save clip" transient outcome note. */
+.tl-save-note { align-self: center; font-family: var(--mono); font-size: var(--fs-micro); color: var(--cut-ink); white-space: nowrap; }
+.tl-action-note {
+  order: 2; flex: 0 1 220px; min-width: 72px; overflow: hidden;
+  color: var(--cut-ink); font: var(--type-mono-micro);
+  white-space: nowrap; text-overflow: ellipsis;
+}
+
+/* Secondary, content-wide edits live in one menu so the fixed-width timeline
+   row keeps the direct editing controls visible. The menu is a toolbar sibling,
+   outside the horizontally scrolling .tl-tools strip, so it cannot be clipped. */
+.tl-automation { position: relative; order: 2; flex: none; }
+.tl-automation__trigger { border: 1px solid var(--hairline-2); }
+
+/* --- THE one scroll container ------------------------------------------- */
+.tl-viewport { flex: 1; min-height: 0; position: relative; display: flex; }
+.tl-scroll {
+  flex: 1; min-width: 0; min-height: 0; overflow: auto; position: relative;
+  background: var(--bg);
+}
+/* Razor mode: the whole lane area shows a blade cursor — clicking a clip
+   splits it (edit.split). The crosshair reads as "I will cut here". */
+.tl-scroll--razor,
+.tl-scroll--razor .tl-clip,
+.tl-scroll--razor .tl-lane { cursor: crosshair; }
+.tl-inner { position: relative; /* width set inline = rail + content */ }
+
+/* --- Ruler (sticky top) --------------------------------------------------- */
+.tl-ruler {
+  position: sticky; top: 0; z-index: var(--z-sticky);
+  height: 28px; background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  cursor: pointer; user-select: none;
+}
+.tl-ruler-content { position: absolute; top: 0; bottom: 0; /* left = rail */ }
+.tl-tick { position: absolute; bottom: 0; width: 1px; background: var(--hairline-2); }
+.tl-tick--minor { height: 4px; }
+.tl-tick--major { height: 100%; }
+.tl-tick-label {
+  position: absolute; top: 3px; left: 3px; white-space: nowrap;
+  font: var(--type-mono-micro); font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+/* Corner cell above the track-header rail (sticky both axes). */
+.tl-ruler-corner {
+  position: sticky; left: 0; width: var(--tl-track-rail-width); height: 100%;
+  background: var(--surface); border-right: 1px solid var(--hairline);
+  z-index: 2;
+}
+
+/* --- Track rows ------------------------------------------------------------ */
+.tl-track { display: flex; border-bottom: 1px solid var(--hairline); }
+/* First track of each kind group (video, audio, caption): a stronger top edge so the
+   grouped lanes read as distinct bands. No extra row (border only) = layout height intact. */
+.tl-track--group-start { border-top: 2px solid var(--hairline-2); }
+.tl-track-head {
+  position: sticky; left: 0; z-index: calc(var(--z-playhead) + 2);
+  flex: none; width: var(--tl-track-rail-width); background: var(--surface);
+  border-right: 1px solid var(--hairline);
+  display: flex; align-items: center; gap: 6px; padding: 0 8px;
+  font-size: var(--fs-md); color: var(--ink-2); user-select: none;
+}
+.tl-track-meta {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; flex: 1;
+}
+.tl-track-head .tl-kind-icon { color: var(--ink-3); display: flex; }
+.tl-track--caption .tl-kind-icon { color: var(--amber); }
+.tl-track-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The name keeps room for "V2"; the overlay tag (clips file) gives way first, with an ellipsis. */
+.tl-track-meta .tl-track-name { flex: 0 1 auto; min-width: 2ch; }
+.tl-track-meta { gap: 4px; }
+/* Sized so that "V2 OVERLAY" fits the 216 px rail beside the four header buttons (measured: 88 px for icon, name and tag). */
+.tl-track-meta .tl-overlay-tag { flex: 0 100 auto; min-width: 0; overflow: hidden; white-space: nowrap; letter-spacing: .01em; padding: 1px 3px; }
+.tl-track-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: none;
+}
+/* Audio has six persistent controls. Stack identity/lock above the transport
+   controls so every action remains inside the fixed sticky rail. */
+.tl-track-head[data-cut-track-kind='audio'] {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  padding-block: 1px;
+}
+.tl-track-head[data-cut-track-kind='audio'] .tl-track-meta {
+  flex: none;
+  width: 100%;
+  height: 18px;
+}
+.tl-track-head[data-cut-track-kind='audio'] .tl-track-meta .tl-lock {
+  margin-left: auto;
+}
+.tl-track-head[data-cut-track-kind='audio'] .tl-track-actions {
+  width: 100%;
+  height: 20px;
+  margin-left: 0;
+  justify-content: flex-end;
+}
+.tl-track-head .tl-gain {
+  font: var(--type-mono-micro); color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+/* Header controls are the shared IconButton, drawn compact (20 x 18) because the rail is
+   sticky and fixed-width. Mute, Solo, Lock and Visibility show their pressed state with the
+   shared selected look. */
+.tl-track-head .ds-iconbtn { width: 20px; height: 18px; min-width: 0; padding: 0; flex: none; }
+.tl-order-controls { display: inline-flex; align-items: center; gap: 0; flex: none; }
+/* Pan and Level are the shared Select and NumberField at size xs (20 px): no override of the shared controls lives here. */
+/* Per-track "Listen" (audition) — a play/stop button right after Mute. Accent
+   blue when playing, distinct from Mute's amber. */
+.tl-track-head .tl-listen {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 18px; padding: 0; flex: none; font-size: var(--fs-micro); line-height: 1;
+  background: transparent; border: 1px solid transparent;
+  border-radius: var(--radius-sm); color: var(--ink-3); cursor: pointer;
+  transition: color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+.tl-track-head .tl-listen:hover:not(:disabled) { color: var(--ink-2); border-color: var(--hairline-2); }
+.tl-track-head .tl-listen--on { color: var(--cut-ink); border-color: transparent; }
+.tl-track-head .tl-listen--error { color: var(--err); border-color: var(--err); }
+/* Timeline voiceover follows the same narrow-track grammar: one record status
+   glyph in the rail, with its deliberate input/range disclosure above clips.
+   The popover keeps microphone choice readable without turning every audio row
+   into a settings card. */
+.tl-voiceover { position: relative; display: inline-flex; flex: none; }
+/* The trigger is the shared record IconButton; an active take tints it red. */
+.tl-voiceover__trigger--active { border-color: color-mix(in srgb, var(--ic-record) 55%, transparent); background: color-mix(in srgb, var(--ic-record) 12%, transparent); }
+/* The popover is the shared Popover (placed under the trigger, kept inside the window, modal);
+   this is its content: a two-column grid. */
+.tl-voiceover__body {
+  display: grid; grid-template-columns: 1fr auto; gap: var(--space-1_5) var(--space-2); width: 100%; min-width: 0;
+  box-sizing: border-box; color: var(--ink-2); font: var(--type-caption); text-align: left;
+}
+.tl-voiceover__title { grid-column: 1 / -1; color: var(--ink); font-weight: var(--fw-semibold); }
+.tl-voiceover__title b { color: var(--cut-ink); font-family: var(--mono); font-weight: var(--fw-medium); }
+.tl-voiceover__field { min-width: 0; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 5px; align-items: center; color: var(--ink-3); }
+.tl-voiceover__field select { min-width: 0; height: 24px; color: var(--ink); background: var(--surface); border: 1px solid var(--hairline-2); border-radius: var(--radius-xs); font: var(--type-caption); }
+.tl-voiceover__range, .tl-voiceover__countdown, .tl-voiceover__monitoring { align-self: center; color: var(--ink-3); font: var(--type-mono-micro); white-space: nowrap; }
+.tl-voiceover__range { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; }
+.tl-voiceover__monitoring { color: var(--ink-4); }
+.tl-voiceover__record { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--space-1); }
+.tl-voiceover__actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1_5); }
+.tl-voiceover__status { grid-column: 1 / -1; color: var(--ink-3); line-height: 1.35; }
+.tl-voiceover__status--error { color: var(--err); } /* a line people read: the error TEXT token (--ic-record is a mark colour, 3.94:1 as text in Light) */
+@media (max-width: 640px) {
+  .tl-voiceover__range { white-space: normal; }
+}
+.tl-lane { position: relative; flex: none; /* width set inline */ }
+/* A hidden track: its clip BODIES are quieter (a hatch of the ink over the quiet surface, and their pictures dimmed), while
+   each clip's name and duration keep their full reading ink (4.5:1 or better, both themes). The header's eye shows the state. */
+.tl-track--hidden .tl-clip:not(.tl-clip--selected) {
+  background:
+    repeating-linear-gradient(135deg, transparent 0 var(--space-1_5), color-mix(in srgb, var(--ink) 7%, transparent) var(--space-1_5) var(--space-3)),
+    var(--surface);
+}
+.tl-track--hidden .tl-clip-name { color: var(--ink-2); }
+.tl-track--hidden .tl-clip-film,
+.tl-track--hidden .tl-waveform { opacity: .4; } /* ds-allow: opacity the pictures of a hidden track's clips (frames, waveform), not text: the name and duration stay at full ink */
+.tl-track--hidden .tl-track-name { color: var(--ink-4); }
+.tl-track--locked .tl-lane { background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
+.tl-track--locked .tl-track-name { color: var(--ink-3); }
+
+/* Playhead: 2px --cut line, full height incl. ruler, glow; NEVER tweened.
+   Position is an imperative style write (timeline behavior contract). */
+.tl-playhead {
+  position: absolute; top: 0; bottom: 0; width: 2px;
+  z-index: calc(var(--z-playhead) + 1);
+  background: var(--cut); box-shadow: 0 0 8px var(--cut-glow);
+  pointer-events: none;
+}
+/* Ruler grab handle: 11px blue inverted pentagon at the playhead top */
+.tl-playhead-handle {
+  position: absolute; top: 0; left: -4.5px; width: 11px; height: 12px;
+  background: var(--cut); pointer-events: auto; cursor: ew-resize;
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+}
+
+/* Empty state: ONE sentence and its starting action, in a box of its own. The box is the
+   lane area right of the track names, below the ruler (top is set inline from the ruler
+   height), so no track line or divider crosses the words; the shared EmptyState inside
+   paints the panel surface (`backed`) and fills it. The box takes no presses (a file
+   dropped on the lanes still lands there); only the button inside does. */
+.tl-empty-box {
+  position: absolute; left: var(--tl-track-rail-width); right: 0; bottom: 0;
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  pointer-events: none;
+}
+.tl-empty-box .ds-empty { flex: 1; min-height: 0; }
+.tl-empty-box .ds-empty button { pointer-events: auto; }
+
+/* ── edit.speed: the Speed button's popover (presets and the custom factor) + per-clip retime badge. */
+.tl-speed { display: flex; flex-direction: column; gap: var(--space-2); }
+.tl-speed__presets { display: flex; gap: var(--space-1); }

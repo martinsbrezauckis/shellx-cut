@@ -1,0 +1,12 @@
+/* panels/toolpanel — layout shared by the six tool panels (Color, Kinetic captions, Layer, Remove background,
+   Shape, Title). Layout only: every value is a token. The look of the controls is the shared components'. */
+.tp-stack { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.tp-row { display: flex; align-items: center; gap: var(--space-3); min-width: 0; flex-wrap: wrap; }
+.tp-row > .tp-grow { flex: 1 1 0; min-width: 0; }
+.tp-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); min-width: 0; }
+.tp-field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.tp-label { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); min-width: 0; color: var(--ink-2); font: var(--type-control); }
+.tp-value { font: var(--type-mono); color: var(--ink); white-space: nowrap; }
+.tp-note { color: var(--ink-3); font: var(--type-caption); margin: 0; overflow-wrap: anywhere; }
+.tp-section { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.tp-reason-slot { min-height: 0; }

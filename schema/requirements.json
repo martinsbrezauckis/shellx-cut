@@ -22,7 +22,7 @@
           "tool": "ffmpeg",
           "accept_license": true
         },
-        "person": "before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that licence; if the person asked for the download themselves, that is the go-ahead, and your reply says which licence applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}"
+        "person": "before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}"
       }
     },
     {
@@ -45,7 +45,7 @@
           "tool": "ffmpeg",
           "accept_license": true
         },
-        "person": "comes with FFmpeg: the same download, licence and question as FFmpeg"
+        "person": "comes with FFmpeg: the same download, license and question as FFmpeg"
       }
     },
     {
@@ -279,14 +279,14 @@
     {
       "id": "diarize_service",
       "kind": "tool",
-      "name": "Speaker labelling service",
+      "name": "Speaker labeling service",
       "what": "The local diarization service media.diarize uses.",
       "state": {
         "doctor_card": "diarize"
       },
       "get": {
         "settings": "settings-services-integrations",
-        "person": "start the speaker labelling service and set its address (CUT_DIARIZE_ENDPOINT); see system.doctor's diarize card"
+        "person": "start the speaker labeling service and set its address (CUT_DIARIZE_ENDPOINT); see system.doctor's diarize card"
       }
     },
     {
@@ -1317,6 +1317,9 @@
         "ui.playhead",
         "ui.select",
         "ui.preview",
+        "ui.theme",
+        "ui.keymap",
+        "ui.update",
         "ui.highlight"
       ],
       "requires": [

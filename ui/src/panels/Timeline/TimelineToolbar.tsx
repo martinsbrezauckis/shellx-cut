@@ -1,11 +1,17 @@
-import { Availability, type AvailabilitySubject } from '../../lib/availability'
+import { useMemo } from 'react'
+import { useAvailability, useControl, type AvailabilitySubject } from '../../lib/availability'
+import { publishUserActionHint } from '../../lib/userActionFeedback'
+import { Button, IconButton, Toolbar, ToolbarSeparator } from '../../ds/controls'
+import { Menu } from '../../ds/overlays'
 import type { TimeDisplayMode, LaidItem } from './layout'
-import { formatClock, ZOOM_KEY_FACTOR } from './layout'
+import { formatClock, MAX_ZOOM, ZOOM_KEY_FACTOR } from './layout'
 import { TIME_DISPLAY_LABEL, TIME_DISPLAY_TITLE } from '../../lib/timedisplay'
 import { Icon } from '../../icons'
-import SpeedControl from './SpeedControl'
-import TimelineSaveActions, { TimelineGifAction } from './TimelineSaveActions'
-import TimelineAutomationMenu from './TimelineAutomationMenu'
+import SpeedControl, { SpeedCustomField } from './SpeedControl'
+import { useOverflowFit, type OverflowItem } from './TimelineToolbarOverflow'
+import TimelineSaveActions, { TimelineGifAction, useSaveRangeAnswer } from './TimelineSaveActions'
+import TimelineAutomationMenu, { useAutomationMenuItems } from './TimelineAutomationMenu'
+import { useGlobalToolItems } from './TimelineGlobalTools'
 import type { Project } from '../../lib/client'
 
 interface TimelineToolbarProps {
@@ -28,6 +34,10 @@ interface TimelineToolbarProps {
   savingGif: boolean
   saveNote: string | null
   canAskAgent: boolean
+  /** The smallest zoom the timeline allows (it fits the whole timeline): at it, Zoom - is greyed. Unknown: never greyed. */
+  minZoom?: number
+  /** Non-empty only when EVERY selected clip is on a locked track; the first id is the track [Unlock track] opens. */
+  lockedSelectionTrackIds?: readonly string[]
   onCycleTimeDisplay: () => void
   onZoom: (nextZoom: number, anchorMs: number) => void
   onToggleRazor: () => void
@@ -36,7 +46,7 @@ interface TimelineToolbarProps {
   onAddTrack: (kind: 'video' | 'audio') => void | Promise<void>
   onRippleTrim: (side: 'start' | 'end') => void | Promise<void>
   onDeleteSelection: (ripple: boolean) => void
-  onSetSpeed: (factor: number) => void
+  onSetSpeed: (factor: number, expectedClipIds?: readonly string[]) => void
   onSyncByAudio: () => void | Promise<void>
   onMulticamSwitch: () => void | Promise<void>
   onCutToBeat: () => void | Promise<void>
@@ -64,6 +74,8 @@ export default function TimelineToolbar({
   savingGif,
   saveNote,
   canAskAgent,
+  minZoom,
+  lockedSelectionTrackIds,
   onCycleTimeDisplay,
   onZoom,
   onToggleRazor,
@@ -85,205 +97,210 @@ export default function TimelineToolbar({
     selectedKinds: [...selectedMedia.flatMap(item => item.kind === 'gap' ? [] : [item.contentClass === 'gap' ? item.kind : item.contentClass ?? item.kind]),
       ...Array.from({ length: Math.max(0, selectedClipCount - selectedMedia.length) }, () => 'caption' as const)],
   }
+  // Hidden by the KIND of the selection (0.6.120): these never apply to what is held.
+  const speedHidden = useAvailability('editing.speed', subject).state === 'absent'
+  const pictureHidden = useAvailability('editing.picture-tools', subject).state === 'absent'
+  const gifHidden = useAvailability('editing.gif', subject).state === 'absent'
+
+  const selectionHasRamp = useMemo(() => {
+    const ids = new Set(selectedMedia.map((item) => item.id))
+    return !!project?.tracks.some((track) => track.clips.some((clip) => 'id' in clip && ids.has(clip.id) && !!(clip as { speed_ramp?: unknown }).speed_ramp))
+  }, [project, selectedMedia])
+  const noSelection = selectedClipCount === 0
+  const noMedia = selectedMedia.length === 0
+  const speedTargetIds = selectedMedia.map((item) => item.id).sort()
+  const speedTargetKey = JSON.stringify(speedTargetIds)
+  const deleteConditions = { 'selection.no-clip': noSelection, 'track.locked': (lockedSelectionTrackIds?.length ?? 0) > 0 }
+
+  const zoomOut = useControl('zoom-out', { 'timeline.zoom-out-limit': minZoom !== undefined && zoom <= minZoom + 1e-9 })
+  const zoomIn = useControl('zoom-in', { 'timeline.zoom-in-limit': zoom >= MAX_ZOOM })
+  const rippleDel = useControl('ripple-del', deleteConditions)
+  const liftDel = useControl('lift-del', deleteConditions)
+  const speed = useControl('timeline-speed', { 'selection.no-clip': noMedia, 'clip.speed-ramp': selectionHasRamp, 'track.locked': (lockedSelectionTrackIds?.length ?? 0) > 0 })
+  const gif = useControl('save-gif', { 'selection.no-video-clip': !hasSelectedVideo })
+  const save = useSaveRangeAnswer(noMedia)
+
+  // One call serves the Automate button and the Automate sub-menu of More (a second call would register every control twice).
+  const automation = useAutomationMenuItems({ project, selectedMediaCount: selectedMedia.length, hasBeatMarkers, canMulticam, onSyncByAudio, onMulticamSwitch, onCutToBeat, tools: useGlobalToolItems(project) })
+
   const zoomLabel = `${zoom >= 1 ? zoom.toFixed(1) : zoom.toFixed(2)}\u00d7`
+  const openGrade = () => document.dispatchEvent(new CustomEvent('cut:open-grade'))
+  const openLayer = () => document.dispatchEvent(new CustomEvent('cut:open-layer'))
+  const openMatte = () => document.dispatchEvent(new CustomEvent('cut:open-matte'))
+  const TITLE = {
+    grade: 'Adjust contrast, brightness, saturation, white balance, and looks',
+    layer: 'Position, scale, crop, and reorder the selected overlay',
+    matte: 'Cut the subject out of the selected clip without a green screen',
+  }
+  // Ask agent stays usable while the project identity loads (under a second): the refusal after the click says why.
+  const askAgent = () => {
+    if (!canAskAgent) { publishUserActionHint('Wait for the project to finish loading.'); return }
+    onAskAgent()
+  }
+
+  const items: OverflowItem[] = [
+    {
+      key: 'add-video-track', sig: '', group: 0,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="video" size={14} />} data-cut-action="add-video-track" tooltip="Add a video track for another angle, overlay, or picture-in-picture layer" onClick={() => void onAddTrack('video')}>Video track</Button>,
+    },
+    {
+      key: 'add-audio-track', sig: '', group: 0,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="waveform" size={14} />} data-cut-action="add-audio-track" tooltip="Add an audio track for dialogue, music, ambience, or effects" onClick={() => void onAddTrack('audio')}>Audio track</Button>,
+    },
+    {
+      key: 'ripple-trim-start', sig: '', group: 1,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="skipBack" size={14} />} data-cut-action="ripple-trim-start" tooltip="Ripple trim the active clip start to the playhead" shortcut="Q" onClick={() => void onRippleTrim('start')}>Trim start</Button>,
+    },
+    {
+      key: 'ripple-trim-end', sig: '', group: 1,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="skipForward" size={14} />} data-cut-action="ripple-trim-end" tooltip="Ripple trim the active clip end to the playhead" shortcut="W" onClick={() => void onRippleTrim('end')}>Trim end</Button>,
+    },
+    {
+      key: 'ripple-del', sig: '', group: 1,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="rippleDelete" size={14} />} data-cut-action="ripple-del" data-cut-tool="ripple-del" tooltip="Remove the selection and close the gap" shortcut="Del" availability={rippleDel} onClick={() => onDeleteSelection(true)}>Ripple del</Button>,
+    },
+    {
+      key: 'lift-del', sig: '', group: 1,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="liftDelete" size={14} />} data-cut-action="lift-del" data-cut-tool="lift-del" tooltip="Remove the selection and leave a gap of equal length" shortcut="Alt+Del" availability={liftDel} onClick={() => onDeleteSelection(false)}>Lift del</Button>,
+    },
+    ...(speedHidden ? [] : [{
+      key: 'speed', sig: `speed:${selectionSpeed ?? ''}`, group: 2,
+      bar: <SpeedControl key={speedTargetKey} data-cut-action="timeline-speed" availability={speed} current={selectionSpeed} expectedClipIds={speedTargetIds} onSet={onSetSpeed} />,
+    }]),
+    ...(pictureHidden ? [] : [
+      {
+        key: 'color', sig: '', group: 2,
+        bar: <Button variant="quiet" size="sm" data-cut-action="open-grade" tooltip={TITLE.grade} onClick={openGrade}>Color</Button>,
+      },
+      {
+        key: 'transform', sig: '', group: 2,
+        bar: <Button variant="quiet" size="sm" data-cut-action="open-layer" tooltip={TITLE.layer} onClick={openLayer}>Transform</Button>,
+      },
+      {
+        key: 'matte', sig: '', group: 2,
+        bar: <Button variant="quiet" size="sm" data-cut-action="open-matte" tooltip={TITLE.matte} onClick={openMatte}>Remove background</Button>,
+      },
+    ]),
+    ...(gifHidden ? [] : [{
+      key: 'gif', sig: `gif:${savingGif}`, group: 3,
+      bar: <span data-cut-action="timeline-gif" className="tl-contents"><TimelineGifAction data-cut-action="save-gif" availability={gif} savingGif={savingGif} onSaveGif={onSaveGif} /></span>,
+    }]),
+    {
+      key: 'ask-agent', sig: '', group: 3, right: true,
+      bar: <Button variant="quiet" size="sm" icon={<Icon name="agent" size={14} />} data-cut-action="timeline-ask-agent" tooltip="Open Agent Chat with this selected timeline target" onClick={askAgent}>Ask agent</Button>,
+    },
+    {
+      key: 'save', sig: `save:${savingRange}:${saveNote ?? ''}`, group: 3,
+      bar: <TimelineSaveActions availability={save} savingRange={savingRange} saveNote={saveNote} onSaveRange={onSaveRange} />,
+    },
+    {
+      key: 'automate', sig: '', group: 4,
+      bar: <TimelineAutomationMenu automation={automation} onSyncByAudio={onSyncByAudio} onMulticamSwitch={onMulticamSwitch} onCutToBeat={onCutToBeat} />,
+    },
+  ]
+  const { strip, shown } = useOverflowFit(items)
+
+  // With no project every control of the strip would be greyed for one reason: the strip is not
+  // drawn and the timeline shows the one sentence and its starting action instead.
+  if (!project) return null
+  const visible = items.slice(0, shown)
+  const hiddenItems = items.slice(shown)
+  const gone = (key: string) => hiddenItems.some((item) => item.key === key)
   return (
     <div className="tl-toolbar" data-cut-timeline-toolbar data-cut-action="timeline-toolbar">
-      <button
+      <Button
+        variant="secondary"
+        size="sm"
         className="tl-tc-chip"
         data-cut-tc-readout
         data-cut-time-display={timeMode}
-        title={TIME_DISPLAY_TITLE[timeMode]}
+        tooltip={TIME_DISPLAY_TITLE[timeMode]}
         onClick={onCycleTimeDisplay}
       >
         {formatClock(playheadMs, fps, timeMode)}
         <span className="tl-tc-mode" data-cut-time-mode={timeMode}>{TIME_DISPLAY_LABEL[timeMode]}</span>
-      </button>
+      </Button>
       <div className="tl-zoom-chip">
-        <button data-cut-zoom-out title="Zoom out (-)" onClick={() => onZoom(zoom / ZOOM_KEY_FACTOR, playheadMs)}>&minus;</button>
+        <IconButton size="xs" label="Zoom out" tooltip="Zoom out" shortcut="-" glyph="&minus;" data-cut-zoom-out="" data-cut-action="zoom-out" availability={zoomOut} onClick={() => onZoom(zoom / ZOOM_KEY_FACTOR, playheadMs)} />
         <span>{zoomLabel}</span>
-        <button data-cut-zoom-in title="Zoom in (+)" onClick={() => onZoom(zoom * ZOOM_KEY_FACTOR, playheadMs)}>+</button>
+        <IconButton size="xs" label="Zoom in" tooltip="Zoom in" shortcut="+" glyph="+" data-cut-zoom-in="" data-cut-action="zoom-in" availability={zoomIn} onClick={() => onZoom(zoom * ZOOM_KEY_FACTOR, playheadMs)} />
       </div>
 
-      <div className="tl-tools" data-cut-tools>
-        <button
-          className={`tl-tool ${razorMode ? 'tl-tool--on' : ''}`}
-          data-cut-tool="razor"
-          data-cut-on={razorMode || undefined}
-          title="Razor — click a clip to split it at the cursor. S splits at the playhead."
-          aria-pressed={razorMode}
-          onClick={onToggleRazor}
-        >
-          <Icon name="split" size={14} />
-          Razor
-        </button>
-        <button
-          className={`tl-tool ${trimTool !== 'select' ? 'tl-tool--on' : ''}`}
-          data-cut-tool="trim"
-          data-cut-trim-tool={trimTool}
-          title="Trim tool (T cycles) — slip shifts the source, slide moves a clip between neighbours, and roll moves a shared cut. Esc returns to Select."
-          aria-pressed={trimTool !== 'select'}
-          onClick={onCycleTrimTool}
-        >
-          <Icon name="sliders" size={14} />
-          {trimTool === 'select' ? 'Trim' : `Trim: ${trimTool}`}
-        </button>
-        <button
-          className={`tl-tool ${snapEnabled ? 'tl-tool--on' : ''}`}
-          data-cut-tool="snap"
-          data-cut-on={snapEnabled || undefined}
-          title="Snap magnet (N) - snap to clip edges, markers, playhead. Hold Shift to bypass per move."
-          aria-pressed={snapEnabled}
-          onClick={onToggleSnap}
-        >
-          <Icon name="snap" size={14} />
-          Snap
-        </button>
-        <span className="tl-tool-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="add-video-track"
-          disabled={!project}
-          title="Add a video track for another angle, overlay, or picture-in-picture layer"
-          onClick={() => void onAddTrack('video')}
-        >
-          <Icon name="video" size={14} />
-          Video track
-        </button>
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="add-audio-track"
-          disabled={!project}
-          title="Add an audio track for dialogue, music, ambience, or effects"
-          onClick={() => void onAddTrack('audio')}
-        >
-          <Icon name="waveform" size={14} />
-          Audio track
-        </button>
-        <span className="tl-tool-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="ripple-trim-start"
-          disabled={!project}
-          title="Ripple trim the active clip start to the playhead (Q)"
-          onClick={() => void onRippleTrim('start')}
-        >
-          <Icon name="skipBack" size={14} />
-          Trim start
-        </button>
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="ripple-trim-end"
-          disabled={!project}
-          title="Ripple trim the active clip end to the playhead (W)"
-          onClick={() => void onRippleTrim('end')}
-        >
-          <Icon name="skipForward" size={14} />
-          Trim end
-        </button>
-        <button
-          className="tl-tool"
-          data-cut-tool="ripple-del"
-          disabled={!selectedClipCount}
-          title="Ripple delete (Del) - remove the selection and close the gap."
-          onClick={() => onDeleteSelection(true)}
-        >
-          <Icon name="rippleDelete" size={14} />
-          Ripple del
-        </button>
-        <button
-          className="tl-tool"
-          data-cut-tool="lift-del"
-          disabled={!selectedClipCount}
-          title="Lift delete (Alt+Del) - remove the selection and leave a gap of equal length."
-          onClick={() => onDeleteSelection(false)}
-        >
-          <Icon name="liftDelete" size={14} />
-          Lift del
-        </button>
-        <span className="tl-tool-sep" aria-hidden="true" />
-        <Availability rule="editing.speed" subject={subject}>
-          <span data-cut-action="timeline-speed" style={{ display: 'contents' }}>
-          <SpeedControl
-            disabled={!selectedMedia.length}
-            current={selectionSpeed}
-            onSet={onSetSpeed}
-          />
+      <Toolbar label="Timeline tools" className="tl-tools" data-cut-tools="" ref={strip}>
+        <span className="tl-item" data-tl-always="">
+          <Button
+            variant="quiet" size="sm" icon={<Icon name="razor" size={14} />} pressed={razorMode}
+            data-cut-tool="razor" data-cut-on={razorMode || undefined}
+            tooltip="Click a clip to split it at the cursor. S splits at the playhead." shortcut="B"
+            onClick={onToggleRazor}
+          >Razor</Button>
+          <Button
+            variant="quiet" size="sm" icon={<Icon name="sliders" size={14} />} pressed={trimTool !== 'select'}
+            data-cut-tool="trim" data-cut-trim-tool={trimTool}
+            tooltip="Slip shifts the source, slide moves a clip between neighbors, and roll moves a shared cut. Esc returns to Select." shortcut="T"
+            onClick={onCycleTrimTool}
+          >{trimTool === 'select' ? 'Trim' : `Trim: ${trimTool}`}</Button>
+          <Button
+            variant="quiet" size="sm" icon={<Icon name="snap" size={14} />} pressed={snapEnabled}
+            data-cut-tool="snap" data-cut-on={snapEnabled || undefined}
+            tooltip="Snap to clip edges, markers, playhead. Hold Shift to bypass per move." shortcut="N"
+            onClick={onToggleSnap}
+          >Snap</Button>
+        </span>
+        {visible.map((item, index) => (
+          <span
+            key={item.key}
+            className={`tl-item${item.right ? ' tl-item--right' : ''}`}
+            data-tl-item={item.key}
+          >
+            {(index === 0 || visible[index - 1].group !== item.group) && <ToolbarSeparator />}
+            {item.bar}
           </span>
-        </Availability>
-        <Availability rule="editing.picture-tools" subject={subject}>
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="open-grade"
-          disabled={!hasSelectedVideo}
-          title="Adjust contrast, brightness, saturation, white balance, and looks"
-          onClick={() => document.dispatchEvent(new CustomEvent('cut:open-grade'))}
-        >
-          Color
-        </button>
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="open-layer"
-          disabled={!hasSelectedVideo}
-          title="Position, scale, crop, and reorder the selected overlay"
-          onClick={() => document.dispatchEvent(new CustomEvent('cut:open-layer'))}
-        >
-          Transform
-        </button>
-        <button
-          type="button"
-          className="tl-tool"
-          data-cut-action="open-matte"
-          disabled={!hasSelectedVideo}
-          title="Cut the subject out of the selected clip without a green screen"
-          onClick={() => document.dispatchEvent(new CustomEvent('cut:open-matte'))}
-        >
-          Remove background
-        </button>
-        </Availability>
-        <Availability rule="editing.gif" subject={subject}>
-          <span data-cut-action="timeline-gif" style={{ display: 'contents' }}>
-            <TimelineGifAction canSaveGif={hasSelectedVideo} savingGif={savingGif} onSaveGif={onSaveGif} />
+        ))}
+        {hiddenItems.length > 0 && (
+          <span className="tl-more" data-tl-more="">
+            <Menu
+              label="More timeline tools"
+              size="sm"
+              align="end"
+              data-cut-more-menu=""
+              trigger={<IconButton size="xs" label="More" tooltip="More timeline tools" icon={<Icon name="moreH" size={14} />} data-cut-action="timeline-more" />}
+              items={[
+                { label: 'Video track', icon: <Icon name="video" size={14} />, 'data-cut-action': 'add-video-track', hidden: !gone('add-video-track'), onSelect: () => void onAddTrack('video') },
+                { label: 'Audio track', icon: <Icon name="waveform" size={14} />, 'data-cut-action': 'add-audio-track', hidden: !gone('add-audio-track'), onSelect: () => void onAddTrack('audio') },
+                { type: 'separator' },
+                { label: 'Trim start', icon: <Icon name="skipBack" size={14} />, shortcut: 'Q', 'data-cut-action': 'ripple-trim-start', hidden: !gone('ripple-trim-start'), onSelect: () => void onRippleTrim('start') },
+                { label: 'Trim end', icon: <Icon name="skipForward" size={14} />, shortcut: 'W', 'data-cut-action': 'ripple-trim-end', hidden: !gone('ripple-trim-end'), onSelect: () => void onRippleTrim('end') },
+                { label: 'Ripple del', icon: <Icon name="rippleDelete" size={14} />, shortcut: 'Del', 'data-cut-action': 'ripple-del', 'data-cut-tool': 'ripple-del', hidden: !gone('ripple-del'), availability: rippleDel, onSelect: () => onDeleteSelection(true) },
+                { label: 'Lift del', icon: <Icon name="liftDelete" size={14} />, shortcut: 'Alt+Del', 'data-cut-action': 'lift-del', 'data-cut-tool': 'lift-del', hidden: !gone('lift-del'), availability: liftDel, onSelect: () => onDeleteSelection(false) },
+                { type: 'separator' },
+                {
+                  type: 'group', label: 'Speed', icon: <Icon name="speed" size={14} />, availability: speed, 'data-cut-action': 'timeline-speed', hidden: speedHidden || !gone('speed'),
+                  items: [
+                    { label: '0.5×', radio: true, checked: selectionSpeed === 0.5, 'data-cut-action': 'speed-preset', 'data-cut-speed-preset': 0.5, onSelect: () => onSetSpeed(0.5, speedTargetIds) },
+                    { label: '1×', radio: true, checked: selectionSpeed === 1, 'data-cut-action': 'speed-preset', 'data-cut-speed-preset': 1, onSelect: () => onSetSpeed(1, speedTargetIds) },
+                    { label: '2×', radio: true, checked: selectionSpeed === 2, 'data-cut-action': 'speed-preset', 'data-cut-speed-preset': 2, onSelect: () => onSetSpeed(2, speedTargetIds) },
+                    { type: 'row', label: 'Custom speed', render: () => <SpeedCustomField key={speedTargetKey} current={selectionSpeed} availability={speed} onSet={(factor) => onSetSpeed(factor, speedTargetIds)} /> },
+                  ],
+                },
+                { label: 'Color', title: TITLE.grade, 'data-cut-action': 'open-grade', hidden: pictureHidden || !gone('color'), onSelect: openGrade },
+                { label: 'Transform', title: TITLE.layer, 'data-cut-action': 'open-layer', hidden: pictureHidden || !gone('transform'), onSelect: openLayer },
+                { label: 'Remove background', title: TITLE.matte, 'data-cut-action': 'open-matte', hidden: pictureHidden || !gone('matte'), onSelect: openMatte },
+                { type: 'separator' },
+                { label: savingGif ? 'GIF…' : 'GIF', title: 'Export the selected video clips as a looping GIF, up to 30 seconds', 'data-cut-action': 'save-gif', hidden: gifHidden || !gone('gif'), availability: gif, onSelect: onSaveGif },
+                { label: 'Ask agent', icon: <Icon name="agent" size={14} />, title: 'Open Agent Chat with this selected timeline target', 'data-cut-action': 'timeline-ask-agent', hidden: !gone('ask-agent'), onSelect: askAgent },
+                { label: savingRange ? 'Saving…' : 'Save to Assets', title: 'Render the selected timeline span as a reusable asset', 'data-cut-action': 'save-range', hidden: !gone('save'), availability: save, onSelect: onSaveRange },
+                { type: 'group', label: 'Automate', icon: <Icon name="autopilot" size={14} />, availability: automation.trigger, 'data-cut-action': 'timeline-automate', hidden: !gone('automate'), items: automation.items },
+              ]}
+            />
           </span>
-        </Availability>
-        <button
-          type="button"
-          className="tl-tool tl-tool--right"
-          data-cut-action="timeline-ask-agent"
-          disabled={!canAskAgent}
-          title="Open Agent Chat with this selected timeline target"
-          onClick={onAskAgent}
-        >
-          <Icon name="agent" size={14} />
-          Ask agent
-        </button>
-        <TimelineSaveActions
-          canSaveRange={selectedMedia.length > 0}
-          savingRange={savingRange}
-          saveNote={saveNote}
-          onSaveRange={onSaveRange}
-        />
-      </div>
+        )}
+      </Toolbar>
       {syncNote && (
-        <span className="tl-action-note" data-cut-timeline-action-note role="status" title={syncNote}>
+        <span className="tl-action-note" data-cut-timeline-action-note role="status">
           {syncNote}
         </span>
       )}
-      <TimelineAutomationMenu
-        project={project}
-        selectedMediaCount={selectedMedia.length}
-        hasBeatMarkers={hasBeatMarkers}
-        canMulticam={canMulticam}
-        syncNote={syncNote}
-        onSyncByAudio={onSyncByAudio}
-        onMulticamSwitch={onMulticamSwitch}
-        onCutToBeat={onCutToBeat}
-      />
     </div>
   )
 }

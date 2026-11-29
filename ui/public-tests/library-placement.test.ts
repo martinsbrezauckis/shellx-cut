@@ -86,7 +86,7 @@ async function withImmediateTimers<T>(action: () => Promise<T>): Promise<T> {
     assert.deepEqual(result, {
       ok: true,
       projectChanged: true,
-      message: '"Selected Library clip" is becoming the first timeline clip',
+      message: '"Selected Library clip" is becoming the first timeline clip.',
     })
     assert.deepEqual(calls, [
       { verb: 'project.state', args: {} },
@@ -126,7 +126,7 @@ async function withImmediateTimers<T>(action: () => Promise<T>): Promise<T> {
     assert.deepEqual(result, {
       ok: true,
       projectChanged: true,
-      message: 'Inserted "Selected Library clip" at the playhead',
+      message: 'Inserted "Selected Library clip" at the playhead.',
     })
     assert.deepEqual(calls.map((call) => call.verb), [
       'project.state', 'library.add_to_project', 'project.state', 'edit.insert_linked',
@@ -151,7 +151,7 @@ async function withImmediateTimers<T>(action: () => Promise<T>): Promise<T> {
       const result = await insertLibraryItemAtPlayhead({ item, project: project(), playheadMs: 50 })
       assert.equal(result.ok, false)
       assert.equal(result.projectChanged, true)
-      assert.match(result.message, /media analysis did not finish/)
+      assert.match(result.message, /analysis did not finish/)
       assert.equal(stateReads, 61, 'one baseline plus the product\'s bounded sixty analysis reads')
       assert.equal(calls.some((call) => call.verb.startsWith('edit.')), false)
     })

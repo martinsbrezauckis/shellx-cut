@@ -37,6 +37,7 @@ pub(crate) async fn get(state: &AppState, args: Value) -> Result<VerbResult, Cut
             "motion.job.get arguments are invalid",
             error.to_string(),
         )
+        .with_suggested_action("Pass a job_id from motion.job.list to motion.job.get.")
     })?;
     let project_dir = active_project_dir(state).await?;
     let spec = build_motion_cli_command(
@@ -48,7 +49,10 @@ pub(crate) async fn get(state: &AppState, args: Value) -> Result<VerbResult, Cut
         CutError::new(
             error_codes::SIDECAR,
             "ShellX Motion returned no job status",
-            "the job.get success envelope had no job object",
+            "Motion returned a successful reply without a job",
+        )
+        .with_suggested_action(
+            "Call motion.job.get again; report the job id if the reply is still incomplete.",
         )
     })?;
     Ok(VerbResult::ok(json!({
@@ -65,6 +69,9 @@ pub(crate) async fn list(state: &AppState, args: Value) -> Result<VerbResult, Cu
             "motion.job.list arguments are invalid",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Omit limit or pass it as a nonnegative whole number to motion.job.list.",
+        )
     })?;
     let project_dir = active_project_dir(state).await?;
     let mut command = vec!["job".into(), "list".into()];
@@ -80,7 +87,10 @@ pub(crate) async fn list(state: &AppState, args: Value) -> Result<VerbResult, Cu
             CutError::new(
                 error_codes::SIDECAR,
                 "ShellX Motion returned no job list",
-                "the job.list success envelope had no jobs array",
+                "Motion returned a successful reply without a job list",
+            )
+            .with_suggested_action(
+                "Call motion.job.list again; report the incomplete reply if it continues.",
             )
         })?
         .iter()
@@ -174,6 +184,7 @@ fn invalid_job(cause: &str) -> CutError {
         "ShellX Motion returned an invalid job status",
         cause,
     )
+    .with_suggested_action("Call motion.job.list again; report the invalid status if it continues.")
 }
 
 #[cfg(test)]
@@ -216,5 +227,9 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(error.code, error_codes::SIDECAR);
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Call motion.job.list again; report the invalid status if it continues.")
+        );
     }
 }

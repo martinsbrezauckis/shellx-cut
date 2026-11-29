@@ -5,7 +5,7 @@
     {
       "name": "media.index_status",
       "domain": "media",
-      "description": "Read VISUAL-SEARCH index status for the current project without running the SigLIP2 indexer. Used by the Find moment UI and agents to tell which imported assets already have persisted embeddings under embeddings/<asset>.json after reopening a project. Model/runtime-free: reports existing indexes only; use media.index to build one.",
+      "description": "Read legacy VISUAL-SEARCH index status for the current project without running the SigLIP2 indexer. Agents use it to tell which imported assets already have persisted embeddings under embeddings/<asset>.json after reopening a project; the Find moment screen reads media.intelligence_status instead. Model/runtime-free: reports existing indexes only; use media.index to build one.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -30,7 +30,7 @@
         "idempotency": "natural",
         "replayability": "not_applicable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "none",
         "facets": []

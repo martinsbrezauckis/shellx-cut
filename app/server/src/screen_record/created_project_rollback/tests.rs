@@ -7,6 +7,46 @@ fn create_tx(root: &Path) -> FallbackProjectTransaction {
         .expect("create fallback project")
 }
 
+#[test]
+fn changed_fallback_history_explains_why_the_folder_was_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let tx = create_tx(&temp.path().join("Projects"));
+    std::fs::write(
+        tx.project_dir_path().join("ops.jsonl"),
+        b"not a project record\n",
+    )
+    .unwrap();
+    let mut file = pinned::open_child_file_nofollow(&tx.project_dir, "ops.jsonl").unwrap();
+    let error = verify_ops_file(&mut file, &tx.creation_op).unwrap_err();
+    assert_eq!(error.message, "ops.jsonl changed from fallback baseline");
+    assert!(!error.cause.trim().is_empty());
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("created_project_outcome"));
+    assert!(tx.project_dir_path().join("project.json").is_file());
+}
+
+#[test]
+fn unreadable_fallback_project_file_explains_the_safe_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let tx = create_tx(&temp.path().join("Projects"));
+    std::fs::write(
+        tx.project_dir_path().join("project.json"),
+        b"not a project\n",
+    )
+    .unwrap();
+    let mut file = pinned::open_child_file_nofollow(&tx.project_dir, "project.json").unwrap();
+    let error = verify_project_json_file(&mut file).unwrap_err();
+    assert_eq!(error.message, "project.json changed");
+    assert!(!error.cause.trim().is_empty());
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("keep the remaining project folder"));
+    assert!(tx.project_dir_path().join("project.json").is_file());
+}
+
 #[tokio::test]
 async fn clean_fallback_project_with_start_capture_dir_is_removed_and_not_indexed() {
     let temp = tempfile::tempdir().unwrap();

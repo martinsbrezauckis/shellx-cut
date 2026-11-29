@@ -54,7 +54,10 @@ impl StudioJournalOwner {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("Studio event limit reached ({MAX_STUDIO_EVENTS})"),
-                "Recording Studio event metadata must be bounded",
+                "this recording has reached the maximum number of Studio changes",
+            )
+            .with_suggested_action(
+                "Stop this recording and start a new one before adding more Studio changes.",
             ));
         }
 
@@ -70,7 +73,10 @@ impl StudioJournalOwner {
             CutError::new(
                 error_codes::IO,
                 "Studio event logical timestamp overflowed",
-                "start a new recording before adding more Studio events",
+                "this recording has no remaining event numbers",
+            )
+            .with_suggested_action(
+                "Start a new recording with screen_record.start before adding more Studio changes.",
             )
         })?;
         event.logical_ts = Some(self.latest_logical_ts);
@@ -115,8 +121,8 @@ fn recover_journal(path: &Path) -> Result<RecoveredJournal, CutError> {
                 meta.len(),
                 MAX_STUDIO_EVENTS_JOURNAL_BYTES
             ),
-            "Recording Studio event metadata must be bounded",
-        ));
+            "the saved Studio changes exceed the allowed file size",
+        ).with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording."));
     }
     let mut file = open_nofollow(path, false)?;
     let mut bytes = Vec::new();
@@ -179,8 +185,11 @@ fn append_record(
     let bytes = serde_json::to_vec(record).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            format!("could not serialize Studio journal record: {error}"),
-            "Studio event metadata serialization failed",
+            "could not save a Studio change",
+            error.to_string(),
+        )
+        .with_suggested_action(
+            "Report this message and the recording id to support before trying again.",
         )
     })?;
     let record_len = u64::try_from(bytes.len())
@@ -343,16 +352,18 @@ fn journal_io_error(path: &Path, action: &str, error: std::io::Error) -> CutErro
             "could not {action} Studio event journal {}: {error}",
             path.display()
         ),
-        "writing live Studio metadata failed",
+        format!("the Studio changes file could not be accessed: {error}"),
     )
+    .with_suggested_action("Check access and free space in the recording folder, then try again.")
 }
 
 fn journal_invalid(reason: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         format!("Studio event journal {reason}"),
-        "discard the incomplete capture or retry recording before polish",
+        format!("the saved Studio changes are invalid: {reason}"),
     )
+    .with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording.")
 }
 
 #[cfg(test)]

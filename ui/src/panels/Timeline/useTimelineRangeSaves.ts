@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import type { LaidItem } from './layout'
+import { SENTENCES } from './timelineSentences'
 
 interface TimelineRangeSaveConfig {
   allItems: LaidItem[]
@@ -23,7 +24,7 @@ export function useTimelineRangeSaves(cfg: { current: TimelineRangeSaveConfig })
     setSaveNote('Saving…')
     const r = await callVerb('export.range', { range_ms: [start, end] })
     setSavingRange(false)
-    setSaveNote(r.ok ? 'Saved to Assets' : `Save failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+    setSaveNote(r.ok ? SENTENCES.savedToAssets : SENTENCES.selectionNotSaved)
     setTimeout(() => setSaveNote(null), 4000)
   }, [cfg])
 
@@ -38,7 +39,7 @@ export function useTimelineRangeSaves(cfg: { current: TimelineRangeSaveConfig })
     setSaveNote('Making GIF…')
     const r = await callVerb('export.gif', { range_ms: [start, end] })
     setSavingGif(false)
-    setSaveNote(r.ok ? `GIF → Assets${end < endFull ? ' (first 30s)' : ''}` : `GIF failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+    setSaveNote(r.ok ? (end < endFull ? SENTENCES.gifSavedFirst30 : SENTENCES.gifSaved) : SENTENCES.gifNotMade)
     setTimeout(() => setSaveNote(null), 4000)
   }, [cfg])
 

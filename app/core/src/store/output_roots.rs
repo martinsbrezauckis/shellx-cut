@@ -69,13 +69,29 @@ fn validate_roots(dir: &Path, roots: &[&str]) -> Result<(), CutError> {
         if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() || reparse {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
-                "project output directory is not a plain directory",
-                format!(
-                    "refusing linked or non-directory project output {}",
-                    path.display()
-                ),
+                "A project folder cannot be used",
+                format!("{} is a link or is not a regular folder", path.display()),
+            )
+            .with_suggested_action(
+                "Restore a regular local folder at the reported path, then reopen the project.",
             ));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_in_place_of_project_folder_suggests_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("jobs"), b"not a folder").unwrap();
+        let error = validate_job_output_roots(dir.path()).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Restore a regular local folder at the reported path, then reopen the project.")
+        );
+    }
 }

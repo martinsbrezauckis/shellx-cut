@@ -79,7 +79,7 @@ fn setup_cancelled() -> bool {
 fn cancelled_error() -> CutError {
     CutError::new(
         "job_cancelled",
-        "Install captions was cancelled",
+        "Install captions was canceled",
         "the install was stopped; nothing was left half-installed",
     )
     .with_suggested_action("Choose Install captions again whenever you want to retry")
@@ -228,7 +228,10 @@ pub fn setup_perception(
         CutError::new(
             error_codes::IO,
             "no app-data perception directory (HOME/LOCALAPPDATA unset)",
-            "cannot determine where to build the sidecar venv",
+            "the account app-data folder could not be determined",
+        )
+        .with_suggested_action(
+            "Restore the account home or app-data folder, then install captions again.",
         )
     })?;
     std::fs::create_dir_all(&sidecar_dir).map_err(io_err("create perception dir"))?;
@@ -573,7 +576,10 @@ pub fn setup_matanyone(
         CutError::new(
             error_codes::IO,
             "no app-data matanyone directory (HOME/LOCALAPPDATA unset)",
-            "cannot determine where to build the premium venv",
+            "the account app-data folder could not be determined",
+        )
+        .with_suggested_action(
+            "Restore the account home or app-data folder, then install Background Removal again.",
         )
     })?;
     if let Some(parent) = venv_dir.parent() {
@@ -624,7 +630,10 @@ pub fn setup_matanyone(
         CutError::new(
             error_codes::IO,
             "no matanyone dir",
-            "HOME/LOCALAPPDATA unset",
+            "this account has no known home or app-data folder",
+        )
+        .with_suggested_action(
+            "restore this account's home or app-data folder, then run system.setup_matte again",
         )
     })?;
     let src_dir = matanyone_dir.join("src");
@@ -819,7 +828,10 @@ fn resolve_uv(progress: &ProgressFn) -> Result<PathBuf, CutError> {
         CutError::new(
             error_codes::IO,
             "no app-data tools dir after uv install",
-            "HOME/LOCALAPPDATA unset",
+            "the account home or app-data location is unavailable",
+        )
+        .with_suggested_action(
+            "Restore the account home or app-data folder, then retry installation.",
         )
     })?;
     Ok(tools.join("uv").join("bin").join(uv_exe()))
@@ -1050,8 +1062,11 @@ fn requirements_arg(requirements: &Path) -> Result<&str, CutError> {
     requirements.to_str().ok_or_else(|| {
         CutError::new(
             error_codes::IO,
-            "perception requirements path is not valid text",
-            requirements.display().to_string(),
+            "Could not read the captions installation path",
+            format!("the path {} is not valid text", requirements.display()),
+        )
+        .with_suggested_action(
+            "Reinstall Cut in a folder with a valid text path, then retry installation.",
         )
     })
 }
@@ -1348,20 +1363,23 @@ fn run_capture(prog: &Path, args: &[&str]) -> Result<String, CutError> {
             error_codes::JOB_FAILED,
             "command failed to run",
             e.to_string(),
-        )
+        ).with_suggested_action("check that the selected setup tool still exists, then run system.setup_perception or system.setup_matte again")
     })?;
     if !out.status.success() {
         return Err(CutError::new(
             error_codes::JOB_FAILED,
-            "perception setup probe failed",
+            "Captions setup check failed",
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
+        )
+        .with_suggested_action("Check the setup details and run the installation again."));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn io_err(op: &'static str) -> impl Fn(std::io::Error) -> CutError {
-    move |e| CutError::new(error_codes::IO, format!("{op} failed"), e.to_string())
+    move |e| {
+        CutError::new(error_codes::IO, format!("{op} failed"), e.to_string()).with_suggested_action("Check disk space and write access to the account app-data folder, then retry installation.")
+    }
 }
 
 #[cfg(test)]

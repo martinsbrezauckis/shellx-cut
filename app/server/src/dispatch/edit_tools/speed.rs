@@ -1,10 +1,11 @@
 use super::*;
 
-/// edit.speed{clip, factor, preserve_pitch?=true} — per-clip constant retime
+/// edit.speed{clip, factor, rationale?} — per-clip constant retime
 /// (slow-mo / speed-up). Validates the factor range + the pitch mode here, then
-/// commits through the core edit verb (replay/diff/restore reproduce it). v1
-/// preserves pitch (atempo); varispeed (pitch-follows-speed) is a reserved v2
-/// effect, rejected loudly rather than silently ignored.
+/// commits through the core edit verb (replay/diff/restore reproduce it). Pitch is
+/// always preserved (atempo); the render has no varispeed path, so
+/// `preserve_pitch:false` is refused loudly (the argument is kept only so an old
+/// caller gets that answer) rather than silently ignored.
 pub(in crate::dispatch) async fn edit_speed(
     state: &AppState,
     args: Value,
@@ -26,19 +27,20 @@ pub(in crate::dispatch) async fn edit_speed(
     if !a.preserve_pitch {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "preserve_pitch:false (varispeed / pitch-follows-speed) is not supported in v1",
-            "v1 edit.speed keeps pitch natural (sped-up speech stays human); omit preserve_pitch or pass true",
+            "edit.speed cannot make the pitch follow the speed (varispeed)",
+            "the render always keeps the pitch of sped-up or slowed speech natural; it has no varispeed path",
         )
         .with_clip(&a.clip)
-        .with_suggested_action("varispeed is a planned v2 effect; for now retime preserves pitch"));
+        .with_suggested_action("omit preserve_pitch (it has no effect) and send only clip and factor"));
     }
     if !a.factor.is_finite() || a.factor < 0.25 || a.factor > 4.0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("speed factor {} is out of range", a.factor),
-            "factor must be between 0.25 and 4.0 (¼× slow-motion to 4× fast)",
+            "the requested factor is outside the supported 0.25 to 4 range",
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action("Pass a factor from 0.25 to 4 to edit.speed."));
     }
     commit_core(state, "edit.speed", args, actor).await
 }
@@ -67,7 +69,7 @@ const RAMP_FACTOR_MAX: f64 = 4.0;
 /// integral of (1/speed) over the source = the sum of the sub-segment durations.
 ///
 /// `points:[]` CLEARS the ramp (back to constant speed). preserve_pitch:false
-/// (varispeed) is reserved (mirrors edit.speed). The clip must be PLAIN enough for
+/// (varispeed) is refused (mirrors edit.speed). The clip must be PLAIN enough for
 /// sub-segmentation (no constant speed≠1, reverse, freeze, animation, keyframes,
 /// matte, mask, stabilize) — the core verb refuses otherwise with an actionable
 /// hint. Receipt: {clip, points, new_duration_ms, method, segments}.
@@ -94,11 +96,11 @@ pub(in crate::dispatch) async fn edit_speed_ramp(
     if !a.preserve_pitch {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "preserve_pitch:false (varispeed / pitch-follows-speed) is not supported in v1",
-            "edit.speed_ramp keeps pitch natural per sub-segment (sped-up speech stays human); omit preserve_pitch or pass true",
+            "edit.speed_ramp cannot make the pitch follow the speed (varispeed)",
+            "the render always keeps the pitch of every ramp segment natural; it has no varispeed path",
         )
         .with_clip(&a.clip)
-        .with_suggested_action("varispeed is a planned v2 effect; for now the ramp preserves pitch"));
+        .with_suggested_action("omit preserve_pitch (it has no effect) and send only clip and points"));
     }
     // CLEAR path: an empty points list removes any existing ramp. Pass through with
     // a resolved (but unused) segments so the stored op is self-contained.
@@ -119,7 +121,7 @@ pub(in crate::dispatch) async fn edit_speed_ramp(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("a speed ramp needs ≥ 2 control points (got {})", a.points.len()),
-            "a ramp interpolates speed BETWEEN points; one point is just a constant speed (use edit.speed)",
+            "a ramp needs two or more points to describe a change in speed",
         )
         .with_clip(&a.clip)
         .with_suggested_action("pass points like [{at_ms:0,factor:1},{at_ms:1500,factor:3},{at_ms:3000,factor:1}], or [] to clear"));
@@ -129,17 +131,19 @@ pub(in crate::dispatch) async fn edit_speed_ramp(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("ramp point {i} factor {} is out of range", p.factor),
-                format!("each factor must be between {RAMP_FACTOR_MIN} and {RAMP_FACTOR_MAX} (¼× slow-motion to 4× fast) — the validated retime range"),
+                format!("this point's factor is outside the supported {RAMP_FACTOR_MIN} to {RAMP_FACTOR_MAX} range"),
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action(format!("Set point {i} to a factor from {RAMP_FACTOR_MIN} to {RAMP_FACTOR_MAX}, then retry edit.speed_ramp.")));
         }
         if i > 0 && p.at_ms <= a.points[i - 1].at_ms {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("ramp points must be strictly ascending by at_ms (point {i} at {}ms ≤ previous)", p.at_ms),
-                "at_ms is the source offset into the clip; give increasing, distinct positions",
+                "this point starts at or before the previous point",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action(format!("Move point {i} after the previous point in at_ms, then retry edit.speed_ramp.")));
         }
     }
     // Resolve + clamp the segment granularity (recorded so replay is default-stable).

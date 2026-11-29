@@ -4,8 +4,9 @@
 // forget + search. Replaces the old right-side Projects drawer; "New project" lives
 // here now (the topbar "New" button was removed — create is under Projects).
 //
-// Missing projects show greyed + un-clickable but are NOT
-// auto-removed; Forget drops the index entry only (never deletes files).
+// Missing projects are Rows that say why they cannot open (a visible reason line) but are NOT
+// auto-removed; Forget drops the index entry only (never deletes files). The open project
+// has Close project (project.close) on its row and in its menu; Delete waits for it.
 //
 // Callers: panels/LeftPanel (the 'projects' tab). Deps: lib/client, ./projects.css.
 
@@ -13,9 +14,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type PortableB5RelinkReceipt, type ProjectEntry } from '../../lib/client'
 import { confirmAction, showMessage } from '../../lib/tauri'
 import { publishUserActionMessage } from '../../lib/userActionFeedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
+import { Button, IconButton } from '../../ds/controls'
+import { Menu } from '../../ds/overlays'
+import { TextField } from '../../ds/inputs'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
+import { List, Panel, Row } from '../../ds/containers'
 import ProjectContextMenu, { type ProjectContextMenuState } from './ProjectContextMenu'
 import PortableCopy from './PortableCopy'
+import ProjectChangeRefusalNotice from '../../components/ProjectChangeRefusalNotice'
+import { projectChangeRefusal, type ProjectChangeRefusal, type RetryChange } from '../../lib/projectChangeRefusal'
 import './projects.css'
 
 export interface ProjectsPanelProps {
@@ -64,7 +73,7 @@ async function changeProject(
   let r = await run(false)
   if (!r.ok && r.error?.code === 'jobs_running') {
     const go = await confirmAction(
-      `${r.error.message}.\n\n${r.error.cause}\n\nCancel them and continue? The cancelled work is lost and must be started again.`,
+      `${r.error.message}.\n\n${r.error.cause}\n\nCancel them and continue? The canceled work is lost and must be started again.`,
       { title: 'Work is still running', okLabel: 'Cancel it and continue', cancelLabel: 'Keep working here' },
     )
     if (!go) return { ok: false, error: r.error, warnings: [], cancelledByChoice: true }
@@ -85,8 +94,13 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const [loading, setLoading] = useState(true)
   const [projects, setProjects] = useState<ProjectEntry[]>([])
   const [err, setErr] = useState<string | null>(null)
+  // The engine refused a project change because the old project's work is still stopping: its sentence, its next step, and the
+  // one change to repeat (same project, same name): see lib/projectChangeRefusal.ts. Cleared by the next change that starts.
+  const [refused, setRefused] = useState<{ refusal: ProjectChangeRefusal; retry: RetryChange } | null>(null)
   const [q, setQ] = useState('')
-  const [busy, setBusy] = useState(false)
+  // Which project change runs now (one at a time); the control that started it shows its own busy state.
+  const [running, setRunning] = useState<'create' | 'open' | 'close' | 'clear' | null>(null)
+  const busy = running !== null
   const [newName, setNewName] = useState('')
   const [projectMenu, setProjectMenu] = useState<ProjectContextMenuState | null>(null)
   const newRef = useRef<HTMLInputElement | null>(null)
@@ -96,7 +110,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
     setErr(null)
     const r = await callVerb('project.list', { sort: 'recent' })
     if (r.ok && r.result) setProjects(r.result.projects)
-    else setErr(explainProjectError(r.error, 'Could not load projects'))
+    else setErr(explainProjectError(r.error, 'Projects could not be loaded.'))
     setLoading(false)
   }, [])
   // A global F9 can create a recording project while Projects stays active.
@@ -105,47 +119,87 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
     if (active) void load()
   }, [active, currentName, load])
 
-  const reopen = useCallback(
-    async (p: ProjectEntry) => {
-      if (p.missing || busy) return
-      setBusy(true)
+  // Each change returns the refusal when the engine refused it for the stopping work (and keeps it for Try again), else null.
+  const openProject = useCallback(
+    async (p: ProjectEntry): Promise<ProjectChangeRefusal | null> => {
+      setRunning('open')
       setErr(null)
       const r = await changeProject((cancel) => callVerb('project.open', cancel ? { path: p.path, cancel_running_jobs: true } : { path: p.path }))
+      let refusal: ProjectChangeRefusal | null = null
       if (r.ok) {
         onReopen()
         // Something the open changed (a format larger than Cut makes was
         // reduced): say it where the person sees it, not only to agents.
         for (const warning of r.warnings ?? []) publishUserActionMessage(warning.message, { source: 'project.open', code: warning.code })
       } else if (r.cancelledByChoice) setErr(null)
-      else setErr(explainProjectError(r.error, 'Could not open the project'))
-      setBusy(false)
+      else if ((refusal = projectChangeRefusal(r.error))) setRefused({ refusal, retry: () => openProject(p) })
+      else setErr(explainProjectError(r.error, 'The project could not be opened.'))
+      // The notice of an earlier refusal stays (greyed) while its retry runs, and goes with the outcome.
+      if (!refusal) setRefused(null)
+      setRunning(null)
+      return refusal
     },
-    [busy, onReopen],
+    [onReopen],
+  )
+  const reopen = useCallback(
+    async (p: ProjectEntry) => {
+      if (p.missing || busy) return
+      await openProject(p)
+    },
+    [busy, openProject],
   )
 
-  const create = useCallback(async () => {
-    const name = newName.trim()
-    if (!name || busy) return
-    setBusy(true)
+  const createProject = useCallback(async (name: string): Promise<ProjectChangeRefusal | null> => {
+    setRunning('create')
     setErr(null)
     // Omit technical format settings: the first video adopts its own geometry
     // and frame rate. Experts can deliberately change the timeline later.
     const r = await changeProject((cancel) => callVerb('project.create', cancel ? { name, cancel_running_jobs: true } : { name }))
+    let refusal: ProjectChangeRefusal | null = null
     if (r.ok) {
       setNewName('')
       onReopen()
     } else if (r.cancelledByChoice) {
       setErr(null)
+    } else if ((refusal = projectChangeRefusal(r.error))) {
+      setRefused({ refusal, retry: () => createProject(name) })
     } else {
-      setErr(explainProjectError(r.error, 'Could not create the project'))
+      setErr(explainProjectError(r.error, 'The project could not be created.'))
     }
-    setBusy(false)
-  }, [newName, busy, onReopen])
+    if (!refusal) setRefused(null)
+    setRunning(null)
+    return refusal
+  }, [onReopen])
+  const create = useCallback(async () => {
+    const name = newName.trim()
+    if (!name || busy) return
+    await createProject(name)
+  }, [newName, busy, createProject])
+
+  // Close the open project (the project is saved first). Running work someone
+  // asked for is named and cancelled only after the person agrees, as for Open.
+  const closeProjectNow = useCallback(async (): Promise<ProjectChangeRefusal | null> => {
+    setRunning('close')
+    setErr(null)
+    const r = await changeProject((cancel) => callVerb('project.close', cancel ? { cancel_running_jobs: true } : {}))
+    let refusal: ProjectChangeRefusal | null = null
+    if (r.ok) onReopen()
+    else if (r.cancelledByChoice) setErr(null)
+    else if ((refusal = projectChangeRefusal(r.error))) setRefused({ refusal, retry: closeProjectNow })
+    else setErr(explainProjectError(r.error, 'The project could not be closed.'))
+    if (!refusal) setRefused(null)
+    setRunning(null)
+    void load()
+    return refusal
+  }, [load, onReopen])
+  const closeProject = useCallback(async () => {
+    if (busy) return
+    await closeProjectNow()
+  }, [busy, closeProjectNow])
 
   // Forget drops the index entry only - never deletes files on disk.
   const forget = useCallback(
-    async (p: ProjectEntry, e?: React.MouseEvent) => {
-      e?.stopPropagation()
+    async (p: ProjectEntry) => {
       await callVerb('project.forget', { id: p.id })
       void load()
     },
@@ -157,9 +211,9 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   // drive survives). Never deletes files; only the greyed-out ghosts vanish.
   const clearMissing = useCallback(async () => {
     if (busy) return
-    setBusy(true)
+    setRunning('clear')
     await callVerb('project.forget', { missing: true })
-    setBusy(false)
+    setRunning(null)
     void load()
   }, [busy, load])
 
@@ -167,15 +221,14 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   // first - it's destructive. Source media linked from outside the project is never
   // touched by the verb; the server also refuses to delete the currently-open one.
   const del = useCallback(
-    async (p: ProjectEntry, e?: React.MouseEvent) => {
-      e?.stopPropagation()
+    async (p: ProjectEntry) => {
       if (!await confirmAction(
         `Delete "${p.name}" permanently?\n\nThis removes the ShellX Cut project from this machine. Original media files are not deleted. This cannot be undone.`,
         { title: 'Delete project permanently?', okLabel: 'Delete project', cancelLabel: 'Keep project' },
       )) return
       const r = await callVerb('project.delete', { id: p.id })
       if (!r.ok) await showMessage(
-        explainProjectError(r.error, 'Could not delete the project'),
+        explainProjectError(r.error, 'The project could not be deleted.'),
         { title: 'Project was not deleted', kind: 'error' },
       )
       void load()
@@ -187,146 +240,119 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const shown = needle ? projects.filter((p) => p.name.toLowerCase().includes(needle)) : projects
   const missingCount = projects.filter((p) => p.missing).length
   const projectMenuTarget = projectMenu ? projects.find((project) => project.id === projectMenu.projectId) ?? null : null
+  const nameEmpty = !newName.trim()
+  const createAnswer = useControl('projects-create', { 'library.projects-name-empty': nameEmpty })
+  const clearAnswer = useControl('projects-clear-missing', { 'operation.running': missingCount > 0 && busy })
+
+  const header = (
+    <>
+      {missingCount > 0 && (
+        <Button
+          size="sm"
+          variant="quiet"
+          data-cut-action="projects-clear-missing"
+          data-cut-projects-clear-missing={missingCount}
+          availability={clearAnswer}
+          busy={running === 'clear'}
+          tooltip="Remove the entries whose project folder no longer exists. Nothing on disk is deleted; a project on a disconnected drive comes back once the drive does."
+          onClick={() => void clearMissing()}
+        >
+          Clear missing ({missingCount})
+        </Button>
+      )}
+      <span className="pj-count" data-cut-projects-count={projects.length}>{projects.length}</span>
+    </>
+  )
 
   return (
-    <section className="panel projects-panel" data-cut-panel="projects" data-cut-projects>
-      <div className="panel__header">
-        <span>Projects</span>
-        <span className="pj-header-spacer" />
-        {missingCount > 0 && (
-          <button
-            className="pj-clear-missing"
-            data-cut-projects-clear-missing={missingCount}
-            disabled={busy}
-            title="Remove the greyed-out entries whose project folder no longer exists. Nothing on disk is deleted; a project on a disconnected drive comes back once the drive does."
-            onClick={() => void clearMissing()}
-          >
-            Clear missing ({missingCount})
-          </button>
-        )}
-        <span className="pj-count" data-cut-projects-count={projects.length}>
-          {projects.length}
-        </span>
-      </div>
-      <div className="panel__body pj-body" data-cut-projects-list>
+    <Panel title="Projects" variant="flush" actions={header} className="projects-panel" data-cut-panel="projects" data-cut-projects bodyClassName="pj-body" bodyProps={{ 'data-cut-projects-list': 'true' } as never}>
+      <AvailabilityGroup id="projects-change-running" conditions={{ 'operation.running': busy }} blocked="grey">
         {/* New project */}
         <div className="pj-new" data-cut-projects-new>
-          <input
+          <TextField prose
             ref={newRef}
             className="pj-input"
             data-cut-projects-newname
+            aria-label="New project name"
             placeholder="New project name…"
+            help="Your first video sets the timeline size and frame rate."
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') void create()
             }}
           />
-          <button
+          <Button
+            variant="cut"
             className="pj-create-btn"
+            data-cut-action="projects-create"
             data-cut-projects-create
-            disabled={!newName.trim() || busy}
+            availability={createAnswer}
+            busy={running === 'create'}
             onClick={() => void create()}
           >
             Create project
-          </button>
+          </Button>
         </div>
-
-        <div className="pj-auto-format" data-cut-projects-auto-format>
-          <Icon name="info" size={14} tone="brand" />
-          <span>
-            <strong>Video format is automatic.</strong> Your first video sets the
-            timeline size and frame rate. Delivery size and quality are chosen when rendering.
-          </span>
-        </div>
-
-        <PortableCopy
-          key={`${projectScope}:${projectRevision ?? ''}`}
-          projectName={currentName}
-          b5Receipt={b5Receipt}
-          scopeKey={`${projectScope}:${projectRevision ?? ''}`}
-        />
 
         {projects.length > 4 && (
-          <input
+          <TextField
+            variant="search"
             className="pj-search"
             data-cut-projects-search
+            aria-label="Search projects"
             placeholder="Search projects…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            onClear={() => setQ('')}
+            clearProps={{ 'data-cut-action': 'projects-search-clear' } as never}
           />
         )}
 
-        {loading && <div className="pj-empty" data-cut-projects-loading>Loading projects…</div>}
-        {err && <div className="pj-err" data-cut-projects-error role="alert">{err}</div>}
+        {loading && <Loading label="Loading projects" data-cut-projects-loading />}
+        {refused && (
+          <ProjectChangeRefusalNotice
+            refusal={refused.refusal}
+            retry={refused.retry}
+            onRefused={(next) => setRefused((current) => (current ? { ...current, refusal: next } : current))}
+            onDone={() => setRefused(null)}
+          />
+        )}
+        {err && (
+          <Notice tone="error" data-cut-projects-error actions={<Button size="sm" data-cut-action="projects-retry" onClick={() => void load()}>Reload list</Button>}>{err}</Notice>
+        )}
         {!loading && !err && shown.length === 0 && (
-          <div className="pj-empty" data-cut-projects-empty>
-            {projects.length === 0
-              ? 'No projects yet — name one above, or drop a video or image anywhere to start.'
-              : 'No projects match your search.'}
-          </div>
+          <EmptyState
+            data-cut-projects-empty
+            text={projects.length === 0
+              ? 'No projects yet. Name one above, or drop a video or image anywhere to start.'
+              : 'No project matches your search.'}
+          />
         )}
 
-	        <div className="pj-list">
-	          {shown.map((p) => {
-	            const isCurrent = currentName != null && p.name === currentName
-	            return (
-	              <div
-	                className={`pj-card${p.missing ? ' pj-card--missing' : ''}${isCurrent ? ' pj-card--current' : ''}`}
-	                data-cut-project-card={p.id}
-	                data-cut-project-missing={p.missing ? 'true' : 'false'}
-                data-cut-project-disabled={p.missing || busy ? 'true' : 'false'}
-                key={p.id}
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  setProjectMenu({ x: event.clientX, y: event.clientY, projectId: p.id })
-                }}
-	              >
-	                <button
-	                  type="button"
-	                  className="pj-open"
-	                  data-cut-action="project-open"
-	                  data-cut-project-open={p.id}
-	                  disabled={p.missing || busy}
-	                  title={p.missing ? `${p.name} is missing. Remove it from this list or locate the project file.` : `Reopen ${p.name}`}
-	                  onClick={() => void reopen(p)}
-	                >
-	                  <div className="pj-card-name" data-cut-project-name>
-	                    {p.name}
-	                    {isCurrent && <span className="pj-badge pj-badge--current">open</span>}
-	                    {p.missing && <span className="pj-badge pj-badge--missing">missing</span>}
-	                  </div>
-	                  <div className="pj-card-meta" data-cut-project-meta>
-	                    {fmtAgo(p.last_opened_ms)}
-	                    {p.duration_ms ? ` · ${fmtDur(p.duration_ms)}` : ''}
-	                    {p.clip_count != null ? ` · ${p.clip_count} clip${p.clip_count === 1 ? '' : 's'}` : ''}
-	                  </div>
-	                </button>
-	                <button
-	                  type="button"
-	                  className="pj-forget"
-	                  data-cut-action="project-forget"
-	                  data-cut-project-forget={p.id}
-                  title="Remove from this list; files stay on disk"
-                  onClick={(e) => void forget(p, e)}
-                >
-                  <Icon name="close" size={14} label="Remove from list" />
-                </button>
-                <button
-                  type="button"
-                  className="pj-delete"
-                  data-cut-action="project-delete"
-                  data-cut-project-delete={p.id}
-                  title="Delete project from this machine; original media files are not deleted"
-                  onClick={(e) => void del(p, e)}
-                >
-                  <Icon name="trash" size={14} label="Delete project" />
-                </button>
-              </div>
-            )
-          })}
-        </div>
-      </div>
+        <List label="Projects" lazy className="pj-list">
+          {shown.map((p) => (
+            <ProjectRow
+              key={p.id}
+              project={p}
+              isCurrent={currentName != null && p.name === currentName}
+              onReopen={() => void reopen(p)}
+              onForget={() => void forget(p)}
+              onDelete={() => void del(p)}
+              onCloseProject={() => void closeProject()}
+              onMenu={(x, y) => setProjectMenu({ x, y, projectId: p.id })}
+            />
+          ))}
+        </List>
+      </AvailabilityGroup>
+
+      <PortableCopy
+        key={`${projectScope}:${projectRevision ?? ''}`}
+        projectName={currentName}
+        b5Receipt={b5Receipt}
+        scopeKey={`${projectScope}:${projectRevision ?? ''}`}
+      />
+
       {projectMenu && (
         <ProjectContextMenu
           menu={projectMenu}
@@ -349,9 +375,69 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
             const project = projects.find((candidate) => candidate.id === projectId)
             if (project) void del(project)
           }}
+          onCloseProject={() => void closeProject()}
           onClose={() => setProjectMenu(null)}
         />
       )}
-    </section>
+    </Panel>
+  )
+}
+
+/** One recent project. A Row with its own buttons: the row opens the project (as the old card button did); a
+ * missing folder greys the row's opening with the reason inline, Forget and Delete stay reachable. */
+function ProjectRow({ project: p, isCurrent, onReopen, onForget, onDelete, onCloseProject, onMenu }: {
+  project: ProjectEntry
+  isCurrent: boolean
+  onReopen: () => void
+  onForget: () => void
+  onDelete: () => void
+  onCloseProject: () => void
+  onMenu: (x: number, y: number) => void
+}) {
+  const open = useControl('project-open', { 'library.projects-folder-missing': !!p.missing })
+  const del = useControl('project-delete', { 'library.projects-delete-open': isCurrent })
+  const meta = [fmtAgo(p.last_opened_ms), p.duration_ms ? fmtDur(p.duration_ms) : '', p.clip_count != null ? `${p.clip_count} clip${p.clip_count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
+  return (
+    <Row
+      rowKey={p.id}
+      className={`pj-card${p.missing ? ' pj-card--missing' : ''}${isCurrent ? ' pj-card--current' : ''}`}
+      selected={isCurrent}
+      role="group"
+      data-cut-project-card={p.id}
+      data-cut-project-missing={p.missing ? 'true' : 'false'}
+      // The ROW is never disabled (its More menu stays an ordinary control): only the row's own action, opening the
+      // project, is greyed (`primaryAvailability`). A click anywhere on a usable row still opens it, as before.
+      data-cut-action="project-open"
+      data-cut-project-open={p.id}
+      primaryAvailability={open}
+      reasonPlace="inline"
+      onActivate={p.missing ? undefined : onReopen}
+      tooltip={p.missing ? undefined : `Reopen ${p.name}`}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        onMenu(event.clientX, event.clientY)
+      }}
+      primary={<span className="pj-open"><span data-cut-project-name>{p.name}{isCurrent && <span className="pj-badge pj-badge--current">open</span>}</span></span>}
+      secondary={<span data-cut-project-meta>{meta}</span>}
+      actions={(
+        <>
+          {isCurrent && (
+            <Button size="sm" data-cut-action="project-close" data-cut-project-close={p.id} onClick={onCloseProject}>Close project</Button>
+          )}
+          {/* Forget and Delete live in the row's own menu, on every row, always in view. */}
+          <Menu
+            side="bottom"
+            align="end"
+            label={`More for ${p.name}`}
+            trigger={<IconButton size="sm" label={`More for ${p.name}`} icon={<Icon name="moreH" size={14} />} aria-haspopup="menu" data-cut-action="project-more" data-cut-project-more={p.id} />}
+            items={[
+              { label: 'Remove from list', icon: <Icon name="close" size={14} />, onSelect: onForget, 'data-cut-action': 'project-forget', 'data-cut-project-forget': p.id },
+              { type: 'separator' },
+              { label: 'Delete project…', danger: true, icon: <Icon name="trash" size={14} />, availability: del, onSelect: onDelete, 'data-cut-action': 'project-delete', 'data-cut-project-delete': p.id },
+            ]}
+          />
+        </>
+      )}
+    />
   )
 }

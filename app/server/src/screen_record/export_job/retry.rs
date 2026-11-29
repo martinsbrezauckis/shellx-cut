@@ -14,12 +14,16 @@ pub(crate) async fn retry_screen_record_export(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no job '{source_job_id}'"),
-            "select a job returned by jobs.list",
+            "the requested job id has no saved job record",
+        )
+        .with_suggested_action(
+            "Call jobs.list, choose a failed screen_record.export job marked eligible for retry, then pass its job_id to jobs.retry.",
         )
     })?;
     if record.kind != "screen_record_export" {
         return Err(retry_conflict(
-            "only screen_record.export jobs have a retry implementation",
+            "this job is not a screen_record.export job",
+            "Call jobs.list and choose a failed screen_record.export job eligible for retry.",
         ));
     }
     let descriptor = match record.retry.and_then(|retry| retry.descriptor) {
@@ -27,13 +31,15 @@ pub(crate) async fn retry_screen_record_export(
         _ => {
             return Err(retry_conflict(
                 "this export used an explicit Save As path or predates retry support",
+                "Start a new screen_record.export with the desired settings.",
             ))
         }
     };
     let (project, _edl, dir, revision) = snapshot(state).await?;
     if revision != descriptor.project_revision {
         return Err(retry_conflict(
-            "project revision changed since the failed export; start a new export instead",
+            "the project changed since the failed export",
+            "Start a new screen_record.export with the current project.",
         ));
     }
     let format = export_format_from_descriptor(&descriptor.format);
@@ -52,6 +58,7 @@ pub(crate) async fn retry_screen_record_export(
     if !staged.matches_descriptor(&descriptor) {
         return Err(retry_conflict(
             "recording source, edit plan, or capture-audio inputs changed since the failed export",
+            "Start a new screen_record.export with the current recording files.",
         ));
     }
     let mut prepared = allocate_export(
@@ -92,11 +99,17 @@ fn admit_retry_at_revision(
     expected_revision: &str,
 ) -> Result<crate::jobs::JobRecord, CutError> {
     let guard = state.project.try_read().map_err(|_| {
-        retry_conflict("project changed while retry inputs were being revalidated; try again")
+        retry_conflict(
+            "the project was busy while the export inputs were checked",
+            "Wait for the current project change to finish, then call jobs.retry again.",
+        )
     })?;
-    let store = guard
-        .as_ref()
-        .ok_or_else(|| retry_conflict("no project is open for this retry"))?;
+    let store = guard.as_ref().ok_or_else(|| {
+        retry_conflict(
+            "no project is open for this retry",
+            "Open the project used for the export, then call jobs.retry again.",
+        )
+    })?;
     let operations = store.log.read_all()?;
     let current_revision = operations
         .last()
@@ -104,7 +117,8 @@ fn admit_retry_at_revision(
         .unwrap_or("op_000000");
     if store.dir != project_dir || current_revision != expected_revision {
         return Err(retry_conflict(
-            "project changed while retry inputs were being revalidated; start a new export instead",
+            "the project changed while the export inputs were checked",
+            "Start a new screen_record.export with the current project.",
         ));
     }
     state.jobs.admit_retry(source_job_id)
@@ -122,10 +136,11 @@ fn export_format_from_descriptor(
     }
 }
 
-fn retry_conflict(cause: impl Into<String>) -> CutError {
+fn retry_conflict(cause: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::CONFLICT,
         "screen-record export retry is not safe to admit",
         cause.into(),
     )
+    .with_suggested_action(action)
 }

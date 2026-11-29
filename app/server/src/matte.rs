@@ -95,8 +95,11 @@ fn endpoint() -> String {
 fn io_err(ctx: &str, e: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("matte bake: {ctx}: {e}"),
-        "failed writing/reading the matte cache",
+        format!("Could not prepare Background Removal: {ctx}"),
+        format!("the file operation failed: {e}"),
+    )
+    .with_suggested_action(
+        "Check disk space and access to the project and Cut folders, then retry; report the failure if it continues.",
     )
 }
 
@@ -201,8 +204,9 @@ fn bake_local(
         return Err(CutError::new(
             error_codes::IO,
             format!("matte runner failed: {}", err.trim()),
-            "the local matte runtime errored",
-        ));
+            "the local Background Removal process failed",
+        )
+        .with_suggested_action("Check the Background Removal installation and try again."));
     }
     // The runner prints exactly one JSON stats line; tolerate any leading noise.
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -216,8 +220,9 @@ fn bake_local(
         CutError::new(
             error_codes::IO,
             format!("matte runner stats not JSON ({e}); got: {line}"),
-            "the runner must print one JSON stats line on stdout",
+            "Background Removal returned unreadable quality details",
         )
+        .with_suggested_action("Try Background Removal again; report the failure if it continues.")
     })
 }
 
@@ -282,7 +287,10 @@ fn bake_http_at(
                 "matte bake: cannot read source {}: {e}",
                 asset_path.display()
             ),
-            "the clip's source file must exist to bake its matte",
+            "the clip source could not be opened",
+        )
+        .with_suggested_action(
+            "Restore or relink the clip source, then try Background Removal again.",
         )
     })?;
     let mut url = format!("{endpoint}/video/matte");
@@ -312,8 +320,9 @@ fn bake_http_at(
             CutError::new(
                 error_codes::IO,
                 "matte sidecar response missing X-Matte-Stats header",
-                "the sidecar must return the quality stats header",
+                "the Background Removal service omitted quality details",
             )
+            .with_suggested_action("Check the Background Removal service and try again.")
         })?;
     // Stream the alpha (ureq's read_to_vec caps at 10 MB; a long clip's alpha
     // can exceed that).
@@ -329,8 +338,9 @@ fn receive_http_alpha(
         CutError::new(
             error_codes::IO,
             format!("matte stats header is not valid JSON: {e}"),
-            "the sidecar returned a malformed X-Matte-Stats header",
+            "the Background Removal service returned unreadable quality details",
         )
+        .with_suggested_action("Check the Background Removal service and try again.")
     })?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -403,17 +413,37 @@ pub fn write_model_setting(path: Option<&str>) -> Result<(), CutError> {
         Some(p) => serde_json::json!({ "model": p }),
         None => serde_json::json!({}),
     };
-    std::fs::write(
-        dir.join("settings.json"),
-        serde_json::to_string_pretty(&body).unwrap_or_default(),
-    )
-    .map_err(|e| io_err("write matte settings", e))
+    write_model_settings_atomically(&dir, &body, "write matte settings")
+}
+
+fn write_model_settings_atomically(
+    dir: &std::path::Path,
+    body: &serde_json::Value,
+    context: &str,
+) -> Result<(), CutError> {
+    use std::io::Write;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir).map_err(|e| io_err(context, e))?;
+    temporary
+        .write_all(
+            serde_json::to_string_pretty(body)
+                .unwrap_or_default()
+                .as_bytes(),
+        )
+        .map_err(|e| io_err(context, e))?;
+    temporary
+        .persist(dir.join("settings.json"))
+        .map_err(|e| io_err(context, e.error))?;
+    Ok(())
 }
 
 /// Resolve the local runtime. Override order: `MATTE_*` env (dev) → the persisted
 /// browse setting → the default fetched location. `Some` iff python + runner +
 /// model all exist on disk.
 pub fn runtime() -> Option<MatteRuntime> {
+    runtime_with_model(None)
+}
+
+pub(crate) fn runtime_with_model(candidate: Option<&std::path::Path>) -> Option<MatteRuntime> {
     let (perc_py, _instruments) = cut_perception::sidecar_paths();
     let python = std::env::var_os("MATTE_RUNNER_PY")
         .map(PathBuf::from)
@@ -423,6 +453,7 @@ pub fn runtime() -> Option<MatteRuntime> {
         .unwrap_or_else(runner_script);
     let model = std::env::var_os("MATTE_MODEL")
         .map(PathBuf::from)
+        .or_else(|| candidate.map(PathBuf::from))
         .or_else(read_model_setting)
         .or_else(default_model_path)
         .unwrap_or_default();
@@ -493,12 +524,16 @@ fn install_pinned_model(
                 e.message.replace("tool archive", "model file"),
                 e.cause,
             )
+            .with_suggested_action("Check the network connection and retry installing the model.")
         })?;
     if got != expected {
         return Err(CutError::new(
             error_codes::IO,
             format!("model checksum mismatch (got {got})"),
-            "the downloaded model did not match the pinned hash; try the install again",
+            "the downloaded model did not match its expected checksum",
+        )
+        .with_suggested_action(
+            "Try installing the model again; report the checksum if it still fails.",
         ));
     }
     let dest = dir.join(name);
@@ -596,17 +631,19 @@ pub fn write_matanyone_model_setting(path: Option<&str>) -> Result<(), CutError>
         Some(p) => serde_json::json!({ "model": p }),
         None => serde_json::json!({}),
     };
-    std::fs::write(
-        dir.join("settings.json"),
-        serde_json::to_string_pretty(&body).unwrap_or_default(),
-    )
-    .map_err(|e| io_err("write matanyone settings", e))
+    write_model_settings_atomically(&dir, &body, "write matanyone settings")
 }
 
 /// Resolve the premium runtime. Override order: `MATANYONE_*` env (dev) → the
 /// persisted browse setting → the default fetched location. `Some` iff python +
 /// runner + checkpoint all exist on disk.
 pub fn runtime_matanyone() -> Option<MatanyoneRuntime> {
+    runtime_matanyone_with_model(None)
+}
+
+pub(crate) fn runtime_matanyone_with_model(
+    candidate: Option<&std::path::Path>,
+) -> Option<MatanyoneRuntime> {
     let python = std::env::var_os("MATANYONE_PY")
         .map(PathBuf::from)
         .or_else(matanyone_venv_python)
@@ -616,6 +653,7 @@ pub fn runtime_matanyone() -> Option<MatanyoneRuntime> {
         .unwrap_or_else(matanyone_runner_script);
     let model = std::env::var_os("MATANYONE_MODEL")
         .map(PathBuf::from)
+        .or_else(|| candidate.map(PathBuf::from))
         .or_else(read_matanyone_model_setting)
         .or_else(matanyone_default_model)
         .unwrap_or_default();
@@ -638,8 +676,9 @@ fn parse_stats_line(stdout: &str, ctx: &str) -> Result<MatteStats, CutError> {
         CutError::new(
             error_codes::IO,
             format!("{ctx}: stats not JSON ({e}); got: {line}"),
-            "the runner must print one JSON stats line on stdout",
+            "Background Removal returned unreadable quality details",
         )
+        .with_suggested_action("Try Background Removal again; report the failure if it continues.")
     })
 }
 
@@ -699,7 +738,7 @@ fn sam2_seed_mask(
             "the SAM2 click-to-pick-subject runner is not installed",
             "re-run system.setup_matte{model:\"matanyone\", accept_noncommercial:true} (it installs SAM2)",
         )
-        .with_suggested_action("ask the person to install Premium background removal again (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial licence), then retry")
+        .with_suggested_action("ask the person to install Premium background removal again (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial license), then retry")
         .with_requirement("matte_premium"));
         }
         let mut cmd = std::process::Command::new(&rt.python);
@@ -726,7 +765,10 @@ fn sam2_seed_mask(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "matte seed needs a point [x,y] or a box [x,y,w,h]",
-                    "pass seed.point or seed.bbox to pick the subject",
+                    "the seed has no point or box marking the subject",
+                )
+                .with_suggested_action(
+                    "Pass seed.point or seed.bbox to edit.matte to mark the subject.",
                 ));
             }
         }
@@ -737,8 +779,9 @@ fn sam2_seed_mask(
             return Err(CutError::new(
                 error_codes::IO,
                 format!("SAM2 seed generation failed: {}", err.trim()),
-                "SAM2 could not produce the subject mask from the click/box",
-            ));
+                "the selected point or box did not produce a subject mask",
+            )
+            .with_suggested_action("Choose the subject again and retry Background Removal."));
         }
         Ok(())
     })
@@ -760,8 +803,9 @@ fn rvm_seed_mask(
         CutError::new(
             error_codes::SIDECAR,
             "MatAnyone2 needs the RVM model to seed its first-frame subject mask, but RVM is not installed",
-            "run system.setup_matte to install the default RVM model — the premium tier seeds its mask from it",
+            "the standard background-removal model needed to start this mask is not installed",
         )
+        .with_suggested_action("Ask the person to install Standard background removal in Settings, or call system.setup_matte to prepare the standard model before trying again.")
         .with_requirement("matte_runtime")
     })?;
         let mut command = std::process::Command::new(&rvm.python);
@@ -779,7 +823,10 @@ fn rvm_seed_mask(
             return Err(CutError::new(
                 error_codes::IO,
                 format!("seed mask generation failed: {}", err.trim()),
-                "RVM could not produce the first-frame mask for the premium matte",
+                "Background Removal could not create a mask for the first frame",
+            )
+            .with_suggested_action(
+                "Check the source clip and Background Removal installation, then try again.",
             ));
         }
         Ok(())
@@ -800,9 +847,9 @@ fn bake_matanyone(
         CutError::new(
             error_codes::SIDECAR,
             "the premium MatAnyone2 background-removal runtime is not installed",
-            "run system.setup_matte{model:\"matanyone\"} to install it (opt-in, NVIDIA, non-commercial)",
+            "the premium background-removal model is not installed on this computer",
         )
-        .with_suggested_action("use the standard model (quality other than premium), or ask the person to install Premium background removal (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial licence)")
+        .with_suggested_action("use the standard model (quality other than premium), or ask the person to install Premium background removal (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial license)")
         .with_requirement("matte_premium")
     })?;
     let seed = resolve_seed_mask(cache_dir, in_path, asset_hash, m, &rt)?;
@@ -838,7 +885,10 @@ fn bake_matanyone(
         return Err(CutError::new(
             error_codes::IO,
             format!("matanyone runner failed: {}", err.trim()),
-            "the premium MatAnyone2 matte runtime errored (often VRAM — try quality:\"fast\")",
+            "the high-quality Background Removal process failed",
+        )
+        .with_suggested_action(
+            "Try quality fast, or check the Background Removal installation and retry.",
         ));
     }
     parse_stats_line(&String::from_utf8_lossy(&out.stdout), "matanyone runner")

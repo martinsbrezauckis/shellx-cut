@@ -1,6 +1,7 @@
-import ContextMenuFrame from '../../components/ContextMenuFrame'
-import type { ReactNode } from 'react'
+import { ContextMenu } from '../../ds/overlays'
+import { toast } from '../../ds/feedback'
 import { Icon } from '../../icons'
+import { useControl } from '../../lib/availability'
 
 export interface AssetMenuTarget {
   id: string
@@ -19,7 +20,8 @@ export interface AssetContextMenuState {
 interface AssetContextMenuProps {
   menu: AssetContextMenuState
   asset: AssetMenuTarget | null
-  busy: boolean
+  /** Files are being imported (a long job): every item waits for it. */
+  importing: boolean
   onOpenSource: (assetId: string) => void
   onAddAtPlayhead: (assetId: string) => void
   onRelink: (assetId: string) => void
@@ -27,39 +29,34 @@ interface AssetContextMenuProps {
   onClose: () => void
 }
 
-function Item({ action, disabled = false, title, danger = false, children, onClick }: {
-  action: string
-  disabled?: boolean
-  title: string
-  danger?: boolean
-  children: ReactNode
-  onClick: () => void
-}) {
-  return <button className={`tl-ctx__item${danger ? ' tl-ctx__item--danger' : ''}`} data-cut-asset-ctx={action} role="menuitem" disabled={disabled} title={title} onClick={onClick}>{children}</button>
-}
-
-/** Exact-asset operations only. Non-media and offline source-monitor routes are
- * class/precondition invalid rather than being guessed from another card. */
-export default function AssetContextMenu({ menu, asset, busy, onOpenSource, onAddAtPlayhead, onRelink, onRemove, onClose }: AssetContextMenuProps) {
+/** Exact-asset operations only. The menu is built for THIS card: Open in Source Monitor is not drawn for a
+ * missing file or a kind without a monitor, Relink source is drawn only for a missing file. A missing source
+ * can still be placed (the timeline shows an offline clip), as in the large editors. */
+export default function AssetContextMenu({ menu, asset, importing, onOpenSource, onAddAtPlayhead, onRelink, onRemove, onClose }: AssetContextMenuProps) {
+  const supportsSource = asset?.kind === 'video' || asset?.kind === 'audio' || asset?.kind === 'image'
+  // An item that is not drawn registers nothing for the agent: its conditions are only given when it is drawn.
+  const open = useControl('asset-ctx', { 'operation.running': !!asset && supportsSource && !asset.offline && importing })
+  const add = useControl('asset-ctx', { 'operation.running': !!asset && importing })
+  const relink = useControl('asset-ctx', { 'operation.running': !!asset?.offline && importing })
+  const remove = useControl('asset-ctx', { 'operation.running': !!asset && importing, 'library.assets-in-use': (asset?.used ?? 0) > 0 })
   if (!asset) return null
-  const supportsSource = asset.kind === 'video' || asset.kind === 'audio' || asset.kind === 'image'
-  const addReason = asset.offline ? 'Relink this source before adding it to the timeline' : 'Add this exact asset at the current playhead'
-  const removeReason = asset.used > 0
-    ? `Remove its ${asset.used} timeline clip${asset.used === 1 ? '' : 's'} first`
-    : 'Remove this asset from the project after confirmation; its source file stays on disk'
-  return <ContextMenuFrame x={menu.x} y={menu.y} menuId="data-cut-asset-menu" backdropId="data-cut-asset-ctx-backdrop" onClose={onClose}>
-    <span className="tl-ctx__label" aria-hidden="true">Asset · {asset.name}</span>
-    {supportsSource && <Item action="asset-open-source" disabled={asset.offline || busy} title={asset.offline ? 'Relink this source before opening it in Source Monitor' : 'Open this exact asset in Source Monitor'} onClick={() => {
-      // `onOpenSource` centrally delays the modal mount until this native click
-      // has settled. Schedule that guarded open before retiring this menu; a
-      // requestAnimationFrame owned by the unmounting menu is not reliable in
-      // every desktop WebView.
-      onOpenSource(asset.id)
-      onClose()
-    }}><Icon name="screenPlay" size={14} /> Open in Source Monitor</Item>}
-    <Item action="asset-add-playhead" disabled={asset.offline || busy} title={addReason} onClick={() => { onAddAtPlayhead(asset.id); onClose() }}><Icon name="plus" size={14} /> Add at playhead</Item>
-    {asset.offline && <Item action="asset-relink" disabled={busy} title="Relink this exact missing source without changing its asset identity" onClick={() => { onRelink(asset.id); onClose() }}><Icon name="link" size={14} /> Relink source…</Item>}
-    <span className="tl-ctx__sep" aria-hidden="true" />
-    <Item action="asset-remove" danger disabled={asset.used > 0 || busy} title={removeReason} onClick={() => { onRemove(asset.id); onClose() }}><Icon name="trash" size={14} /> Remove from project…</Item>
-  </ContextMenuFrame>
+  return (
+    <ContextMenu
+      at={{ x: menu.x, y: menu.y }}
+      label={`Asset ${asset.name}`}
+      onClose={() => onClose()}
+      // Every item waits for the same reason: the menu is not drawn and the person hears the sentence.
+      onEmpty={(info) => { if (info.answer) toast.show({ tone: 'info', text: info.answer.reason, key: `menu|${info.answer.rule}` }) }}
+      data-cut-asset-menu=""
+      // `onOpenSource` centrally delays the modal mount until this native click has settled, so the guarded
+      // open is scheduled before the menu retires.
+      items={[
+        supportsSource && !asset.offline && { label: 'Open in Source Monitor', icon: <Icon name="screenPlay" size={14} />, availability: open, onSelect: () => onOpenSource(asset.id), 'data-cut-action': 'asset-ctx', 'data-cut-asset-ctx': 'asset-open-source' },
+        { label: 'Add at playhead', icon: <Icon name="plus" size={14} />, availability: add, onSelect: () => onAddAtPlayhead(asset.id), 'data-cut-action': 'asset-ctx', 'data-cut-asset-ctx': 'asset-add-playhead' },
+        asset.offline && { label: 'Relink source…', icon: <Icon name="link" size={14} />, availability: relink, onSelect: () => onRelink(asset.id), 'data-cut-action': 'asset-ctx', 'data-cut-asset-ctx': 'asset-relink' },
+        { type: 'separator' },
+        { label: 'Remove from project…', danger: true, icon: <Icon name="trash" size={14} />, availability: remove, onSelect: () => onRemove(asset.id), 'data-cut-action': 'asset-ctx', 'data-cut-asset-ctx': 'asset-remove' },
+      ]}
+    />
+  )
 }

@@ -1,5 +1,4 @@
 import type { LibItem } from '../../lib/client'
-import './library-context-menu.css'
 import {
   LibraryContextMenus,
   type LibraryCardMenuState,
@@ -12,7 +11,7 @@ type ItemAction = (item: LibItem) => void | Promise<void>
 
 export interface LibraryContextMenuController {
   hasProject: boolean
-  busy: string | null
+  canRelink: boolean
   folders: string[]
   onCloseFolderMenu: () => void
   onCloseCardMenu: () => void

@@ -31,7 +31,8 @@ impl Args {
                 cut_core::error_codes::INVALID_ARGS,
                 "Choose one screen or window for the recording check.",
                 "window cannot be combined with monitor_id",
-            ));
+            )
+            .with_suggested_action("call screen_record.doctor with either window or monitor_id, then retry the recording check"));
         }
         Ok(VideoEncoderRequest {
             fps,

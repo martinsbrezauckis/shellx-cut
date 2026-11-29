@@ -12,6 +12,7 @@ pub(crate) fn from_server_fps(value: f64) -> Result<CaptureCadence, cut_core::Cu
             "fps must be a finite decimal that can be represented exactly",
             error.to_string(),
         )
+        .with_suggested_action("Pass a finite decimal frame rate in fps, such as 30 or 29.97.")
     })
 }
 

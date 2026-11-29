@@ -339,6 +339,10 @@ async fn hlg_keep_hdr_exports_10bit_hlg_bt2020_and_reports_plan_job_receipt() {
 
 #[tokio::test]
 async fn pq_hdr10_keep_hdr_carries_static_metadata_in_hevc_and_av1() {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     let root = tempfile::tempdir().unwrap();
     let state = AppState::new();
     let created = dispatch(
@@ -367,6 +371,15 @@ async fn pq_hdr10_keep_hdr_carries_static_metadata_in_hevc_and_av1() {
     assert_eq!(job.state, JobState::Done, "{job:?}");
 
     for (fmt, expected_codec) in [("hevc", "hevc"), ("av1", "av1")] {
+        let feature = if fmt == "av1" {
+            cut_media::toolpath::FfmpegFeature::SvtAv110Bit
+        } else {
+            cut_media::toolpath::FfmpegFeature::X26510Bit
+        };
+        eprintln!(
+            "Keep HDR {fmt} FFmpeg: {:?}",
+            cut_media::toolpath::ffmpeg_for(&[cut_media::toolpath::FfmpegFeature::Zscale, feature])
+        );
         let rendered = dispatch(
             &state,
             "render.final",

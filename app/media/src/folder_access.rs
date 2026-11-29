@@ -13,10 +13,27 @@ use std::path::Path;
 /// The folder as the person typed or picked it: without the Windows
 /// extended-length prefix that path resolution adds.
 fn shown(folder: &Path) -> String {
-    let text = folder.display().to_string();
-    text.strip_prefix(r"\\?\")
-        .map(str::to_string)
-        .unwrap_or(text)
+    shown_text(&folder.display().to_string())
+}
+
+fn shown_text(text: &str) -> String {
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest
+            .get(..4)
+            .is_some_and(|marker| marker.eq_ignore_ascii_case("UNC\\"))
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return rest.to_string();
+        }
+    }
+    text.to_string()
 }
 
 /// Map an I/O error met while resolving or opening `folder` to an actionable
@@ -121,8 +138,39 @@ mod tests {
 
     #[test]
     fn the_folder_is_shown_without_the_extended_length_prefix() {
-        assert_eq!(shown(Path::new(r"\\?\C:\CutFix\ro")), r"C:\CutFix\ro");
-        assert_eq!(shown(Path::new("/projects/x")), "/projects/x");
+        assert_eq!(shown_text(r"\\?\C:\CutFix\ro"), r"C:\CutFix\ro");
+        assert_eq!(
+            shown_text(r"\\?\UNC\server\share\exports"),
+            r"\\server\share\exports"
+        );
+        assert_eq!(
+            shown_text(r"\\?\unc\server\share\exports"),
+            r"\\server\share\exports"
+        );
+        assert_eq!(
+            shown_text(r"\\server\share\exports"),
+            r"\\server\share\exports"
+        );
+        assert_eq!(shown_text("/projects/x"), "/projects/x");
+        // UNCLE is a different extended path type, not a UNC share marker.
+        assert_eq!(shown_text(r"\\?\UNCLE\x"), r"\\?\UNCLE\x");
+    }
+
+    #[test]
+    fn unc_folder_refusals_show_the_share_path() {
+        let folder = Path::new(r"\\?\UNC\server\share\exports");
+        let shown = r"\\server\share\exports";
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::NotADirectory,
+            ErrorKind::PermissionDenied,
+            ErrorKind::StorageFull,
+            ErrorKind::Other,
+        ] {
+            let error = folder_error("output folder", folder, &std::io::Error::from(kind));
+            assert!(error.message.contains(shown), "{}", error.message);
+            assert!(!error.message.contains("UNC\\server"), "{}", error.message);
+        }
     }
 
     #[test]

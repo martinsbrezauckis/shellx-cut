@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Icon } from '../../icons'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import { clampPopover } from './TrimPopover'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, IconButton } from '../../ds/controls'
+import { Popover } from '../../ds/overlays'
+import { Select } from '../../ds/inputs'
+import { useControl } from '../../lib/availability'
+import { runUserVerb } from '../../lib/userActionFeedback'
 import { callVerb, type VerbArgs } from '../../lib/client'
 import {
   activeVoiceoverOwner,
@@ -42,6 +43,8 @@ interface VoiceoverStatus {
 
 interface VoiceoverTrackControlProps {
   trackId: string
+  /** The short header name of the track (A1); the id stays in the data-cut-* attributes. */
+  name?: string
   locked: boolean
   projectRevision: string
   playheadMs: number
@@ -68,7 +71,7 @@ function describe(status: VoiceoverStatus): string {
     case 'finishing': return 'Finishing voiceover'
     case 'placed': return 'Voiceover added to the timeline'
     case 'finished':
-      if (status.terminal === 'cancelled') return 'Voiceover cancelled'
+      if (status.terminal === 'cancelled') return 'Voiceover canceled'
       if (status.terminal === 'zero_samples') return 'Voiceover ended with no samples — no clip was added.'
       if (status.terminal === 'device_lost_no_samples') return 'Microphone was lost before samples — no clip was added.'
       if (status.terminal === 'failed') return voiceoverFailureText(status.failure)
@@ -95,6 +98,7 @@ function terminalStatus(status: VoiceoverStatus): boolean {
  * APIs never make this recorder look available on their own. */
 export function VoiceoverTrackControl({
   trackId,
+  name = trackId,
   locked,
   projectRevision,
   playheadMs,
@@ -103,32 +107,6 @@ export function VoiceoverTrackControl({
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const closePopover = useCallback(() => setOpen(false), [])
-  const overlay = useBlockingOverlay<HTMLSpanElement>(closePopover, open)
-  const placePopover = useCallback(() => {
-    const popover = overlay.dialogRef.current
-    const trigger = triggerRef.current
-    if (!popover || !trigger) return
-    const rect = trigger.getBoundingClientRect()
-    const height = popover.getBoundingClientRect().height
-    const below = rect.bottom + 5
-    const y = below + height <= window.innerHeight - 8 ? below : rect.top - height - 5
-    clampPopover(popover, rect.left - 77, y)
-  }, [overlay.dialogRef])
-  useLayoutEffect(() => {
-    if (!open) return
-    placePopover()
-    // Read the live trigger after a resize or any ancestor's scroll. Readiness
-    // and recording messages can also change the popup's height while open.
-    window.addEventListener('resize', placePopover)
-    window.addEventListener('scroll', placePopover, true)
-    const observer = new ResizeObserver(placePopover)
-    if (overlay.dialogRef.current) observer.observe(overlay.dialogRef.current)
-    return () => {
-      window.removeEventListener('resize', placePopover)
-      window.removeEventListener('scroll', placePopover, true)
-      observer.disconnect()
-    }
-  }, [open, placePopover, overlay.dialogRef])
   const [startAllowed, setStartAllowed] = useState<boolean | null>(null)
   const [microphones, setMicrophones] = useState<PublicMicrophone[]>([])
   const [selection, setSelection] = useState<MicrophoneSelection>({ mode: 'system_default', status: 'ready' })
@@ -147,7 +125,17 @@ export function VoiceoverTrackControl({
     && ['failed', 'cancel_cleanup_failed'].includes(status.terminal ?? '')
   const active = status !== null && status.phase !== 'placed' && !releasedTerminal
   const selectionUnavailable = selection.status === 'unavailable' || selection.status === 'recovered_corruption'
-  const recordEnabled = startAllowed === true && !locked && !selectionUnavailable && projectRevision.length > 0 && !active
+  // One reason at a time, the first that holds, and only while the popover is drawn (the controls exist then).
+  const recordAnswer = useControl('voiceover-record', {
+    'timeline.voiceover-locked': open && locked,
+    'timeline.voiceover-mic-missing': open && selectionUnavailable,
+    'timeline.voiceover-mic-blocked': open && startAllowed === false,
+    'timeline.voiceover-checking': open && startAllowed === null,
+  })
+  const micAnswer = useControl('voiceover-mic-selection', { 'timeline.voiceover-active': open && active })
+  const finishing = open && status?.phase === 'finishing'
+  const stopAnswer = useControl('voiceover-stop', { 'timeline.voiceover-finishing': finishing })
+  const cancelAnswer = useControl('voiceover-cancel', { 'timeline.voiceover-finishing': finishing })
 
   const acceptStatus = useCallback((next: VoiceoverStatus) => {
     setStatus(next)
@@ -266,6 +254,8 @@ export function VoiceoverTrackControl({
 
   const record = useCallback(async () => {
     setError(null)
+    // The timeline revision loads in under a second: Record stays usable and says why when pressed in that moment.
+    if (projectRevision.length === 0 && !retryIdentity.current) { setError('Wait for the timeline to finish loading.'); return }
     // Resolve persisted A before reading the current UI target. A response-
     // loss retry must not even construct B from a moved playhead/range until
     // the coordinator explicitly proves A was not admitted.
@@ -323,7 +313,7 @@ export function VoiceoverTrackControl({
   const terminal = useCallback(async (kind: 'stop' | 'cancel') => {
     const owner = activeVoiceoverOwner()
     if (!owner) {
-      setError('Voiceover must reattach to this Timeline tab before it can be stopped or cancelled.')
+      setError('Reopen the voiceover controls to reattach the take.')
       return
     }
     try {
@@ -348,86 +338,99 @@ export function VoiceoverTrackControl({
     }
   }, [acceptStatus, record])
 
-  const unavailableReason = locked
-    ? 'Unlock this audio track to record voiceover.'
-    : selectionUnavailable
-      ? 'Choose an available microphone or System Default first.'
+  const rangeLabel = exportRange ? `In–Out ${exportRange[0]}–${exportRange[1]} ms` : `Playhead ${playheadMs} ms`
+
+  const statusText = error ?? (status
+    ? describe(status)
+    : startAllowed === true
+      ? 'Ready — no direct mic monitoring.'
       : startAllowed === false
         ? microphoneBlocked ?? 'The microphone is not ready for voiceover.'
-        : !projectRevision
-          ? 'Timeline revision is loading.'
-          : 'Checking voiceover capability…'
-  const rangeLabel = exportRange ? `In–Out ${exportRange[0]}–${exportRange[1]} ms` : `Playhead ${playheadMs} ms`
+        : '')
+  const unlockTrack = () => void runUserVerb('edit.track_lock', { track: trackId, on: false, rationale: `unlock track ${name}` }, `Could not unlock track ${name}.`)
 
   return (
     <span className="tl-voiceover" data-cut-voiceover-track={trackId}>
-      <button
-        type="button"
-        className={`tl-voiceover__trigger${active ? ' tl-voiceover__trigger--active' : ''}`}
+      <IconButton
+        ref={triggerRef}
+        size="xs"
+        variant="record"
+        label={`Record voiceover on ${name}`}
+        tooltip={active ? describe(status!) : 'Record voiceover on this audio track'}
+        className={active ? 'tl-voiceover__trigger tl-voiceover__trigger--active' : 'tl-voiceover__trigger'}
         data-cut-action="voiceover-controls"
         data-cut-voiceover-control={active ? status?.phase : startAllowed === true ? 'ready' : startAllowed === null ? 'unchecked' : 'unavailable'}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={active ? describe(status!) : 'Record voiceover on this audio track'}
-        ref={triggerRef}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={() => setOpen((value) => !value)}
-      >
-        <Icon name="record" size={14} />
-      </button>
-      {open && createPortal(
-        <span
-          ref={overlay.dialogRef}
-          className="tl-voiceover__popover"
-          data-cut-blocking-overlay
-          data-cut-overlay-part
-          role="dialog"
-          aria-modal="true"
+      />
+      {open && (
+        <Popover
+          modal
+          anchor={triggerRef.current}
+          side="bottom"
+          align="start"
+          size="md"
           aria-label={`Voiceover controls for ${trackId}`}
-          tabIndex={-1}
-          onKeyDown={overlay.onDialogKeyDown}
+          className="tl-voiceover__popover"
+          onClose={closePopover}
         >
-          <span className="tl-voiceover__title">Voiceover <b>{trackId}</b></span>
-          <label className="tl-voiceover__field">
-            <span>Mic</span>
-            <select
-              data-cut-action="voiceover-mic-selection"
-              data-cut-voiceover-mic={selection.mode}
-              value={selection.mode === 'selected' ? '__selected__' : 'system_default'}
-              disabled={active || selection.status === 'system_default_only'}
-              onChange={(event) => {
-                if (event.target.value !== '__selected__') void changeMicrophone(event.target.value)
-              }}
-            >
-              <option value="system_default">System Default</option>
-              {selection.mode === 'selected' && <option value="__selected__">{selection.label ?? 'Selected microphone unavailable'}</option>}
-              {microphones.map((microphone) => <option key={microphone.token} value={microphone.token}>{microphone.label}</option>)}
-            </select>
-          </label>
-          <span className="tl-voiceover__range" data-cut-voiceover-range={exportRange ? 'in-out' : 'playhead'}>{rangeLabel}</span>
-          <span className="tl-voiceover__countdown" data-cut-voiceover-countdown>3 s count-in</span>
-          <span className="tl-voiceover__monitoring" data-cut-voiceover-monitoring="off">Direct monitoring: Off</span>
-          {active ? (
-            <span className="tl-voiceover__actions">
-              <button type="button" data-cut-action="voiceover-stop" onClick={() => void terminal('stop')} disabled={status?.phase === 'finishing'}>Stop</button>
-              <button type="button" data-cut-action="voiceover-cancel" onClick={() => void terminal('cancel')} disabled={status?.phase === 'finishing'}>Cancel</button>
+          <div className="tl-voiceover__body">
+            <span className="tl-voiceover__title">Voiceover <b>{name}</b></span>
+            {selection.status === 'system_default_only' ? (
+              <span className="tl-voiceover__field" data-cut-voiceover-mic-fixed>
+                <span>Mic</span>
+                <span>System Default</span>
+              </span>
+            ) : (
+              <div className="tl-voiceover__field">
+                <span>Mic</span>
+                <Select
+                  size="sm"
+                  aria-label="Microphone"
+                  data-cut-action="voiceover-mic-selection"
+                  data-cut-voiceover-mic={selection.mode}
+                  value={selection.mode === 'selected' ? '__selected__' : 'system_default'}
+                  availability={micAnswer}
+                  onChange={(value) => { if (value !== '__selected__') void changeMicrophone(String(value)) }}
+                  options={[
+                    { value: 'system_default', label: 'System Default' },
+                    ...(selection.mode === 'selected' ? [{ value: '__selected__', label: selection.label ?? 'Selected microphone unavailable' }] : []),
+                    ...microphones.map((microphone) => ({ value: microphone.token, label: microphone.label })),
+                  ]}
+                />
+              </div>
+            )}
+            <span className="tl-voiceover__range" data-cut-voiceover-range={exportRange ? 'in-out' : 'playhead'}>{rangeLabel}</span>
+            <span className="tl-voiceover__countdown" data-cut-voiceover-countdown>3 s count-in</span>
+            <span className="tl-voiceover__monitoring" data-cut-voiceover-monitoring="off">Direct monitoring: Off</span>
+            <span className={`tl-voiceover__status${error || terminalError ? ' tl-voiceover__status--error' : ''}`} data-cut-voiceover-status={error || terminalError ? 'error' : active ? status?.phase : startAllowed === true ? 'idle' : 'unavailable'} aria-live="polite">
+              {statusText}
             </span>
-          ) : (
-            <button
-              type="button"
-              className="tl-voiceover__record"
-              data-cut-action="voiceover-record"
-              disabled={!recordEnabled}
-              title={recordEnabled ? 'Record voiceover' : unavailableReason}
-              onClick={() => void record()}
-            >
-              <Icon name="record" size={14} /> Record voiceover
-            </button>
-          )}
-          <span className={`tl-voiceover__status${error || terminalError ? ' tl-voiceover__status--error' : ''}`} data-cut-voiceover-status={error || terminalError ? 'error' : active ? status?.phase : startAllowed === true ? 'idle' : 'unavailable'} aria-live="polite">
-            {error ?? (status ? describe(status) : startAllowed === true ? 'Ready — no direct mic monitoring.' : unavailableReason)}
-          </span>
-        </span>, document.body,
+            {active ? (
+              <span className="tl-voiceover__actions">
+                <Button variant="secondary" size="sm" data-cut-action="voiceover-stop" availability={stopAnswer} onClick={() => void terminal('stop')}>Stop</Button>
+                <Button variant="secondary" size="sm" data-cut-action="voiceover-cancel" availability={cancelAnswer} onClick={() => void terminal('cancel')}>Cancel</Button>
+              </span>
+            ) : (
+              <span className="tl-voiceover__record">
+                <Button
+                  variant="record"
+                  size="sm"
+                  block
+                  data-cut-action="voiceover-record"
+                  availability={recordAnswer}
+                  reasonPlace="inline"
+                  onNext={recordAnswer.state !== 'ready' && recordAnswer.rule === 'timeline.voiceover-locked' ? unlockTrack : undefined}
+                  onClick={() => void record()}
+                >
+                  Record voiceover
+                </Button>
+              </span>
+            )}
+          </div>
+        </Popover>
       )}
     </span>
   )

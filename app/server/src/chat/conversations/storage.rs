@@ -34,7 +34,10 @@ pub(super) fn validate_conversation_id(id: &str) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid conversation_id '{id}'"),
-            "pass an ASCII conversation_id using letters, digits, '-' or '_'",
+            "conversation_id is empty, too long, or contains unsupported characters",
+        )
+        .with_suggested_action(
+            "pass an ASCII conversation_id of at most 128 letters, digits, '-' or '_'",
         ));
     }
     Ok(())
@@ -56,7 +59,10 @@ fn refuse_symlink_dir(path: &Path) -> Result<(), CutError> {
             return Err(CutError::new(
                 error_codes::IO,
                 format!("cannot inspect project chat folder: {error}"),
-                "check permissions on the project folder",
+                "the project chat folder could not be inspected",
+            )
+            .with_suggested_action(
+                "restore read access to the project folder, then retry agent.chat_list",
             ));
         }
     };
@@ -64,7 +70,10 @@ fn refuse_symlink_dir(path: &Path) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project chat folder cannot be a symbolic link",
-            "replace the project's chat symlink with a normal directory",
+            "the project's chat folder is a symbolic link",
+        )
+        .with_suggested_action(
+            "replace the project's chat symlink with a normal folder before opening Chat",
         ));
     }
     #[cfg(windows)]
@@ -75,7 +84,10 @@ fn refuse_symlink_dir(path: &Path) -> Result<(), CutError> {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "project chat folder cannot be a reparse point",
-                "replace the project's chat junction with a normal directory",
+                "the project's chat folder is a Windows junction",
+            )
+            .with_suggested_action(
+                "replace the project's chat junction with a normal folder before opening Chat",
             ));
         }
     }
@@ -83,7 +95,10 @@ fn refuse_symlink_dir(path: &Path) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project chat path is not a folder",
-            "remove the stray 'chat' file inside the project folder",
+            "a file occupies the project's chat folder path",
+        )
+        .with_suggested_action(
+            "move the stray 'chat' file out of the project folder, then reopen Chat",
         ));
     }
     Ok(())
@@ -96,8 +111,9 @@ pub(super) fn ensure_chat_dir(project_dir: &Path) -> Result<PathBuf, CutError> {
         CutError::new(
             error_codes::IO,
             format!("cannot create project chat directory: {e}"),
-            "check write permissions on the project folder",
+            "the project folder did not allow a chat directory to be created",
         )
+        .with_suggested_action("restore write access to the project folder, then retry agent.chat")
     })?;
     refuse_symlink_dir(&dir)?;
     Ok(dir)
@@ -129,7 +145,10 @@ pub(super) fn read_conversation_file(
             return Err(CutError::new(
                 error_codes::IO,
                 format!("cannot inspect project chat folder: {error}"),
-                "check permissions on the project folder",
+                "the project chat folder could not be inspected",
+            )
+            .with_suggested_action(
+                "restore read access to the project folder, then retry agent.chat_get",
             ));
         }
     }
@@ -442,21 +461,30 @@ pub(super) fn write_conversation_file(
         CutError::new(
             error_codes::IO,
             format!("cannot serialize conversation: {e}"),
-            "report this conversation serialization error",
+            "the conversation could not be converted to a saved file",
+        )
+        .with_suggested_action(
+            "report this conversation serialization error and keep the current chat open",
         )
     })?;
     if bytes.len() as u64 > MAX_CONVERSATION_FILE_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "conversation record exceeds the maximum file size",
-            "reduce conversation turn payload size or start a new conversation",
+            "the saved conversation would exceed the 4 MiB file limit",
+        )
+        .with_suggested_action(
+            "reduce the conversation turn payload or start a new conversation with agent.chat",
         ));
     }
     replace_project_file(&path, &bytes).map_err(|e| {
         CutError::new(
             error_codes::IO,
             format!("cannot save project conversation: {e}"),
-            "check disk space and write permissions in the project folder",
+            "the project folder did not accept the conversation file",
+        )
+        .with_suggested_action(
+            "check free space and write access in the project folder, then retry the chat action",
         )
     })
 }
@@ -471,9 +499,8 @@ pub(super) fn delete_conversation_file(project_dir: &Path, id: &str) -> Result<b
         Err(error) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("cannot inspect project chat folder: {error}"),
-                "check permissions on the project folder",
-            ));
+                format!("cannot inspect project chat folder: {error}"), "the project chat folder could not be inspected before deletion",
+            ).with_suggested_action("restore read access to the project folder, then retry agent.chat_patch with operation delete"));
         }
     }
     let filename = format!("{id}.json");
@@ -493,6 +520,7 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
             "invalid project chat folder path",
             "project chat folder path cannot contain NUL bytes",
         )
+        .with_suggested_action("open a project whose folder name contains no NUL character, then retry agent.chat_patch")
     })?;
     // SAFETY: NUL-terminated path; O_DIRECTORY | O_NOFOLLOW refuses a symlinked chat folder.
     let raw_dir = unsafe {
@@ -510,14 +538,16 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "project chat folder cannot be a symbolic link",
-                "replace the project's chat symlink with a normal directory",
+                "the project chat folder is a symbolic link",
+            )
+            .with_suggested_action(
+                "replace the project's chat symlink with a normal folder, then retry deletion",
             ));
         }
         return Err(CutError::new(
             error_codes::IO,
-            format!("cannot open project chat folder: {err}"),
-            "check permissions on the project folder",
-        ));
+            format!("cannot open project chat folder: {err}"), "the project chat folder could not be opened",
+        ).with_suggested_action("restore access to the project folder, then retry agent.chat_patch with operation delete"));
     }
     // SAFETY: `raw_dir` is a newly opened owned descriptor.
     let dir_fd = unsafe { OwnedFd::from_raw_fd(raw_dir) };
@@ -527,6 +557,7 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
             "invalid conversation filename",
             "conversation filename cannot contain NUL bytes",
         )
+        .with_suggested_action("use a conversation_id from agent.chat_list, then retry agent.chat_patch with operation delete")
     })?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
     // SAFETY: `dir_fd` is an open directory descriptor, `c_name` is NUL-terminated,
@@ -547,7 +578,10 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         return Err(CutError::new(
             error_codes::IO,
             format!("cannot inspect conversation file: {err}"),
-            "check permissions on the project chat folder",
+            "the conversation file could not be inspected before deletion",
+        )
+        .with_suggested_action(
+            "restore read access to the project chat folder, then retry deletion",
         ));
     }
     // SAFETY: `fstatat` succeeded and initialized `stat`.
@@ -556,23 +590,24 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
     if file_type == libc::S_IFLNK as u32 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "conversation file cannot be a symbolic link",
-            "remove the symlinked conversation entry manually",
-        ));
+            "conversation file cannot be a symbolic link", "the conversation entry is a symbolic link",
+        ).with_suggested_action("remove the symlinked conversation entry from the project chat folder, then retry deletion"));
     }
     if file_type != libc::S_IFREG as u32 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "conversation entry is not a regular file",
-            "remove the non-regular entry in the project chat folder manually",
+            "the conversation entry is not a regular file",
+        )
+        .with_suggested_action(
+            "remove the non-file entry from the project chat folder, then retry deletion",
         ));
     }
     if (stat.st_nlink as u64) != 1 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "conversation file cannot have multiple hard links",
-            "remove extra hard links or delete the conversation file manually",
-        ));
+            "conversation file cannot have multiple hard links", "the conversation file has multiple hard links",
+        ).with_suggested_action("remove the extra hard links or delete that conversation file manually, then refresh Chat"));
     }
     // SAFETY: `dir_fd` is the pinned non-symlink chat folder and `c_name` is a single component.
     if unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0) } != 0 {
@@ -582,9 +617,8 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         }
         return Err(CutError::new(
             error_codes::IO,
-            format!("cannot delete conversation: {err}"),
-            "check permissions on the project chat folder",
-        ));
+            format!("cannot delete conversation: {err}"), "the project chat folder did not allow the file to be deleted",
+        ).with_suggested_action("restore write access to the project chat folder, then retry agent.chat_patch with operation delete"));
     }
     Ok(true)
 }
@@ -606,23 +640,24 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         Err(err) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("cannot open project chat folder: {err}"),
-                "check permissions on the project folder",
-            ));
+                format!("cannot open project chat folder: {err}"), "the project chat folder could not be opened",
+            ).with_suggested_action("restore access to the project folder, then retry agent.chat_patch with operation delete"));
         }
     };
     let dir_tag = cut_core::reparse::handle_reparse_tag(&dir_handle).map_err(|err| {
         CutError::new(
             error_codes::IO,
-            format!("cannot inspect project chat folder: {err}"),
-            "check permissions on the project folder",
-        )
+            format!("cannot inspect project chat folder: {err}"), "the project chat folder could not be inspected",
+        ).with_suggested_action("restore read access to the project folder, then retry agent.chat_patch with operation delete")
     })?;
     if dir_tag.is_some() || !dir_handle.metadata().is_ok_and(|m| m.is_dir()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project chat folder cannot be a symbolic link or junction",
-            "replace the project's chat link with a normal directory",
+            "the project's chat folder is a link or junction",
+        )
+        .with_suggested_action(
+            "replace the project's chat link with a normal folder, then retry deletion",
         ));
     }
 
@@ -638,24 +673,25 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         Err(err) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("cannot open conversation for delete: {err}"),
-                "check permissions on the project chat folder",
-            ));
+                format!("cannot open conversation for delete: {err}"), "the conversation file could not be opened for deletion",
+            ).with_suggested_action("restore access to the project chat folder, then retry agent.chat_patch with operation delete"));
         }
     };
     let file_tag = cut_core::reparse::handle_reparse_tag(&file).map_err(|err| {
         CutError::new(
             error_codes::IO,
             format!("cannot inspect conversation file: {err}"),
-            "check permissions on the project chat folder",
+            "the conversation file could not be inspected",
+        )
+        .with_suggested_action(
+            "restore read access to the project chat folder, then retry deletion",
         )
     })?;
     if file_tag.is_some_and(cut_core::reparse::is_name_surrogate_tag) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "conversation file cannot be a symbolic link or reparse point",
-            "remove the linked conversation entry manually",
-        ));
+            "conversation file cannot be a symbolic link or reparse point", "the conversation entry redirects through a link",
+        ).with_suggested_action("remove the linked conversation entry from the project chat folder, then retry deletion"));
     }
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
@@ -663,22 +699,27 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         return Err(CutError::new(
             error_codes::IO,
             format!("cannot inspect conversation file: {err}"),
-            "check permissions on the project chat folder",
+            "the conversation file could not be inspected",
+        )
+        .with_suggested_action(
+            "restore read access to the project chat folder, then retry deletion",
         ));
     }
     if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "conversation entry is not a regular file",
-            "remove the folder in the project chat directory manually",
+            "the conversation entry is a folder rather than a file",
+        )
+        .with_suggested_action(
+            "remove that folder from the project chat folder, then retry deletion",
         ));
     }
     if info.nNumberOfLinks != 1 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "conversation file cannot have multiple hard links",
-            "remove extra hard links or delete the conversation file manually",
-        ));
+            "conversation file cannot have multiple hard links", "the conversation file has multiple hard links",
+        ).with_suggested_action("remove the extra hard links or delete that conversation file manually, then refresh Chat"));
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     if unsafe {
@@ -693,9 +734,8 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         let err = std::io::Error::last_os_error();
         return Err(CutError::new(
             error_codes::IO,
-            format!("cannot delete conversation: {err}"),
-            "check permissions on the project chat folder",
-        ));
+            format!("cannot delete conversation: {err}"), "the project chat folder did not allow the file to be deleted",
+        ).with_suggested_action("restore write access to the project chat folder, then retry agent.chat_patch with operation delete"));
     }
     drop(file);
     drop(dir_handle);
@@ -712,7 +752,10 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
             return Err(CutError::new(
                 error_codes::IO,
                 format!("cannot inspect conversation file: {err}"),
-                "check permissions",
+                "the conversation entry could not be inspected",
+            )
+            .with_suggested_action(
+                "restore read access to the project chat folder, then retry deletion",
             ));
         }
     };
@@ -720,14 +763,20 @@ fn delete_plain_single_link_file(dir: &Path, filename: &str) -> Result<bool, Cut
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "conversation entry must be a regular file",
-            "remove the non-regular entry manually",
+            "the conversation entry is a link or another non-file type",
+        )
+        .with_suggested_action(
+            "remove the non-file entry from the project chat folder, then retry deletion",
         ));
     }
     std::fs::remove_file(&path).map_err(|e| {
         CutError::new(
             error_codes::IO,
             format!("cannot delete conversation: {e}"),
-            "check permissions",
+            "the project chat folder did not allow the file to be deleted",
+        )
+        .with_suggested_action(
+            "restore write access to the project chat folder, then retry deletion",
         )
     })?;
     Ok(true)
@@ -752,7 +801,10 @@ pub(super) fn scan_chat_ids_bounded(
             return Err(CutError::new(
                 error_codes::IO,
                 format!("cannot inspect project chat folder: {error}"),
-                "check permissions on the project folder",
+                "the project chat folder could not be inspected",
+            )
+            .with_suggested_action(
+                "restore read access to the project folder, then retry agent.chat_list",
             ));
         }
     }
@@ -760,7 +812,10 @@ pub(super) fn scan_chat_ids_bounded(
         CutError::new(
             error_codes::IO,
             format!("cannot read project chat folder: {e}"),
-            "check permissions on the project folder",
+            "the project chat folder could not be read",
+        )
+        .with_suggested_action(
+            "restore read access to the project folder, then retry agent.chat_list",
         )
     })?;
     let mut ids = Vec::new();

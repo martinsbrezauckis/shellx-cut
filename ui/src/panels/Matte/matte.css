@@ -1,0 +1,7 @@
+/* panels/Matte — layout of the Remove background drawer (tokens only). The look of every control is the shared components'. */
+.mt-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--hairline-2); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }
+.mt-card__title { font: var(--type-ui-strong); color: var(--ink); overflow-wrap: anywhere; }
+.mt-card__text { margin: 0; font: var(--type-caption); color: var(--ink-3); overflow-wrap: anywhere; }
+.mt-pick { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.mt-pick__fields { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.tp-grow { flex: 1 1 0; min-width: 0; }

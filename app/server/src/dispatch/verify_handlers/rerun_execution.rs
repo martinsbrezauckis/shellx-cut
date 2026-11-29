@@ -89,8 +89,9 @@ pub(super) fn spawn_verify_rerun_job(
                     CutError::new(
                         error_codes::FFMPEG,
                         "rendered output has no measurable duration",
-                        "ffprobe did not report a duration for the artifact",
+                        format!("{} has no readable video duration", output.display()),
                     )
+                    .with_suggested_action("Render the project again with a readable video file, then repeat the output checks.")
                 })?;
 
                 // The final fence/hash is immediately before persisting a

@@ -28,7 +28,8 @@ fn deterministic_outputs_replace_plain_files_and_failed_stages_preserve_them() {
         assert_eq!(std::fs::read(outputs.wav()).unwrap(), b"old WAV");
         let empty = outputs.stage_wav().unwrap();
         std::fs::write(empty.path(), []).unwrap();
-        assert!(empty.publish().is_err());
+        let error = empty.publish().unwrap_err();
+        assert_eq!(error.suggested_action.as_deref(), Some("Check the dubbing service and try again; report the asset id if it still produces no audio."));
         assert_eq!(std::fs::read(outputs.wav()).unwrap(), b"old WAV");
         let stage = outputs.stage_wav().unwrap();
         std::fs::write(stage.path(), b"new WAV").unwrap();

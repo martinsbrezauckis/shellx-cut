@@ -27,15 +27,4 @@ impl Rgba {
     pub const TRANSPARENT: Rgba = Rgba::new(0, 0, 0, 0);
     pub const BLACK: Rgba = Rgba::rgb(0, 0, 0);
     pub const WHITE: Rgba = Rgba::rgb(255, 255, 255);
-
-    /// Premultiplied-alpha tuple in 0..1 floats (handy for compositors).
-    pub fn to_f32_premul(self) -> (f32, f32, f32, f32) {
-        let a = self.a as f32 / 255.0;
-        (
-            (self.r as f32 / 255.0) * a,
-            (self.g as f32 / 255.0) * a,
-            (self.b as f32 / 255.0) * a,
-            a,
-        )
-    }
 }

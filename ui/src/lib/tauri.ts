@@ -31,6 +31,98 @@ export function isTauri(): boolean {
   return !!tauri()
 }
 
+function pictureSize() {
+  const root = document.getElementById('root')
+  if (!root) throw new Error('The app view is unavailable.')
+  const style = getComputedStyle(root)
+  const border = (value: string) => Number.parseFloat(value) || 0
+  const width = Math.floor(root.clientWidth + border(style.borderLeftWidth) + border(style.borderRightWidth))
+  const height = Math.floor(root.clientHeight + border(style.borderTopWidth) + border(style.borderBottomWidth))
+  return { width, height, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }
+}
+
+/** Take a picture of the app's own main view. */
+export async function desktopSnapshot(): Promise<string> {
+  const t = tauri()
+  if (!t) throw new Error('The desktop app is not available in this browser.')
+  const size = pictureSize()
+  const { width, height } = size
+  const bytes = await t.core.invoke<ArrayBuffer>('main_view_snapshot', { size })
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 24) throw new Error('The desktop picture was empty or incomplete.')
+  const header = new DataView(bytes)
+  if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a) {
+    throw new Error('The desktop picture could not be read.')
+  }
+  if (header.getUint32(16) !== width || header.getUint32(20) !== height) {
+    throw new Error('The desktop picture did not match the app size.')
+  }
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('The desktop picture could not be read.'))
+    reader.onabort = () => reject(new Error('The desktop picture could not be read.'))
+    reader.onload = () => {
+      const encoded = typeof reader.result === 'string' ? reader.result.split(',', 2)[1] : undefined
+      if (encoded) resolve(encoded)
+      else reject(new Error('The desktop picture could not be read.'))
+    }
+    reader.readAsDataURL(new Blob([bytes], { type: 'image/png' }))
+  })
+}
+
+/** Observe the native window as well as page visibility. */
+export function onDesktopVisibility(listener: (visible: boolean, covered: boolean | null) => void): () => void {
+  const t = tauri()
+  if (!t) return () => {}
+  let active = true, pending = false
+  let unlisten: (() => void) | undefined
+  const refresh = async () => {
+    if (!active || pending) return
+    pending = true
+    try {
+      const bytes = await t.core.invoke<ArrayBuffer>('main_view_snapshot', { size: pictureSize(), visibilityOnly: true })
+      if (active && bytes instanceof ArrayBuffer && (bytes.byteLength === 1 || bytes.byteLength === 2)) {
+        const state = new Uint8Array(bytes)
+        listener(state[0] === 1, state.length === 2 ? state[1] === 1 : null)
+      }
+    } catch { /* The page visibility report remains available if the shell cannot answer. */ }
+    finally { pending = false }
+  }
+  if (t.event?.listen) void t.event.listen('tauri://resize', () => { void refresh() }).then(off => { if (active) unlisten = off; else off() }).catch(() => {})
+  window.addEventListener('focus', refresh)
+  const timer = window.setInterval(refresh, 250)
+  void refresh()
+  return () => { active = false; clearInterval(timer); window.removeEventListener('focus', refresh); unlisten?.() }
+}
+
+/** The shell gives this only to its selected main window. */
+export async function desktopRelayIdentity(): Promise<string | null> {
+  const t = tauri()
+  if (!t) return null
+  try {
+    const identity = await t.core.invoke<unknown>('desktop_relay_identity')
+    return typeof identity === 'string' ? identity : null
+  } catch { return null }
+}
+
+export type PermissionKind = 'microphone' | 'camera' | 'screen'
+export type PermissionSettingsReply =
+  | { status: 'opened'; cause: string; suggested_action: string }
+  | { status: 'refused'; cause: string; suggested_action: string }
+
+/** Open the system privacy page for a recording permission. */
+export async function openPermissionSettings(kind: PermissionKind): Promise<PermissionSettingsReply> {
+  const t = tauri()
+  if (!t) return { status: 'refused', cause: 'System settings cannot be opened from a browser.', suggested_action: 'Open ShellX Cut as a desktop app and try again.' }
+  try {
+    const value = await t.core.invoke<unknown>('open_permission_settings', { kind })
+    if (value && typeof value === 'object') {
+      const reply = value as Partial<PermissionSettingsReply>
+      if ((reply.status === 'opened' || reply.status === 'refused') && typeof reply.cause === 'string' && typeof reply.suggested_action === 'string' && (reply.status === 'opened' || (reply.cause.trim() && reply.suggested_action.trim()))) return reply as PermissionSettingsReply
+    }
+  } catch { /* Return the actionable refusal below. */ }
+  return { status: 'refused', cause: 'System settings could not be opened.', suggested_action: 'Open your system privacy settings and check the recording permission there.' }
+}
+
 export type AboutLinkDestination = 'site' | 'github' | 'release_notes'
 
 /** Ask the shell to open one fixed About destination in the OS default browser. */
@@ -234,6 +326,17 @@ export async function checkForUpdatesNow(): Promise<ShellUpdateState | null> {
   } catch {
     return null
   }
+}
+
+/** Agent checks use the shell's shared cooldown. */
+export async function checkForAgentUpdates(): Promise<ShellUpdateState | null> {
+  const t = tauri()
+  if (!t) return null
+  try {
+    const value = await t.core.invoke<unknown>('update_check_now', { agent: true })
+    if (!validShellUpdateState(value) || typeof value.agent_check_performed !== 'boolean' || !(value.next_check_after == null || typeof value.next_check_after === 'number')) return null
+    return value
+  } catch { return null }
 }
 
 /** Reply shape of `update_install_now` (the flow either restarts the app or

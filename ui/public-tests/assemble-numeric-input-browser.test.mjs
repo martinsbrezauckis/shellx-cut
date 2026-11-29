@@ -78,6 +78,8 @@ test('Assemble keeps trusted numeric drafts through parent feedback', {
     page.on('pageerror', (error) => pageErrors.push(error.message))
     await waitForMock(url, vite)
     await page.goto(url, { waitUntil: 'domcontentloaded' })
+    // The top bar draws the project tools (Assemble among them) only while a project is open, so open the listed one first.
+    await page.locator('[data-cut-project-open]').first().click()
     await page.locator('[data-cut-assemble-btn]').click()
     await page.locator('[data-cut-assemble]').waitFor({ state: 'visible' })
 
@@ -104,7 +106,7 @@ test('Assemble keeps trusted numeric drafts through parent feedback', {
     assert.equal(await minScore.inputValue(), '0.', 'decimal draft survives the zero parent feedback')
     assert.equal(await minScore.getAttribute('aria-valuenow'), '0', 'zero is a valid controlled score')
     await minScore.press('Tab')
-    assert.equal(await minScore.inputValue(), '0', 'blur normalizes a completed decimal draft')
+    assert.equal(await minScore.inputValue(), '0.00', 'blur shows the score with its two decimals (decided with the Assemble screen: min match is 0 to 1 with two decimals)')
     await replaceWithTrustedKeys(page, minScore, '0.4')
     assert.equal(await minScore.inputValue(), '0.4', 'minimum score retains every trusted key')
     assert.equal(await minScore.getAttribute('aria-valuenow'), '0.4', 'parent feedback accepted the exact score')

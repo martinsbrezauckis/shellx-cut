@@ -1,15 +1,27 @@
 import { useState } from 'react'
 import { callVerb, type VerbArgs } from '../../lib/client'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { ColorField, Select, TextField } from '../../ds/inputs'
+import { failureText } from './inspectorFeedback'
 
-const SHAPE_KINDS = ['rect', 'ellipse', 'line', 'arrow'] as const
-type ShapeKind = (typeof SHAPE_KINDS)[number]
+const SHAPE_KINDS = [
+  { kind: 'rect', label: 'Rectangle' },
+  { kind: 'ellipse', label: 'Ellipse' },
+  { kind: 'line', label: 'Line' },
+  { kind: 'arrow', label: 'Arrow' },
+] as const
+type ShapeKind = (typeof SHAPE_KINDS)[number]['kind']
 
 function shapeKindFromInput(value: string, fallback: ShapeKind): ShapeKind {
   for (const option of SHAPE_KINDS) {
-    if (option === value) return option
+    if (option.kind === value) return option.kind
   }
   return fallback
 }
+
+const HEX = /^#[0-9a-fA-F]{6}$/
+const DEFAULT_COLOR = '#ffffff'
 
 export interface ShapeEditSectionProps {
   clipId: string
@@ -27,13 +39,18 @@ export default function ShapeEditSection({
 }: ShapeEditSectionProps) {
   const [kindDraft, setKindDraft] = useState<ShapeKind>(shapeKindFromInput(kind, 'rect'))
   const [labelDraft, setLabelDraft] = useState(label)
-  const [colorDraft, setColorDraft] = useState(color)
+  // '' = the person has not picked a colour: nothing is sent (as before). The
+  // colour field only ever produces a valid #RRGGBB value.
+  const [colorDraft, setColorDraft] = useState(HEX.test(color) ? color.toLowerCase() : '')
   const [note, setNote] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const dirty =
-    kindDraft !== kind ||
-    labelDraft.trim() !== label.trim() ||
-    (colorDraft.trim() !== '' && colorDraft.trim() !== color.trim())
+  const colorChanged = colorDraft !== '' && colorDraft.toLowerCase() !== color.trim().toLowerCase()
+  const dirty = kindDraft !== kind || labelDraft.trim() !== label.trim() || colorChanged
+  // Inside the track-locked group each answer is the group's.
+  const kindAnswer = useControl('shape-edit-kind')
+  const labelAnswer = useControl('shape-edit-label')
+  const colorAnswer = useControl('shape-edit-color')
+  const saveAnswer = useControl('shape-save', { 'inspector.nothing-to-save-shape': !dirty })
   const save = async () => {
     if (!dirty || busy) return
     setBusy(true)
@@ -44,16 +61,14 @@ export default function ShapeEditSection({
     }
     if (kindDraft !== kind) payload.shape = kindDraft
     if (labelDraft.trim() !== label.trim()) payload.label = labelDraft.trim()
-    if (colorDraft.trim() !== '' && colorDraft.trim() !== color.trim()) {
-      payload.fill = colorDraft.trim()
-    }
+    if (colorChanged) payload.fill = colorDraft
     const r = await callVerb('shape.update', payload)
     setBusy(false)
     if (r.ok) {
       setNote('Shape updated')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setNote(r.error?.message ?? r.error?.code ?? 'could not update shape')
+      setNote(failureText(r, 'The shape could not be updated. Try again.'))
     }
     setTimeout(() => setNote(null), 4000)
   }
@@ -61,28 +76,24 @@ export default function ShapeEditSection({
     <div className="insp__group" data-cut-inspector-group="shape-edit">
       <div className="insp__group-title">Shape</div>
       <div className="insp__field">
-        <label className="insp__label" htmlFor="shape-kind">Type</label>
-        <select
+        <span className="insp__label" id="shape-kind-label">Type</span>
+        <Select
           id="shape-kind"
-          className="insp__select"
           data-cut-shape-edit-kind
+          aria-label="Shape type"
           value={kindDraft}
-          onChange={(e) => setKindDraft(shapeKindFromInput(e.target.value, kindDraft))}
-        >
-          {SHAPE_KINDS.map((k) => (
-            <option key={k} value={k}>{k}</option>
-          ))}
-        </select>
+          availability={kindAnswer}
+          options={SHAPE_KINDS.map((k) => ({ value: k.kind, label: k.label }))}
+          onChange={(value) => setKindDraft(shapeKindFromInput(value, kindDraft))}
+        />
       </div>
       <div className="insp__field">
-        <label className="insp__label" htmlFor="shape-label">Label</label>
-        <input
-          id="shape-label"
-          className="insp__text"
+        <TextField prose
           data-cut-shape-edit-label
-          type="text"
+          label="Label"
           value={labelDraft}
           placeholder="Label text… (optional)"
+          availability={labelAnswer}
           onChange={(e) => setLabelDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void save()
@@ -90,31 +101,25 @@ export default function ShapeEditSection({
         />
       </div>
       <div className="insp__field">
-        <label className="insp__label" htmlFor="shape-color">Color</label>
-        <input
-          id="shape-color"
-          className="insp__text"
+        <ColorField
           data-cut-shape-edit-color
-          type="text"
-          value={colorDraft}
-          placeholder="#RRGGBB"
-          onChange={(e) => setColorDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void save()
-          }}
+          label="Color"
+          swatchLabel="Shape color"
+          value={colorDraft || DEFAULT_COLOR}
+          availability={colorAnswer}
+          onChange={(hex) => setColorDraft(hex.toLowerCase())}
         />
       </div>
       <div className="insp__row">
-        <button
-          type="button"
-          className="insp__btn"
+        <Button
           data-cut-action="shape-save"
-          disabled={!dirty || busy}
-          title="Re-render this shape with the edited properties. Cmd/Ctrl+Enter."
+          tooltip="Re-render this shape with the edited properties."
+          busy={busy}
+          availability={saveAnswer}
           onClick={() => void save()}
-        >{busy ? 'Saving…' : 'Save shape'}</button>
+        >{busy ? 'Saving…' : 'Save shape'}</Button>
       </div>
-      <p className="insp__hint">Re-renders this shape overlay in place at the same duration. Reposition + restyle finer details (stroke, opacity, geometry) from the Shape drawer.</p>
+      <p className="insp__hint">Change the shape, label or color here. Position and stroke are in the Shape tool.</p>
       {note && <p className="insp__hint" data-cut-shape-edit-note>{note}</p>}
     </div>
   )

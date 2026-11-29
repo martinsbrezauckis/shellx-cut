@@ -46,7 +46,7 @@ export function renderSkillSection(registry, verbs) {
     '',
     'Every verb needs only what the requirements registry lists for it (an open project follows the verb\'s',
     '`project_state`). Before a verb, `system.doctor {feature:"<verb>"}` says whether it can run and what blocks it;',
-    'a refusal for something missing carries `error.requirement {id, name, get}`. A person\'s licence, sign-in or',
+    'a refusal for something missing carries `error.requirement {id, name, get}`. A person\'s license, sign-in or',
     'system permission is theirs: tell them what `get.person` says and never do it for them.',
     '',
     ...AVAILABILITY_NOTE,
@@ -74,7 +74,7 @@ export function renderSkillSection(registry, verbs) {
       ...optionalFor.map((name) => `${name} (optional)`),
     ]
     const id = item.platforms ? `\`${item.id}\` (${item.platforms.join(', ')})` : `\`${item.id}\``
-    const license = item.license ? `; licence: ${item.license.name}${item.license.url ? ` (${item.license.url})` : ''}` : ''
+    const license = item.license ? `; license: ${item.license.name}${item.license.url ? ` (${item.license.url})` : ''}` : ''
     lines.push(`| ${cell(`${item.name} ${id}`)} | ${cell(needed.join('; ') || 'nothing yet')} | ${cell(wayForward(item.get) + license)} |`)
   }
   lines.push(END)

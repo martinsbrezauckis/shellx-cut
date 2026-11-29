@@ -72,7 +72,7 @@
     {
       "name": "export.ass",
       "domain": "export",
-      "description": "Export the caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/colour/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
+      "description": "Export the caption track to ASS/SSA — the PORTABLE styled-caption standard (SRT/VTT carry no styling; ASS keeps font/size/color/position and is what ffmpeg burns via libass). karaoke:false (default) writes one styled Dialogue per caption line. karaoke:true writes WORD-LEVEL `\\k` fill (the TikTok/Hormozi look): each line's words highlight in turn, timed across the clip, with a dim SecondaryColour so the fill is visible (word timing is estimated from the line duration, proportional to word length). Default <project>/exports/captions.ass; an explicit FENCED path must end in .ass. Round-trips with captions.import (which parses .ass back to plain caption lines).",
       "args": {
         "type": "object",
         "additionalProperties": false,

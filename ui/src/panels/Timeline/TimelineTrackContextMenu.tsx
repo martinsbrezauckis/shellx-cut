@@ -1,11 +1,12 @@
-import type { ReactNode } from 'react'
-import ContextMenuFrame from '../../components/ContextMenuFrame'
+import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
+import { useControl } from '../../lib/availability/Greying'
 import { confirmAction } from '../../lib/tauri'
 import type { Project } from '../../lib/client'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import { sourceFrameMatch, type LaidItem } from './layout'
+import { matchFrameRule } from './clipMenuFacts'
 import { removeTrackState, type TimelineSurfaceMenuState } from './TimelineSurfaceMenuModel'
 
 interface TimelineTrackContextMenuProps {
@@ -17,126 +18,93 @@ interface TimelineTrackContextMenuProps {
   onClose: () => void
 }
 
-function Item({ action, title, disabled = false, danger = false, children, onClick }: {
-  action: string
-  title: string
-  disabled?: boolean
-  danger?: boolean
-  children: ReactNode
-  onClick: () => void
-}) {
-  return <button
-    className={`tl-ctx__item${danger ? ' tl-ctx__item--danger' : ''}`}
-    data-cut-track-ctx={action}
-    role="menuitem"
-    disabled={disabled}
-    title={title}
-    aria-description={disabled ? title : undefined}
-    onClick={onClick}
-  >{children}</button>
-}
+const icon = (name: Parameters<typeof Icon>[0]['name']) => <Icon name={name} size={14} />
 
-/** Track-header and locked-track context owner. Dense mixer/reorder controls
- * remain in the header; this menu only exposes discrete track operations. */
-export default function TimelineTrackContextMenu({
-  menu,
-  project,
-  allItems,
-  onSelect,
-  onRemoveTrack,
-  onClose,
-}: TimelineTrackContextMenuProps) {
+/** Track-header and locked-track context menu. A locked track gets the reduced menu: what is needed to unlock it,
+ * to look at it and to inspect its clip (GREYING.md section 3, form i). Dense mixer and reorder controls remain
+ * in the header; this menu only exposes discrete track operations. */
+export default function TimelineTrackContextMenu({ menu, project, allItems, onSelect, onRemoveTrack, onClose }: TimelineTrackContextMenuProps) {
   const { offlineAssetIds } = useOfflineMedia()
   const track = project?.tracks.find((candidate) => candidate.id === menu.trackId) ?? null
-  if (!track) return null
+  const mappedFrame = track && track.kind === 'video' ? sourceFrameMatch(project, menu.atMs, { trackId: track.id }) : null
+  const offline = !!mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
+  const matchRule = matchFrameRule(mappedFrame, offline)
+  const match = useControl('match-frame-track', matchRule ? { [matchRule]: true } : {})
   const remove = removeTrackState(track, project?.tracks ?? [])
+  // A locked track means no edit of its clips from any menu: removing it removes them, so the row greys with the unlock reason.
+  const removeAnswer = useControl('track-menu-remove', remove.enabled && track?.locked ? { 'track.locked': true } : {})
+  if (!track) return null
+  const locked = menu.kind === 'locked'
+  const item = locked && menu.itemId ? allItems.find((candidate) => candidate.id === menu.itemId) ?? null : null
+
   const toggleLock = () => {
     void runUserVerb('edit.track_lock', {
       track: track.id,
       on: !track.locked,
       rationale: `${track.locked ? 'unlock' : 'lock'} ${track.id} from track context menu`,
     }, `Could not ${track.locked ? 'unlock' : 'lock'} track ${track.id}.`)
-    onClose()
   }
   const removeTrack = () => {
     void (async () => {
       if (!await confirmAction(`Remove track “${track.id}” and its clips?\n\nThis is destructive, but undo can restore the timeline change.`, { title: 'Remove track?', okLabel: 'Remove track', cancelLabel: 'Keep track' })) return
       await onRemoveTrack(track.id)
-      onClose()
     })()
   }
-  const item = menu.kind === 'locked' && menu.itemId
-    ? allItems.find((candidate) => candidate.id === menu.itemId) ?? null
-    : null
-  const label = menu.kind === 'locked' ? `Locked track · ${track.id}` : `Track · ${track.id}`
-  const mappedFrame = track.kind === 'video'
-    ? sourceFrameMatch(project, menu.atMs, { trackId: track.id })
-    : null
-  const matchFrame = mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
-    ? { source: null, reason: 'Relink this source before matching a frame' }
-    : mappedFrame
   const openMatchFrame = () => {
-    if (!matchFrame?.source) return
-    const source = matchFrame.source
-    onClose()
+    if (!mappedFrame?.source) return
+    const source = mappedFrame.source
     requestAnimationFrame(() => {
-      document.dispatchEvent(new CustomEvent('cut:open-source-monitor', {
-        detail: { asset: source.asset, at_ms: source.srcMs },
-      }))
+      document.dispatchEvent(new CustomEvent('cut:open-source-monitor', { detail: { asset: source.asset, at_ms: source.srcMs } }))
     })
   }
-  return <ContextMenuFrame
-    x={menu.x}
-    y={menu.y}
-    menuId={menu.kind === 'locked' ? 'data-cut-locked-track-menu' : 'data-cut-track-menu'}
-    backdropId="data-cut-timeline-ctx-backdrop"
-    onClose={onClose}
-    ariaLabel={label}
-  >
-    <span className="tl-ctx__label" aria-hidden="true">{label}</span>
-    {matchFrame && <button
-      className="tl-ctx__item"
-      data-cut-action="match-frame-track"
-      data-cut-track-ctx="match-frame"
-      role="menuitem"
-      disabled={!matchFrame.source}
-      title={matchFrame.source ? `Open ${track.id}'s exact source frame at the playhead` : matchFrame.reason}
-      aria-description={!matchFrame.source ? matchFrame.reason : undefined}
-      onClick={openMatchFrame}
-    ><Icon name="screenPlay" size={14} /> Match Frame</button>}
-    {item && <Item action="inspect" title="Select this locked clip for inspection; no edit is dispatched" onClick={() => {
-      onSelect([item.id])
-      document.dispatchEvent(new CustomEvent('cut:open-ui-surface', { detail: { id: 'properties' } }))
-      onClose()
-    }}><Icon name="info" size={14} /> Inspect clip</Item>}
-    <Item action="lock" title={`${track.locked ? 'Unlock' : 'Lock'} ${track.id}`} onClick={toggleLock}>
-      <Icon name="lock" size={14} /> {track.locked ? 'Unlock track' : 'Lock track'}
-    </Item>
-    {menu.kind === 'track' && (track.kind === 'video' || track.kind === 'caption') && <Item
-      action="visibility"
-      title={track.visible === false ? `Show ${track.id} in preview and export` : `Hide ${track.id} from preview and export`}
-      onClick={() => {
+  const label = locked ? `Locked track · ${track.id}` : `Track · ${track.id}`
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label={label}
+    items={[
+    !!mappedFrame && {
+      label: 'Match Frame', icon: icon('screenPlay'), 'data-cut-action': 'match-frame-track', 'data-cut-track-ctx': 'match-frame',
+      availability: match, onSelect: openMatchFrame,
+    },
+    !!item && {
+      label: 'Inspect clip', icon: icon('info'), 'data-cut-track-ctx': 'inspect', title: 'Select this locked clip for inspection; no edit is dispatched',
+      onSelect: () => {
+        onSelect([item.id])
+        document.dispatchEvent(new CustomEvent('cut:open-ui-surface', { detail: { id: 'properties' } }))
+      },
+    },
+    {
+      label: track.locked ? 'Unlock track' : 'Lock track', icon: icon('lock'), 'data-cut-track-ctx': 'lock',
+      title: `${track.locked ? 'Unlock' : 'Lock'} ${track.id}`, onSelect: toggleLock,
+    },
+    !locked && (track.kind === 'video' || track.kind === 'caption') && {
+      label: track.visible === false ? 'Show track' : 'Hide track', icon: icon(track.visible === false ? 'redact' : 'eye'), 'data-cut-track-ctx': 'visibility',
+      title: track.visible === false ? `Show ${track.id} in preview and export` : `Hide ${track.id} from preview and export`,
+      onSelect: () => {
         void runUserVerb('edit.track_visible', {
           track: track.id,
           on: track.visible === false,
           rationale: `${track.visible === false ? 'show' : 'hide'} ${track.id} from track context menu`,
         }, `Could not change visibility for ${track.id}.`)
-        onClose()
-      }}
-    ><Icon name={track.visible === false ? 'redact' : 'eye'} size={14} /> {track.visible === false ? 'Show track' : 'Hide track'}</Item>}
-    {menu.kind === 'track' && track.kind === 'audio' && <>
-      <Item action="mute" title={track.muted ? `Unmute ${track.id}` : `Mute ${track.id}`} onClick={() => {
+      },
+    },
+    !locked && track.kind === 'audio' && {
+      label: track.muted ? 'Unmute track' : 'Mute track', icon: icon('mute'), 'data-cut-track-ctx': 'mute', title: track.muted ? `Unmute ${track.id}` : `Mute ${track.id}`,
+      onSelect: () => {
         void runUserVerb('edit.mute', { track: track.id, on: !track.muted, rationale: `${track.muted ? 'unmute' : 'mute'} ${track.id} from track context menu` }, `Could not change mute for ${track.id}.`)
-        onClose()
-      }}><Icon name="mute" size={14} /> {track.muted ? 'Unmute track' : 'Mute track'}</Item>
-      <Item action="solo" title={track.solo ? `Clear solo on ${track.id}` : `Solo ${track.id}`} onClick={() => {
+      },
+    },
+    !locked && track.kind === 'audio' && {
+      label: track.solo ? 'Clear solo' : 'Solo track', icon: icon('audioClip'), 'data-cut-track-ctx': 'solo', title: track.solo ? `Clear solo on ${track.id}` : `Solo ${track.id}`,
+      onSelect: () => {
         void runUserVerb('edit.solo', { track: track.id, on: !track.solo, rationale: `${track.solo ? 'clear solo on' : 'solo'} ${track.id} from track context menu` }, `Could not change solo for ${track.id}.`)
-        onClose()
-      }}><Icon name="audioClip" size={14} /> {track.solo ? 'Clear solo' : 'Solo track'}</Item>
-    </>}
-    {remove.enabled && <>
-      <span className="tl-ctx__sep" aria-hidden="true" />
-      <Item action="remove" danger title={remove.reason} onClick={removeTrack}><Icon name="trash" size={14} /> Remove track…</Item>
-    </>}
-  </ContextMenuFrame>
+      },
+    },
+    // A base track is never removable: the row is not drawn (today's behaviour, decided).
+    remove.enabled && { type: 'separator' },
+    remove.enabled && { label: 'Remove track…', icon: icon('trash'), danger: true, 'data-cut-track-ctx': 'remove', 'data-cut-action': 'track-menu-remove', availability: removeAnswer, onSelect: removeTrack },
+  ]}
+    onClose={() => onClose()}
+    {...(locked ? { 'data-cut-locked-track-menu': '' } : { 'data-cut-track-menu': '' })}
+  />
 }

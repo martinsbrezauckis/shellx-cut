@@ -18,6 +18,7 @@ export interface PosterChip {
   note: boolean
   /** Which state, for the debug selector. */
   kind: 'proxy' | 'composed' | 'live-failed' | 'end' | 'gap'
+  assetId?: string
 }
 
 export interface PosterChipInput {
@@ -50,24 +51,22 @@ export function posterChip(input: PosterChipInput): PosterChip | null {
   if (input.proxyBuilding) {
     return { label: 'PROXY RENDERING…', title: 'Building a smooth preview of this clip.', note: false, kind: 'proxy' }
   }
+  const { project } = input
+  const asset = project ? baseClipAsset(project, input.playheadMs) : null
+  if (asset && !input.imageAssets.has(asset) && input.failedSources.has(asset)) {
+    return {
+      label: 'STILL FRAME',
+      title: 'This clip could not play live, so a still frame is shown. Pause on a frame to check the picture.',
+      note: true,
+      kind: 'live-failed',
+      assetId: asset,
+    }
+  }
   if (input.composed) {
     return { label: 'COMPOSED FRAME', title: 'The exact composed frame, with edits applied.', note: false, kind: 'composed' }
   }
-  const { project } = input
   if (!project) return null
-  const asset = baseClipAsset(project, input.playheadMs)
-  if (asset) {
-    if (input.imageAssets.has(asset)) return null // a still image: the picture is the clip
-    if (input.failedSources.has(asset)) {
-      return {
-        label: 'STILL FRAME',
-        title: 'This clip could not play live, so a still frame is shown. Pause on a frame to check the picture.',
-        note: true,
-        kind: 'live-failed',
-      }
-    }
-    return null
-  }
+  if (asset) return null
   // Nothing on the base track here. A clip on an overlay track is a picture.
   if (input.overlayCount > 0) return null
   if (input.durationMs > 0 && input.playheadMs >= input.durationMs) {

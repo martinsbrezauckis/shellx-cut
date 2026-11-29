@@ -112,8 +112,10 @@ pub(in crate::dispatch) async fn library_add_to_project(
                     "library item '{}' not found, or its linked original is missing",
                     a.id
                 ),
-                "the linked source may have moved — re-add it, or use a copied (portable) item"
-                    .to_string(),
+                "the library has no item with this id, or its linked source is missing".to_string(),
+            )
+            .with_suggested_action(
+                "Re-add the source to the library, or choose an item copied into the library.",
             )
         })?;
     let mut result = media_import(state, json!({ "path": path.to_string_lossy() }), actor).await?;

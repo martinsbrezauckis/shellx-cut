@@ -39,14 +39,18 @@ pub fn overwrite_pinned(
         CutError::new(
             codes::INVALID_ARGS,
             format!("src_range_ms [{src_in}, {src_out}) is empty or inverted"),
-            "source range start must be strictly less than its end",
+            "the source range begins at or after its end",
         )
+        .with_suggested_action("pass src_range_ms with start before end to edit.overwrite")
     })?;
     let overwrite_end = at_ms.checked_add(duration_ms).ok_or_else(|| {
         CutError::new(
             codes::INVALID_ARGS,
             "overwrite end overflows the timeline",
-            "at_ms plus the source duration must fit in u64 milliseconds",
+            "the requested start and source duration exceed the supported timeline length",
+        )
+        .with_suggested_action(
+            "Choose an earlier at_ms or a shorter src_range_ms for edit.overwrite.",
         )
     })?;
     validate_overwrite(
@@ -125,14 +129,18 @@ fn validate_overwrite(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "edit.overwrite needs at least one destination track",
-            "pass video_track, audio_track, or both",
-        ));
+            "neither a video nor an audio destination was supplied",
+        )
+        .with_suggested_action("pass video_track, audio_track, or both to edit.overwrite"));
     }
     let source = project.assets.get(asset).ok_or_else(|| {
         CutError::new(
             codes::NOT_FOUND,
             format!("no asset '{asset}'"),
-            "import the source asset before overwriting",
+            "the source media is not in the open project",
+        )
+        .with_suggested_action(
+            "call media.import for the source file, then pass its asset id to edit.overwrite",
         )
     })?;
     if let Some(duration_ms) = source
@@ -146,7 +154,10 @@ fn validate_overwrite(
                 codes::INVALID_ARGS,
                 format!("src_out_ms {src_out} exceeds asset duration {duration_ms}ms"),
                 format!("asset '{asset}' is only {duration_ms}ms long"),
-            ));
+            )
+            .with_suggested_action(format!(
+                "Set the end of src_range_ms to {duration_ms}ms or earlier for edit.overwrite."
+            )));
         }
     }
     let mut seen = BTreeSet::new();
@@ -155,15 +166,16 @@ fn validate_overwrite(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("destination track '{track_id}' was supplied more than once"),
-                "each chosen video or audio track may be overwritten once per operation",
-            ));
+                "the same track was supplied more than once",
+            )
+            .with_suggested_action("Pass each destination track only once to edit.overwrite."));
         }
         let track = project.track(track_id).ok_or_else(|| {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no track '{track_id}'"),
-                "destination tracks must exist in the open project",
-            )
+                "this destination track is absent from the open project",
+            ).with_suggested_action("call project.state and pass a current track id as video_track or audio_track to edit.overwrite")
         })?;
         validate_overwrite_track(track, at_ms, overwrite_end, duration_ms, "overwrite")?;
     }
@@ -186,7 +198,10 @@ pub(crate) fn validate_overwrite_track(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("cannot overwrite caption track '{track_id}'"),
-            "caption timing is managed through captions.* verbs",
+            "this track holds captions rather than video or audio clips",
+        )
+        .with_suggested_action(
+            "use a video or audio track for the overwrite; change caption timing with captions.*",
         ));
     }
     if track
@@ -198,7 +213,8 @@ pub(crate) fn validate_overwrite_track(
             codes::INVALID_ARGS,
             format!("track '{track_id}' contains a caption clip on a media track"),
             "the project timeline is malformed; caption clips belong on caption tracks",
-        ));
+        )
+        .with_suggested_action("move this caption to a caption track or restore an earlier project copy, then retry the overwrite"));
     }
     for edge in [at_ms, overwrite_end] {
         if let Some((clip_id, feature)) = edge_splits_time_dependent_clip(track, edge) {

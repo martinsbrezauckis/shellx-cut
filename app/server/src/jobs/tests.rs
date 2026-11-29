@@ -35,6 +35,7 @@ fn attach_advances_seq_past_persisted_ids() {
         result: None,
         error: None,
         persistence_error: None,
+        rationale: None,
     };
     std::fs::write(
         jobs.join("job_005.json"),
@@ -81,6 +82,38 @@ fn create_persists_queued_job_before_worker_starts() {
     assert_eq!(rec.kind, "render");
     assert_eq!(rec.state, JobState::Queued);
     assert_eq!(rec.completion, None);
+}
+
+/// A verb that starts a job but writes no op keeps the agent's reason on the
+/// job record (in memory and on disk); blank text is not recorded.
+#[test]
+fn create_with_rationale_keeps_the_reason_on_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = JobManager::new(EventBus::new());
+    mgr.attach_project(dir.path()).unwrap();
+
+    let created = mgr.create_with_rationale("fetch_tool", Some("  need ffmpeg for export  "));
+    assert_eq!(created.rationale.as_deref(), Some("need ffmpeg for export"));
+    assert_eq!(
+        mgr.get(&created.job_id).unwrap().rationale.as_deref(),
+        Some("need ffmpeg for export")
+    );
+    let text = std::fs::read_to_string(
+        dir.path()
+            .join("jobs")
+            .join(format!("{}.json", created.job_id)),
+    )
+    .unwrap();
+    let on_disk: JobRecord = serde_json::from_str(&text).unwrap();
+    assert_eq!(on_disk.rationale.as_deref(), Some("need ffmpeg for export"));
+
+    let blank = mgr.create_with_rationale("fetch_tool", Some("   "));
+    assert_eq!(blank.rationale, None);
+    let none = mgr.create_with_rationale("fetch_tool", None);
+    assert_eq!(none.rationale, None);
+    assert!(!serde_json::to_string(&mgr.get(&none.job_id).unwrap())
+        .unwrap()
+        .contains("rationale"));
 }
 
 #[test]
@@ -225,6 +258,37 @@ async fn detach_waits_for_spawn_blocking_worker_to_finish() {
 }
 
 #[tokio::test]
+async fn project_switch_waits_for_a_slow_cancelled_worker() {
+    use tokio::time::{timeout, Duration};
+
+    let old = tempfile::tempdir().unwrap();
+    let next = tempfile::tempdir().unwrap();
+    let mgr = JobManager::new(EventBus::new());
+    mgr.attach_project(old.path()).unwrap();
+    let job = mgr.create("enrich");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let worker_started = started.clone();
+    mgr.spawn(&job.job_id, async move {
+        let cancellation = current_job_cancellation();
+        let _ = crate::dispatch::run_blocking("test.slow_cancel", move || {
+            worker_started.notify_one();
+            while !cancellation.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(900));
+            Ok(())
+        })
+        .await;
+    });
+    started.notified().await;
+    timeout(Duration::from_secs(4), mgr.switch_project(next.path()))
+        .await
+        .expect("the worker should stop within four seconds")
+        .expect("a worker stopping normally should not refuse the project change");
+    assert!(next.path().join("jobs").exists());
+}
+
+#[tokio::test]
 async fn switch_project_fails_closed_while_blocking_worker_is_alive() {
     use tokio::sync::Notify;
     use tokio::time::{timeout, Duration};
@@ -248,8 +312,17 @@ async fn switch_project_fails_closed_while_blocking_worker_is_alive() {
     });
     worker_started.notified().await;
 
-    let error = mgr.switch_project(next.path()).await.unwrap_err();
+    let error = timeout(Duration::from_secs(25), mgr.switch_project(next.path()))
+        .await
+        .expect("a stuck worker must be refused within the drain bound")
+        .unwrap_err();
     assert_eq!(error.code, "job_cancel_pending");
+    assert!(error.cause.contains("workers still active after 20000 ms"));
+    assert!(error
+        .suggested_action
+        .as_deref()
+        .unwrap_or_default()
+        .contains("retry"));
     assert!(
         !next.path().join("jobs").exists(),
         "next project must not attach while an old blocking worker is alive"

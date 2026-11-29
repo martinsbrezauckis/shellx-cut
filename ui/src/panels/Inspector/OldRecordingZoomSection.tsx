@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import InspectorSection from '../../components/inspector/InspectorSection'
 import { callVerb } from '../../lib/client'
 import { userVerbFailureMessage } from '../../lib/userActionFeedback'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
 
 export function OldRecordingZoomSection({
   clip,
@@ -12,6 +14,7 @@ export function OldRecordingZoomSection({
 }) {
   const [busy, setBusy] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const editableAnswer = useControl('recording-make-editable')
 
   useEffect(() => {
     setErrorText(null)
@@ -25,14 +28,14 @@ export function OldRecordingZoomSection({
         setBusy(false)
         if (!reply.ok) {
           setErrorText(
-            userVerbFailureMessage(reply, 'Could not make this recording editable.')
-              ?? 'Could not make this recording editable.',
+            userVerbFailureMessage(reply, 'This recording could not be made editable. Try again.')
+              ?? 'This recording could not be made editable. Try again.',
           )
         }
       })
       .catch(() => {
         setBusy(false)
-        setErrorText('Could not reach the editor engine. Try again.')
+        setErrorText('This recording could not be made editable. Try again.')
       })
   }
 
@@ -43,24 +46,17 @@ export function OldRecordingZoomSection({
           Turn this earlier recording into editable zooms and camera. The original video stays.
         </p>
         <div className="insp__row">
-          <button
-            type="button"
-            className="insp__btn"
+          <Button
             data-cut-action="recording-make-editable"
-            disabled={busy}
+            busy={busy}
+            availability={editableAnswer}
             onClick={makeEditable}
           >
             {busy ? 'Making editable…' : 'Make editable'}
-          </button>
+          </Button>
         </div>
         {errorText && (
-          <p
-            role="alert"
-            className="insp__hint insp__hint--error"
-            data-cut-status="recording-make-editable-error"
-          >
-            {errorText}
-          </p>
+          <p role="alert" className="insp__hint insp__hint--error" data-cut-status="recording-make-editable-error">{errorText}</p>
         )}
       </div>
     </InspectorSection>

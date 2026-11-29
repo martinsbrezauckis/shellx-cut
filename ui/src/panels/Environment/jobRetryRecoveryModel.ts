@@ -16,7 +16,7 @@ export interface JobRetryRecoveryView {
   rootJobId: string
   attempt: number
   label: string
-  terminalLabel: 'Failed' | 'Cancelled' | 'Superseded' | 'Interrupted'
+  terminalLabel: 'Failed' | 'Canceled' | 'Superseded' | 'Interrupted'
   canRetry: boolean
   /** The engine's reason and suggested next step, for a true failure. */
   failureText?: string
@@ -25,7 +25,7 @@ export interface JobRetryRecoveryView {
 }
 
 function terminalLabel(job: JobRecord): JobRetryRecoveryView['terminalLabel'] {
-  if (job.outcome === 'cancelled' || job.outcome_reason === 'user_cancelled' || job.outcome_reason === 'project_switch_cancelled') return 'Cancelled'
+  if (job.outcome === 'cancelled' || job.outcome_reason === 'user_cancelled' || job.outcome_reason === 'project_switch_cancelled') return 'Canceled'
   if (job.outcome === 'superseded' || job.outcome_reason === 'superseded') return 'Superseded'
   if (job.outcome === 'interrupted' || job.outcome_reason === 'restart_interrupted') return 'Interrupted'
   return 'Failed'
@@ -50,14 +50,14 @@ export function failedJobRetryViews(records: JobRecord[]): JobRetryRecoveryView[
     .map((job) => {
       const terminal = terminalLabel(job)
       const engineEligible = job.retry?.eligible === true
-      const canRetry = engineEligible && terminal !== 'Cancelled' && terminal !== 'Superseded'
+      const canRetry = engineEligible && terminal !== 'Canceled' && terminal !== 'Superseded'
       const unavailableReason = canRetry
         ? undefined
-        : terminal === 'Cancelled'
-          ? 'Cancelled jobs are not retried automatically.'
+        : terminal === 'Canceled'
+          ? 'Canceled work is not retried.'
           : terminal === 'Superseded'
-            ? 'Superseded jobs are not retried automatically.'
-            : job.retry?.reason ?? 'This job has no engine-owned retry recipe.'
+            ? 'Replaced work is not retried.'
+            : job.retry?.reason ?? 'This work cannot be retried. Run it again from where you started it.'
       return {
         jobId: job.job_id,
         kind: job.kind,
@@ -83,5 +83,5 @@ export function retryAdmissionLine(admission: {
   root_job_id: string
   attempt: number
 }): string {
-  return `Retry queued · attempt ${admission.attempt} · retry of ${admission.retry_of} · root ${admission.root_job_id}`
+  return `Retry started (attempt ${admission.attempt}).`
 }

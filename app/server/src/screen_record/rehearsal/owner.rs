@@ -21,9 +21,10 @@ pub(super) fn mint_handle() -> Result<String, CutError> {
     getrandom::fill(&mut random).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "could not issue a rehearsal playback handle",
+            "could not prepare rehearsal playback",
             error.to_string(),
         )
+        .with_suggested_action("Try the rehearsal again; if it still fails, restart ShellX Cut.")
     })?;
     Ok(format!("rehearsal_{}", hex::encode(random)))
 }
@@ -45,6 +46,7 @@ pub(super) fn owned_root() -> Result<tempfile::TempDir, CutError> {
                 "could not create the disposable rehearsal workspace",
                 error.to_string(),
             )
+            .with_suggested_action("Free space and check access to the temporary folder, then start the rehearsal again.")
         })
 }
 

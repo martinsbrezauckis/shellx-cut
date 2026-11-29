@@ -72,6 +72,7 @@ pub(super) fn scan(
                 return Err(cache_error(
                     "cache ownership cannot be verified",
                     "a cache root cannot be inspected",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ))
             }
             Ok(_) => {}
@@ -80,6 +81,7 @@ pub(super) fn scan(
             cache_error(
                 "cache ownership cannot be verified",
                 "a cache root cannot be resolved",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
         roots.push(RootIdentity { kind, canonical });
@@ -88,6 +90,7 @@ pub(super) fn scan(
             cache_error(
                 "cache ownership cannot be verified",
                 "a cache root cannot be listed",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
         let mut total = 0usize;
@@ -97,12 +100,14 @@ pub(super) fn scan(
                 return Err(cache_error(
                     "cache ownership cannot be verified",
                     "a cache root exceeds the bounded cleanup inventory",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             let entry = entry.map_err(|_| {
                 cache_error(
                     "cache ownership cannot be verified",
                     "a cache entry cannot be listed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?;
             let name = entry.file_name();
@@ -111,6 +116,7 @@ pub(super) fn scan(
                 cache_error(
                     "cache ownership cannot be verified",
                     "a cache filename is not valid text",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?;
             let owned = ledger.entries.get(&entry_key).is_some_and(|record| {
@@ -122,6 +128,7 @@ pub(super) fn scan(
                 return Err(cache_error(
                     "cache ownership cannot be verified",
                     "a cache root contains an unowned, pending, legacy, or unexpected entry",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             counts[index].files = counts[index].files.saturating_add(1);
@@ -150,12 +157,14 @@ pub(super) fn scan(
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger has entries without matching cache files",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     if ledger.entries.values().any(|entry| !entry.is_ready()) {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "a deterministic cache rebuild is pending recovery",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok((snapshot, roots, targets, counts))

@@ -301,17 +301,21 @@ function meanLuma(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
   const probe = document.createElement('canvas')
   probe.width = cw
   probe.height = ch
-  const pctx = probe.getContext('2d')
-  if (!pctx) return 0
-  if (!allowDraw(budget)) return null
-  pctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, cw, ch)
-  const data = pctx.getImageData(0, 0, cw, ch).data
-  let sum = 0
-  for (let i = 0; i < data.length; i += 4) {
-    if (i % 256 === 0 && timeUp(budget)) return null
-    sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+  try {
+    const pctx = probe.getContext('2d')
+    if (!pctx) return 0
+    if (!allowDraw(budget)) return null
+    pctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, cw, ch)
+    const data = pctx.getImageData(0, 0, cw, ch).data
+    let sum = 0
+    for (let i = 0; i < data.length; i += 4) {
+      if (i % 256 === 0 && timeUp(budget)) return null
+      sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
+    }
+    return sum / (data.length / 4)
+  } finally {
+    probe.width = 0; probe.height = 0
   }
-  return sum / (data.length / 4)
 }
 
 export type SkipReason = 'foreign' | 'limit' | 'deadline'
@@ -328,6 +332,7 @@ export interface BackgroundReport {
 
 export interface RepairOptions {
   covers?: OpaqueMediaCovers
+  onRepair?: (element: Element, picture: string) => void
   budgetMs?: number
   maxImages?: number
   imageTimeoutMs?: number
@@ -409,42 +414,62 @@ export async function repairBackgrounds(
       const expected = document.createElement('canvas')
       expected.width = Math.max(1, Math.min(32, Math.round(dw)))
       expected.height = Math.max(1, Math.min(32, Math.round(dh)))
-      const ectx = expected.getContext('2d')
-      if (!ectx) continue
-      ectx.scale(expected.width / el.w, expected.height / el.h)
-      for (const l of [...loaded].reverse()) {
-        if (!drawImageLayer(ectx, images.get(l.url!)!, l, el.w, el.h, budget)) break
-      }
-      if (budget.partial) break
-      const wantLuma = meanLuma(ectx, 0, 0, expected.width, expected.height, budget)
-      if (wantLuma === null) break
-      // Too dark to tell a black box from a dark picture: leave it.
-      if (wantLuma < 12) continue
-      const gotLuma = meanLuma(ctx, dx, dy, dw, dh, budget)
-      if (gotLuma === null) break
-      // A dark overlay lowers the luminance to 54 % at most; far below that is blank.
-      if (gotLuma >= wantLuma * 0.45) continue
-      ctx.save()
-      if (el.element) covers.clip(ctx, el.element, { x: el.x, y: el.y, w: el.w, h: el.h }, origin, scale)
-      ctx.beginPath()
-      ctx.rect(dx, dy, dw, dh)
-      ctx.clip()
-      ctx.translate(dx, dy)
-      ctx.scale(scale, scale)
-      // Layers are listed top first: paint bottom up.
       try {
-        for (const l of [...el.layers].reverse()) {
-          if (budget.partial || timeUp(budget)) break
-          if (l.url) {
-            const img = images.get(l.url)
-            if (img && !drawImageLayer(ctx, img, l, el.w, el.h, budget)) break
-          } else drawGradientLayer(ctx, l.raw, el.w, el.h, budget)
+        const ectx = expected.getContext('2d')
+        if (!ectx) continue
+        ectx.scale(expected.width / el.w, expected.height / el.h)
+        for (const l of [...loaded].reverse()) {
+          if (!drawImageLayer(ectx, images.get(l.url!)!, l, el.w, el.h, budget)) break
         }
+        if (budget.partial) break
+        const wantLuma = meanLuma(ectx, 0, 0, expected.width, expected.height, budget)
+        if (wantLuma === null) break
+        // A very dark image cannot be distinguished reliably from a blank box.
+        // Put it in the page copy even when the sampled luminance is inconclusive.
+        if (!options.onRepair && wantLuma < 12) continue
+        if (!options.onRepair || wantLuma >= 32) {
+          const gotLuma = meanLuma(ctx, dx, dy, dw, dh, budget)
+          if (gotLuma === null) break
+          if (gotLuma >= wantLuma * 0.45) continue
+        }
+        // A page capture can insert this repair into the detached copy before
+        // its final raster, allowing the page to paint every cover above it.
+        const patch = options.onRepair && el.element ? document.createElement('canvas') : null
+        const patchScale = Math.min(1, 2048 / dw, 2048 / dh)
+        if (patch) { patch.width = Math.max(1, Math.round(dw * patchScale)); patch.height = Math.max(1, Math.round(dh * patchScale)) }
+        try {
+          const patchContext = patch?.getContext('2d')
+          if (patch && !patchContext) throw new Error('the background picture could not be prepared')
+          const target = patchContext ?? ctx
+          target.save()
+          if (!patch && el.element) covers.clip(target, el.element, { x: el.x, y: el.y, w: el.w, h: el.h }, origin, scale)
+          target.beginPath()
+          target.rect(patch ? 0 : dx, patch ? 0 : dy, patch ? patch.width : dw, patch ? patch.height : dh)
+          target.clip()
+          if (!patch) target.translate(dx, dy)
+          target.scale(scale * (patch ? patchScale : 1), scale * (patch ? patchScale : 1))
+          try {
+            for (const l of [...el.layers].reverse()) {
+              if (budget.partial || timeUp(budget)) break
+              if (l.url) {
+                const img = images.get(l.url)
+                if (img && !drawImageLayer(target, img, l, el.w, el.h, budget)) break
+              } else drawGradientLayer(target, l.raw, el.w, el.h, budget)
+            }
+          } finally {
+            target.restore()
+          }
+          if (patch && el.element) {
+            options.onRepair?.(el.element, patch.toDataURL('image/png'))
+          }
+        } finally {
+          if (patch) { patch.width = 0; patch.height = 0 }
+        }
+        if (budget.partial) break
+        for (const l of loaded) if (!report.redrawn.includes(l.url!)) report.redrawn.push(l.url!)
       } finally {
-        ctx.restore()
+        expected.width = 0; expected.height = 0
       }
-      if (budget.partial) break
-      for (const l of loaded) if (!report.redrawn.includes(l.url!)) report.redrawn.push(l.url!)
     }
   } finally {
     clearTimeout(deadline)
@@ -486,7 +511,7 @@ export function backgroundNotes(report: BackgroundReport): string[] {
   const notes: string[] = []
   if (report.redrawn.length > 0) {
     notes.push(
-      `${report.redrawn.length} CSS background image${report.redrawn.length === 1 ? '' : 's'} could not be rasterized by this web view's DOM capture and ${report.redrawn.length === 1 ? 'was' : 'were'} drawn from the loaded image instead: ${report.redrawn.slice(0, 3).map(shortUrl).join(', ')}`,
+      `${report.redrawn.length} CSS background image${report.redrawn.length === 1 ? '' : 's'} ${report.redrawn.length === 1 ? 'was' : 'were'} prepared from the loaded image for this picture: ${report.redrawn.slice(0, 3).map(shortUrl).join(', ')}`,
     )
   }
   if (report.missing.length > 0) {

@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Button } from '../../ds/controls'
+import { NumberField, Select, type SelectEntry } from '../../ds/inputs'
+import { Popover, type PopoverCloseReason } from '../../ds/overlays'
+import { useControl } from '../../lib/availability/Greying'
+import { conditionsOf } from './clipMenuFacts'
 import { getTransitionsCatalog, type TransitionCatalogEntry } from '../../lib/catalogs'
-import type { Seam } from './layout'
+import { crossfadeStartStyle, type Seam } from './layout'
 
 const XFADE_DEFAULT_MS = 500
 
@@ -23,16 +28,36 @@ const TRANSITION_STYLES_FALLBACK = [
   'hlwind', 'hrwind', 'vuwind', 'vdwind',
 ] as const
 
+/** The catalog names are ffmpeg's codenames; a person reads words. A name that is not here is shown with a capital letter. */
+const STYLE_LABELS: Record<string, string> = {
+  dissolve: 'Dissolve', fade: 'Fade', fadeblack: 'Fade through black', fadewhite: 'Fade through white', fadegrays: 'Fade through gray',
+  fadefast: 'Fast fade', fadeslow: 'Slow fade',
+  wipeleft: 'Wipe left', wiperight: 'Wipe right', wipeup: 'Wipe up', wipedown: 'Wipe down',
+  wipetl: 'Wipe from top left', wipetr: 'Wipe from top right', wipebl: 'Wipe from bottom left', wipebr: 'Wipe from bottom right',
+  slideleft: 'Slide left', slideright: 'Slide right', slideup: 'Slide up', slidedown: 'Slide down',
+  smoothleft: 'Smooth slide left', smoothright: 'Smooth slide right', smoothup: 'Smooth slide up', smoothdown: 'Smooth slide down',
+  coverleft: 'Cover left', coverright: 'Cover right', coverup: 'Cover up', coverdown: 'Cover down',
+  revealleft: 'Reveal left', revealright: 'Reveal right', revealup: 'Reveal up', revealdown: 'Reveal down',
+  circleopen: 'Circle open', circleclose: 'Circle close', circlecrop: 'Circle crop', rectcrop: 'Rectangle crop',
+  horzopen: 'Horizontal open', horzclose: 'Horizontal close', vertopen: 'Vertical open', vertclose: 'Vertical close',
+  diagtl: 'Diagonal from top left', diagtr: 'Diagonal from top right', diagbl: 'Diagonal from bottom left', diagbr: 'Diagonal from bottom right',
+  hlslice: 'Slices from the left', hrslice: 'Slices from the right', vuslice: 'Slices from the bottom', vdslice: 'Slices from the top',
+  radial: 'Radial', pixelize: 'Pixelate', hblur: 'Horizontal blur', distance: 'Distance', squeezeh: 'Squeeze horizontal', squeezev: 'Squeeze vertical',
+  zoomin: 'Zoom in', hlwind: 'Wind from the left', hrwind: 'Wind from the right', vuwind: 'Wind from the bottom', vdwind: 'Wind from the top',
+}
+export const styleLabel = (name: string): string => Object.hasOwn(STYLE_LABELS, name) ? STYLE_LABELS[name] : `${name.charAt(0).toUpperCase()}${name.slice(1)}`
+
 interface CrossfadePopoverProps {
   seam: Seam
   leftPx: number
   topPx: number
   onApply: (durationMs: number, transition: string) => void
-  onClose: () => void
+  onClose: (reason: PopoverCloseReason) => void
 }
 
 /** Crossfade duration editor for a selected seam. The parent owns the actual
- * edit.crossfade dispatch; this component owns the floating control surface. */
+ * edit.crossfade dispatch; this component owns the floating control surface: a 1 px anchor where the seam is (the layer treats a zero-size anchor as out of sight)
+ * (inside the scrolling content, so the popover follows it) and the shared Popover drawn in the layer root. */
 export default function CrossfadePopover({
   seam,
   leftPx,
@@ -41,92 +66,68 @@ export default function CrossfadePopover({
   onClose,
 }: CrossfadePopoverProps) {
   const [val, setVal] = useState<number>(seam.xfadeMs > 0 ? seam.xfadeMs : XFADE_DEFAULT_MS)
-  const [style, setStyle] = useState<string>('dissolve')
+  const [style, setStyle] = useState<string>(() => crossfadeStartStyle(seam))
   const [catalog, setCatalog] = useState<TransitionCatalogEntry[]>([])
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [anchor, setAnchor] = useState<HTMLSpanElement | null>(null)
+  const clear = useControl('clear-xfade', conditionsOf(seam.xfadeMs === 0 && 'timeline.crossfade-none'))
 
   useEffect(() => {
-    inputRef.current?.focus()
-    inputRef.current?.select()
     let live = true
     void getTransitionsCatalog().then((c) => { if (live) setCatalog(c.transitions) })
     return () => { live = false }
   }, [])
 
-  const grouped = useMemo(() => {
-    const m = new Map<string, TransitionCatalogEntry[]>()
-    for (const t of catalog) {
-      const arr = m.get(t.category) ?? []
-      arr.push(t)
-      m.set(t.category, arr)
-    }
-    return m
-  }, [catalog])
+  const options = useMemo<SelectEntry[]>(() => {
+    // A stored style the list does not know (a newer file) stays selectable by its own name, so Apply never swaps it silently.
+    const known = new Set<string>(catalog.length === 0 ? TRANSITION_STYLES_FALLBACK : catalog.map((t) => t.name))
+    const extra: SelectEntry[] = known.has(style) ? [] : [{ value: style, label: styleLabel(style) }]
+    if (catalog.length === 0) return [...extra, ...TRANSITION_STYLES_FALLBACK.map((s) => ({ value: s, label: styleLabel(s) }))]
+    const groups = new Map<string, TransitionCatalogEntry[]>()
+    for (const t of catalog) groups.set(t.category, [...(groups.get(t.category) ?? []), t])
+    return [...extra, ...[...groups.entries()].map(([group, items]) => ({
+      group,
+      options: items.map((t) => ({ value: t.name, label: styleLabel(t.name), title: t.description })),
+    }))]
+  }, [catalog, style])
 
   return (
-    <div
-      className="tl-xfade-pop"
-      data-cut-xfade-pop={`${seam.leftId}:${seam.rightId}`}
-      style={{ left: leftPx, top: topPx }}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      <div className="tl-xfade-pop__title">
-        crossfade <span className="tl-xfade-pop__clips">{seam.leftId} → {seam.rightId}</span>
-      </div>
-      <div className="tl-xfade-pop__row">
-        <input
-          ref={inputRef}
-          className="tl-xfade-pop__input"
-          data-cut-xfade-input
-          type="number"
+    <>
+      <span ref={setAnchor} data-cut-xfade-anchor="" aria-hidden="true" style={{ position: 'absolute', left: leftPx, top: topPx, width: 1, height: 1 }} />
+      <Popover
+        anchor={anchor}
+        align="center"
+        size="sm"
+        title="Crossfade"
+        data-cut-xfade-pop={`${seam.leftId}:${seam.rightId}`}
+        onClose={onClose}
+        actions={
+          <>
+            <Button variant="primary" data-cut-action="apply-xfade" onClick={() => onApply(val, style)}>Apply</Button>
+            <Button variant="quiet" data-cut-action="clear-xfade" availability={clear} reasonPlace="inline" onClick={() => onApply(0, style)}>Clear</Button>
+          </>
+        }
+      >
+        <NumberField
+          label="Length"
+          unit="ms"
           min={0}
           step={50}
           value={val}
-          onChange={(e) => setVal(Math.max(0, Math.round(Number(e.target.value) || 0)))}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') onApply(val, style)
-            else if (e.key === 'Escape') onClose()
-          }}
+          data-cut-xfade-input=""
+          onPreview={(v) => setVal(Math.max(0, Math.round(v)))}
+          onCommit={(v) => setVal(Math.max(0, Math.round(v)))}
+          onKeyDown={(event) => { if (event.key === 'Enter') onApply(val, style) }}
         />
-        <span className="tl-xfade-pop__unit">ms</span>
-      </div>
-      <div className="tl-xfade-pop__row">
-        <select
-          className="tl-xfade-pop__style"
-          data-cut-xfade-style
+        <Select
+          aria-label="Transition style"
+          data-cut-xfade-style=""
           data-cut-xfade-style-count={catalog.length || undefined}
+          options={options}
           value={style}
-          onChange={(e) => setStyle(e.target.value)}
-          title="transition style"
-        >
-          {catalog.length > 0
-            ? [...grouped.entries()].map(([cat, items]) => (
-                <optgroup key={cat} label={cat}>
-                  {items.map((t) => (
-                    <option key={t.name} value={t.name} title={t.description}>{t.name}</option>
-                  ))}
-                </optgroup>
-              ))
-            : TRANSITION_STYLES_FALLBACK.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-        </select>
-      </div>
-      <div className="tl-xfade-pop__note">The transition overlaps the two clips and shortens the timeline.</div>
-      <div className="tl-xfade-pop__actions">
-        <button className="tl-xfade-pop__btn tl-xfade-pop__btn--primary" data-cut-action="apply-xfade" onClick={() => onApply(val, style)}>
-          Apply
-        </button>
-        <button
-          className="tl-xfade-pop__btn"
-          data-cut-action="clear-xfade"
-          disabled={seam.xfadeMs === 0}
-          title={seam.xfadeMs === 0 ? 'no crossfade to clear' : 'remove the crossfade (hard cut)'}
-          onClick={() => onApply(0, style)}
-        >
-          Clear
-        </button>
-      </div>
-    </div>
+          onChange={(value) => setStyle(String(value))}
+        />
+        <p className="tl-xfade-pop__note">The transition overlaps the two clips and shortens the timeline.</p>
+      </Popover>
+    </>
   )
 }

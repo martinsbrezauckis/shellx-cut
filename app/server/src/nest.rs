@@ -52,8 +52,11 @@ pub struct BakedNest {
 fn io_err(ctx: &str, e: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("nest bake: {ctx}: {e}"),
-        "failed writing/reading the nest bake cache",
+        format!("Could not prepare the compound clip: {ctx}: {e}"),
+        "the project could not read or save the compound clip preview",
+    )
+    .with_suggested_action(
+        "Check disk space and write access to the project folder, then try again.",
     )
 }
 
@@ -139,9 +142,10 @@ pub fn ensure_baked(
     if edl.duration_ms == 0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("nest '{}' is empty — nothing to bake", nest.id),
-            "a nest must contain at least one clip to render",
-        ));
+            format!("compound clip '{}' is empty", nest.id),
+            "the compound clip has no content to render",
+        )
+        .with_suggested_action("Add a clip to the compound clip before rendering it."));
     }
     let tag = nest_cache_tag(&sub, &edl);
     // Created only through plain project folders (no link or junction).
@@ -212,7 +216,7 @@ pub fn ensure_baked(
             });
         }
         let _ = std::fs::remove_file(&tmp);
-        return Err(io_err("finalise baked nest", error));
+        return Err(io_err("finalize baked nest", error));
     }
     cut_media::cache_trust::remember(&out);
     Ok(BakedNest {

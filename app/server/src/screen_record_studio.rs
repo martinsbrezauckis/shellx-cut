@@ -142,9 +142,10 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
     let meta = path.metadata().map_err(|e| {
         CutError::new(
             error_codes::IO,
-            format!("could not stat {}: {e}", path.display()),
-            "reading Studio event metadata failed",
+            format!("could not inspect Studio changes at {}", path.display()),
+            e.to_string(),
         )
+        .with_suggested_action("Check access to the named file, then try the recording edit again.")
     })?;
     if meta.len() > MAX_STUDIO_EVENTS_JSON_BYTES {
         return Err(CutError::new(
@@ -155,14 +156,15 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
                 MAX_STUDIO_EVENTS_JSON_BYTES
             ),
             format!("oversized Studio event metadata at {}", path.display()),
-        ));
+        ).with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording."));
     }
     let bytes = std::fs::read(path).map_err(|e| {
         CutError::new(
             error_codes::IO,
             format!("could not read {}: {e}", path.display()),
-            "reading Studio event metadata failed",
+            e.to_string(),
         )
+        .with_suggested_action("Check access to the named file, then try the recording edit again.")
     })?;
     let log: StudioEventLog = serde_json::from_slice(&bytes).map_err(|e| {
         CutError::new(
@@ -170,6 +172,7 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
             format!("studio-events.json is not valid JSON: {e}"),
             format!("malformed Studio event metadata at {}", path.display()),
         )
+        .with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording.")
     })?;
     if log.version != STUDIO_EVENTS_VERSION {
         return Err(CutError::new(
@@ -179,7 +182,7 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
                 "expected studio-events.json version {}",
                 STUDIO_EVENTS_VERSION
             ),
-        ));
+        ).with_suggested_action("Open this recording with a version of Cut that supports its Studio changes, or restore a matching backup."));
     }
     if log.events.len() > MAX_STUDIO_EVENTS {
         return Err(CutError::new(
@@ -189,8 +192,8 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
                 log.events.len(),
                 MAX_STUDIO_EVENTS
             ),
-            "Recording Studio event metadata must be bounded",
-        ));
+            "the saved Studio changes exceed the allowed number of events",
+        ).with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording."));
     }
     for event in &log.events {
         validate_studio_event(event)?;
@@ -324,8 +327,9 @@ fn studio_event_to_webcam_keyframe(
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unsupported camera Studio event kind '{}'", event.kind),
-            "only camera visibility and transform events can patch the EditPlan",
-        )),
+            "this camera change is not a visibility or placement change",
+        )
+        .with_suggested_action("Use a camera visibility or placement change, then try again.")),
     })
 }
 
@@ -341,8 +345,9 @@ fn studio_shape_to_record_shape(
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unsupported camera shape '{shape}'"),
-            "shape must be circle or rounded_rect",
-        )),
+            format!("the supplied shape value is '{shape}'"),
+        )
+        .with_suggested_action("Pass shape as circle or rounded_rect.")),
     }
 }
 
@@ -359,29 +364,36 @@ fn studio_background_to_record_background(
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unsupported Studio background '{background}'"),
-            "background must be gradient, solid, blur_screen, or none",
-        )),
+            format!("the supplied background value is '{background}'"),
+        )
+        .with_suggested_action("Pass background as gradient, solid, blur_screen, or none.")),
     }
 }
 
 pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError> {
-    let invalid = |field: &str, cause: &str| {
+    let invalid = |field: &str, cause: &str, action: &str| {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("Studio event {field} is invalid"),
             cause.to_string(),
         )
+        .with_suggested_action(action)
     };
 
     if event.t_ms > MAX_STUDIO_EVENT_T_MS {
-        return Err(invalid("t_ms", "t_ms must be at most 24 hours"));
+        return Err(invalid(
+            "t_ms",
+            "the change is more than 24 hours into the recording",
+            "Pass t_ms at most 86400000.",
+        ));
     }
     match (event.source.as_str(), event.kind.as_str()) {
         ("camera", "visibility") => {
             if event.visible.is_none() {
                 return Err(invalid(
                     "visible",
-                    "camera visibility events require visible:true|false",
+                    "the camera visibility change has no visible value",
+                    "Pass visible as true or false.",
                 ));
             }
             validate_no_camera_transform(event)?;
@@ -395,7 +407,8 @@ pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError>
             if !has_transform {
                 return Err(invalid(
                     "transform",
-                    "camera transform events require x, y, size, shape, or radius",
+                    "the camera placement change has no placement fields",
+                    "Pass at least one of x, y, size, shape, or radius.",
                 ));
             }
             validate_camera_transform(event)?;
@@ -412,7 +425,8 @@ pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError>
             {
                 return Err(invalid(
                     "reset",
-                    "camera layout reset has no payload fields",
+                    "the camera reset includes extra fields",
+                    "Remove the extra fields from the camera reset.",
                 ));
             }
         }
@@ -421,7 +435,8 @@ pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError>
                 if label.chars().count() > 120 {
                     return Err(invalid(
                         "label",
-                        "marker label must be at most 120 characters",
+                        "the marker label exceeds 120 characters",
+                        "Shorten the marker label to at most 120 characters.",
                     ));
                 }
             }
@@ -431,7 +446,8 @@ pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError>
             let Some(background) = event.background.as_deref() else {
                 return Err(invalid(
                     "background",
-                    "background style events require background",
+                    "the background change has no background value",
+                    "Pass background as gradient, solid, blur_screen, or none.",
                 ));
             };
             let _ = studio_background_to_record_background(background)?;
@@ -440,7 +456,8 @@ pub(crate) fn validate_studio_event(event: &StudioEvent) -> Result<(), CutError>
         _ => {
             return Err(invalid(
                 "source",
-                "supported events are camera visibility, transform, reset, background style, and recording marker",
+                "the source and kind do not name a supported Studio change",
+                "Use camera visibility, transform, or reset; background style; or recording marker.",
             ));
         }
     }
@@ -459,44 +476,63 @@ fn validate_no_camera_transform(event: &StudioEvent) -> Result<(), CutError> {
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         "Studio event transform fields are invalid",
-        "only camera transform events may include x, y, size, shape, or radius",
-    ))
+        "this change is not a camera placement change but includes placement fields",
+    )
+    .with_suggested_action("Remove x, y, size, shape, and radius from this change."))
 }
 
 fn validate_camera_transform(event: &StudioEvent) -> Result<(), CutError> {
-    let invalid = |field: &str, cause: &str| {
+    let invalid = |field: &str, cause: &str, action: &str| {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("Studio event {field} is invalid"),
             cause.to_string(),
         )
+        .with_suggested_action(action)
     };
     if let Some(x) = event.x {
         if !(x.is_finite() && (0.0..=1.0).contains(&x)) {
-            return Err(invalid("x", "x must be a normalized fraction in [0, 1]"));
+            return Err(invalid(
+                "x",
+                "x is outside the supported range",
+                "Pass x between 0 and 1.",
+            ));
         }
     }
     if let Some(y) = event.y {
         if !(y.is_finite() && (0.0..=1.0).contains(&y)) {
-            return Err(invalid("y", "y must be a normalized fraction in [0, 1]"));
+            return Err(invalid(
+                "y",
+                "y is outside the supported range",
+                "Pass y between 0 and 1.",
+            ));
         }
     }
     if let Some(size) = event.size {
         if !(size.is_finite() && size > 0.0 && size <= 1.0) {
             return Err(invalid(
                 "size",
-                "size must be a normalized fraction in (0, 1]",
+                "size is outside the supported range",
+                "Pass size greater than 0 and at most 1.",
             ));
         }
     }
     if let Some(shape) = &event.shape {
         if shape != "circle" && shape != "rounded_rect" {
-            return Err(invalid("shape", "shape must be circle or rounded_rect"));
+            return Err(invalid(
+                "shape",
+                "the camera shape is not supported",
+                "Pass shape as circle or rounded_rect.",
+            ));
         }
     }
     if let Some(radius) = event.radius {
         if !(radius.is_finite() && radius >= 0.0) {
-            return Err(invalid("radius", "radius must be finite and >= 0"));
+            return Err(invalid(
+                "radius",
+                "radius is negative or not finite",
+                "Pass a finite radius of 0 or more.",
+            ));
         }
     }
     Ok(())
@@ -744,7 +780,11 @@ mod tests {
         };
         assert!(validate_studio_event(&event).is_ok());
         event.x = Some(0.2);
-        assert!(validate_studio_event(&event).is_err());
+        let error = validate_studio_event(&event).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Remove the extra fields from the camera reset.")
+        );
         event.x = None;
         event.visible = Some(false);
         assert!(validate_studio_event(&event).is_err());

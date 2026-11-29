@@ -10,7 +10,7 @@
 //
 // This panel shows the whole honest picture over the narrow bridge
 // (lib/tauri.ts): current status ("available vX" / "you're on the latest" /
-// the exact failure text / the Linux deb-rpm explanation), a "checked N ago"
+// a bounded failure sentence / the Linux deb-rpm explanation), a "checked N ago"
 // timestamp, a manual "Check for updates" button (works even when automatic
 // checks are off — an explicit click is its own consent), an "Install &
 // restart" action while an update is offered (the shell still runs the native
@@ -23,10 +23,13 @@
 // lib/tauri (bridge), lib/updateState (pure model).
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { Button } from '../../ds/controls'
+import { useControl } from '../../lib/availability'
 import type { DoctorReport } from '../../lib/doctor'
 import {
   checkForUpdatesNow,
   getShellUpdateState,
+  getLaunchUpdatePreference,
   installUpdateNow,
   isTauri,
   onShellUpdateState,
@@ -38,13 +41,16 @@ import {
   describeUpdateStatus,
   formatCheckedAgo,
   releaseNotesUrl,
+  safeUpdateError,
   shouldShowUpdateButton,
   type ShellUpdateState,
 } from '../../lib/updateState'
+import { updateChecksView } from '../../lib/updateChecks'
 import './about-update.css'
 
 export default function About({ report }: { report: DoctorReport | null }) {
   const version = report?.app_version ?? '—'
+  const [automaticChecks, setAutomaticChecks] = useState<boolean | null>(null)
   const [snapshot, setSnapshot] = useState<ShellUpdateState | null>(null)
   // Local honest feedback when the BRIDGE itself fails (distinct from the
   // shell reporting a failed check inside a valid snapshot).
@@ -66,6 +72,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
       setBridgeError(null)
       return
     }
+    void getLaunchUpdatePreference().then((preference) => { if (live.current) setAutomaticChecks(preference?.check_on_launch ?? null) })
     void getShellUpdateState().then((state) => {
       if (live.current && state) setSnapshot(state)
     })
@@ -79,11 +86,13 @@ export default function About({ report }: { report: DoctorReport | null }) {
     })
     const onRefresh = () => refresh()
     document.addEventListener('cut:refresh-update-state', onRefresh)
+    document.addEventListener('cut:refresh-update-preference', onRefresh)
     const tick = setInterval(() => setNowMs(Date.now()), 30_000)
     return () => {
       live.current = false
       off()
       document.removeEventListener('cut:refresh-update-state', onRefresh)
+      document.removeEventListener('cut:refresh-update-preference', onRefresh)
       clearInterval(tick)
     }
   }, [refresh])
@@ -118,9 +127,15 @@ export default function About({ report }: { report: DoctorReport | null }) {
   // render prose only (no dead controls — nothing here can act there).
   const desktop = snapshot !== null
   const status = describeUpdateStatus(snapshot)
+  // Linux (deb/rpm) makes no update request: no "automatic checks are on" line and its own paragraph below.
+  const checksView = updateChecksView(snapshot, automaticChecks)
   const checkedAgo = snapshot ? formatCheckedAgo(snapshot.checked_at, nowMs) : null
   const installable = shouldShowUpdateButton(snapshot)
-  const busy = requestingCheck || requestingInstall || !!snapshot?.checking || !!snapshot?.installing
+  const checking = requestingCheck || !!snapshot?.checking
+  const installing = requestingInstall || !!snapshot?.installing
+  // Own work is shown busy by the button itself; the other button waits (one update job at a time).
+  const checkControl = useControl('about-check-updates', { 'operation.running': installing })
+  const installControl = useControl('about-install-update', { 'operation.running': checking })
 
   const openLink = (destination: AboutLinkDestination, version?: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     void handleAboutLinkClick(destination, version, event, (message) => {
@@ -137,7 +152,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
         </span>
       </div>
       <p className="env-about-tag">
-        Agent-first video editor — every edit is a verb, every render ships a measured receipt.
+        Agent-native video editor that you and an AI assistant can use together.
       </p>
 
       {desktop && (
@@ -152,10 +167,11 @@ export default function About({ report }: { report: DoctorReport | null }) {
             {/* The available state can carry a fresh failure too (e.g. a later
                 check or install attempt failed) — show both honestly. */}
             {snapshot?.status === 'available' && snapshot.error && !snapshot.checking && !snapshot.installing && (
-              <span className="env-about-status-error"> Last attempt failed: {snapshot.error}</span>
+              <span className="env-about-status-error"> Last attempt failed: {safeUpdateError(snapshot.error)}</span>
             )}
             {bridgeError && <span className="env-about-status-error"> {bridgeError}</span>}
           </p>
+          {checksView.aboutAutomaticLine && <p data-cut-about-automatic-checks>{checksView.aboutAutomaticLine}</p>}
           {checkedAgo && (
             <p className="env-about-checked" data-cut-about-update-checked={snapshot?.checked_at ?? ''}>
               {checkedAgo}
@@ -163,38 +179,43 @@ export default function About({ report }: { report: DoctorReport | null }) {
           )}
           {snapshot?.supported && (
             <div className="env-about-update-actions">
-              <button
-                type="button"
-                className="env-btn env-btn--secondary env-btn--sm"
+              <Button
+                size="sm"
                 data-cut-about-check-updates
-                disabled={busy}
-                aria-busy={requestingCheck || !!snapshot?.checking}
-                title="Contact GitHub once now to read the signed release feed — works even when automatic checks are off"
+                data-cut-action="about-check-updates"
+                availability={checkControl}
+                busy={checking}
+                tooltip="Contact GitHub once now to read the signed release feed. Works even when automatic checks are off."
                 onClick={() => void checkNow()}
               >
-                {requestingCheck || snapshot?.checking ? 'Checking…' : 'Check for updates'}
-              </button>
+                {checking ? 'Checking…' : 'Check for updates'}
+              </Button>
               {installable && (
-                <button
-                  type="button"
-                  className="env-btn env-btn--primary env-btn--sm"
+                <Button
+                  variant="primary"
+                  size="sm"
                   data-cut-about-install-update
-                  disabled={busy}
-                  aria-busy={requestingInstall || !!snapshot?.installing}
-                  title={`Install ShellX Cut ${snapshot?.version} — asks for confirmation, then restarts the app`}
+                  data-cut-action="about-install-update"
+                  availability={installControl}
+                  busy={installing}
+                  tooltip="Asks for confirmation, then restarts the app."
                   onClick={() => void installNow()}
                 >
-                  {requestingInstall || snapshot?.installing ? 'Installing…' : 'Install & restart'}
-                </button>
+                  {installing ? 'Installing…' : 'Install & restart'}
+                </Button>
               )}
             </div>
           )}
         </div>
       )}
 
-      <p className="env-about-update" data-cut-about-update>
-        The installed app checks GitHub for signed releases at launch and every 6 hours while it stays open. You can turn automatic checks off under Storage &amp; privacy; the manual check here still works, and installing always asks before restart. Linux builds update through deb/rpm packages instead and make no update request.
-      </p>
+      {checksView.aboutNote ? (
+        <p className="env-about-update" data-cut-about-update>{checksView.aboutNote}</p>
+      ) : (
+        <p className="env-about-update" data-cut-about-update>
+          The installed app checks GitHub for signed releases at launch and every 6 hours while it stays open. You can turn automatic checks off under Storage &amp; privacy; the manual check here still works, and installing always asks before restart. Linux builds update through your package manager (deb or rpm) and make no update request.
+        </p>
+      )}
       <div className="env-about-links">
         <a href="https://theshellx.com" target="_blank" rel="noopener noreferrer"
           data-cut-about-link="site" onClick={openLink('site')}>
@@ -218,9 +239,8 @@ export default function About({ report }: { report: DoctorReport | null }) {
           data-cut-about-release-notes
           data-cut-about-link="release_notes"
           onClick={openLink('release_notes', snapshot?.status === 'available' ? snapshot.version ?? undefined : undefined)}
-          title={installable ? `Release notes for ShellX Cut ${snapshot?.version}` : 'Release notes for the latest published version'}
         >
-          release notes
+          Release notes
         </a>
         <span className="env-about-dot">·</span>
         <span className="env-about-license">MIT</span>

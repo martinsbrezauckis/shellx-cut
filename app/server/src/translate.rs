@@ -124,9 +124,10 @@ fn native_regular_file(path: &Path, resource: &str) -> Result<(), CutError> {
     }
     Err(CutError::new(
         error_codes::SIDECAR,
-        format!("prepared native runtime requires regular {resource}"),
-        format!("the installed application payload is missing {resource}"),
-    ))
+        format!("Local translation is missing a regular {resource} file"),
+        format!("the installed application is missing a regular {resource} file"),
+    )
+    .with_suggested_action("Repair or reinstall the translation resources, then try again."))
 }
 
 /// Which translation backend will run.
@@ -187,8 +188,11 @@ fn selected_context_cli_agents() -> Result<Option<Vec<&'static str>>, CutError> 
         .map_err(|reason| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "provider runtime context is invalid for CLI translation",
+                "The selected translation provider is unavailable",
                 reason,
+            )
+            .with_suggested_action(
+                "Choose local translation or correct the provider selection, then try again.",
             )
         })
 }
@@ -239,8 +243,9 @@ pub fn select_backend(
         other => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown backend '{other}'"),
-            "backend is auto (default) | cli | local",
-        )),
+            format!("{other} is not a supported translation backend"),
+        )
+        .with_suggested_action("Pass backend auto, cli, or local and try again.")),
     }
 }
 
@@ -338,8 +343,8 @@ async fn run_translation_once(
                 return Err(CutError::new(
                     error_codes::SIDECAR,
                     "no CLI agent resolved",
-                    "claude/codex/grok not found on PATH",
-                ));
+                    "no selected translation provider command is available",
+                ).with_suggested_action("Choose local translation or install a supported translation provider, then try again."));
             }
             let mut failures: Vec<String> = Vec::new();
             for agent in cli_agents {
@@ -411,16 +416,16 @@ async fn run_translation_once(
                             if rt.native_context {
                                 "the prepared local model did not complete; native runs never download or fall back to a provider"
                             } else {
-                                "the first run downloads the model; raise timeout_ms or pre-fetch it"
+                                "the local model did not finish within the time limit"
                             },
-                        ))
+                        ).with_suggested_action("Increase timeout_ms or translate fewer segments, then try again."))
                     }
                     Some(ProcessTermination::Cancelled(reason)) => {
                         return Err(CutError::new(
                             "job_cancelled",
-                            format!("local translation cancelled ({})", reason.label()),
-                            "the owning background job stopped this external worker",
-                        ))
+                            format!("local translation canceled ({})", reason.label()),
+                            "the background job stopped before local translation finished",
+                        ).with_suggested_action("Start translation again if it is still needed."))
                     }
                     None => {
                         return Err(CutError::new(
@@ -454,9 +459,13 @@ async fn run_translation_once(
             let parsed = parse_runner_json(&stdout).ok_or_else(|| {
                 CutError::new(
                     error_codes::SIDECAR,
-                    "the local translate runner returned no JSON",
-                    format!("got: {}", stdout.trim()),
+                    "Local translation returned no readable result",
+                    format!(
+                        "the response contained no readable result: {}",
+                        stdout.trim()
+                    ),
                 )
+                .with_suggested_action("Try translation again or choose another backend.")
             })?;
             if parsed.translations.len() != segments.len() {
                 return Err(CutError::new(
@@ -466,8 +475,9 @@ async fn run_translation_once(
                         parsed.translations.len(),
                         segments.len()
                     ),
-                    "one translation per segment is required to preserve timestamps",
-                ));
+                    "the result has a different number of translations than source segments",
+                )
+                .with_suggested_action("Try translation again or choose another backend."));
             }
             let model = match parsed.backend.as_deref() {
                 Some(fam) if !fam.is_empty() => format!("{} ({fam})", parsed.model),
@@ -529,8 +539,9 @@ async fn run_translation_cli_agent(
         CutError::new(
             error_codes::SIDECAR,
             format!("no translation command for agent '{agent}'"),
-            "claude|codex|grok",
+            "the selected agent has no supported translation command",
         )
+        .with_suggested_action("Choose a supported provider or use local translation.")
     })?;
     let prompt = build_cli_prompt(source_lang, target_lang, segments);
     let timeout =
@@ -550,8 +561,11 @@ async fn run_translation_cli_agent(
             let _ = std::fs::remove_dir_all(&ws);
             return Err(CutError::new(
                 error_codes::IO,
-                "write prompt file",
+                "Could not prepare the translation request",
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Check disk space and write access to the temporary folder, then try again.",
             ));
         }
         let pfs = pf.to_string_lossy().into_owned();
@@ -570,8 +584,11 @@ async fn run_translation_cli_agent(
         let _ = std::fs::remove_dir_all(&ws);
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("{agent} was not admitted by the provider runtime context: {reason}"),
-            "repair the enrolled provider selection before running a CLI translation",
+            format!("{agent} is unavailable for translation"),
+            reason,
+        )
+        .with_suggested_action(
+            "Choose local translation or correct the provider selection, then try again.",
         )
     })?;
     if !provider_child.available() {
@@ -579,8 +596,8 @@ async fn run_translation_cli_agent(
         return Err(CutError::new(
             error_codes::SIDECAR,
             format!("the {agent} CLI is not available"),
-            "install the selected CLI or choose the local translation backend",
-        ));
+            "the selected translation provider command is unavailable on this computer",
+        ).with_suggested_action("Pass backend:\"local\" to transcript.translate or captions.translate, or ask the person to install the selected provider command before retrying the translation."));
     }
     let timeout = if agent == "grok" {
         match grok_policy::admit(&provider_child, &ws, timeout).await {
@@ -597,16 +614,22 @@ async fn run_translation_cli_agent(
         let _ = std::fs::remove_dir_all(&ws);
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("cannot launch the {} CLI safely: {e}", cmd.cmd),
-            "the resolved Windows batch shim received an unsafe path or argument",
+            format!("Could not start the {} translation provider", cmd.cmd),
+            format!("the provider path or argument could not be used safely: {e}"),
+        )
+        .with_suggested_action(
+            "Choose local translation or correct the provider installation path, then try again.",
         )
     })?;
     if let Err(error) = provider_child.apply_admitted_environment(&mut command, &ws) {
         let _ = std::fs::remove_dir_all(&ws);
         return Err(CutError::new(
             error_codes::IO,
-            "prepare admitted provider temporary directory",
+            "Could not prepare the translation provider",
             error,
+        )
+        .with_suggested_action(
+            "Check disk space and write access to the temporary folder, then try again.",
         ));
     }
     command.current_dir(&ws);
@@ -628,22 +651,22 @@ async fn run_translation_cli_agent(
                         "the translation turn timed out after {}ms",
                         timeout.as_millis()
                     ),
-                    "raise timeout_ms or translate fewer cues at once",
-                ))
+                    "the translation provider did not finish within the time limit",
+                ).with_suggested_action("Increase timeout_ms or translate fewer captions at once, then try again."))
             }
             Some(ProcessTermination::Cancelled(reason)) => {
                 return Err(CutError::new(
                     "job_cancelled",
-                    format!("translation CLI cancelled ({})", reason.label()),
-                    "the owning background job stopped this external worker",
-                ))
+                    format!("translation CLI canceled ({})", reason.label()),
+                    "the background job stopped before translation finished",
+                ).with_suggested_action("Start translation again if it is still needed."))
             }
             None => {
                 return Err(CutError::new(
                     error_codes::IO,
-                    format!("the {} CLI errored: {error}", cmd.cmd),
-                    "translation CLI failed",
-                ))
+                    format!("Translation with {} failed", cmd.cmd),
+                    format!("the translation provider stopped: {error}"),
+                ).with_suggested_action("Check the selected translation provider or choose local translation, then try again."))
             }
         },
     };
@@ -829,8 +852,9 @@ pub fn parse_translation_array(reply: &str, n: usize) -> Result<Vec<String>, Cut
                         CutError::new(
                             error_codes::SIDECAR,
                             "a translation element had no \"text\"",
-                            "expected {\"i\":N,\"text\":\"...\"}",
+                            "a translation entry has no text",
                         )
+                        .with_suggested_action("Try translation again or choose another backend.")
                     })?;
                 let i = o
                     .get("i")
@@ -842,8 +866,9 @@ pub fn parse_translation_array(reply: &str, n: usize) -> Result<Vec<String>, Cut
                 return Err(CutError::new(
                     error_codes::SIDECAR,
                     "a translation element was neither a string nor an object",
-                    "expected strings or {\"i\",\"text\"} objects",
-                ))
+                    "a translation entry has an unsupported form",
+                )
+                .with_suggested_action("Try translation again or choose another backend."))
             }
         }
     }
@@ -947,8 +972,9 @@ pub fn map_translations_to_cues(
                 translations.len(),
                 cue_ranges.len()
             ),
-            "one translation per cue is required to preserve timestamps",
-        ));
+            "the number of translations differs from the number of captions",
+        )
+        .with_suggested_action("Provide one translation for each caption and try again."));
     }
     Ok(cue_ranges
         .iter()
@@ -1266,7 +1292,11 @@ mod tests {
         };
         assert_eq!(
             error.message,
-            "provider runtime context is invalid for CLI translation"
+            "The selected translation provider is unavailable"
+        );
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Choose local translation or correct the provider selection, then try again.")
         );
     }
 
@@ -1404,7 +1434,11 @@ mod tests {
         assert_eq!(mapped[0].1, "uno");
         assert_eq!(mapped[1].0, [1000, 2000]);
         // count mismatch errors
-        assert!(map_translations_to_cues(&ranges, &tr[..1]).is_err());
+        let error = map_translations_to_cues(&ranges, &tr[..1]).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Provide one translation for each caption and try again.")
+        );
     }
 
     #[test]

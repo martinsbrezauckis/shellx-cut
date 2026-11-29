@@ -164,7 +164,10 @@ fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], 
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no asset '{}' in the project", a.asset),
-            "import the source before inserting it",
+            "the asset id is absent from the open project",
+        )
+        .with_suggested_action(
+            "Import the source with media.import, then pass its asset id to edit.insert_linked.",
         )
     })?;
     let probe = source.probe.as_ref();
@@ -176,8 +179,8 @@ fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], 
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("asset '{}' is not a probed video source", a.asset),
-            "use edit.insert for audio, still images, or video without linked audio",
-        ));
+            "the asset is not a video with a completed media check",
+        ).with_suggested_action("Use edit.insert for audio or still images. For video, wait for the import job in jobs.status, then call edit.insert_linked again."));
     }
     if probe
         .and_then(|value| value.get("has_audio"))
@@ -187,8 +190,9 @@ fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], 
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("asset '{}' has no probed audio stream", a.asset),
-            "use edit.insert for video-only placement",
-        ));
+            "the checked video has no audio stream to place alongside it",
+        )
+        .with_suggested_action("Use edit.insert to place this video without linked audio."));
     }
     let duration = probe
         .and_then(|value| value.get("duration_ms"))
@@ -197,8 +201,8 @@ fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], 
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("asset '{}' has no probed duration", a.asset),
-                "wait for media.probe before a linked A/V insert",
-            )
+                "the video has no checked source duration",
+            ).with_suggested_action("Wait for this asset's import job in jobs.status to finish, then call edit.insert_linked again.")
         })?;
     let range = a.src_range_ms.unwrap_or([0, duration]);
     if range[0] >= range[1] || range[1] > duration {
@@ -208,8 +212,11 @@ fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], 
                 "src_range_ms [{}, {}) is outside asset '{}'",
                 range[0], range[1], a.asset
             ),
-            format!("choose a non-empty range within the {}ms source", duration),
-        ));
+            format!("src_range_ms is empty or extends beyond the {duration} ms source"),
+        )
+        .with_suggested_action(format!(
+            "Pass a nonempty src_range_ms within 0..{duration} to edit.insert_linked."
+        )));
     }
     Ok(range)
 }
@@ -226,35 +233,29 @@ pub(super) fn resolve_destination(
         (Some(_), true) => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("pass {track_field} or {create_field}:true, not both"),
-            "each linked A/V leg needs exactly one destination strategy",
-        )),
+            "both an existing track and a new track were requested for the same clip",
+        ).with_suggested_action(format!("Pass {track_field} or {create_field}:true to edit.insert_linked, but not both."))),
         (None, false) => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("edit.insert_linked needs {track_field} or {create_field}:true"),
-            "choose an existing typed track or create the destination in this operation",
-        )),
+            "this linked destination has neither an existing track nor a request to create one",
+        ).with_suggested_action(format!("Pass an existing track in {track_field}, or pass {create_field}:true to edit.insert_linked."))),
         (Some(track_id), false) => {
             let track = project.track(track_id).ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no track '{track_id}'"),
-                    format!("{track_field} must name an existing {expected_kind:?} track"),
-                )
+                    format!("the track named in {track_field} is absent from the project"),
+                ).with_suggested_action(format!("Choose an existing {expected_kind:?} track from project.state for {track_field}, or use {create_field}:true."))
             })?;
             if track.kind != expected_kind {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("track '{track_id}' is not a {expected_kind:?} track"),
-                    format!("pass a {expected_kind:?} track in {track_field}"),
-                ));
+                    format!("the {track_field} track is the wrong kind"),
+                ).with_suggested_action(format!("Choose an existing {expected_kind:?} track from project.state and pass it in {track_field} to edit.insert_linked.")));
             }
-            if track.locked {
-                return Err(CutError::new(
-                    error_codes::CONFLICT,
-                    format!("track '{track_id}' is locked"),
-                    "unlock the linked destination before inserting",
-                ));
-            }
+            cut_core::locked_track::require_unlocked(track)?;
             Ok((track_id.to_string(), false))
         }
         (None, true) => Ok((next_track_id(project, expected_kind)?, true)),
@@ -287,8 +288,8 @@ fn next_track_id(
             CutError::new(
                 error_codes::CONFLICT,
                 format!("cannot create {kind:?} track: automatic track ID space is exhausted"),
-                format!("select an existing {kind:?} destination before inserting"),
-            )
+                format!("the next automatic {kind:?} track id is beyond the supported range"),
+            ).with_suggested_action(format!("Pass an existing {kind:?} track id to edit.insert_linked instead of creating another track."))
         })?,
         None => 1,
     };
@@ -308,7 +309,7 @@ fn inserted_clip_id(op: &OpRecord, track: &str) -> Result<String, CutError> {
             CutError::new(
                 error_codes::JOB_FAILED,
                 "linked insertion committed without a clip receipt",
-                format!("expected an added_clip effect on track '{track}'"),
-            )
+                format!("the completed edit has no clip id for track '{track}'"),
+            ).with_suggested_action("Report this failed linked insertion with the shown track id; the edit may need review before retrying.")
         })
 }

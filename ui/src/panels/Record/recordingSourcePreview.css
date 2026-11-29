@@ -1,54 +1,54 @@
 .rec-source-preview {
   display: grid;
-  gap: 6px;
-  padding: 8px 0 0;
-  border-top: 1px solid var(--hairline, rgba(255, 255, 255, .12));
+  gap: var(--space-1_5);
+  padding: var(--space-2) 0 0;
+  border-top: 1px solid var(--hairline);
 }
 
 .rec-source-preview__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .rec-source-preview__head strong {
-  color: var(--ink-2, #d6dae0);
-  font: 650 var(--fs-ui-sm)/1 var(--sans);
+  color: var(--ink-2);
+  font: var(--fw-semibold) var(--fs-md)/var(--lh-none) var(--sans);
 }
 
 .rec-source-preview__head small,
 .rec-source-preview__target {
   margin: 0;
-  color: var(--ink-4, #6b7280);
-  font: var(--fs-ui-xs, 11px)/1.3 var(--sans);
+  color: var(--ink-4);
+  font: var(--fw-regular) var(--fs-xs)/var(--lh-tight) var(--sans);
 }
 
 .rec-source-preview__error {
   margin: 0;
-  color: #ffb4a0;
-  font: 600 var(--fs-ui-xs, 11px)/1.3 var(--sans);
+  color: var(--err);
+  font: var(--fw-semibold) var(--fs-xs)/var(--lh-tight) var(--sans);
 }
 
 .rec-source-preview__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: var(--space-1_5);
 }
 
 .rec-source-preview__actions button {
   min-height: 30px;
-  padding: 6px 8px;
-  border: 1px solid var(--hairline-2, rgba(255, 255, 255, .14));
-  border-radius: 7px;
-  background: var(--surface-2, #1b1e24);
-  color: var(--ink-2, #d6dae0);
-  font: 650 var(--fs-ui-xs, 11px)/1 var(--sans);
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: var(--fw-semibold) var(--fs-xs)/var(--lh-none) var(--sans);
   cursor: pointer;
 }
 
-.rec-source-preview__actions button:hover:not(:disabled) { border-color: var(--cut, #2563eb); }
-.rec-source-preview__actions button:disabled { opacity: .5; cursor: default; }
+.rec-source-preview__actions button:hover:not(:disabled) { border-color: var(--cut); }
+.rec-source-preview__actions button:disabled { opacity: var(--opacity-disabled); cursor: default; }
 
 .rec-studio-preview__native-frame {
   position: absolute;
@@ -56,11 +56,11 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  background: #111319;
+  background: var(--media-well);
 }
 
 .rec-studio-preview .rec-studio-preview__screen {
-  background: #111319;
+  background: var(--media-well);
 }
 
 .rec-studio-preview__empty {
@@ -70,34 +70,45 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 24px;
+  gap: var(--space-2);
+  padding: var(--space-5);
   text-align: center;
-  color: var(--monitor-ink);
-  background: #090a0c;
-  font: var(--fs-ui-sm)/1.35 var(--sans);
+  color: var(--media-ink);
+  background: var(--media-well);
+  font: var(--fw-regular) var(--fs-md)/var(--lh-ui) var(--sans);
 }
 
-.rec-studio-preview__empty strong { font-weight: 700; }
+.rec-studio-preview__empty strong { font-weight: var(--fw-bold); }
 .rec-studio-preview__empty span {
   max-width: 40ch;
-  color: var(--monitor-ink);
-  font: var(--fs-ui-xs)/1.4 var(--sans);
+  color: var(--media-ink);
+  font: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans);
 }
 
 .rec-studio-preview__source-action {
   min-height: 40px;
-  margin-top: 8px;
-  padding: 0 16px;
-  border: 1px solid color-mix(in srgb, var(--cut, #2563eb) 48%, #596778);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--cut, #2563eb) 28%, #111820);
-  color: var(--monitor-ink);
-  font: 650 var(--fs-ui-sm)/1 var(--sans);
+  margin-top: var(--space-2);
+  padding: 0 var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--cut) 48%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--cut) 28%, var(--media-hover));
+  color: var(--media-ink);
+  font: var(--fw-semibold) var(--fs-md)/var(--lh-none) var(--sans);
   cursor: pointer;
 }
-.rec-studio-preview__source-action:hover:not(:disabled) { border-color: var(--cut, #2563eb); }
-.rec-studio-preview__source-action:focus-visible { outline: 2px solid var(--cut, #2563eb); outline-offset: 2px; }
-.rec-studio-preview__source-action:disabled { opacity: .5; cursor: default; }
+.rec-studio-preview__source-action:hover:not(:disabled) { border-color: var(--cut); }
+.rec-studio-preview__source-action:focus-visible { outline: 2px solid var(--cut); outline-offset: 2px; }
+.rec-studio-preview__source-action:disabled { opacity: var(--opacity-disabled); cursor: default; }
+/* The button's label is a span inside .rec-studio-preview__empty, whose `span` rule (the note's size and colour) must not
+   reach it: the label keeps the button's own font and ink, greyed or not. */
+.rec-studio-preview__source-action span { max-width: none; color: inherit; font: inherit; }
+/* Greyed (aria-disabled, the shared control's state): the stage is dark in BOTH themes, so the greyed paint comes from the
+   dark media tokens, never the theme's light disabled surface. The label stays readable (media ink 3 on the wash is above
+   7:1) and the button still reads as unavailable: no blue tint, no hover, the not-allowed cursor of the shared control. */
+.rec-studio-preview__source-action[aria-disabled="true"] {
+  border-color: var(--media-line);
+  background: var(--media-hover);
+  color: var(--media-ink-3);
+}
 /* Light theme: fixed light inks take the theme's text tokens. */
-[data-theme="light"] .rec-source-preview__error { color: var(--danger); }
+[data-theme="light"] .rec-source-preview__error { color: var(--err); }

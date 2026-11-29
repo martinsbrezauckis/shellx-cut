@@ -235,13 +235,14 @@ fn bridge_ack_must_echo_the_latest_persisted_request_and_epoch() {
         super::super::fingerprint::for_accepted(&take())
     );
     assert!(latest.bridge_epoch > first.bridge_epoch);
-    assert!(session
+    let error = session
         .validate_preview_ack(
             &first.request_id,
             &first.request_fingerprint,
             first.bridge_epoch,
         )
-        .is_err());
+        .unwrap_err();
+    assert_eq!(error.suggested_action.as_deref(), Some("Call voiceover.tick and use the current Preview request before acknowledging playback."));
     assert!(session
         .validate_preview_ack(
             "other-request",

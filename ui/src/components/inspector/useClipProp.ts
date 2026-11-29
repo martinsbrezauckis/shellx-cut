@@ -11,7 +11,8 @@
 // send the OTHER three current values too, or they'd snap to their defaults. This
 // hook therefore holds the full transform vector, lets a row commit ONE field, and
 // fires the verb with the merged vector. (PropertyRow still owns the smooth-drag
-// local draft; this hook only handles the committed snapshot + the verb.)
+// local draft; this hook only handles the committed snapshot + the verb, through the
+// serial queue of serialSet.ts so two quick edits never undo each other.)
 //
 // ── REFRESH ───────────────────────────────────────────────────────────────────
 // After a successful verb it dispatches `cut:show-composed` — the SAME event the
@@ -22,8 +23,10 @@
 // Deps: react (useMemo/useState/useEffect/useCallback), ../../lib/client (callVerb
 // + ClipTransform). Callers: panels/Inspector (Transform section).
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { callVerb, type ClipCrop, type ClipTransform } from '../../lib/client'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ClipCrop, ClipTransform } from '../../lib/client'
+import { runUserVerb } from '../../lib/userActionFeedback'
+import { createSerialSet, type SerialSet } from './serialSet'
 
 /** The identity transform — what a cleared transform reads as, and what each row's
  *  reset returns to. Mirrors cut-core defaults (0,0,1,1). opacity defaults to 1
@@ -45,8 +48,6 @@ export interface ClipTransformState {
   commitShape: (shape: NonNullable<ClipTransform['shape']>) => Promise<void>
   /** Reset the WHOLE section to identity (0,0,1,1) → clears the clip's transform. */
   resetAll: () => Promise<void>
-  /** True while a transform verb is in flight (lets the section disable rows). */
-  busy: boolean
 }
 
 /**
@@ -82,69 +83,60 @@ export function useClipTransform(
   )
 
   const [transform, setTransform] = useState<(ClipTransform & { opacity: number })>(seed)
-  const [busy, setBusy] = useState(false)
+
+  // One queue per selected clip (see serialSet.ts): edits add up, go out in order, the
+  // newest value wins, and a seed that arrives while one is in flight waits.
+  const queue = useRef<SerialSet<ClipTransform & { opacity: number }> | null>(null)
+  const clipRef = useRef(clipId)
+  clipRef.current = clipId
+  if (!queue.current) {
+    queue.current = createSerialSet(seed, async (next, rationale) => {
+      const clip = clipRef.current
+      if (!clip) return false
+      const r = await runUserVerb('edit.transform', {
+        clip,
+        x: next.x,
+        y: next.y,
+        scale: next.scale,
+        opacity: next.opacity,
+        shape: next.shape,
+        radius: next.radius,
+        ring: next.ring,
+        rationale,
+      }, 'The position could not be changed. Try again.')
+      // Same refresh the Inspector's applyVisual + GradeDrawer use: a transform
+      // only shows on the COMPOSED frame, so flip the Preview to composed.
+      if (r?.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
+      return r?.ok === true
+    }, setTransform)
+  }
+  const set = queue.current
 
   // Re-seed when the selection or the stored vector changes (a new clip, or a
   // verb result landing a fresh transform). clipId in deps so re-selecting the
   // SAME stored shape on a different clip still re-seeds.
-  useEffect(() => {
-    setTransform(seed)
-  }, [seed, clipId])
-
-  /** Fire edit.transform with `next` and refresh the composed preview on success.
-   *  On failure we keep the optimistic local vector (the next snapshot corrects
-   *  it); the row just won't show a composed frame. */
-  const fire = useCallback(
-    async (next: (ClipTransform & { opacity: number }), rationale: string) => {
-      if (!clipId) return
-      setBusy(true)
-      try {
-        const r = await callVerb('edit.transform', {
-          clip: clipId,
-          x: next.x,
-          y: next.y,
-          scale: next.scale,
-          opacity: next.opacity,
-          shape: next.shape,
-          radius: next.radius,
-          ring: next.ring,
-          rationale,
-        })
-        if (r.ok) {
-          // Same refresh the Inspector's applyVisual + GradeDrawer use: a transform
-          // only shows on the COMPOSED frame, so flip the Preview to composed.
-          document.dispatchEvent(new CustomEvent('cut:show-composed'))
-        }
-      } finally {
-        setBusy(false)
-      }
-    },
-    [clipId],
-  )
+  useEffect(() => { set.seed(seed) }, [set, seed, clipId])
 
   const commitField = useCallback(
     async (field: TransformField, value: number) => {
-      // Merge the changed field onto the current vector → the full SET verb.
-      const next = { ...transform, [field]: value }
-      setTransform(next)
-      await fire(next, `inspector: transform ${field} = ${value}`)
+      // Merge the changed field onto the LATEST vector → the full SET verb.
+      await set.commit((cur) => ({ ...cur, [field]: value }), `inspector: transform ${field} = ${value}`)
     },
-    [transform, fire],
+    [set],
   )
 
   const resetAll = useCallback(async () => {
-    const next = { ...TRANSFORM_IDENTITY }
-    setTransform(next)
-    await fire(next, 'inspector: reset transform')
-  }, [fire])
+    await set.commit(() => ({ ...TRANSFORM_IDENTITY }), 'inspector: reset transform')
+  }, [set])
 
   const commitShape = useCallback(async (shape: NonNullable<ClipTransform['shape']>) => {
-    const next = { ...transform, shape, radius: shape === 'rounded' ? transform.radius : undefined, ring: shape === 'rect' ? undefined : transform.ring }
-    setTransform(next)
-    await fire(next, `inspector: shape ${shape}`)
-  }, [transform, fire])
+    await set.commit(
+      (cur) => ({ ...cur, shape, radius: shape === 'rounded' ? cur.radius : undefined, ring: shape === 'rect' ? undefined : cur.ring }),
+      `inspector: shape ${shape}`,
+    )
+  }, [set])
 
-  return { transform, commitField, commitShape, resetAll, busy }
+  return { transform, commitField, commitShape, resetAll }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -163,9 +155,9 @@ export function useClipTransform(
 //
 // ── SOURCE GEOMETRY GATE ──────────────────────────────────────────────────────
 // Crop lives in source space, so the rows need the asset's source pixel
-// dimensions (from `project.assets[asset].probe.{width,height}`). Until the asset
-// is probed those are unknown — the caller passes `dims=null` and the Cropping
-// section shows a "probe pending" hint instead of unbounded sliders (the same
+// dimensions (from `project.assets[asset].probe.{width,height}`). Until the asset's
+// picture size is read those are unknown — the caller passes `dims=null` and the Cropping
+// section shows its one sentence instead of unbounded sliders (the same
 // guard the Layer drawer uses, panels/Layer/index.tsx:139).
 
 /** Source pixel geometry the crop rect must stay inside. */
@@ -184,8 +176,6 @@ export interface ClipCropState {
   commitField: (field: CropField, value: number) => Promise<void>
   /** Reset to the whole source frame (identity = clears the stored crop). */
   resetAll: () => Promise<void>
-  /** True while a crop verb is in flight. */
-  busy: boolean
 }
 
 /** Clamp a candidate rect inside [0,dims] keeping w/h >= 1 and x+w<=W, y+h<=H —
@@ -204,8 +194,8 @@ function clampRect(r: Required<ClipCrop>, dims: SourceDims): Required<ClipCrop> 
  * @param clipId The selected clip id (null when nothing applicable is selected).
  * @param stored The clip's stored crop (`sel.clip.crop`) or null/undefined (= whole
  *   frame). Seeds w/h from the source dims when no crop is stored.
- * @param dims The asset's source pixel geometry, or null until the asset is probed
- *   (the caller hides the rows + shows a "probe pending" hint when null).
+ * @param dims The asset's source pixel geometry, or null until the picture size is read
+ *   (the caller replaces the rows with its sentence when null).
  * @returns {ClipCropState} the current rect + commit/reset actions.
  *
  * Side effects: `commitField`/`resetAll` call `edit.crop` and dispatch
@@ -217,7 +207,7 @@ export function useClipCrop(
   dims: SourceDims | null,
 ): ClipCropState {
   // Seed the rect from the clip, or the whole source frame when no crop is stored.
-  // Falls back to a 0×0 placeholder when dims are unknown (rows are hidden then).
+  // Falls back to a 0×0 placeholder when dims are unknown (rows are not drawn then).
   const seed = useMemo<Required<ClipCrop>>(() => {
     const W = dims?.w ?? 0
     const H = dims?.h ?? 0
@@ -227,50 +217,39 @@ export function useClipCrop(
   }, [stored, dims])
 
   const [crop, setCrop] = useState<Required<ClipCrop>>(seed)
-  const [busy, setBusy] = useState(false)
+  const queue = useRef<SerialSet<Required<ClipCrop>> | null>(null)
+  const clipRef = useRef(clipId)
+  clipRef.current = clipId
+  if (!queue.current) {
+    queue.current = createSerialSet(seed, async (next, rationale) => {
+      const clip = clipRef.current
+      if (!clip) return false
+      const r = await runUserVerb('edit.crop', { clip, x: next.x, y: next.y, w: next.w, h: next.h, rationale },
+        'The crop could not be changed. Try again.')
+      if (r?.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
+      return r?.ok === true
+    }, setCrop)
+  }
+  const set = queue.current
 
-  useEffect(() => {
-    setCrop(seed)
-  }, [seed, clipId])
-
-  const fire = useCallback(
-    async (next: Required<ClipCrop>, rationale: string) => {
-      if (!clipId) return
-      setBusy(true)
-      try {
-        const r = await callVerb('edit.crop', {
-          clip: clipId,
-          x: next.x,
-          y: next.y,
-          w: next.w,
-          h: next.h,
-          rationale,
-        })
-        if (r.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
-      } finally {
-        setBusy(false)
-      }
-    },
-    [clipId],
-  )
+  useEffect(() => { set.seed(seed) }, [set, seed, clipId])
 
   const commitField = useCallback(
     async (field: CropField, value: number) => {
       if (!dims) return
-      const next = clampRect({ ...crop, [field]: value }, dims)
-      setCrop(next)
-      await fire(next, `inspector: crop ${field} = ${next[field]}`)
+      await set.commit((cur) => {
+        const next = clampRect({ ...cur, [field]: value }, dims)
+        return next
+      }, `inspector: crop ${field} = ${value}`)
     },
-    [crop, dims, fire],
+    [dims, set],
   )
 
   const resetAll = useCallback(async () => {
     if (!dims) return
     // Identity = whole source frame → clears the stored crop server-side.
-    const next: Required<ClipCrop> = { x: 0, y: 0, w: dims.w, h: dims.h }
-    setCrop(next)
-    await fire(next, 'inspector: reset crop')
-  }, [dims, fire])
+    await set.commit(() => ({ x: 0, y: 0, w: dims.w, h: dims.h }), 'inspector: reset crop')
+  }, [dims, set])
 
-  return { crop, commitField, resetAll, busy }
+  return { crop, commitField, resetAll }
 }

@@ -23,7 +23,7 @@ pub(super) async fn jobs_status(state: &AppState, args: Value) -> Result<VerbRes
         None => Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("no job '{}'", a.job_id),
-            "job ids come from media.import/transcribe/perception/render.final/verify.judge results",
+            "the job id is absent from this run's job list",
         )
         .with_suggested_action("call jobs.list to see all jobs of this run")),
     }
@@ -76,8 +76,9 @@ pub(super) async fn jobs_cancel(state: &AppState, args: Value) -> Result<VerbRes
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no job '{}'", a.job_id),
-                "job ids come from job-returning verbs and can be listed with jobs.list",
-            ));
+                "the requested job is not in the current job list",
+            )
+            .with_suggested_action("Call jobs.list and pass an existing job id."));
         }
     };
     if record.kind == "screen_record_stop"
@@ -102,7 +103,7 @@ pub(super) async fn jobs_cancel(state: &AppState, args: Value) -> Result<VerbRes
         return Err(CutError::new(
             error_codes::CONFLICT,
             format!("job '{}' is not active", a.job_id),
-            "only queued/running tasks created in this server run can be cancelled",
+            "this job has already finished or belongs to another server run",
         )
         .with_suggested_action("call jobs.status to inspect the current state"));
     }
@@ -129,8 +130,8 @@ pub(super) async fn jobs_retry(state: &AppState, args: Value) -> Result<VerbResu
         _ => Err(CutError::new(
             error_codes::CONFLICT,
             format!("job '{}' has no retry implementation", a.job_id),
-            "only screen-record exports and receipt-bound output verification have typed retry owners",
-        )),
+            "this job kind has no saved retry instructions",
+        ).with_suggested_action("Call jobs.list for an eligible failed screen_record.export or verify.rerun job before calling jobs.retry.")),
     }
 }
 

@@ -49,6 +49,7 @@ pub(crate) async fn request(
     if lifecycle_id != Some(input.analysis_id.as_str()) {
         return Err(conflict(
             "Motion tracking lifecycle identity did not match the request",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     Ok(validated)
@@ -78,6 +79,7 @@ pub(crate) async fn inspect(
     if lifecycle_id != Some(analysis_id) {
         return Err(conflict(
             "Motion tracking inspect returned another lifecycle",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     Ok(result)
@@ -120,6 +122,7 @@ pub(crate) async fn apply(
     if validated.result.get("layerId").and_then(Value::as_str) != Some(layer_id) {
         return Err(conflict(
             "Motion tracking apply returned another target layer",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     Ok(validated)
@@ -156,6 +159,7 @@ pub(crate) async fn detach(
     if validated.result.get("layerId").and_then(Value::as_str) != Some(layer_id) {
         return Err(conflict(
             "Motion tracking detach returned another target layer",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     Ok(validated)
@@ -187,12 +191,16 @@ pub(crate) async fn verify(
         CutError::new(
             error_codes::SIDECAR,
             "ShellX Motion returned no tracking verification",
-            "result.verification is required",
+            "Motion returned no verification details",
+        )
+        .with_suggested_action(
+            "Run the tracking verification again; report the layer id if it remains incomplete.",
         )
     })?;
     if verification.get("layerId").and_then(Value::as_str) != Some(layer_id) {
         return Err(conflict(
             "Motion tracking verification returned another target layer",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     Ok(result)
@@ -237,6 +245,7 @@ pub(super) fn validate_mutation(
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(conflict(
             "Motion tracking output is not a real package directory",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     let output = expected_output.canonicalize()?;
@@ -244,28 +253,31 @@ pub(super) fn validate_mutation(
         .get("packageRoot")
         .and_then(Value::as_str)
         .map(PathBuf::from)
-        .ok_or_else(|| conflict("Motion tracking result omitted packageRoot"))?
+        .ok_or_else(|| conflict("Motion tracking result omitted packageRoot", "Run tracking again; report the clip and tracking result if the mismatch continues."))?
         .canonicalize()?;
     if output != reported {
         return Err(conflict(
             "Motion tracking result pointed at an unexpected package",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     let actual_identity = motion_package_identity(&output)?;
     if actual_identity != expected_identity {
         return Err(conflict(
             "Motion tracking output changed package or motion identity",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     if result.get("packageId").and_then(Value::as_str) != Some(expected_identity.0.as_str()) {
         return Err(conflict(
             "Motion tracking result packageId did not match its package",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     let receipt = result
         .get("receipt")
         .and_then(Value::as_object)
-        .ok_or_else(|| conflict("Motion tracking result omitted its receipt"))?;
+        .ok_or_else(|| conflict("Motion tracking result omitted its receipt", "Run tracking again; report the clip and tracking result if the mismatch continues."))?;
     if receipt.get("operation").and_then(Value::as_str) != Some(operation)
         || !matches!(
             receipt.get("status").and_then(Value::as_str),
@@ -274,13 +286,14 @@ pub(super) fn validate_mutation(
     {
         return Err(conflict(
             "Motion tracking receipt operation or status is invalid",
+            "Run tracking again; report the clip and tracking result if the mismatch continues.",
         ));
     }
     let receipt_id = receipt
         .get("id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty() && id.len() <= 256)
-        .ok_or_else(|| conflict("Motion tracking receipt omitted a bounded id"))?
+        .ok_or_else(|| conflict("Motion tracking receipt omitted a bounded id", "Run tracking again; report the clip and tracking result if the mismatch continues."))?
         .to_string();
     let warnings = receipt
         .get("warnings")
@@ -310,7 +323,10 @@ fn result_object(envelope: Value) -> Result<Value, CutError> {
             CutError::new(
                 error_codes::SIDECAR,
                 "ShellX Motion tracking returned no result object",
-                "result is required",
+                "Motion returned no tracking result",
+            )
+            .with_suggested_action(
+                "Run tracking again; report the failure if the result remains incomplete.",
             )
         })?;
     if result.get("warnings").is_none() {
@@ -321,10 +337,11 @@ fn result_object(envelope: Value) -> Result<Value, CutError> {
     Ok(result)
 }
 
-fn conflict(message: &str) -> CutError {
+fn conflict(message: &str, action: &str) -> CutError {
     CutError::new(
         error_codes::CONFLICT,
         message,
         "the candidate package was not attached to the Cut clip",
     )
+    .with_suggested_action(action)
 }

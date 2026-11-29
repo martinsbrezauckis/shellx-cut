@@ -9,12 +9,13 @@ pub(super) struct Outputs {
     receipt: PathBuf,
 }
 
-fn invalid(cause: impl std::fmt::Display) -> CutError {
+fn invalid(cause: impl std::fmt::Display, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "unsafe dubbing output",
         cause.to_string(),
     )
+    .with_suggested_action(action)
 }
 
 impl Outputs {
@@ -30,7 +31,7 @@ impl Outputs {
             {
                 return Err(invalid(
                     "asset and language must be safe filename components",
-                ));
+                 "Choose a valid asset id and language without path separators, then try dubbing again."));
             }
         }
         let outputs = Self {
@@ -51,7 +52,10 @@ impl Outputs {
             Path::new(relative),
         )?;
         if path.parent() != Some(parent.as_path()) {
-            return Err(invalid("destination is outside its project directory"));
+            return Err(invalid(
+                "destination is outside its project directory",
+                "Check the project destination and report the asset id before retrying.",
+            ));
         }
         cut_core::matte_cache::plain_file_exists(path)?;
         Ok(())
@@ -99,7 +103,7 @@ impl StagedWav<'_> {
         {
             return Err(invalid(
                 "dubbing worker did not produce a nonempty plain WAV",
-            ));
+             "Check the dubbing service and try again; report the asset id if it still produces no audio."));
         }
         crate::output_paths::publish_output_atomic(&self.path, &self.outputs.wav)
     }

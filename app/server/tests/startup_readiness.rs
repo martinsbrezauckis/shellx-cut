@@ -4,14 +4,23 @@
 
 #![cfg(unix)]
 
-use futures_util::SinkExt;
+#[path = "../../desktop/src-tauri/src/desktop_identity_pipe.rs"]
+mod desktop_identity_pipe;
+#[path = "../../desktop/src-tauri/src/spawn_gate.rs"]
+#[allow(dead_code)]
+mod spawn_gate;
+
+use futures_util::{SinkExt, StreamExt};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message},
+};
 
 fn free_loopback_addr() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a temporary loopback port");
@@ -39,13 +48,38 @@ fn spawn_headless_server_with_slow_ffmpeg(
     let fake_ffmpeg = ffmpeg_dir.join("ffmpeg");
     fs::write(
         &fake_ffmpeg,
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$SHELLX_CUT_TEST_FAKE_FFMPEG_PID\"\nexec sleep 8\n",
+        "#!/bin/sh\nif [ -n \"$SHELLX_CUT_DESKTOP_RELAY_IDENTITY\" ]; then touch \"$SHELLX_CUT_TEST_FAKE_FFMPEG_PID.identity-leaked\"; fi\nprintf '%s\\n' \"$$\" >> \"$SHELLX_CUT_TEST_FAKE_FFMPEG_PID\"\nexec sleep 8\n",
     )
     .expect("write deliberately slow fake ffmpeg");
+    #[cfg(target_os = "linux")]
+    fs::write(
+        &fake_ffmpeg,
+        r##"#!/usr/bin/python3
+import os
+marker = b'a' * 64
+pidfile = os.environ['SHELLX_CUT_TEST_FAKE_FFMPEG_PID']
+if marker in open('/proc/%d/environ' % os.getppid(), 'rb').read():
+    open(pidfile + '.identity-leaked', 'w').close()
+if any(marker in os.fsencode(k) + b'=' + os.fsencode(v) for k, v in os.environ.items()):
+    open(pidfile + '.identity-leaked', 'w').close()
+for fd in os.listdir('/proc/self/fd'):
+    if int(fd) > 2:
+        try:
+            if os.readlink('/proc/self/fd/' + fd).startswith('pipe:'):
+                open(pidfile + '.identity-leaked', 'w').close()
+        except FileNotFoundError:
+            pass
+with open(pidfile, 'a') as f:
+    print(os.getpid(), file=f)
+os.execvp('sleep', ['sleep', '8'])
+"##,
+    )
+    .expect("write child environment inspection");
     fs::set_permissions(&fake_ffmpeg, fs::Permissions::from_mode(0o755))
         .expect("make fake ffmpeg executable");
 
-    Command::new(env!("CARGO_BIN_EXE_cutd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cutd"));
+    command
         .args(["serve", "--headless", "--addr", addr])
         .env("SHELLX_CUT_HOME", root.join("state"))
         .env("XDG_DATA_HOME", root.join("data"))
@@ -53,10 +87,9 @@ fn spawn_headless_server_with_slow_ffmpeg(
         .env("SHELLX_CUT_FFMPEG_AUTO", "1")
         .env("SHELLX_CUT_TEST_FAKE_FFMPEG_PID", fake_pid)
         .env_remove("SHELLX_CUT_FFMPEG")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn cutd")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    desktop_identity_pipe::spawn(&mut command, &"a".repeat(64)).expect("spawn cutd")
 }
 
 fn stop_server(mut child: std::process::Child, fake_pid: &std::path::Path) -> String {
@@ -64,6 +97,9 @@ fn stop_server(mut child: std::process::Child, fake_pid: &std::path::Path) -> St
     let _ = child.wait();
     let mut stderr = String::new();
     if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    if let Some(mut pipe) = child.stdout.take() {
         let _ = pipe.read_to_string(&mut stderr);
     }
     if let Ok(pids) = fs::read_to_string(fake_pid) {
@@ -100,7 +136,55 @@ async fn automatic_ffmpeg_selection_waits_for_the_first_real_ui_mount() {
     tokio::time::sleep(Duration::from_millis(750)).await;
     let probe_was_deferred = !fake_pid.exists();
 
-    let (mut ui_socket, _) = connect_async(format!("ws://{addr}/api/events"))
+    let mut wrong = format!("ws://{addr}/api/events")
+        .into_client_request()
+        .unwrap();
+    wrong
+        .headers_mut()
+        .insert("Origin", "http://127.0.0.1:1".parse().unwrap());
+    let failure = connect_async(wrong)
+        .await
+        .expect_err("another origin must be refused");
+    assert!(
+        matches!(failure, tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 403)
+    );
+    let (mut native_socket, _) = connect_async(format!("ws://{addr}/api/events"))
+        .await
+        .unwrap();
+    native_socket
+        .send(Message::Text(r#"{"type":"ui_hello"}"#.into()))
+        .await
+        .unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let frame = native_socket.next().await.unwrap().unwrap();
+            let value: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if value.get("error").is_some() {
+                break value;
+            }
+        }
+    })
+    .await
+    .expect("native registration refusal");
+    assert_eq!(refused["error"]["code"], "forbidden");
+    assert!(refused["error"]["cause"].is_string());
+    assert!(refused["error"]["suggested_action"].is_string());
+    native_socket
+        .send(Message::Text(r#"{"type":"ui_mounted"}"#.into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !fake_pid.exists(),
+        "a native event reader cannot register as a UI"
+    );
+    let mut request = format!("ws://{addr}/api/events")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("Origin", format!("http://{addr}").parse().unwrap());
+    let (mut ui_socket, _) = connect_async(request)
         .await
         .expect("connect the loopback UI WebSocket");
     ui_socket
@@ -110,7 +194,10 @@ async fn automatic_ffmpeg_selection_waits_for_the_first_real_ui_mount() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let probe_was_deferred_before_ui_registration = !fake_pid.exists();
     ui_socket
-        .send(Message::Text(r#"{"type":"ui_hello"}"#.into()))
+        .send(Message::Text(format!(
+            r#"{{"type":"ui_hello","desktop_identity":"{}"}}"#,
+            "a".repeat(64)
+        )))
         .await
         .expect("register test UI socket");
     // A registered socket without its real-root event is still not enough.
@@ -138,6 +225,14 @@ async fn automatic_ffmpeg_selection_waits_for_the_first_real_ui_mount() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let stderr = stop_server(child, &fake_pid);
+    assert!(
+        !root.path().join("fake-ffmpeg.pid.identity-leaked").exists(),
+        "child tools must not inherit the desktop identity"
+    );
+    assert!(
+        !stderr.contains(&"a".repeat(64)),
+        "identity must not appear in server logs"
+    );
 
     assert!(
         ready,
@@ -201,6 +296,14 @@ async fn explicit_doctor_request_keeps_headless_lazy_discovery_available() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let stderr = stop_server(child, &fake_pid);
+    assert!(
+        !root.path().join("fake-ffmpeg.pid.identity-leaked").exists(),
+        "child tools must not inherit the desktop identity"
+    );
+    assert!(
+        !stderr.contains(&"a".repeat(64)),
+        "identity must not appear in server logs"
+    );
 
     assert!(
         listener_is_ready,

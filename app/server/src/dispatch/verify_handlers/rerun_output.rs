@@ -14,7 +14,10 @@ pub(super) fn fenced_output_for_receipt(
         CutError::new(
             error_codes::IO,
             "could not inspect the receipt-bound render output",
-            error.to_string(),
+            format!("{}: {error}", declared.display()),
+        )
+        .with_suggested_action(
+            "Restore access to the rendered video, or render again before repeating output checks.",
         )
     })?;
     if !declared_plain {
@@ -35,7 +38,10 @@ pub(super) fn fenced_output_for_receipt(
         CutError::new(
             error_codes::IO,
             "could not inspect the resolved render output",
-            error.to_string(),
+            format!("{}: {error}", output.display()),
+        )
+        .with_suggested_action(
+            "Restore access to the rendered video, or render again before repeating output checks.",
         )
     })?;
     if !resolved_plain {

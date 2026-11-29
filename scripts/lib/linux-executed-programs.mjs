@@ -42,9 +42,11 @@ export const EXECUTED_PROGRAMS = {
   nice: { kind: 'base', why: 'lowers the priority of ffmpeg when systemd-run is unavailable' },
   sleep: { kind: 'base', why: 'shell engine-stop helper' },
   true: { kind: 'base', why: 'process probes' },
+  '/bin/true': { kind: 'base', why: 'test-only child of the GNOME record key socket stress test (not started by the app)' },
   'systemd-run': { kind: 'optional', why: 'memory-capped ffmpeg scope; falls back to nice' },
   loginctl: { kind: 'optional', why: 'Doctor probe: is the desktop locked; silent probe, "not locked" when absent' },
   gdbus: { kind: 'optional', why: 'Doctor probe: GNOME screen saver; silent probe' },
+  'glib-compile-schemas': { kind: 'optional', why: 'test-only: compiles a throwaway settings schema for the GNOME record key unit test (not started by the app)' },
   'xdg-open': {
     kind: 'named', where: 'source_reveal.rs: the refusal names xdg-open and the xdg-utils package',
     why: 'Reveal in folder',
@@ -70,6 +72,7 @@ export const EXECUTED_PROGRAMS = {
   icacls: { kind: 'other-os', why: 'Windows-only test of the file-owner check (atomic_output/windows_acl.rs)' },
   open: { kind: 'other-os' },
   powershell: { kind: 'other-os' },
+  'powershell.exe': { kind: 'other-os', why: 'Windows-only tests that hold a file open without sharing (chat/conversations.rs and the recording file tests)' },
   ps: { kind: 'other-os' },
   sysctl: { kind: 'other-os' },
   // Test-only start sites.

@@ -1911,7 +1911,7 @@ pub fn uniform_border(facts: &RenderFacts) -> CheckResult {
             "max_inset_px": UNIFORM_BORDER_MAX_INSET_PX,
             "detector_uniform_border": b.uniform_border,
             "measured_max_inset_px": max_inset,
-            "policy": "the rendered output must fill the frame — a uniform-colour band on any edge (baked-in letterbox/pillarbox, e.g. an OBS canvas/window mismatch) fails; fix the SOURCE with edit.crop to its content_bbox, or render with fit:cover to crop-to-fill",
+            "policy": "the rendered output must fill the frame — a uniform-color band on any edge (baked-in letterbox/pillarbox, e.g. an OBS canvas/window mismatch) fails; fix the SOURCE with edit.crop to its content_bbox, or render with fit:cover to crop-to-fill",
         }),
         evidence: json!({
             "frame": [b.frame_width, b.frame_height],

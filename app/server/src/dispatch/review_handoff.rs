@@ -274,8 +274,9 @@ pub(super) async fn comment_export(state: &AppState, args: Value) -> Result<Verb
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "review package path needs a file name",
-                html_path.display().to_string(),
+                format!("{} has no usable file name", html_path.display()),
             )
+            .with_suggested_action("Choose a review package path with a .html file name.")
         })?;
     let parent = html_path.parent().unwrap_or_else(|| Path::new("."));
     let media_ext = source.extension().and_then(|x| x.to_str()).unwrap_or("mp4");
@@ -288,7 +289,8 @@ pub(super) async fn comment_export(state: &AppState, args: Value) -> Result<Verb
                 error_codes::INVALID_ARGS,
                 "review package render has an unsupported container",
                 format!("the verified render ends in .{other}"),
-            ))
+            )
+            .with_suggested_action("Render as MP4, WebM, or MOV, then export the review package."))
         }
     };
     let media_path = parent.join(format!("{stem}.{media_ext}"));
@@ -371,7 +373,8 @@ pub(super) async fn comment_export(state: &AppState, args: Value) -> Result<Verb
                 error_codes::IO,
                 "the review render copy failed verification",
                 format!("source hash={expected_copy_fingerprint} copied hash={copied_fingerprint}"),
-            ));
+            )
+            .with_suggested_action("Check the project export folder for storage errors, then export the review package again."));
         }
         let result = (|| {
             write_output_atomic(&manifest_for_write, manifest_bytes)?;
@@ -420,14 +423,18 @@ pub(super) async fn comment_import(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "review feedback path must end in .json",
-            a.path,
-        ));
+            format!("{} does not end in .json", a.path),
+        )
+        .with_suggested_action("Choose the review feedback .json file and import it again."));
     }
     let path = path.canonicalize().map_err(|e| {
         CutError::new(
             error_codes::NOT_FOUND,
             "review feedback file was not found",
-            e.to_string(),
+            format!("{}: {e}", path.display()),
+        )
+        .with_suggested_action(
+            "Restore the review feedback file at this path, or choose its current location.",
         )
     })?;
     let meta = path.metadata()?;
@@ -435,19 +442,21 @@ pub(super) async fn comment_import(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "review feedback path is not a regular file",
-            path.display().to_string(),
-        ));
+            format!("{} is not an ordinary file", path.display()),
+        )
+        .with_suggested_action("Choose a review feedback .json file stored as an ordinary file."));
     }
     if meta.len() > MAX_FEEDBACK_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "review feedback JSON is too large",
+            "The review feedback file is too large",
             format!(
                 "{} bytes exceeds the {} byte limit",
                 meta.len(),
                 MAX_FEEDBACK_BYTES
             ),
-        ));
+        )
+        .with_suggested_action("Reduce the feedback file below 2 MiB, then import it again."));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(&path)?
@@ -456,22 +465,27 @@ pub(super) async fn comment_import(
     if bytes.len() as u64 > MAX_FEEDBACK_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "review feedback JSON is too large",
-            "bounded read exceeded 2 MiB",
-        ));
+            "The review feedback file is too large",
+            "the feedback file grew beyond 2 MiB while being read",
+        )
+        .with_suggested_action("Reduce the feedback file below 2 MiB, then import it again."));
     }
     let feedback: FeedbackFile = serde_json::from_slice(&bytes).map_err(|e| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "review feedback JSON is invalid",
-            e.to_string(),
+            format!("{}: {e}", path.display()),
         )
+        .with_suggested_action("Correct the feedback file's JSON, then import it again.")
     })?;
     if feedback.schema != FEEDBACK_SCHEMA {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "unsupported review feedback schema",
-            feedback.schema,
+            format!("feedback version {} is unsupported", feedback.schema),
+        )
+        .with_suggested_action(
+            "Export a new review package from this version of Cut and collect feedback with it.",
         ));
     }
     if feedback.comments.is_empty() || feedback.comments.len() > MAX_FEEDBACK_COMMENTS {
@@ -479,6 +493,9 @@ pub(super) async fn comment_import(
             error_codes::INVALID_ARGS,
             "review feedback must contain between 1 and 500 comments",
             format!("got {} comments", feedback.comments.len()),
+        )
+        .with_suggested_action(
+            "Keep 1 to 500 comments in the feedback file, then import it again.",
         ));
     }
 
@@ -489,8 +506,9 @@ pub(super) async fn comment_import(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "review feedback does not match the saved render receipt",
-            "source_op_id or render_hash differs from the local receipt",
-        ));
+            "the feedback identifies a different project version or rendered video than the saved render",
+        )
+        .with_suggested_action("Open the project used to export this review package, or collect feedback from a new package for this project."));
     }
     let (current_head, render_state_changed) = review_state(store, &feedback.source_op_id)?;
     let stale = require_current_render(
@@ -514,7 +532,8 @@ pub(super) async fn comment_import(
                     "at_ms={} end_ms={:?} duration_ms={}",
                     comment.at_ms, comment.end_ms, receipt.duration_ms
                 ),
-            ));
+            )
+            .with_suggested_action("Move this comment within the rendered video's duration and keep its end after its start, then import again."));
         }
         notes.push(cut_core::ReviewFeedbackNote {
             at_ms: comment.at_ms,
@@ -574,6 +593,23 @@ mod tests {
         let err = require_current_render("op_2", "op_1", true, true, None).unwrap_err();
         assert_eq!(err.code, error_codes::INVALID_ARGS);
         assert!(!require_current_render("op_2", "op_1", false, false, None).unwrap());
+    }
+
+    #[tokio::test]
+    async fn feedback_import_names_a_usable_file() {
+        let state = AppState::new();
+        let err = comment_import(
+            &state,
+            json!({"path": "review-feedback.txt"}),
+            Actor::system(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_ARGS);
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Choose the review feedback .json file and import it again.")
+        );
     }
 
     #[test]

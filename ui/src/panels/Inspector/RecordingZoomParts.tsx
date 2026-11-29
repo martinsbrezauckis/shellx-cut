@@ -1,4 +1,8 @@
 import type { RecordingZoomListResult } from '../../lib/client'
+import type { ControlAnswer } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { List, Row } from '../../ds/containers'
+import { Progress } from '../../ds/feedback'
 import { zoomLabel } from './recordingZoomModel'
 
 export function RecordingZoomList({ segments, selected, select }: {
@@ -9,75 +13,68 @@ export function RecordingZoomList({ segments, selected, select }: {
   return (
     <div className="insp__group">
       <span className="insp__label" id="recording-zoom-list-label">Zoom segments</span>
-      <div className="insp__zoom-list" role="listbox" aria-labelledby="recording-zoom-list-label">
-        {segments.map((segment, index) => (
-          <button
+      {/* Picking a zoom is reading: it works on a locked track, so the rows take no availability. */}
+      <List label="Zoom segments" selection="single" className="insp__zoom-list" density="dense">
+        {segments.map((segment) => (
+          <Row
             key={segment.id}
+            as="div"
+            rowKey={segment.id}
             data-cut-recording-zoom-select={segment.id}
-            type="button"
-            role="option"
-            aria-selected={selected === segment.id}
-            tabIndex={selected === segment.id ? 0 : -1}
-            className={`insp__btn insp__zoom-option${selected === segment.id ? ' insp__btn--on' : ''}`}
-            onClick={() => select(segment.id)}
-            onKeyDown={(event) => {
-              const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1
-                : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
-              if (!delta) return
-              event.preventDefault()
-              const next = Math.max(0, Math.min(segments.length - 1, index + delta))
-              select(segments[next].id)
-              const options = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="option"]')
-              options?.[next]?.focus()
-            }}
-          >
-            {zoomLabel(segment)}
-          </button>
+            selected={selected === segment.id}
+            primary={zoomLabel(segment)}
+            onChoose={() => select(segment.id)}
+            onActivate={() => select(segment.id)}
+          />
         ))}
-      </div>
+      </List>
       {segments.length === 0 && <p className="insp__hint">No zooms yet. Add one at the playhead.</p>}
     </div>
   )
 }
 
-export function RecordingZoomRefresh({ stale, missingVideo = false, busy, job, progress, refresh }: {
+export function RecordingZoomRefresh({ stale, missingVideo = false, updating, progress, refresh, availability }: {
   stale: boolean
   missingVideo?: boolean
-  busy: boolean
-  job: string | null
+  /** The video is being rebuilt: the button shows its own work. */
+  updating: boolean
   progress: number
   refresh: () => void
+  availability: ControlAnswer
 }) {
   return (
     <>
       {(stale || missingVideo) && (
         <div role="status" className="insp__group">
           <p className="insp__hint">{missingVideo
-            ? 'Video file missing. Update video rebuilds it.' : 'Changes not in the video yet'}</p>
-          <button data-cut-action="recording-zoom-refresh" className="insp__btn" disabled={busy} onClick={refresh}>Update video</button>
+            ? 'The video file is missing. Update video rebuilds it.' : 'Changes are not in the video yet.'}</p>
+          <Button data-cut-action="recording-zoom-refresh" busy={updating} availability={availability} onClick={refresh}>
+            {updating ? 'Updating video…' : 'Update video'}
+          </Button>
         </div>
       )}
-      {job && <label className="insp__label">Updating video <progress max={1} value={progress} /></label>}
+      {updating && <Progress label="Updating video" value={Math.round(progress * 100)} />}
     </>
   )
 }
 
-export function RecordingZoomRedo({ confirm, setConfirm, redo }: {
+export function RecordingZoomRedo({ confirm, setConfirm, redo, availability }: {
   confirm: boolean
   setConfirm: (confirm: boolean) => void
   redo: () => void
+  availability: ControlAnswer
 }) {
   return (
     <>
-      <button data-cut-action="recording-zoom-redo" className="insp__btn" onClick={() => setConfirm(true)}>Redo automatic zooms</button>
+      <Button data-cut-action="recording-zoom-redo" availability={availability} onClick={() => setConfirm(true)}>Redo automatic zooms</Button>
       {confirm && (
         <div className="insp__group">
           <p className="insp__hint">Replace automatic zooms? Your own zooms stay.</p>
           <div className="insp__row">
-            <button data-cut-action="recording-zoom-redo-confirm" className="insp__btn" onClick={() => { setConfirm(false); redo() }}>
+            <Button data-cut-action="recording-zoom-redo-confirm" availability={availability} onClick={() => { setConfirm(false); redo() }}>
               Redo automatic zooms
-            </button>
-            <button data-cut-action="recording-zoom-redo-cancel" className="insp__btn" onClick={() => setConfirm(false)}>Cancel</button>
+            </Button>
+            <Button data-cut-action="recording-zoom-redo-cancel" onClick={() => setConfirm(false)}>Cancel</Button>
           </div>
         </div>
       )}

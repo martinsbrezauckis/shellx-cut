@@ -63,8 +63,8 @@ assert.ok(recoverButton && dismissButton, 'a recoverable note offers both action
 ;(dismissButton.props.onClick as () => void)()
 assert.deepEqual(clicks, ['recover', 'dismiss'])
 const markup = renderToStaticMarkup(createElement(RecoveryRowView, { row: interrupted, onRecover: () => {}, onDismiss: () => {} }))
-assert.match(markup, /data-cut-action="recording-recover"[^>]*>Add to timeline</)
-assert.match(markup, /data-cut-action="recording-recovery-dismiss"[^>]*>Dismiss</)
+assert.match(markup, /data-cut-action="recording-recover"[^>]*>(?:<[^>]*>)*Add to timeline</)
+assert.match(markup, /data-cut-action="recording-recovery-dismiss"[^>]*>(?:<[^>]*>)*Dismiss</)
 
 // A note that cannot be recovered offers only the way to hide it, and says where the files are.
 const notRecoverable = RecoveryRowView({ row: { ...interrupted, canRecover: false, filesFolder: '/rec/cap-001' }, onRecover: () => {}, onDismiss: () => {} })
@@ -72,13 +72,14 @@ assert.equal(findAction(notRecoverable, 'recording-recover'), null)
 assert.ok(findAction(notRecoverable, 'recording-recovery-dismiss'))
 assert.match(renderToStaticMarkup(notRecoverable), /The files stay in \/rec\/cap-001/)
 
-// While a recovery runs the buttons are disabled; afterwards only "OK" remains.
+// While a recovery runs Dismiss is greyed with its reason (the other button is gone); afterwards only "OK" remains.
 const busy = renderToStaticMarkup(createElement(RecoveryRowView, { row: { ...interrupted, busy: true, result: 'Recovering…' }, onRecover: () => {}, onDismiss: () => {} }))
-assert.match(busy, /data-cut-action="recording-recovery-dismiss"[^>]*disabled/)
+assert.match(busy, /data-cut-action="recording-recovery-dismiss"[^>]*aria-disabled="true"/)
+assert.match(busy, /data-cut-availability-rule="record\.recovery-running"/)
 assert.doesNotMatch(busy, /data-cut-action="recording-recover"/)
 const done = renderToStaticMarkup(createElement(RecoveryRowView, { row: { ...interrupted, result: 'The recording was added to the end of the timeline.' }, onRecover: () => {}, onDismiss: () => {} }))
 assert.match(done, /data-cut-recording-session="done"/)
-assert.match(done, />OK</)
+assert.match(done, />(?:<[^>]*>)*OK</)
 
 // Add to timeline in the open project: one recover request for that capture, then its message is shown.
 {
@@ -94,12 +95,14 @@ assert.match(done, />OK</)
   const other: Row = { ...interrupted, projectPath: '/projects/demo', projectName: 'Demo' }
   const engine = scriptedEngine({
     'project.open': { ok: true, result: {} } as VerbResult,
+    'project.state': { ok: true, result: { name: 'Demo', project_identity: { origin_path_sha256: 'origin-demo' } } } as VerbResult,
     'screen_record.recover': { ok: true, result: {} } as VerbResult,
   })
   await recoverRecording(other, engine.effects)
-  assert.deepEqual(engine.calls.map((c) => c.verb), ['project.open', 'screen_record.recover'])
+  assert.deepEqual(engine.calls.map((c) => c.verb), ['project.open', 'project.state', 'screen_record.recover'])
   assert.deepEqual(engine.calls[0].args, { path: '/projects/demo' })
   assert.equal(engine.patches[0].result, 'Opening “Demo”…')
+  assert.equal(engine.patches.at(-2)?.ownerKey, 'origin-demo', 'the opened project identity owns the outcome')
   assert.equal(engine.patches.at(-1)?.result, 'The recording was added to the end of the timeline.')
 }
 

@@ -39,8 +39,9 @@ pub(crate) fn resolve_adapter_runtime(
         CutError::new(
             error_codes::SIDECAR,
             format!("prepared native runtime requires bundled {adapter_relative}"),
-            "the installed application payload is missing its adapter script",
+            "the installed application is missing a required file",
         )
+        .with_suggested_action("Reinstall ShellX Cut, then try again.")
     })
 }
 

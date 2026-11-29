@@ -3,14 +3,17 @@
 // edit.slide_edit / edit.roll). Frame-accurate stepper rows — each click
 // dispatches ONE op (individually undoable, review-rail visible); the verb's
 // honest refusal (no neighbor / no headroom / crossfaded cut) surfaces as an
-// inline note instead of a silent no-op. Roll targets the cut at the CLIP'S
+// inline sentence instead of a silent no-op. Roll targets the cut at the CLIP'S
 // RIGHT EDGE (clip end → next clip).
 // Callers: panels/Timeline/index.tsx (clip context menu → "Trim…").
-// Deps: lib/client callVerb + timeline.css (tl-ctx shell + tl-pa patterns).
+// Deps: lib/client callVerb, the shared Popover (modal) and Button.
 
 import { useState } from 'react'
+import { Button } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
+import { Popover } from '../../ds/overlays'
 import { callVerb } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
+import { Hint } from '../../components/Hint'
 
 interface TrimPopoverProps {
   x: number
@@ -26,8 +29,8 @@ interface TrimPopoverProps {
   onClose: () => void
 }
 
-/** Keep a fixed popover inside the window (8 px margin); shared with the
- *  voiceover popover, which sits in the same timeline. */
+/** Keep a fixed popover inside the window (8 px margin). Still used by the voiceover popover (wp12a), which sits in the same
+ *  timeline and has not moved onto the shared popover yet; removed with it. */
 export function clampPopover(el: HTMLElement, x: number, y: number): void {
   const margin = 8
   const rect = el.getBoundingClientRect()
@@ -35,79 +38,77 @@ export function clampPopover(el: HTMLElement, x: number, y: number): void {
   el.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin))}px`
 }
 
+type Kind = 'slip' | 'slide' | 'roll'
+
+/** What each trim needs, said when the engine refuses (place text; the engine's own message names clip ids). */
+export const TRIM_REFUSED: Record<Kind, string> = {
+  slip: 'Slip did not apply. There may not be enough unused picture; try a smaller step.',
+  slide: 'Slide did not apply. It needs a clip on both sides; try a smaller step.',
+  roll: 'Roll did not apply. It needs the next clip right after this one, with no crossfade.',
+}
+
+const STEPS = [-10, -1, 1, 10]
+/** A server that does not answer is a refusal too: the same sentence, never a silent click. */
+const unreachable = () => ({ ok: false as const })
+
 export default function TrimPopover({ x, y, clipId, trackId, clipEndMs, fps, onClose }: TrimPopoverProps) {
-  const overlay = useBlockingOverlay<HTMLDivElement>(onClose)
   const [note, setNote] = useState<string | null>(null)
   // The roll cut moves as we roll it — track the live seam position locally so
   // repeated clicks keep addressing the same (moved) cut.
   const [seamMs, setSeamMs] = useState(clipEndMs)
   const frame = Math.max(1, Math.round(1000 / (fps || 30)))
 
-  const run = async (kind: 'slip' | 'slide' | 'roll', frames: number) => {
+  const run = async (kind: Kind, frames: number) => {
     const by = frames * frame
     setNote(null)
     if (kind === 'slip') {
-      const r = await callVerb('edit.slip', { clip: clipId, by_ms: by, rationale: `user slip ${clipId} ${frames > 0 ? '+' : ''}${frames}f` })
-      if (!r.ok) setNote(r.error?.message ?? 'slip refused')
+      const r = await callVerb('edit.slip', { clip: clipId, by_ms: by, rationale: `user slip ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(TRIM_REFUSED.slip)
     } else if (kind === 'slide') {
-      const r = await callVerb('edit.slide_edit', { clip: clipId, by_ms: by, rationale: `user slide ${clipId} ${frames > 0 ? '+' : ''}${frames}f` })
-      if (!r.ok) setNote(r.error?.message ?? 'slide refused')
+      const r = await callVerb('edit.slide_edit', { clip: clipId, by_ms: by, rationale: `user slide ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(TRIM_REFUSED.slide)
     } else {
-      const r = await callVerb('edit.roll', { track: trackId, at_ms: seamMs, by_ms: by, rationale: `user roll cut @ ${seamMs}ms ${frames > 0 ? '+' : ''}${frames}f` })
-      if (!r.ok) setNote(r.error?.message ?? 'roll refused')
+      const r = await callVerb('edit.roll', { track: trackId, at_ms: seamMs, by_ms: by, rationale: `user roll cut @ ${seamMs}ms ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(TRIM_REFUSED.roll)
       else setSeamMs((s) => s + by)
     }
   }
 
-  const row = (kind: 'slip' | 'slide' | 'roll', label: string, hint: string) => (
-    <div className="tl-trimpop__row" data-cut-trim-row={kind} title={hint}>
+  const row = (kind: Kind, label: string, hint: string) => (
+    <Hint as="div" className="tl-trimpop__row" data-cut-trim-row={kind} tip={hint}>
       <span className="tl-trimpop__label">{label}</span>
       <span className="tl-trimpop__btns">
-        {[-10, -1, 1, 10].map((f) => (
-          <button
+        {STEPS.map((f) => (
+          <Button
             key={f}
-            className="tl-trimpop__step"
+            size="sm"
             data-cut-trim-step={`${kind}:${f}`}
-            title={`${label} ${f > 0 ? '+' : ''}${f} frame${Math.abs(f) === 1 ? '' : 's'}`}
+            tooltip={`${label} ${f > 0 ? '+' : ''}${f} frame${Math.abs(f) === 1 ? '' : 's'}`}
             onClick={() => void run(kind, f)}
           >
             {f > 0 ? `+${f}` : f}
-          </button>
+          </Button>
         ))}
       </span>
-    </div>
+    </Hint>
   )
 
   return (
-    <>
-      <div className="tl-ctx-backdrop" data-cut-trim-backdrop data-cut-overlay-part onMouseDown={overlay.onScrimMouseDown} />
-      <div
-        className="tl-ctx tl-trimpop"
-        role="dialog"
-        aria-modal="true"
-        aria-label="trim clip"
-        data-cut-trim-popover
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        style={{ left: x, top: y }}
-        ref={(el) => {
-          overlay.dialogRef.current = el
-          if (el) clampPopover(el, x, y)
-        }}
-      >
-        <div className="tl-pa__title">
-          Trim <code>{clipId}</code>
-          <span className="tl-pa__sub">frame steps at {fps || 30} fps — every click is one undoable edit</span>
-        </div>
-        {row('slip', 'Slip', 'Shift WHICH source content plays — position and length stay')}
-        {row('slide', 'Slide', 'Move this clip between its neighbors — they absorb the change')}
-        {row('roll', 'Roll cut →', 'Move the cut between this clip and the NEXT one')}
-        {note && <div className="tl-pa__note" data-cut-trim-note>{note}</div>}
-        <div className="tl-pa__actions">
-          <button className="tl-ctx__item" data-cut-trim-close onClick={onClose}>Done</button>
-        </div>
-      </div>
-    </>
+    <Popover
+      modal
+      at={{ x, y }}
+      size="md"
+      title="Trim clip"
+      description={`Frame steps at ${fps || 30} fps. Every click is one undoable edit.`}
+      onClose={() => onClose()}
+      data-cut-trim-popover=""
+      backdropProps={{ 'data-cut-trim-backdrop': '' }}
+      actions={<Button data-cut-trim-close="" onClick={onClose}>Done</Button>}
+    >
+      {row('slip', 'Slip', 'Shift WHICH source content plays — position and length stay')}
+      {row('slide', 'Slide', 'Move this clip between its neighbors — they absorb the change')}
+      {row('roll', 'Roll cut →', 'Move the cut between this clip and the NEXT one')}
+      {note && <Notice tone="warning"><span data-cut-trim-note="">{note}</span></Notice>}
+    </Popover>
   )
 }

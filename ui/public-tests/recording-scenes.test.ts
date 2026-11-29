@@ -15,7 +15,6 @@ import {
   recordingTimerClock,
   recordingTimerDraft,
   parseRecordingTimerDuration,
-  sceneUsesCamera,
   resetCameraLayoutForRecordingScene,
   studioStateForRecordingScene,
 } from '../src/panels/Record/recordingScenes'
@@ -30,7 +29,7 @@ assert.deepEqual(RECORDING_SCENE_PRESETS[0].layout, { kind: 'screen' }, 'screen 
 assert.deepEqual(RECORDING_SCENE_PRESETS.find((scene) => scene.id === 'presenter-corner')?.layout, {
   kind: 'presenter_pip', corner: 'bottom_right', size_percent: 22, shape: 'circle',
 }, 'presenter layout uses only the engine-supported tagged PiP form')
-assert.equal(RECORDING_SCENE_PRESETS.filter(sceneUsesCamera).length, 2,
+assert.equal(RECORDING_SCENE_PRESETS.filter((scene) => scene.layout.kind === 'presenter_pip').length, 2,
   'only the two explicitly named presenter layouts require a camera')
 
 const config = recordingSceneStartConfig(8, 'presenter-corner', { kind: 'countdown', duration_ms: 300_000 })
@@ -118,14 +117,20 @@ const timerControlProps = {
   recording: true, disabled: false, liveSupported: true,
   onTimerChange: () => {}, onTimerControl: () => {},
 }
+// A greyed timer action is a button with `aria-disabled="true"` (never the native `disabled`): read its opening tag.
+const timerButton = (html: string, action: string) => html.match(new RegExp(`<button[^>]*data-cut-rec-video-timer-action="${action}"[^>]*>`))?.[0] ?? ''
+const timerActionGreyed = (html: string, action: string) => {
+  const tag = timerButton(html, action)
+  return tag !== '' && /aria-disabled="true"/.test(tag) && !/\sdisabled(=|\s|>)/.test(tag)
+}
 const offHtml = renderToStaticMarkup(createElement(RecordingVideoTimerControl, {
   ...timerControlProps, timer: { kind: 'off' },
 }))
 for (const action of ['pause', 'resume', 'reset', 'restart', 'end']) {
-  assert.match(offHtml, new RegExp(`data-cut-rec-video-timer-action="${action}"[^>]*disabled=""`),
-    `${action} cannot run while the video timer is off`)
+  // The live strip of a take that started with the timer off draws no timer action at all (one sentence says why); a drawn one would have to be greyed.
+  assert.ok(timerButton(offHtml, action) === '' || timerActionGreyed(offHtml, action), `${action} cannot run while the video timer is off`)
 }
-assert.match(offHtml, /video timer is off/, 'the disabled timer explains why its actions are unavailable')
+assert.match(offHtml, /video timer was off/, 'the timer explains why its actions cannot run')
 const idleHtml = renderToStaticMarkup(createElement(RecordingVideoTimerControl, {
   ...timerControlProps, recording: false, timer: { kind: 'elapsed' },
 }))
@@ -146,8 +151,7 @@ assert.doesNotMatch(idleHtml, /data-cut-rec-scene="(?:screen|presenter-corner|de
 const elapsedHtml = renderToStaticMarkup(createElement(RecordingVideoTimerControl, {
   ...timerControlProps, timer: { kind: 'elapsed' },
 }))
-assert.doesNotMatch(elapsedHtml, /data-cut-rec-video-timer-action="pause"[^>]*disabled=""/,
-  'a configured live timer keeps Pause available')
+assert.ok(timerButton(elapsedHtml, 'pause') !== '' && !timerActionGreyed(elapsedHtml, 'pause'), 'a configured live timer keeps Pause available')
 for (const [state, disabledActions] of [
   ['awaiting_ack', ['resume']], ['running', ['resume']], ['paused', ['pause']], ['ended', ['pause', 'resume', 'end']],
 ] as const) {
@@ -155,8 +159,9 @@ for (const [state, disabledActions] of [
     ...timerControlProps, timer: { kind: 'elapsed' }, status: { state, message: state },
   }))
   for (const action of ['pause', 'resume', 'reset', 'restart', 'end']) {
-    assert.equal(new RegExp(`data-cut-rec-video-timer-action="${action}"[^>]*disabled=""`).test(html),
-      (disabledActions as readonly string[]).includes(action), `${state} enables only valid ${action} transitions`)
+    // A transition that cannot run is either not drawn or greyed; one that can run is drawn and active.
+    const runs = timerButton(html, action) !== '' && !timerActionGreyed(html, action)
+    assert.equal(!runs, (disabledActions as readonly string[]).includes(action), `${state} enables only valid ${action} transitions`)
   }
 }
 
@@ -173,7 +178,7 @@ for (const selector of [
   'data-cut-rec-video-timer-mode=',
   'data-cut-rec-video-timer-action=',
   'data-cut-rec-video-timer-state=',
-]) assert.match(control, new RegExp(selector), `video timer keeps ${selector} inspectable`)
+]) assert.match(control, new RegExp(`${selector.replace(/=$/, '')}(=|'\\s*:)`), `video timer keeps ${selector} inspectable (as an attribute or a shared-collection entry prop)`)
 assert.match(panel, /data-cut-rec-scene-recovery="error"/, 'scene recovery remains reachable when it fails')
 assert.match(preview, /data-cut-rec-scene-preview=/, 'the main Studio preview shows the current recording layout')
 const session = read('src/app/useRecordingSession.ts')
@@ -186,7 +191,9 @@ assert.match(hook, /preset_revision: scene\.preset_revision/, 'activation uses t
 assert.match(hook, /recordingSceneAcknowledged\(response\.result, scene\)/, 'a live scene preview changes only after an exact saved acknowledgement')
 assert.match(hook, /screen_record\.scene_timer/, 'live timer controls use their own bounded recorder verb')
 assert.match(hook, /recordingSceneTimerAcknowledged\(timerResult, action\)/, 'a timer change requires a matching action acknowledgement and explicit state')
-assert.match(control, /\['pause', 'resume', 'reset', 'restart', 'end'\]/, 'the control exposes all bounded live timer actions')
+for (const action of ['pause', 'resume', 'reset', 'restart', 'end']) {
+  assert.match(control, new RegExp(`data-cut-rec-video-timer-action="${action}"`), `the control exposes the bounded live timer action ${action}`)
+}
 assert.match(hook, /screen_record\.recovery_status/, 'recovery state uses the existing read-only recorder inventory')
 assert.match(client, /'screen_record\.scene_activate': RecordingSceneActivateArgs/, 'the shared UI client carries the narrow proposed activation interface')
 assert.match(client, /'screen_record\.scene_timer': RecordingSceneTimerArgs/, 'the shared UI client carries bounded live timer actions')

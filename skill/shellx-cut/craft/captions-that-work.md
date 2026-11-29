@@ -15,7 +15,7 @@ POSITION:       bottom-center default; AVOID bottom ~300px on vertical (platform
 BURN-IN vs SRT: social = burn-in mandatory · YouTube long-form = SRT sidecar (+optional burn)
 VERIFY BY EYE:  render.frame at 3–4 caption moments — styling is only provable visually
 QUALITY CHECKS:  verify.captions (reading speed / duration / gaps / line length) → captions.reflow to fix
-BRAND:          verify.brand (font / colour / position / aspect vs the kit) before ship
+BRAND:          verify.brand (font / color / position / aspect vs the kit) before ship
 ```
 
 ## Generate, then read

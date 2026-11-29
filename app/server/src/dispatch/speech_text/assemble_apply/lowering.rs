@@ -3,9 +3,7 @@
 use super::super::*;
 use super::binding::{Materialization, ASSEMBLE_CAPTION_TRACK_ID};
 use super::captions::{added_clip_id, append_short_captions};
-use super::planning::{
-    crop_pixels, destination_track, ensure_short_geometry, locked_track_error, source_spans,
-};
+use super::planning::{crop_pixels, destination_track, ensure_short_geometry, source_spans};
 
 pub(super) struct MaterializationPlan {
     pub(super) steps: Vec<InverseOp>,
@@ -36,7 +34,7 @@ pub(super) fn build_materialization_plan(
             error_codes::NOT_FOUND,
             format!("no asset '{asset}'"),
             "the reviewed source is no longer in this project",
-        )
+        ).with_suggested_action(format!("Choose an asset currently in the project instead of '{asset}', then review a new Assemble plan."))
     })?;
     let source_duration = source
         .probe
@@ -70,9 +68,7 @@ pub(super) fn build_materialization_plan(
     if matches!(materialization, Materialization::Shorts { .. }) {
         ensure_short_geometry(&store.project, materialization)?;
         if let Some(track) = store.project.track(ASSEMBLE_CAPTION_TRACK_ID) {
-            if track.locked {
-                return Err(locked_track_error(ASSEMBLE_CAPTION_TRACK_ID));
-            }
+            cut_core::locked_track::require_unlocked(track)?;
         }
     }
 
@@ -99,8 +95,8 @@ pub(super) fn build_materialization_plan(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "the reviewed short plan has no usable source crop",
-                "run media.probe, review the short plan again, then apply it",
-            ));
+                "the reviewed short has no source crop that can be applied",
+            ).with_suggested_action("Call media.probe for the source, review a new assemble.shorts plan, then apply it."));
         }
     };
     let mut next = store.project.clone();

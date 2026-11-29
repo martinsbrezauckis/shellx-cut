@@ -1,6 +1,7 @@
 import type { Project } from '../../lib/client'
 import type { SourceNavigationState } from '../../app/useSourceNavigationController'
 import { Icon } from '../../icons'
+import { Button } from '../../ds/controls'
 import LibraryPanel from './index'
 
 export interface LibraryWorkspaceProps {
@@ -26,10 +27,14 @@ export default function LibraryWorkspace({
           <h1>Media Library</h1>
           <p>Organize reusable media here. Media already attached to this edit remains in Project Assets.</p>
         </div>
-        <button type="button" className="library-workspace__close" data-cut-library-close onClick={onClose}>
-          <Icon name="collapseLeft" size={14} />
+        <Button
+          className="library-workspace__close"
+          data-cut-library-close
+          icon={<Icon name="collapseLeft" size={14} />}
+          onClick={onClose}
+        >
           Back to Edit
-        </button>
+        </Button>
       </header>
       <div className="library-workspace__body">
         <LibraryPanel

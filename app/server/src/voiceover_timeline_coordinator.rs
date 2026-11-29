@@ -274,8 +274,12 @@ async fn settle(
             CutError::new(
                 error_codes::CONFLICT,
                 "voiceover placement receipt is missing",
-                "the atomic placement did not leave a readable durable operation",
+                "the recorded placement could not be found in project history",
             )
+            .with_suggested_action(format!(
+                "Keep the project and report the missing placement id {}.",
+                placement.op_id
+            ))
         })?;
     owner.release_after_placement()?;
     drop(owner);
@@ -311,15 +315,15 @@ fn start_request(args: StartArgs, actor: &Actor) -> Result<VoiceoverTimelineRequ
         CutError::new(
             error_codes::INVALID_ARGS,
             "voiceover start requires request_id and expected_revision",
-            "refresh the Timeline and submit this recording with a new retry identity",
-        )
+            "the request has no retry id or expected project revision",
+        ).with_suggested_action("Read project.state for the current revision, then call voiceover.start with a new request_id and expected_revision.")
     })?;
     let expected_revision = request.expected_revision.clone().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "voiceover start requires expected_revision",
-            "bind the selected track and range to the current project revision",
-        )
+            "expected_revision is missing from this request",
+        ).with_suggested_action("Read project.state and pass its current revision as expected_revision to voiceover.start.")
     })?;
     let cue = match args.out_ms {
         Some(out_ms) => VoiceoverCue::InOut {
@@ -350,7 +354,10 @@ fn current_revision(store: &cut_core::ProjectStore) -> Result<String, CutError> 
         CutError::new(
             error_codes::CONFLICT,
             "voiceover requires a durable project revision",
-            "save or reopen the current project before recording voiceover",
+            "the open project has no recorded revision yet",
+        )
+        .with_suggested_action(
+            "Save or reopen the current project, then call voiceover.start again.",
         )
     })
 }
@@ -359,8 +366,9 @@ fn no_project() -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         "no project is open for voiceover",
-        "open a project with an unlocked audio track before recording",
+        "voiceover.start has no open project to receive the take",
     )
+    .with_suggested_action("Open a project with project.open and choose an unlocked audio track from project.state before voiceover.start.")
 }
 
 fn stale_request(expected: &str, current: &str) -> CutError {

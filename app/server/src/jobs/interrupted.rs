@@ -189,24 +189,26 @@ fn owner_gone(note: &Note) -> bool {
 
 /// Notes of jobs whose engine is gone, oldest first, with their keys.
 pub(crate) fn interrupted() -> Vec<(String, Note)> {
-    let Some(dir) = notes_dir() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(String, Note)> = entries
-        .flatten()
-        .take(MAX_NOTES)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let key = key_of(&path)?;
-            let note = read_note(&path)?;
-            (valid_key(&key) && owner_gone(&note)).then_some((key, note))
-        })
-        .collect();
-    found.sort_by_key(|(_, note)| note.started_unix_ms);
-    found
+    cut_core::store::with_plain_file_retry_budget(std::time::Duration::from_millis(1550), || {
+        let Some(dir) = notes_dir() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(String, Note)> = entries
+            .flatten()
+            .take(MAX_NOTES)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let key = key_of(&path)?;
+                let note = read_note(&path)?;
+                (valid_key(&key) && owner_gone(&note)).then_some((key, note))
+            })
+            .collect();
+        found.sort_by_key(|(_, note)| note.started_unix_ms);
+        found
+    })
 }
 
 /// Forget one interrupted-job note. Returns false when there is none.
@@ -323,55 +325,57 @@ fn export_folders(project_dir: &Path) -> Vec<PathBuf> {
 /// another user or a still-running engine process, and only files last changed
 /// before `before`. Returns the removed names.
 pub(crate) fn sweep_export_leftovers(folder: &Path, before: SystemTime) -> Vec<String> {
-    if !record_recovery::is_plain_dir(folder).unwrap_or(false) {
-        return Vec::new();
-    }
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let plain_matches: Vec<(String, PathBuf, Option<u32>)> = entries
-        .flatten()
-        .take(4_096)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            let kind = classify_staging_temp(&name);
-            (kind.is_some() || is_reservation_file(&name)).then(|| {
-                let pid = match kind {
-                    Some(StagingTempKind::WithPid(pid)) => Some(pid),
-                    _ => None,
-                };
-                (name, entry.path(), pid)
+    cut_core::store::with_plain_file_retry_budget(std::time::Duration::from_millis(1550), || {
+        if !record_recovery::is_plain_dir(folder).unwrap_or(false) {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return Vec::new();
+        };
+        let plain_matches: Vec<(String, PathBuf, Option<u32>)> = entries
+            .flatten()
+            .take(4_096)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_string();
+                let kind = classify_staging_temp(&name);
+                (kind.is_some() || is_reservation_file(&name)).then(|| {
+                    let pid = match kind {
+                        Some(StagingTempKind::WithPid(pid)) => Some(pid),
+                        _ => None,
+                    };
+                    (name, entry.path(), pid)
+                })
             })
-        })
-        .filter(|(_, path, _)| plain(path))
-        .collect();
-    let reservations_free = plain_matches
-        .iter()
-        .filter(|(name, _, _)| name.ends_with(".shellx-cut-reservation.lock"))
-        .all(|(_, path, _)| lock_is_free(path));
-    if !reservations_free {
-        return Vec::new();
-    }
-    let mut removed = Vec::new();
-    for (name, path, pid) in plain_matches {
-        // Another live Cut engine (e.g., the desktop app and an agent engine
-        // running concurrently) may still be writing this temp file.
-        if pid.is_some_and(|p| p == std::process::id() || cut_media::process_is_running(p)) {
-            continue;
+            .filter(|(_, path, _)| plain(path))
+            .collect();
+        let reservations_free = plain_matches
+            .iter()
+            .filter(|(name, _, _)| name.ends_with(".shellx-cut-reservation.lock"))
+            .all(|(_, path, _)| lock_is_free(path));
+        if !reservations_free {
+            return Vec::new();
         }
-        // In a shared chosen folder, only delete files owned by the current
-        // user (owner unreadable: keep).
-        if !cut_media::is_plain_file_owned_by_current_user(&path) {
-            continue;
+        let mut removed = Vec::new();
+        for (name, path, pid) in plain_matches {
+            // Another live Cut engine (e.g., the desktop app and an agent engine
+            // running concurrently) may still be writing this temp file.
+            if pid.is_some_and(|p| p == std::process::id() || cut_media::process_is_running(p)) {
+                continue;
+            }
+            // In a shared chosen folder, only delete files owned by the current
+            // user (owner unreadable: keep).
+            if !cut_media::is_plain_file_owned_by_current_user(&path) {
+                continue;
+            }
+            let old_enough = std::fs::symlink_metadata(&path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified < before);
+            if old_enough && std::fs::remove_file(&path).is_ok() {
+                removed.push(name);
+            }
         }
-        let old_enough = std::fs::symlink_metadata(&path)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| modified < before);
-        if old_enough && std::fs::remove_file(&path).is_ok() {
-            removed.push(name);
-        }
-    }
-    removed
+        removed
+    })
 }
 
 /// Interrupted jobs, after stopping any helper of the dead run that is still
@@ -399,10 +403,11 @@ pub(crate) fn interrupted_for_listing(may_tidy: bool) -> Vec<(String, Note)> {
 }
 
 fn cleanup(tidy: bool) -> Vec<(String, Note)> {
-    let Some(dir) = notes_dir() else {
-        return Vec::new();
-    };
-    interrupted()
+    cut_core::store::with_plain_file_retry_budget(std::time::Duration::from_millis(1550), || {
+        let Some(dir) = notes_dir() else {
+            return Vec::new();
+        };
+        interrupted()
         .into_iter()
         .map(|(key, mut note)| {
             if !tidy {
@@ -430,12 +435,16 @@ fn cleanup(tidy: bool) -> Vec<(String, Note)> {
                 note.helpers_stopped += stopped;
                 note.leftover_files_removed += removed.len();
                 if let Ok(bytes) = serde_json::to_vec(&note) {
+                    // Safe to discard: the note returned just below already carries the
+                    // new counts; the saved copy only keeps them for a later listing,
+                    // which then shows the earlier (lower) counts, never a wrong cause.
                     let _ = record_recovery::replace_synced(&dir.join(format!("{key}.json")), &bytes);
                 }
             }
             (key, note)
         })
         .collect()
+    })
 }
 
 #[cfg(test)]

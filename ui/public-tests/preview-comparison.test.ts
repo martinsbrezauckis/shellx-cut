@@ -11,14 +11,16 @@ const css = readFileSync(resolve(root, 'src/panels/Preview/previewComparison.css
 
 assert.match(component, /data-cut-preview-compare-trigger/, 'Preview exposes one stable Compare control for the manual and desktop checks')
 assert.match(component, /data-cut-action="close-preview-comparison"/, 'the temporary comparison has one stable close action')
-assert.match(component, /<span>\{busy \? 'Comparing…' : 'Compare'\}<\/span>/, 'the trigger uses novice-facing Compare copy')
+assert.match(component, /\{busy \? 'Comparing' : 'Compare'\}/, 'the trigger uses novice-facing Compare copy (busy: Comparing, own spinner)')
+assert.match(component, /'preview\.no-edit-to-compare': !!project && !revision/, 'Compare is greyed with its reason when there is no saved edit')
 assert.match(component, /aria-haspopup="dialog"/, 'Compare communicates its temporary review surface')
 assert.match(component, /data-cut-preview-compare-state=\{busy \? 'loading' : comparison \? 'open' : notice \? 'refused' : 'idle'\}/, 'the initial state is inspectable without pretending a pair exists')
 assert.match(component, /\{comparison && \(/, 'no frame pair is rendered before the server proves one')
 
 assert.match(component, /onPause\(\)[\s\S]*callVerb\('render\.compare'/, 'entering Compare pauses playback before requesting either frame')
 assert.match(component, /response\.result\.current_revision !== revision \|\| response\.result\.at_ms !== atMs/, 'a response for another revision or playhead is discarded')
-assert.match(component, /comparison\.current_revision !== revision \|\| comparison\.at_ms !== Math\.max/, 'an open pair closes when the revision or playhead changes')
+assert.match(component, /target\.revision !== revision \|\| target\.atMs !== Math\.max/, 'an open pair closes when the revision or playhead changes')
+assert.match(component, /target\.project !== projectKey/, 'project identity also closes an open pair or ends its loading request')
 assert.match(component, /useBlockingOverlay<HTMLElement>\(close, Boolean\(comparison\)\)/, 'Escape, focus containment, and focus return use the shared blocking-overlay owner')
 assert.match(component, /onKeyDown=\{overlay\.onDialogKeyDown\}/, 'the temporary review surface installs the shared keyboard contract')
 assert.doesNotMatch(component, /project\.undo|project\.redo|edit\.restore/, 'the UI never manufactures Before through project mutation')

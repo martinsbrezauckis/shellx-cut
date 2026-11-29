@@ -42,6 +42,6 @@ const notes = backgroundNotes({
   skipped: [],
 })
 assert.equal(notes.length, 2)
-assert.match(notes[0], /^1 CSS background image could not be rasterized by this web view's DOM capture and was drawn from the loaded image instead: \/filmstrip\/a1\.jpg/)
+assert.match(notes[0], /^1 CSS background image was prepared from the loaded image for this picture: \/filmstrip\/a1\.jpg/)
 assert.match(notes[1], /^2 CSS background images could not be loaded and are missing from this capture: \/filmstrip\/a2\.jpg/)
 console.log('capture backgrounds: layers, sizes, offsets and notes')

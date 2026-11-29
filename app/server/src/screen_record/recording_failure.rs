@@ -17,6 +17,9 @@ pub(crate) fn explain(
     readiness: CaptureReadinessStatus,
     kept: Option<&RecoveryReceipt>,
 ) -> RecordError {
+    if error.code == "screen_share_cancelled" {
+        return error;
+    }
     if error.code == record_capture::VIDEO_ENCODER_UNAVAILABLE {
         return error;
     }
@@ -65,7 +68,9 @@ fn already_says_nothing_was_captured(error: &RecordError) -> bool {
 
 /// Whether this failure means no take exists (nothing to recover later).
 pub(crate) fn nothing_recorded(error: &RecordError) -> bool {
-    error.message == NOTHING_RECORDED || already_says_nothing_was_captured(error)
+    error.code == "screen_share_cancelled"
+        || error.message == NOTHING_RECORDED
+        || already_says_nothing_was_captured(error)
 }
 
 pub(crate) const KEPT_TAKE: &str =
@@ -124,6 +129,28 @@ mod tests {
             "The operation failed because no samples were processed by the sink. (0xC00D4A44)",
         )
         .with_action("ensure this is a Windows desktop session with Graphics Capture available")
+    }
+
+    #[test]
+    fn cancelled_screen_question_keeps_its_cause_even_if_stop_follows() {
+        let error = RecordError::new(
+            "screen_share_cancelled",
+            "screen sharing question was closed without a choice",
+            "the screen sharing question was closed without a choice",
+        )
+        .with_action("start again, choose a screen or window, and press Share");
+        let error = explain(
+            error,
+            true,
+            status(CaptureReadinessState::TerminalBeforeFirstScreenFrame),
+            None,
+        );
+        assert_eq!(error.code, "screen_share_cancelled");
+        assert!(nothing_recorded(&error));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("start again, choose a screen or window, and press Share")
+        );
     }
 
     #[test]

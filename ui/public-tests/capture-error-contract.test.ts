@@ -24,7 +24,7 @@ assert.equal(describeCaptureError(new Error('boom')).message, 'boom')
 
 const uiRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const eventsSrc = readFileSync(resolve(uiRoot, 'src/lib/events.ts'), 'utf8')
-assert.equal((eventsSrc.match(/await capture\.captureApp\(\)/g) || []).length, 2)
+assert.equal(eventsSrc.split('await captureWithRoute(isTauri() ? async () => { await capture.waitForNativePreview(); return desktopSnapshot() } : null, capture.captureApp, capture.verifyNativePreview)').length - 1, 2)
 assert.match(eventsSrc, /code: 'capture_failed'/)
 assert.match(eventsSrc, /stage: described\.stage/)
 assert.match(eventsSrc, /attempts: 2/)

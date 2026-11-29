@@ -37,8 +37,8 @@ pub(super) fn admit(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "window and monitor_id cannot be selected together",
-            "choose one source from the current screen_record.doctor result",
-        ));
+            "both window and monitor_id were supplied for one recording",
+        ).with_suggested_action("Call screen_record.doctor, then pass either window or monitor_id to screen_record.start, not both."));
     }
     let Some(requested) = requested else {
         return Ok(Target {
@@ -50,8 +50,8 @@ pub(super) fn admit(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "monitor_id must be a current opaque monitor identity",
-            "refresh the source picker and choose a listed display",
-        ));
+            "monitor_id is empty or longer than a valid display identity",
+        ).with_suggested_action("Call screen_record.doctor and pass one current monitors[].id as monitor_id to screen_record.start."));
     }
     if !monitors
         .iter()

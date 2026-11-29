@@ -342,8 +342,9 @@ pub(super) async fn captions_import(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unsupported subtitle extension '{}'", ext),
-            "captions.import only reads .srt, .vtt, .ass, or .ssa subtitle files",
-        ));
+            "the file extension is outside the subtitle formats this import can read",
+        )
+        .with_suggested_action("Choose a .srt, .vtt, .ass, or .ssa file for captions.import."));
     }
     {
         let guard = state.project.read().await;
@@ -354,38 +355,38 @@ pub(super) async fn captions_import(
         let path = std::fs::canonicalize(&raw_path).map_err(|e| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "subtitle file does not exist",
-                e.to_string(),
-            )
+                "could not access subtitle file",
+                format!("the subtitle path '{}' could not be opened: {e}", raw_path.display()),
+            ).with_suggested_action("Choose an existing subtitle file and pass its path to captions.import.")
         })?;
         if !std::fs::metadata(&path)?.is_file() {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle path is not a file",
-                format!("resolved path was {}", path.display()),
-            ));
+                format!("'{}' is a folder or another non-file path", path.display()),
+            ).with_suggested_action("Choose a subtitle file inside that folder and pass its path to captions.import."));
         }
         let file = std::fs::File::open(&path).map_err(|e| {
             CutError::new(
                 error_codes::IO,
                 "could not read subtitle file",
-                e.to_string(),
-            )
+                format!("the subtitle file '{}' could not be opened: {e}", path.display()),
+            ).with_suggested_action("Restore read access to the subtitle file, then run captions.import again.")
         })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle path is not a file",
-                format!("resolved path was {}", path.display()),
-            ));
+                format!("'{}' is no longer a regular file", path.display()),
+            ).with_suggested_action("Choose a regular subtitle file and run captions.import again."));
         }
         if metadata.len() > MAX_SUBTITLE_BYTES {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle file is too large",
-                "16 MiB maximum",
-            ));
+                format!("'{}' exceeds the 16 MiB subtitle limit", path.display()),
+            ).with_suggested_action("Split the subtitle file into smaller files, then import one at a time."));
         }
         let mut bytes = Vec::new();
         file.take(MAX_SUBTITLE_BYTES + 1)
@@ -394,22 +395,22 @@ pub(super) async fn captions_import(
                 CutError::new(
                     error_codes::IO,
                     "could not read subtitle file",
-                    e.to_string(),
-                )
+                    format!("the subtitle file '{}' stopped reading: {e}", path.display()),
+                ).with_suggested_action("Restore read access to the subtitle file, then run captions.import again.")
             })?;
         if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle file is too large",
-                "16 MiB maximum",
-            ));
+                format!("'{}' contains more than 16 MiB of subtitle data", path.display()),
+            ).with_suggested_action("Split the subtitle file into smaller files, then import one at a time."));
         }
         let content = String::from_utf8(bytes).map_err(|e| {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle file is not UTF-8",
-                e.to_string(),
-            )
+                format!("'{}' contains text that is not UTF-8: {e}", path.display()),
+            ).with_suggested_action("Save the subtitle file as UTF-8 text, then run captions.import again.")
         })?;
         let format = cut_export::captions_in::detect_format(&content);
         let cues = cut_export::captions_in::parse(&content).map_err(export_error)?;
@@ -417,8 +418,8 @@ pub(super) async fn captions_import(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "subtitle file has too many cues",
-                "20,000 cues maximum",
-            ));
+                format!("'{}' contains {} cues, above the 20,000 cue limit", path.display(), cues.len()),
+            ).with_suggested_action("Split the subtitle file into sections with at most 20,000 cues, then import one section at a time."));
         }
         Ok((format, cues))
     })
@@ -474,8 +475,8 @@ pub(super) async fn captions_import(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "caption track would have too many cues",
-                "20,000 cues maximum",
-            ));
+                format!("merging {count} cues into the current {replaced} would exceed the 20,000 cue limit"),
+            ).with_suggested_action("Import with replace enabled, or shorten the subtitle file before merging it."));
         }
         if replace {
             track.clips = imported.into_iter().map(cut_core::Clip::Caption).collect();
@@ -690,7 +691,10 @@ pub(super) async fn captions_shift(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "offset_ms is 0 — nothing to shift",
-            "pass a non-zero ms offset (negative shifts captions earlier)",
+            "a zero offset leaves every caption in place",
+        )
+        .with_suggested_action(
+            "Pass a nonzero offset_ms to captions.shift; a negative value moves captions earlier.",
         ));
     }
     let mut guard = state.project.write().await;
@@ -984,7 +988,10 @@ pub(super) async fn captions_translate(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "target_lang is empty",
-            "pass the language to translate INTO, e.g. \"es\" or \"Latvian\"",
+            "target_lang is blank after spaces are removed",
+        )
+        .with_suggested_action(
+            "Pass the target language in target_lang, such as \"es\" or \"Latvian\".",
         ));
     }
     let mode = a.mode.as_deref().unwrap_or("track");
@@ -992,8 +999,8 @@ pub(super) async fn captions_translate(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown mode '{mode}'"),
-            "mode is track (default, add a target-language track) | replace (overwrite in place)",
-        ));
+            format!("'{mode}' is not a supported caption translation mode"),
+        ).with_suggested_action("Pass mode as 'track' to add translated captions or 'replace' to overwrite the source captions."));
     }
     if mode == "replace" && a.reflow.unwrap_or(false) {
         return Err(CutError::new(
@@ -1010,7 +1017,10 @@ pub(super) async fn captions_translate(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown position '{pos}'"),
-                "position is bottom|top|center",
+                format!("'{pos}' is not a supported caption position"),
+            )
+            .with_suggested_action(
+                "Pass position as 'bottom', 'top', or 'center' to captions.translate.",
             ));
         }
     }
@@ -1032,8 +1042,8 @@ pub(super) async fn captions_translate(
                     CutError::new(
                         error_codes::NOT_FOUND,
                         format!("no caption track '{t}'"),
-                        "source_track must be an existing caption track",
-                    )
+                        format!("'{t}' does not name a caption track in the open project"),
+                    ).with_suggested_action("Choose a caption track id from project.state and pass it as source_track to captions.translate.")
                 })?
         } else {
             store
@@ -1059,7 +1069,7 @@ pub(super) async fn captions_translate(
                     CutError::new(
                         error_codes::NOT_FOUND,
                         "no caption track to translate",
-                        "generate or import captions first (captions.generate / captions.import)",
+                        "this project has no caption track to translate",
                     )
                     .with_suggested_action("run captions.generate, then captions.translate")
                 })?
@@ -1088,8 +1098,8 @@ pub(super) async fn captions_translate(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "the caption track has no cues to translate",
-            "add captions (captions.generate / captions.add_text) first",
-        ));
+            "the selected caption track is empty",
+        ).with_suggested_action("Add cues to this caption track with captions.add_text, or choose a source_track that has cues, then call captions.translate again."));
     }
 
     // 2) Translate (CLI primary; local only when no CLI is available). Order + count preserved.
@@ -1167,7 +1177,7 @@ pub(super) async fn captions_translate(
                 error_codes::NOT_FOUND,
                 format!("source track '{src_track_id}' vanished"),
                 "the caption track was removed concurrently",
-            ));
+            ).with_suggested_action("Choose a current caption track from project.state and run captions.translate again."));
         };
         let n = replace_caption_texts_by_identity(track, &cues, &translated)?;
         (src_track_id.clone(), n)

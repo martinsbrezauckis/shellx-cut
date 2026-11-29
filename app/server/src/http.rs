@@ -10,6 +10,8 @@
 //! Dependencies: axum, tower-http, state/dispatch/events. Primary callers:
 //! main.rs (serve), UI fetch/WS clients, local agent clients.
 
+mod relay_registration;
+
 use crate::dispatch::dispatch;
 use crate::events::Event;
 use crate::{review_http as rh, state::AppState};
@@ -78,6 +80,10 @@ pub const ENV_ALLOW_NON_LOCAL_DEV: &str = "SHELLX_CUT_ALLOW_NON_LOCAL";
 pub fn build_router(state: AppState, ui_dist: Option<std::path::PathBuf>) -> Router {
     let api = Router::new()
         .route("/verb/:name", post(post_verb))
+        .route(
+            "/internal/csp-violation",
+            post(crate::csp_diagnostic::receive).layer(axum::extract::DefaultBodyLimit::max(8192)),
+        )
         .route("/state", get(get_state))
         .route("/verbs", get(get_verbs))
         .route("/agent", get(get_agent_info))
@@ -404,6 +410,22 @@ mod tests {
             base_url: format!("http://127.0.0.1:{port}"),
             handle,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn csp_route_enforces_origin_and_body_limit() {
+        let server = spawn_test_server(build_router(AppState::new(), None)).await;
+        let url = format!("{}/api/internal/csp-violation", server.base_url);
+        let statuses = tokio::task::spawn_blocking(move || {
+            let body = r#"{"violatedDirective":"img-src","effectiveDirective":"img-src","blockedURI":"inline","sourceFile":"","lineNumber":0,"columnNumber":0,"disposition":"enforce","ignored":"value"}"#;
+            let post = |origin: &str, payload: &str| {
+                ureq::post(&url).config().http_status_as_error(false).build()
+                    .header("origin", origin).header("content-type", "application/json")
+                    .send(payload).unwrap().status().as_u16()
+            };
+            [post("https://evil.example", body), post("http://localhost", body), post("http://localhost", &"x".repeat(8193))]
+        }).await.unwrap();
+        assert_eq!(statuses, [403, 204, 413]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1386,6 +1408,13 @@ mod tests {
 
         let swapped_mp4 = outside.join("swapped.mp4");
         std::fs::write(&swapped_mp4, FIRST_EDIT_MP4).unwrap();
+        let app_home = crate::userdata::shellx_cut_home().unwrap();
+        std::fs::create_dir_all(&app_home).unwrap();
+        let mut state_media = tempfile::Builder::new()
+            .suffix(".mp4")
+            .tempfile_in(&app_home)
+            .unwrap();
+        std::io::Write::write_all(state_media.as_file_mut(), FIRST_EDIT_MP4).unwrap();
         let real_png = outside.join("still.png");
         std::fs::write(&real_png, ONE_BY_ONE_PNG).unwrap();
         let empty_mp4 = outside.join("empty.mp4");
@@ -1450,6 +1479,38 @@ mod tests {
                 )
                 .unwrap();
         }
+        store
+            .record_import(
+                Some("a_planted_media".into()),
+                cut_core::types::Asset {
+                    path: swapped_mp4.to_string_lossy().into_owned(),
+                    hash: format!("sha256:{}", "0".repeat(64)),
+                    probe: Some(serde_json::json!({"kind": "video"})),
+                    transcript: None,
+                    perception: None,
+                    proxy: None,
+                    filmstrip: None,
+                },
+                Actor::system(),
+                None,
+            )
+            .unwrap();
+        store
+            .record_import(
+                Some("a_state_media".into()),
+                cut_core::types::Asset {
+                    path: state_media.path().to_string_lossy().into_owned(),
+                    hash: cut_core::hash_file(state_media.path()).unwrap(),
+                    probe: Some(serde_json::json!({"kind": "video"})),
+                    transcript: None,
+                    perception: None,
+                    proxy: None,
+                    filmstrip: None,
+                },
+                Actor::system(),
+                None,
+            )
+            .unwrap();
         drop(store);
         std::fs::remove_file(proj_dir.join("project.json")).unwrap();
 
@@ -1555,6 +1616,26 @@ mod tests {
         assert_eq!(st_rel, 206);
         assert_eq!(ct_rel, "video/mp4");
         assert_eq!(body_rel.as_slice(), &FIRST_EDIT_MP4[..16]);
+
+        let (planted_status, _, planted_body) = tokio::task::spawn_blocking({
+            let u = format!("{base}/api/source/a_planted_media");
+            move || fetch(&u, Some("bytes=0-15"))
+        })
+        .await
+        .unwrap();
+        // This is local preview of playable media, even after an external app
+        // replaces it. Packaging and Library copying still check the import hash.
+        assert_eq!(planted_status, 206);
+        assert_eq!(planted_body.as_slice(), &FIRST_EDIT_MP4[..16]);
+
+        let (state_status, _, state_body) = tokio::task::spawn_blocking({
+            let u = format!("{base}/api/source/a_state_media");
+            move || fetch(&u, Some("bytes=0-15"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(state_status, 415, "Cut's own data must not be previewed");
+        assert!(!state_body.starts_with(&FIRST_EDIT_MP4[..16]));
 
         let (st_png, ct_png, body_png) = tokio::task::spawn_blocking({
             let u = format!("{base}/api/source/a_png");
@@ -2683,6 +2764,10 @@ fn classify_source_media(
     verified_kind: Option<String>,
     probe_binding: Option<String>,
 ) -> Result<crate::state::SourceMediaVerdict, String> {
+    // A project path cannot make the page read Cut's own private data.
+    if !matches!(crate::userdata::state_home_contains(path), Ok(false)) {
+        return Ok(crate::state::SourceMediaVerdict::Refused);
+    }
     if let (Some(kind), Some(binding)) = (verified_kind, probe_binding) {
         if is_playable_media_kind(&kind)
             && cut_media::cache_trust::source_unchanged_for(path, &binding)
@@ -2754,11 +2839,12 @@ async fn serve_source(
         return (StatusCode::NOT_FOUND, "empty source").into_response();
     }
     let modified = meta.modified().ok();
-    let canon_path = tokio::fs::canonicalize(&path)
-        .await
-        .unwrap_or_else(|_| path.clone());
+    let canon_path = match tokio::fs::canonicalize(&path).await {
+        Ok(path) => path,
+        Err(_) => return (StatusCode::NOT_FOUND, "source unavailable").into_response(),
+    };
     let cache_key = modified.map(|modified| crate::state::SourceMediaKey {
-        path: canon_path,
+        path: canon_path.clone(),
         len,
         modified,
     });
@@ -2768,7 +2854,7 @@ async fn serve_source(
     {
         Some(cached) => cached,
         None => {
-            let probe_path = path.clone();
+            let probe_path = canon_path;
             match tokio::task::spawn_blocking(move || {
                 classify_source_media(&probe_path, verified_kind, probe_binding)
             })
@@ -3058,6 +3144,7 @@ async fn get_agent_info(State(state): State<AppState>) -> Response {
         // before they send a verb, so another program (or an older engine that
         // reused the port) is not mistaken for this engine.
         "instance": crate::httpc::instance_id(),
+        "process_id": std::process::id(),
         "api": {
             "rest": "POST /api/verb/{name}",
             "verbs": "/api/verbs",
@@ -3282,19 +3369,45 @@ async fn get_frame(
 /// Also accepts client→server messages:
 ///   {"type":"ui_hello"}                       → marks this socket as a UI client
 ///   {"type":"ui_mounted"}                     → first real Cut app-root mount; warms Doctor once
-///   {"type":"ui_state","state":{…}}           → updates AppState::ui_state + rebroadcast
+///   {"type":"ui_state","state":{…}}           → stores per-window state + rebroadcast
 ///                                               (also marks the socket as UI)
 ///   {"type":"screenshot_result","request_id":N,…} → resolves ui.screenshot
 ///   {"type":"ui_command_result","request_id":N,…} → confirms a UI command
+///   {"type":"csp_violation","violation":{…}} → records the sender's CSP refusal
 /// Server→UI messages (only to registered UI sockets): ui_command,
 /// screenshot_request — see ui_bridge.rs.
-async fn ws_events(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| handle_ws(socket, state))
+async fn ws_events(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let origin = headers.get(axum::http::header::ORIGIN);
+    let allowed_ui = if let Some(origin) = origin {
+        let origin = origin.to_str().unwrap_or("");
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if origin != format!("http://{host}") {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"ok": false, "error": {
+                    "code": "forbidden", "message": "This page cannot connect to Cut from another address.",
+                    "cause": "This page does not belong to this Cut window.",
+                    "suggested_action": "Open the Cut window and try again."
+                }})),
+            ).into_response();
+        }
+        true
+    } else {
+        false
+    };
+    ws.on_upgrade(move |socket| handle_ws(socket, state, allowed_ui))
 }
 
 /// Per-connection pump: fan out bus events; absorb UI pushes; deliver
 /// relayed commands to sockets registered as UI clients.
-async fn handle_ws(mut socket: WebSocket, state: AppState) {
+async fn handle_ws(mut socket: WebSocket, state: AppState, allowed_ui: bool) {
     let mut rx = state.events.subscribe();
     // Outbound relay channel — only used once this socket says it is a UI.
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -3327,30 +3440,50 @@ async fn handle_ws(mut socket: WebSocket, state: AppState) {
                     Some(Ok(Message::Text(txt))) => {
                         let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
                         match v.get("type").and_then(|t| t.as_str()) {
-                            Some("ui_hello") if ui_client_id.is_none() => {
-                                ui_client_id = Some(state.ui_bridge.register(cmd_tx.clone()));
+                            Some("ui_hello") if allowed_ui => {
+                                if let Some(ack) = relay_registration::hello(&state.ui_bridge, &mut ui_client_id, &cmd_tx, &v) {
+                                    if socket.send(Message::Text(ack)).await.is_err() { break; }
+                                }
                             }
-                            // This internal message is accepted only after the
-                            // existing loopback/origin-guarded socket has
-                            // registered as a UI client. It deliberately adds
-                            // no verb or HTTP route to the public contract.
                             Some("ui_mounted") if ui_client_id.is_some()
                                 && state.ui_mount_readiness.notify_mounted() => {
                                 tracing::debug!("first Cut app root mounted; warming doctor");
                             }
-                            Some("ui_state") => {
+                            Some("ui_state") if allowed_ui => {
                                 // First state push doubles as UI registration.
                                 if ui_client_id.is_none() {
                                     ui_client_id = Some(state.ui_bridge.register(cmd_tx.clone()));
                                 }
-                                let s = v.get("state").cloned().unwrap_or(Value::Null);
-                                *state.ui_state.write().await = Some(s.clone());
-                                state.events.publish(Event::UiState { state: s });
+                                let result = state.ui_bridge.record_state(
+                                    ui_client_id.expect("registered above"),
+                                    v.get("state").cloned().unwrap_or(Value::Null),
+                                );
+                                match result {
+                                    Ok(_) => state.events.publish(Event::UiState { state: state.ui_bridge.selected_state() }),
+                                    Err(error) => {
+                                        if socket.send(Message::Text(error.frame())).await.is_err() { break; }
+                                    }
+                                }
                             }
-                            Some("screenshot_result" | "ui_command_result") => {
+                            Some("screenshot_result" | "ui_command_result") if allowed_ui => {
                                 if let Some(id) = ui_client_id {
                                     state.ui_bridge.resolve(id, v);
                                 }
+                            }
+                            Some("csp_violation") if allowed_ui => {
+                                if let Some(record) = v.get("violation").and_then(|record| serde_json::from_value::<crate::csp_diagnostic::Violation>(record.clone()).ok()) {
+                                    let desktop = ui_client_id.is_some_and(|id| state.ui_bridge.is_desktop(id));
+                                    crate::csp_diagnostic::receive_from_socket(record, desktop);
+                                }
+                            }
+                            Some("ui_hello" | "ui_state" | "ui_mounted" | "screenshot_result" | "ui_command_result") if !allowed_ui => {
+                                let refusal = serde_json::json!({"ok": false, "error": {
+                                    "code": "forbidden",
+                                    "message": "This connection cannot act as the Cut window.",
+                                    "cause": "The connection did not identify the page it came from.",
+                                    "suggested_action": "Open the Cut window and try again."
+                                }});
+                                if socket.send(Message::Text(refusal.to_string())).await.is_err() { break; }
                             }
                             _ => {}
                         }
@@ -3364,9 +3497,6 @@ async fn handle_ws(mut socket: WebSocket, state: AppState) {
     // Drop the UI registration when the socket closes.
     if let Some(id) = ui_client_id {
         state.ui_bridge.unregister(id);
-        if state.ui_bridge.client_count() == 0 {
-            *state.ui_state.write().await = None;
-        }
     }
 }
 

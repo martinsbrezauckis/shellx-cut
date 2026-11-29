@@ -75,7 +75,47 @@ pub fn take_for_clip<'a>(project: &'a Project, clip: &str) -> Option<&'a Recordi
 }
 
 fn bad(message: &str) -> CutError {
+    let action = match message {
+        "camera clip is missing" | "camera must be media" => {
+            "call project.state to find the recording's camera media clip, then retry screen_record.camera_reset or screen_record.make_editable on that recording"
+        }
+        "take id and asset must be unique" => {
+            "reopen the original recording clip in Edit and call screen_record.make_editable again; report this if it repeats"
+        }
+        "take asset is missing" => {
+            "restore the recording asset shown in project.state before calling screen_record.make_editable again"
+        }
+        "take clip is missing" | "take clip must be media" | "take clip does not play the recording asset" => {
+            "choose the original recording media clip in project.state, then call screen_record.make_editable again"
+        }
+        "pending plan is missing" => {
+            "call screen_record.zoom_list for this clip, set its zooms again, then call screen_record.take_refresh"
+        }
+        "take is missing" => {
+            "call screen_record.zoom_list for the original recording clip, then retry its edit"
+        }
+        "take changed while the video was being updated" => {
+            "call screen_record.take_refresh again to update the current zoom and camera plan"
+        }
+        "asset id is missing" | "asset id already exists" => {
+            "call project.state to inspect the recording asset, then retry screen_record.take_refresh"
+        }
+        "zoom ids must be unique and segments ordered without overlap" => {
+            "call screen_record.zoom_list, then set unique zoom ids and non-overlapping time ranges"
+        }
+        "invalid zoom scale or ramps" => {
+            "set each zoom scale between 1 and 8 and keep its ramp times within the zoom span"
+        }
+        "zoom target is outside the frame" => {
+            "move the zoom center inside the frame before calling screen_record.zoom_set"
+        }
+        "unsupported recording operation" => {
+            "report this unsupported recording edit and keep the saved project unchanged"
+        }
+        _ => "inspect project.state for the recording and report this failed recording edit",
+    };
     CutError::new(codes::INVALID_ARGS, "invalid recording edit", message)
+        .with_suggested_action(action)
 }
 
 /// The history operations this module applies (the store dispatches them here).
@@ -91,6 +131,7 @@ pub(crate) fn is_op(verb: &str) -> bool {
 }
 
 pub(crate) fn apply(project: &mut Project, verb: &str, args: &Value) -> Result<(), CutError> {
+    crate::locked_track::guard_recording(project, verb, args)?;
     apply_inner(project, verb, args, true)
 }
 
@@ -308,9 +349,7 @@ fn apply_inner(
             if args["applied_plan"].as_str()
                 != Some(project.recordings[index].pending_plan.as_str())
             {
-                return Err(bad(
-                    "take changed while the bake was running; Update video again",
-                ));
+                return Err(bad("take changed while the video was being updated"));
             }
             let asset: Asset = serde_json::from_value(args["asset"].clone())?;
             let asset_id = args["asset_id"]

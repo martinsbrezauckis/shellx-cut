@@ -1,7 +1,9 @@
 import { createRoot } from 'react-dom/client'
 import { VoiceoverTrackControl } from '../../src/panels/Timeline/VoiceoverTrackControl'
 import '../../src/theme.css'
-import '../../src/panels/Timeline/timeline.css'
+import '../../src/panels/Timeline/timeline-chrome.css'
+import '../../src/panels/Timeline/timeline-clips.css'
+import '../../src/panels/Timeline/timeline-popovers.css'
 
 // The control as the timeline mounts it: inside a sticky track-header rail at the
 // left edge of a scroller that clips whatever hangs outside it.

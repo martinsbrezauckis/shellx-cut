@@ -1,4 +1,6 @@
 import { Icon } from '../../icons'
+import { IconButton, Tabs } from '../../ds/controls'
+import { Select, TextField } from '../../ds/inputs'
 import { TYPE_TABS, sortKeyFromInput, type SortKey, type TypeFilter } from './model'
 
 export interface LibraryFiltersProps {
@@ -12,6 +14,7 @@ export interface LibraryFiltersProps {
   onClearTagFilter: () => void
 }
 
+/** Type tabs, Sort and Search. Index draws them while the Library has an item or a filter is set (never on the empty Library). */
 export function LibraryFilters({
   type,
   sort,
@@ -25,37 +28,43 @@ export function LibraryFilters({
   return (
     <>
       <div className="lb-toolbar">
-        <div className="lb-tabs" data-cut-library-tabs>
-          {TYPE_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              className={`lb-tab ${type === tab.key ? 'lb-tab--on' : ''}`}
-              data-cut-library-tab={tab.key}
-              data-cut-on={type === tab.key}
-              onClick={() => onTypeChange(tab.key)}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        <select
+        <Tabs
+          className="lb-tabs"
+          data-cut-library-tabs=""
+          label="Media type"
+          variant="pill"
+          value={type}
+          onChange={(value) => onTypeChange(value as TypeFilter)}
+          tabs={TYPE_TABS.map((tab) => ({
+            value: tab.key,
+            label: tab.label,
+            props: { 'data-cut-library-tab': tab.key },
+          }))}
+        />
+        <Select
+          size="md"
+          fit="widest"
           className="lb-sort"
           data-cut-library-sort
+          aria-label="Sort the Library"
           value={sort}
-          onChange={(event) => onSortChange(sortKeyFromInput(event.target.value, sort))}
-          title="Sort"
-        >
-          <option value="added">Newest</option>
-          <option value="recent">Recently used</option>
-          <option value="uses">Most used</option>
-          <option value="name">Name</option>
-        </select>
-        <input
+          options={[
+            { value: 'added', label: 'Newest' },
+            { value: 'recent', label: 'Recently used' },
+            { value: 'uses', label: 'Most used' },
+            { value: 'name', label: 'Name' },
+          ]}
+          onChange={(value) => onSortChange(sortKeyFromInput(value, sort))}
+        />
+        <TextField
+          variant="search"
           className="lb-search"
           data-cut-library-search
-          placeholder={'Search name or #tag\u2026'}
+          aria-label="Search the Library"
+          placeholder={'Search name or #tag…'}
           value={search}
           onChange={(event) => onSearchChange(event.target.value)}
+          onClear={() => onSearchChange('')}
         />
       </div>
 
@@ -63,9 +72,14 @@ export function LibraryFilters({
         <div className="lb-tagfilter" data-cut-library-tagfilter>
           <Icon name="bookmark" size={14} />
           <span>#{activeTagFilter}</span>
-          <button className="lb-tagfilter-x" data-cut-library-tagfilter-clear title="Clear tag filter" onClick={onClearTagFilter}>
-            <Icon name="close" size={14} label="Clear tag filter" />
-          </button>
+          <IconButton
+            size="xs"
+            className="lb-tagfilter-x"
+            data-cut-library-tagfilter-clear
+            label="Clear tag filter"
+            icon={<Icon name="close" size={14} />}
+            onClick={onClearTagFilter}
+          />
         </div>
       )}
     </>

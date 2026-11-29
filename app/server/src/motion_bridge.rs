@@ -155,8 +155,8 @@ pub(crate) async fn motion_apply_import(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "background Motion apply cannot be a dry run",
-                "use dryRun:true without background, or dryRun:false with background:true",
-            ));
+                "background work was requested together with a no-change preview",
+            ).with_suggested_action("Call motion.apply_import with dryRun:true and background:false to preview, or dryRun:false and background:true to apply in a job."));
         }
         let project_dir = {
             let guard = state.project.read().await;
@@ -227,6 +227,9 @@ pub(crate) async fn motion_link_relink(
             "motion.link.relink arguments are invalid",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Pass the clip id and original Motion package_dir to motion.link.relink.",
+        )
     })?;
     let package_dir = PathBuf::from(&request.package_dir)
         .canonicalize()
@@ -235,6 +238,9 @@ pub(crate) async fn motion_link_relink(
                 error_codes::NOT_FOUND,
                 "Motion package directory was not found",
                 format!("{}: {error}", request.package_dir),
+            )
+            .with_suggested_action(
+                "Restore the original Motion package or pass its current folder as package_dir.",
             )
         })?;
     let (package_id, motion_id) = motion_package_identity(&package_dir)?;
@@ -318,14 +324,18 @@ pub(crate) async fn motion_link_refresh(
             "motion.link.refresh arguments are invalid",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Pass the linked clip id to motion.link.refresh and use a supported preset.",
+        )
     })?;
     let preset = request.preset.as_deref().unwrap_or("mp4-h264");
     if !matches!(preset, "mp4-h264" | "mp4-h265") {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Motion linked-clip preset is unsupported",
-            "preset must be mp4-h264 or mp4-h265",
-        ));
+            format!("the preset {preset} is not supported"),
+        )
+        .with_suggested_action("Pass mp4-h264 or mp4-h265 as preset to motion.link.refresh."));
     }
     let (project_dir, mut link, expected_revision) = {
         let guard = state.project.read().await;
@@ -350,7 +360,16 @@ pub(crate) async fn motion_link_refresh(
     let canvas_return = resolved_source.canvas_return;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| CutError::new(error_codes::IO, "read system clock", error.to_string()))?
+        .map_err(|error| {
+            CutError::new(
+                error_codes::IO,
+                "Could not read the system clock",
+                error.to_string(),
+            )
+            .with_suggested_action(
+                "Correct the computer date and time, then refresh the Motion clip again.",
+            )
+        })?
         .as_nanos();
     let render_rel = format!(
         "motion-renders/{}/{}-{preset}/render.mp4",
@@ -382,6 +401,9 @@ pub(crate) async fn motion_link_refresh(
             error_codes::SIDECAR,
             "ShellX Motion linked render failed",
             rendered.to_string(),
+        )
+        .with_suggested_action(
+            "Check the Motion render details and try refreshing the clip again.",
         ));
     }
     let receipt_package = rendered
@@ -396,6 +418,9 @@ pub(crate) async fn motion_link_refresh(
                 "expected {package_id}, got {}",
                 receipt_package.unwrap_or("missing")
             ),
+        )
+        .with_suggested_action(
+            "Relink the clip to its original Motion package and refresh it again.",
         ));
     }
     let expected_sha256 = rendered
@@ -406,8 +431,8 @@ pub(crate) async fn motion_link_refresh(
             CutError::new(
                 error_codes::SIDECAR,
                 "ShellX Motion render returned no output digest",
-                "receipt.output.sha256 is required",
-            )
+                "the Motion result did not include the rendered file identity",
+            ).with_suggested_action("Refresh the Motion clip again; report the clip id if the result is still incomplete.")
         })?
         .to_string();
     let expected_byte_length = tokio::fs::metadata(&output_path).await?.len();
@@ -417,7 +442,14 @@ pub(crate) async fn motion_link_refresh(
     })
     .await
     .map_err(|error| {
-        CutError::new(error_codes::IO, "verify Motion rerender", error.to_string())
+        CutError::new(
+            error_codes::IO,
+            "Could not verify the Motion render",
+            error.to_string(),
+        )
+        .with_suggested_action(
+            "Refresh the Motion clip again; report the clip id if verification keeps failing.",
+        )
     })??;
     let revision_after_render = motion_package_revision(&source_path)?;
     if revision_after_render != source_revision {
@@ -442,8 +474,8 @@ pub(crate) async fn motion_link_refresh(
             CutError::new(
                 error_codes::SIDECAR,
                 "ShellX Motion render returned no receipt path",
-                "receiptPath is required for a linked render refresh",
-            )
+                "the Motion result did not include a record of the render",
+            ).with_suggested_action("Refresh the Motion clip again; report the clip id if the result is still incomplete.")
         })?;
     let rendered_duration_ms = rendered
         .get("output")
@@ -496,7 +528,10 @@ pub(crate) async fn motion_link_refresh(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "project changed while Motion rendered",
-                "the candidate render was not attached",
+                "the project changed before the new render could be attached",
+            )
+            .with_suggested_action(
+                "Reopen the original project and refresh the Motion clip again.",
             ));
         }
         ensure_motion_link_unchanged(
@@ -573,6 +608,7 @@ pub(crate) async fn motion_link_edit(
             "motion.link.edit arguments are invalid",
             error.to_string(),
         )
+        .with_suggested_action("Pass the linked clip id to motion.link.edit.")
     })?;
     let (project_dir, link) = {
         let guard = state.project.read().await;
@@ -610,7 +646,10 @@ pub(crate) async fn motion_link_edit(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "linked Motion source identity changed",
-            "Cut refused to open a different package under this clip's identity",
+            "the selected package does not match the linked clip",
+        )
+        .with_suggested_action(
+            "Relink the clip to its original Motion package before editing it.",
         ));
     }
     let source_revision = motion_package_revision(&source_path)?;
@@ -618,10 +657,10 @@ pub(crate) async fn motion_link_edit(
         CutError::new(
             error_codes::NOT_FOUND,
             "ShellX Motion editor is not available",
-            format!(
+            "the editor could not be found on this computer",
+        ).with_suggested_action(format!(
                 "install ShellX Motion or set {LEGACY_CANVAS_BIN_ENV} for a backward-compatible executable override"
-            ),
-        )
+            ))
     })?;
     let return_request = crate::motion_edit_return::create_request(
         &project_dir,
@@ -648,6 +687,9 @@ pub(crate) async fn motion_link_edit(
                 error_codes::SIDECAR,
                 "ShellX Motion could not be launched",
                 format!("{program}: {error}"),
+            )
+            .with_suggested_action(
+                "Check the ShellX Motion installation and try opening the clip again.",
             )
         })?;
     Ok(VerbResult::ok(json!({
@@ -724,15 +766,18 @@ pub(crate) fn parse_motion_import_request(
     let a: Args = serde_json::from_value(args).map_err(|e| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "motion import-plan args did not match schema",
+            "Motion import arguments are invalid",
             e.to_string(),
-        )
+        ).with_suggested_action("Pass the import plan path and any optional packageDir or dryRun values in the expected form.")
     })?;
     if a.path.trim().is_empty() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "motion import-plan path is required",
-            "pass path to a shellx-motion/cut-import-plan@1 JSON file",
+            "path is empty for the Motion import plan",
+        )
+        .with_suggested_action(
+            "Pass the Motion import plan file in path to motion.apply_import or motion.map_import.",
         ));
     }
     Ok(MotionImportRequest {
@@ -804,8 +849,9 @@ async fn materialize_motion_script(request: &MotionScriptRequest) -> Result<Path
         CutError::new(
             error_codes::INVALID_ARGS,
             "motion.script_to_cut requires script JSON",
-            "inline script was missing after argument validation",
+            "the request contains neither a script nor a script file",
         )
+        .with_suggested_action("Pass a script or script path to motion.script_to_cut.")
     })?;
     let script_path = request.out_dir.join("scripted-video.json");
     if !admit_project_out_dir(&request.out_dir, &request.caller_scope, true)? {
@@ -814,25 +860,32 @@ async fn materialize_motion_script(request: &MotionScriptRequest) -> Result<Path
             .map_err(|e| {
                 CutError::new(
                     error_codes::IO,
-                    "create Motion scripted-video output dir",
+                    "Could not create the Motion output folder",
                     e.to_string(),
+                )
+                .with_suggested_action(
+                    "Check disk space and write access to the output folder, then try again.",
                 )
             })?;
     }
     let bytes = serde_json::to_vec_pretty(script).map_err(|e| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "motion.script_to_cut script could not be serialized",
+            "Could not prepare the Motion script",
             e.to_string(),
         )
+        .with_suggested_action("Report the script and the error from motion.script_to_cut.")
     })?;
     // Replaces the name: never writes through a link or shared file.
     cut_core::store::replace_project_file(&script_path, &[bytes, b"\n".to_vec()].concat())
         .map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                "write Motion scripted-video JSON",
+                "Could not save the Motion script",
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Check disk space and write access to the output folder, then try again.",
             )
         })?;
     Ok(script_path)
@@ -999,15 +1052,15 @@ pub(crate) fn current_motion_link_from_ops(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("clip '{clip_id}' is not on the timeline"),
-            "use project.state to select a live linked Motion clip",
-        ));
+            "the requested clip is absent from the current timeline",
+        ).with_suggested_action("Call project.state and pass a current linked Motion clip id to motion.link.refresh or motion.link.relink."));
     }
     let link = latest_motion_link(ops, clip_id).ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
             format!("clip '{clip_id}' has no ShellX Motion link"),
-            "refresh and relink are available only for Motion-rendered clips",
-        )
+            "this clip has no saved Motion source link",
+        ).with_suggested_action("Choose a Motion-rendered clip with a saved link from project.state, or import the Motion plan with motion.apply_import first.")
     })?;
     let generation = motion_link_generation(&link)?;
     Ok((link, generation))
@@ -1031,8 +1084,9 @@ pub(crate) fn ensure_motion_link_unchanged(
         CutError::new(
             error_codes::CONFLICT,
             "Motion link disappeared while the operation was running",
-            clip_id,
+            format!("clip {clip_id} no longer has a Motion link"),
         )
+        .with_suggested_action("Choose a current linked Motion clip and try again.")
     })?;
     if motion_link_generation(&current)? != expected_generation {
         return Err(CutError::new(
@@ -1137,7 +1191,10 @@ async fn apply_motion_template_insert(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "motion.template_to_cut insert requires a real render",
-            "dry_run_render produced no MP4 to import",
+            "a preview run did not produce a video to insert",
+        )
+        .with_suggested_action(
+            "Set dry_run_render to false and render the Motion template before inserting it.",
         ));
     }
     {
@@ -1149,8 +1206,9 @@ async fn apply_motion_template_insert(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "ShellX Motion rendered media was not found",
-            render_output,
-        ));
+            format!("the rendered file is missing at {render_output}"),
+        )
+        .with_suggested_action("Render the Motion template again and retry the insert."));
     }
     let cut_plan_path = connector_contract::cut_plan_path(&connector)?;
     let package_dir = connector_contract::package_dir(&connector);
@@ -1262,7 +1320,10 @@ async fn apply_motion_script_insert(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "motion.script_to_cut insert requires a real render",
-            "dry_run_render produced no MP4 to import",
+            "a preview run did not produce a video to insert",
+        )
+        .with_suggested_action(
+            "Set dry_run_render to false and render the Motion script before inserting it.",
         ));
     }
     {
@@ -1274,8 +1335,9 @@ async fn apply_motion_script_insert(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "ShellX Motion rendered media was not found",
-            render_output,
-        ));
+            format!("the rendered file is missing at {render_output}"),
+        )
+        .with_suggested_action("Render the Motion script again and retry the insert."));
     }
     let cut_plan_path = connector_contract::cut_plan_path(&connector)?;
     let package_dir = connector_contract::package_dir(&connector);
@@ -1411,13 +1473,17 @@ async fn read_rendered_media_import_plan(
                 "Motion Cut import plan was not found",
                 format!("{}: {error}", request.path.display()),
             )
+            .with_suggested_action(
+                "Restore the Motion import file or select its current path, then try again.",
+            )
         })?;
     let before = tokio::fs::metadata(&plan_path).await.map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "inspect Motion Cut import plan",
+            "Could not inspect the Motion import file",
             error.to_string(),
         )
+        .with_suggested_action("Check access to the Motion import file, then try again.")
     })?;
     if !before.is_file() || before.len() > MOTION_IMPORT_PLAN_MAX_BYTES {
         return Err(CutError::new(
@@ -1428,21 +1494,24 @@ async fn read_rendered_media_import_plan(
                 before.len(),
                 MOTION_IMPORT_PLAN_MAX_BYTES
             ),
-        ));
+        )
+        .with_suggested_action("Export the Motion package again and select its import file."));
     }
     let bytes = tokio::fs::read(&plan_path).await.map_err(|e| {
         CutError::new(
             error_codes::IO,
-            "read Motion Cut import plan",
+            "Could not read the Motion import file",
             format!("{}: {e}", plan_path.display()),
         )
+        .with_suggested_action("Check access to the Motion import file, then try again.")
     })?;
     let after = tokio::fs::metadata(&plan_path).await.map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "reinspect Motion Cut import plan",
+            "Could not recheck the Motion import file",
             error.to_string(),
         )
+        .with_suggested_action("Check access to the Motion import file, then try again.")
     })?;
     if bytes.len() as u64 != before.len()
         || after.len() != before.len()
@@ -1450,16 +1519,18 @@ async fn read_rendered_media_import_plan(
     {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "Motion Cut import plan changed while it was read",
-            plan_path.display().to_string(),
-        ));
+            "Motion import file changed while it was read",
+            format!("{} changed during the read", plan_path.display()),
+        )
+        .with_suggested_action("Wait for Motion to finish saving, then import again."));
     }
     let plan: Value = serde_json::from_slice(&bytes).map_err(|e| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "Motion Cut import plan is invalid JSON",
+            "Motion import file is invalid",
             e.to_string(),
         )
+        .with_suggested_action("Export the Motion package again and select its import file.")
     })?;
     let plan_hash = format!("{:x}", Sha256::digest(&bytes));
     require_plan_string(&plan, "schema", "shellx-motion/cut-import-plan@1")?;
@@ -1474,7 +1545,8 @@ async fn read_rendered_media_import_plan(
                 .cloned()
                 .unwrap_or_else(|| json!(plan))
                 .to_string(),
-        ));
+        )
+        .with_suggested_action("Check the Motion export error, then export the package again."));
     }
     let package_id = required_str_field(&plan, "packageId")?;
     let motion_id = required_str_field(&plan, "motionId")?;
@@ -1483,7 +1555,10 @@ async fn read_rendered_media_import_plan(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Motion Cut import plan targets another product",
-            format!("targetId was '{target_id}', expected 'shellx-cut'"),
+            format!("the export targets {target_id}, not ShellX Cut"),
+        )
+        .with_suggested_action(
+            "Export the package for ShellX Cut in Motion, then import it again.",
         ));
     }
     let mode = required_str_field(&plan, "mode")?;
@@ -1505,7 +1580,10 @@ async fn read_rendered_media_import_plan(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion Cut import plan has no operations",
-                "expected at least one cut.media.import_rendered operation",
+                "the Motion export contains no items to import",
+            )
+            .with_suggested_action(
+                "Export a Motion composition with content and try importing it again.",
             )
         })?;
     let (rendered_operations, editable, editable_steps) = if mode == "rendered_media" {
@@ -1513,7 +1591,10 @@ async fn read_rendered_media_import_plan(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion Cut import plan has no receipt",
-                "rendered_media plans require a shellx-motion/receipt@1 commitment",
+                "the rendered Motion export has no render record",
+            )
+            .with_suggested_action(
+                "Render and export the composition again from Motion, then retry the import.",
             )
         })?;
         let mut operations = Vec::with_capacity(operation_values.len());
@@ -1581,8 +1662,9 @@ async fn parse_rendered_media_operation(
         CutError::new(
             error_codes::INVALID_ARGS,
             "Motion rendered-media operation has no source",
-            "expected packageId, motionId, and render mode",
+            "the Motion export has no source details",
         )
+        .with_suggested_action("Export the composition again from Motion and retry the import.")
     })?;
     require_exact_plan_fields(
         source,
@@ -1596,7 +1678,10 @@ async fn parse_rendered_media_operation(
         CutError::new(
             error_codes::INVALID_ARGS,
             "Motion rendered-media operation has no media metadata",
-            "expected positive width, height, and fps",
+            "the Motion export has no video size or frame rate",
+        )
+        .with_suggested_action(
+            "Render and export the composition again from Motion, then retry the import.",
         )
     })?;
     require_exact_plan_fields(
@@ -1614,7 +1699,10 @@ async fn parse_rendered_media_operation(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion rendered-media metadata is invalid",
-                format!("{field} must be a positive finite number"),
+                format!("{field} is not a positive finite number"),
+            )
+            .with_suggested_action(
+                "Correct the video size and frame rate in Motion, then render and export again.",
             ));
         }
     }
@@ -1622,7 +1710,10 @@ async fn parse_rendered_media_operation(
         CutError::new(
             error_codes::INVALID_ARGS,
             "Motion rendered-media operation has no renderedMedia",
-            "cut.media.import_rendered requires a dry-run plannedPath or attested handle",
+            "the Motion export does not identify its rendered video",
+        )
+        .with_suggested_action(
+            "Render and export the composition again from Motion, then retry the import.",
         )
     })?;
     let rendered_dry_run = rendered_media
@@ -1632,8 +1723,9 @@ async fn parse_rendered_media_operation(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion renderedMedia.dryRun is invalid",
-                "expected a boolean",
+                "the export does not say whether this is a preview",
             )
+            .with_suggested_action("Export the composition again from Motion and retry the import.")
         })?;
     require_exact_plan_fields(
         &rendered_media,
@@ -1683,7 +1775,10 @@ async fn parse_rendered_media_operation(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion rendered-media operation has invalid durationMs",
-                "durationMs must be a positive integer",
+                "durationMs is missing or is not a positive whole number",
+            )
+            .with_suggested_action(
+                "Set a positive duration in Motion, then export the composition again.",
             )
         })?;
     let start_ms = operation
@@ -1693,7 +1788,10 @@ async fn parse_rendered_media_operation(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "Motion rendered-media operation has invalid startMs",
-                "startMs must be a non-negative integer",
+                "startMs is missing or is not a nonnegative whole number",
+            )
+            .with_suggested_action(
+                "Set a valid start time in Motion, then export the composition again.",
             )
         })?;
     let track = operation
@@ -1725,15 +1823,19 @@ fn require_exact_plan_fields(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} is invalid"),
-            "expected an object",
+            "the expected details are not an object",
         )
+        .with_suggested_action("Export the composition again from Motion and retry the import.")
     })?;
     if let Some(field) = required.iter().find(|field| !object.contains_key(**field)) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} is incomplete"),
-            format!("missing required field {field}"),
-        ));
+            format!("required field {field} is missing"),
+        )
+        .with_suggested_action(format!(
+            "Export the composition again from Motion; report the missing {field} if it continues."
+        )));
     }
     if let Some(field) = object
         .keys()
@@ -1742,8 +1844,8 @@ fn require_exact_plan_fields(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} contains an unsupported field"),
-            field.clone(),
-        ));
+            format!("the field {field} is not supported"),
+        ).with_suggested_action(format!("Export the composition again from Motion; report the unsupported field {field} if it continues.")));
     }
     Ok(())
 }
@@ -1773,7 +1875,7 @@ fn require_plan_string(value: &Value, field: &str, expected: &str) -> Result<(),
             error_codes::INVALID_ARGS,
             format!("Motion Cut import plan field '{field}' is unsupported"),
             format!("expected '{expected}', got '{actual}'"),
-        ));
+        ).with_suggested_action(format!("Export the composition for ShellX Cut again; report the field {field} if it still fails.")));
     }
     Ok(())
 }
@@ -1788,8 +1890,8 @@ fn required_str_field(value: &Value, field: &str) -> Result<String, CutError> {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("Motion Cut import plan is missing '{field}'"),
-                "expected a non-empty string",
-            )
+                format!("{field} is missing or empty"),
+            ).with_suggested_action(format!("Export the composition again from Motion; report the missing {field} if it continues."))
         })
 }
 
@@ -2316,14 +2418,26 @@ async fn apply_motion_import_plan(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "motion.apply_import real apply requires rendered media",
-                format!("{} was marked dryRun:true", op.rendered_path.display()),
+                format!(
+                    "{} is a preview rather than a finished render",
+                    op.rendered_path.display()
+                ),
+            )
+            .with_suggested_action(
+                "Render and export the composition from Motion before applying the import.",
             ));
         }
         if !op.rendered_path.is_file() {
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 "ShellX Motion rendered media was not found",
-                op.rendered_path.display().to_string(),
+                format!(
+                    "the rendered file is missing at {}",
+                    op.rendered_path.display()
+                ),
+            )
+            .with_suggested_action(
+                "Restore the rendered file or render and export the composition again.",
             ));
         }
     }
@@ -2336,8 +2450,14 @@ async fn apply_motion_import_plan(
         let handle = op.artifact_handle.as_ref().ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "Motion real import has no verified artifact handle",
-                op.rendered_path.display().to_string(),
+                "Motion import cannot verify the rendered video",
+                format!(
+                    "the export has no verification details for {}",
+                    op.rendered_path.display()
+                ),
+            )
+            .with_suggested_action(
+                "Render and export the composition again from Motion, then retry the import.",
             )
         })?;
         let expected_sha256 = handle
@@ -2346,8 +2466,11 @@ async fn apply_motion_import_plan(
             .ok_or_else(|| {
                 CutError::new(
                     error_codes::INVALID_ARGS,
-                    "Motion handle has no SHA-256",
-                    handle.to_string(),
+                    "Motion import cannot verify the rendered video",
+                    "the export has no content identity",
+                )
+                .with_suggested_action(
+                    "Render and export the composition again from Motion, then retry the import.",
                 )
             })?
             .to_string();
@@ -2357,8 +2480,11 @@ async fn apply_motion_import_plan(
             .ok_or_else(|| {
                 CutError::new(
                     error_codes::INVALID_ARGS,
-                    "Motion handle has no byteLength",
-                    handle.to_string(),
+                    "Motion import cannot verify the rendered video",
+                    "the export has no file size",
+                )
+                .with_suggested_action(
+                    "Render and export the composition again from Motion, then retry the import.",
                 )
             })?;
         let source_path = op.rendered_path.clone();
@@ -2369,8 +2495,11 @@ async fn apply_motion_import_plan(
         .map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "verify Motion media before atomic apply",
+                "Could not verify the Motion video",
                 error.to_string(),
+            )
+            .with_suggested_action(
+                "Try the import again; report the rendered file path if verification still fails.",
             )
         })??;
         staged_assets.push(Asset {

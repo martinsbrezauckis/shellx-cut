@@ -183,8 +183,6 @@ export interface RecordingSceneCapability {
   detail: string
 }
 
-export const RECORDING_SCENE_CATALOG_REVISION = 1
-
 export const RECORDING_SCENE_PRESETS: RecordingScenePreset[] = [
   {
     id: 'screen',
@@ -269,10 +267,6 @@ export function recordingSceneTimerAcknowledged(
     && Number.isSafeInteger(candidate.logical_media_time_ms)
     && candidate.logical_media_time_ms >= 0
     && typeof scene?.active_scene_id === 'string'
-}
-
-export function sceneUsesCamera(scene: RecordingScenePreset): boolean {
-  return scene.layout.kind === 'presenter_pip'
 }
 
 function positiveRevision(value: unknown): value is number {

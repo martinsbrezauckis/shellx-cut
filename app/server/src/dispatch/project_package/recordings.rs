@@ -78,6 +78,11 @@ fn named_recording_file(
     if !candidate.starts_with(&project_root) {
         return Err(format!("{label} is outside this project"));
     }
+    match crate::userdata::state_home_contains(&candidate) {
+        Ok(true) => return Err(format!("{label} is in Cut's private data folder")),
+        Err(reason) => return Err(format!("{label} could not be checked: {reason}")),
+        Ok(false) => {}
+    }
     let (canonical, stamp, bytes, sha256) =
         inspect_source(&path).map_err(|_| format!("{label} is missing or cannot be read"))?;
     if !canonical.starts_with(&project_root) {
@@ -85,6 +90,7 @@ fn named_recording_file(
     }
     Ok(PackageSourceFile {
         asset_id: format!("recording:{take}"),
+        recorded_path: path,
         source: canonical,
         stamp,
         bytes,

@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   STUDIO_BACKGROUND_PRESETS,
-  backgroundLabel,
+  studioBackgroundPreset,
   defaultStudioState,
 } from '../src/panels/Record/studioTypes'
 
@@ -31,7 +31,7 @@ assert.deepEqual(
   'the one preset catalog owns Studio background options in their editor order',
 )
 assert.equal(defaultStudioState().background, 'gradient', 'the default comes from the centralized preset catalog')
-assert.equal(backgroundLabel('none'), 'None', 'None retains its distinct user-facing label')
+assert.equal(studioBackgroundPreset('none').label, 'None', 'None retains its distinct user-facing label')
 assert.notEqual(
   STUDIO_BACKGROUND_PRESETS.find((preset) => preset.id === 'none')?.description,
   STUDIO_BACKGROUND_PRESETS.find((preset) => preset.id === 'solid')?.description,
@@ -76,7 +76,7 @@ assert.match(workspace, /commentsOpen && layout\.workspaceMode === 'edit'/,
   'review comments cannot obscure the Recording Studio workspace')
 assert.match(recordingTopBar, /<WorkspaceModeTabs[\s\S]*mode="record"/,
   'focused recording chrome keeps the editor\'s shared mode navigation')
-assert.match(modeTabs, /data-cut-mode="edit"[\s\S]*data-cut-action="record-back-edit"/,
+assert.match(modeTabs, /'data-cut-mode': 'edit'[\s\S]*'data-cut-action': 'record-back-edit'/,
   'the Record Edit mode keeps the registered explicit route back to Edit')
 assert.doesNotMatch(recordingTopBar, /data-cut-recording-mode-active|className="[^"]*tb-recording-back(?:\s|")/,
   'recording chrome does not replace stable navigation with a passive mode pill or duplicate Back control')

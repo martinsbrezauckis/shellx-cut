@@ -20,7 +20,7 @@
 //! Deps: serde, cut_media::probe (validate+classify), cut_core::hash_file, userdata.
 
 use crate::userdata;
-use cut_core::store::is_exact_sha256;
+use cut_core::store::{is_exact_sha256, is_usable_asset_hash};
 use cut_core::CutError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -229,6 +229,7 @@ impl LibraryManifest {
                     format!("no Library item '{id}'"),
                     "the requested Library item does not exist",
                 )
+                .with_suggested_action("Choose an item from the current Library and try again.")
             })?;
         if item.blob.is_some() || item.src_path.is_none() {
             return Err(CutError::new(
@@ -415,9 +416,8 @@ pub fn save(m: &LibraryManifest) -> Result<(), CutError> {
         return Err(CutError::new(
             cut_core::error_codes::IO,
             "no home dir for the media library".to_string(),
-            "set HOME/USERPROFILE so ShellX Cut can persist ~/.shellx-cut/library/library.json"
-                .to_string(),
-        ));
+            "Cut cannot find a home folder for this account".to_string(),
+        ).with_suggested_action("Start Cut from an account with a writable home folder, then save the media Library again."));
     };
     persistence::save_at(&p, m)
 }
@@ -447,9 +447,10 @@ fn blob_filename(hash: &str, ext: &str) -> Result<String, CutError> {
     if !is_exact_sha256(hash) {
         return Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
-            "library blob needs an exact SHA-256 identity".to_string(),
-            "re-import the media so Cut can establish a full content hash",
-        ));
+            "The Library could not identify this media".to_string(),
+            "the media has no complete content identity",
+        )
+        .with_suggested_action("Re-import the media so Cut can identify its contents."));
     }
     let hex = hash.strip_prefix("sha256:").unwrap_or(hash);
     let file = if ext.is_empty() {
@@ -460,9 +461,10 @@ fn blob_filename(hash: &str, ext: &str) -> Result<String, CutError> {
     if !is_safe_blob_filename(&file) {
         return Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
-            "library blob filename is invalid".to_string(),
-            "re-import the media so Cut can establish a safe blob name",
-        ));
+            "The Library could not name this media".to_string(),
+            "the media copy would have an invalid file name",
+        )
+        .with_suggested_action("Re-import the media with a supported file name, then try again."));
     }
     Ok(file)
 }
@@ -475,13 +477,68 @@ fn store_blob(src: &Path, hash: &str, ext: &str) -> Result<String, CutError> {
         CutError::new(
             cut_core::error_codes::IO,
             "no home dir for the library blob store".to_string(),
-            "set HOME/USERPROFILE".to_string(),
-        )
+            "Cut cannot find a home folder for this account".to_string(),
+        ).with_suggested_action("Start Cut from an account with a writable home folder, then add the media to Library again.")
     })?;
     std::fs::create_dir_all(&dir).map_err(|e| io_err("create blobs dir", e))?;
     let dest = dir.join(&file);
-    if !dest.exists() {
-        std::fs::copy(src, &dest).map_err(|e| io_err("copy into library blobs", e))?;
+    let expected = hash.strip_prefix("sha256:").ok_or_else(|| {
+        CutError::new(
+            cut_core::error_codes::INVALID_ARGS,
+            "A full file check is needed for a Library copy",
+            "the selected media has no complete copy digest",
+        )
+        .with_suggested_action("Relink or add the media again, then copy it into the Library.")
+    })?;
+    if dest.exists() {
+        if crate::project_copy_source::full_file_digest(&dest)? != expected {
+            return Err(CutError::new(
+                cut_core::error_codes::CONFLICT,
+                "A Library copy with this name has different contents",
+                format!("{} does not match the selected media", dest.display()),
+            )
+            .with_suggested_action(
+                "Check the Library storage folder, then try adding the media again.",
+            ));
+        }
+    } else {
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".cut-library-copy-")
+            .tempfile_in(&dir)
+            .map_err(|e| io_err("stage library blob", e))?;
+        std::io::copy(
+            &mut std::fs::File::open(src).map_err(|e| io_err("open library source", e))?,
+            temporary.as_file_mut(),
+        )
+        .map_err(|e| io_err("copy into library blobs", e))?;
+        use std::io::Seek;
+        temporary.as_file_mut().rewind()?;
+        if crate::project_copy_source::full_reader_digest(temporary.as_file_mut())? != expected {
+            return Err(CutError::new(
+                cut_core::error_codes::CONFLICT,
+                "The file changed while it was copied",
+                format!("{} changed during the Library copy", src.display()),
+            )
+            .with_suggested_action(
+                "Wait for the file to finish changing, then add it to the Library again.",
+            ));
+        }
+        match temporary.persist_noclobber(&dest) {
+            Ok(_) => {}
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if crate::project_copy_source::full_file_digest(&dest)? != expected {
+                    return Err(CutError::new(
+                        cut_core::error_codes::CONFLICT,
+                        "A Library copy with this name has different contents",
+                        format!("{} does not match the selected media", dest.display()),
+                    )
+                    .with_suggested_action(
+                        "Check the Library storage folder, then try adding the media again.",
+                    ));
+                }
+            }
+            Err(error) => return Err(io_err("publish library blob", error.error)),
+        }
     }
     Ok(file)
 }
@@ -497,7 +554,10 @@ fn io_err(ctx: &str, e: std::io::Error) -> CutError {
     CutError::new(
         cut_core::error_codes::IO,
         format!("{ctx}: {e}"),
-        "filesystem error".to_string(),
+        "a file operation failed".to_string(),
+    )
+    .with_suggested_action(
+        "Check disk space and access to the Library and media folders, then try again.",
     )
 }
 
@@ -519,23 +579,67 @@ fn slim_probe(probe: &cut_media::MediaProbe) -> LibProbe {
 }
 
 fn verified_content_hash(path: &Path, known_hash: Option<String>) -> Result<String, CutError> {
+    if known_hash
+        .as_deref()
+        .is_some_and(|hash| !is_usable_asset_hash(hash))
+    {
+        return Err(CutError::new(
+            cut_core::error_codes::CONFLICT,
+            "This media has no import record that can be checked",
+            format!(
+                "{} has no import record that can be checked, so it cannot be copied",
+                path.display()
+            ),
+        )
+        .with_suggested_action(
+            "Relink this file or add it to the project again, then add it to the Library.",
+        ));
+    }
     let actual_hash = cut_core::hash_file(path)?;
     match known_hash {
-        Some(h) if is_exact_sha256(&h) && h != actual_hash => Err(CutError::new(
+        Some(h) if h != actual_hash => Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
-            "library asset hash does not match the selected file".to_string(),
-            "re-import or relink the project asset before adding it to the library",
+            "The selected file does not match the project media".to_string(),
+            format!(
+                "{} has different contents from the project media",
+                path.display()
+            ),
+        )
+        .with_suggested_action(
+            "Re-import or relink the project media before adding it to the Library.",
         )),
-        // A restored project may carry a legacy or malicious non-digest value.
-        // Always use the bytes on disk as the managed identity.
         _ => Ok(actual_hash),
     }
 }
 
+fn content_hash_for_add(
+    path: &Path,
+    admissions: &[crate::project_copy_source::Admission],
+    copy: bool,
+) -> Result<String, CutError> {
+    if let Some(first) = admissions.first() {
+        let full = first.full_digest()?;
+        for admission in admissions {
+            admission.verify_with_full_digest(&full)?;
+        }
+        if copy {
+            return Ok(format!("sha256:{full}"));
+        }
+        return cut_core::hash_file(path);
+    }
+    if copy {
+        return Ok(format!(
+            "sha256:{}",
+            crate::project_copy_source::full_file_digest(path)?
+        ));
+    }
+    verified_content_hash(path, None)
+}
+
 /// Add a media file to the library: ffprobe-VALIDATE (corrupt → error) + classify,
 /// content-hash, then LINK (`copy=false`, default) or COPY into the blob store
-/// (`copy=true`). Idempotent by content id. A caller-supplied `known_hash` is
-/// checked against the file rather than trusted as a managed identity.
+/// (`copy=true`). Idempotent by content id. A project-derived source is
+/// admitted before any probe, and copied bytes use a complete digest.
 #[allow(clippy::too_many_arguments)]
 pub fn add_from_path(
     path: &Path,
@@ -544,7 +648,7 @@ pub fn add_from_path(
     folder: Option<String>,
     copy: bool,
     source: &str,
-    known_hash: Option<String>,
+    admission: Vec<crate::project_copy_source::Admission>,
     now_ms: u64,
 ) -> Result<LibItem, CutError> {
     if !path.exists() {
@@ -552,11 +656,12 @@ pub fn add_from_path(
             cut_core::error_codes::INVALID_ARGS,
             format!("no such file: {}", path.display()),
             "the path to add does not exist".to_string(),
-        ));
+        )
+        .with_suggested_action("Choose an existing media file to add to the Library."));
     }
+    let hash = content_hash_for_add(path, &admission, copy)?;
     // VALIDATE + classify via ffprobe (rejects corrupt; derives kind, not a caller hint).
     let probe = cut_media::probe(path)?;
-    let hash = verified_content_hash(path, known_hash)?;
     let id = id_from_hash(&hash);
     let ext = ext_of(path);
     let display = name.unwrap_or_else(|| {
@@ -604,7 +709,8 @@ pub fn relink_from_path(id: &str, path: &Path) -> Result<LibItem, CutError> {
             cut_core::error_codes::INVALID_ARGS,
             format!("no such media file: {}", path.display()),
             "the selected relink path is not a file",
-        ));
+        )
+        .with_suggested_action("Choose the original media file at its current location."));
     }
     let probe = cut_media::probe(path)?;
     let hash = cut_core::hash_file(path)?;
@@ -939,7 +1045,11 @@ mod tests {
 
     #[test]
     fn blob_filename_requires_an_exact_sha256() {
-        assert!(blob_filename("sha256:short", "mp4").is_err());
+        let error = blob_filename("sha256:short", "mp4").unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Re-import the media so Cut can identify its contents.")
+        );
         assert!(blob_filename(&format!("sha256:{}", "a".repeat(64)), "mp4").is_ok());
     }
 
@@ -951,6 +1061,15 @@ mod tests {
         let forged = format!("sha256:{}", "a".repeat(64));
 
         assert!(verified_content_hash(&path, Some(forged)).is_err());
-        assert!(verified_content_hash(&path, Some("legacy-hash".into())).is_ok());
+        assert!(verified_content_hash(&path, Some("legacy-hash".into())).is_err());
+    }
+
+    #[test]
+    fn verified_content_hash_rejects_forged_sampled_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asset.bin");
+        std::fs::write(&path, b"real bytes").unwrap();
+        let forged = format!("sha256s:{}", "a".repeat(64));
+        assert!(verified_content_hash(&path, Some(forged)).is_err());
     }
 }

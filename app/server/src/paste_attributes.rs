@@ -68,16 +68,24 @@ pub(crate) async fn edit_paste_attributes(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "`which` must name at least one attribute category".to_string(),
-            format!("valid categories: {}", CATEGORIES.join(", ")),
-        ));
+            "the list of attribute categories is empty",
+        )
+        .with_suggested_action(format!(
+            "Pass at least one category in which: {}.",
+            CATEGORIES.join(", ")
+        )));
     }
     for w in &a.which {
         if !CATEGORIES.contains(&w.as_str()) {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown attribute category '{w}'"),
-                format!("valid categories: {}", CATEGORIES.join(", ")),
-            ));
+                format!("{w} is not a supported attribute category"),
+            )
+            .with_suggested_action(format!(
+                "Choose categories for which from: {}.",
+                CATEGORIES.join(", ")
+            )));
         }
     }
     // Pasting onto the source itself is a no-op — drop it rather than error, so
@@ -92,8 +100,8 @@ pub(crate) async fn edit_paste_attributes(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "`to_clips` has no paste targets (empty, or only the source clip itself)".to_string(),
-            "pass at least one clip id different from from_clip",
-        ));
+            "to_clips is empty or contains only the source clip",
+        ).with_suggested_action("Pass at least one other clip id from project.state in to_clips to edit.paste_attributes."));
     }
 
     // Extract the source attributes under one scoped read lock (dropped before
@@ -107,9 +115,7 @@ pub(crate) async fn edit_paste_attributes(
             .iter()
             .find_map(|track| {
                 track.clips.iter().find_map(|clip| match clip {
-                    Clip::Media(media) if media.id == a.from_clip => {
-                        Some((media, track.kind))
-                    }
+                    Clip::Media(media) if media.id == a.from_clip => Some((media, track.kind)),
                     _ => None,
                 })
             })
@@ -117,7 +123,10 @@ pub(crate) async fn edit_paste_attributes(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no media clip '{}' to copy attributes from", a.from_clip),
-                    "from_clip must be a media clip on the current timeline (project.state lists ids)",
+                    "the source id does not match a media clip on the current timeline",
+                )
+                .with_suggested_action(
+                    "Call project.state and pass a current media clip id as from_clip.",
                 )
             })?;
         let target_ids = &targets;
@@ -259,6 +268,19 @@ pub(crate) async fn edit_paste_attributes(
             "checkpoint": null,
             "revert_hint": null,
         })));
+    }
+
+    // Check all targets before creating a checkpoint or changing a clip.
+    {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        for (clip, _, _, _) in &calls {
+            if let Some((track_id, _)) = store.project.find_clip(clip) {
+                if let Some(track) = store.project.track(track_id) {
+                    cut_core::locked_track::require_unlocked(track)?;
+                }
+            }
+        }
     }
 
     // One auto-checkpoint only when at least one sub-verb will run. An all-skipped

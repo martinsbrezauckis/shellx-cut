@@ -14,7 +14,7 @@ use super::*;
 
 /// Decide and apply the format adoption for the first placed video. Returns
 /// the `format` record for the import job result and an optional warning.
-pub(super) async fn adopt_first_clip_format(
+pub(in crate::dispatch) async fn adopt_first_clip_format(
     state: &AppState,
     probed: &cut_media::MediaProbe,
 ) -> (Value, Option<String>) {
@@ -111,7 +111,10 @@ pub(super) async fn adopt_first_clip_format(
                 "The project format could not be set from the clip: {} ({}).",
                 e.message, e.cause
             );
-            (json!({"adopted": false, "reason": reason}), Some(reason))
+            (
+                json!({"adopted": false, "reason": reason, "error": e}),
+                Some(reason),
+            )
         }
     }
 }

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { tmpdir } from 'node:os'
+import { tmpdir as osTmpdir } from 'node:os'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { sealedPlaywrightChromiumLaunchOptions } from '../../ui/public-tests/lib/sealedPlaywrightChromium.mjs'
 import {
@@ -15,6 +15,8 @@ import {
   manualPublicationBrowserBinding,
   writeManualPublicationBrowserReceipt,
 } from '../lib/manual-publication-browser-receipt.mjs'
+// macOS keeps the default temporary folder behind a link (/var -> /private/var); the product reports real paths, so the tests build their fixtures there.
+const tmpdir = () => process.platform === 'win32' ? osTmpdir() : realpathSync(osTmpdir())
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const stage = resolve(root, 'scripts/public/stage-cut-manual.mjs')

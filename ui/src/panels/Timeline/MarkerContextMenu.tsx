@@ -2,15 +2,18 @@
 // Role: the discoverable human surface for the marker verbs — seek
 // (edit.seek_marker's UI analog), rename + color + note (edit.update_marker,
 // core editing), delete (edit.remove_marker). The parent owns all verb
-// dispatch; this component owns the visible menu, the inline rename input,
+// dispatch; this component owns the visible menu, the rename and note fields,
 // the color swatch row, and stable `data-cut-*` selectors.
-// Callers: panels/Timeline/index.tsx. Deps: icons + clientModel swatch map.
+// Callers: panels/Timeline/index.tsx. Deps: shared menu, inputs and controls + clientModel swatch map.
 
 import { useState } from 'react'
+import { IconButton } from '../../ds/controls'
+import { TextArea, TextField } from '../../ds/inputs'
+import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
-import ContextMenuFrame from '../../components/ContextMenuFrame'
-import { TemporalPoint, formatTemporalTime } from '../../components/TemporalNavigation'
+import { formatTemporalTime } from '../../components/TemporalNavigation'
 import { MARKER_COLOR_SWATCH, type MarkerColor } from '../../lib/clientModel'
+import { Hint } from '../../components/Hint'
 
 export interface MarkerMenuState {
   x: number
@@ -32,6 +35,9 @@ interface MarkerContextMenuProps {
   onClose: () => void
 }
 
+/** The words of the field error for a name left empty (invalid typed input is the field's error, not a grey). */
+export const MARKER_NAME_EMPTY = 'Type a name for the marker.'
+
 /** Right-click ruler marker menu. The parent owns marker mutations; this
  * component owns the visible menu and stable debug selectors. */
 export default function MarkerContextMenu({
@@ -45,9 +51,11 @@ export default function MarkerContextMenu({
 }: MarkerContextMenuProps) {
   const [draft, setDraft] = useState(menu.label)
   const [noteDraft, setNoteDraft] = useState(menu.note ?? '')
+  const [nameError, setNameError] = useState(false)
   const commitRename = () => {
     const label = draft.trim()
-    if (label && label !== menu.label) onRename(menu.id, label)
+    if (!label) { setNameError(true); return }
+    if (label !== menu.label) onRename(menu.id, label)
     onClose()
   }
   const commitNote = () => {
@@ -55,112 +63,75 @@ export default function MarkerContextMenu({
     if (note !== (menu.note ?? '')) onNote(menu.id, note)
     onClose()
   }
-  return <ContextMenuFrame
-    x={menu.x}
-    y={menu.y}
-    menuId="data-cut-marker-menu"
-    backdropId="data-cut-marker-ctx-backdrop"
-    ariaLabel={`Marker ${menu.label} menu`}
-    onClose={onClose}
-  >
-        {/* Rename — inline input, Enter commits, Escape closes without change. */}
+  const colors = [...(Object.keys(MARKER_COLOR_SWATCH) as MarkerColor[]), 'none' as const]
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label={`Marker ${menu.label} menu`}
+    items={[
+    {
+      type: 'row', label: 'Rename marker', render: () => (
         <div className="tl-ctx__rename" data-cut-marker-ctx="rename">
-          <input
-            className="tl-ctx__rename-input"
-            data-cut-marker-rename-input
+          <TextField prose
+            size="sm"
+            aria-label="Marker name"
+            data-cut-marker-rename-input=""
             value={draft}
             autoFocus
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitRename()
-              if (e.key === 'Escape') onClose()
-              e.stopPropagation()
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-            aria-label="marker name"
+            invalid={nameError}
+            errorText={nameError ? MARKER_NAME_EMPTY : undefined}
+            onChange={(event) => { setDraft(event.target.value); setNameError(false) }}
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commitRename() } }}
           />
-          <button
-            className="tl-ctx__rename-ok"
-            data-cut-marker-ctx="rename-commit"
-            title="Rename marker (Enter)"
-            onClick={commitRename}
-          >
-            <Icon name="return" size={14} />
-          </button>
+          <IconButton label="Rename marker" shortcut="Enter" data-cut-marker-ctx="rename-commit" onClick={commitRename} icon={<Icon name="return" size={14} />} />
         </div>
-        <span className="tl-ctx__label" aria-hidden="true">Note</span>
+      ),
+    },
+    {
+      type: 'row', label: 'Marker note', render: () => (
         <div className="tl-ctx__note" data-cut-marker-ctx="note">
-          <textarea
-            className="tl-ctx__note-input"
-            data-cut-marker-note-input
+          <TextArea prose
+            aria-label="Marker note"
+            data-cut-marker-note-input=""
             value={noteDraft}
             rows={3}
             placeholder="Add a marker note"
-            onChange={(e) => setNoteDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') commitNote()
-              if (e.key === 'Escape') onClose()
-              e.stopPropagation()
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-            aria-label="marker note"
+            onChange={(event) => setNoteDraft(event.target.value)}
+            onSubmitKey={commitNote}
           />
-          <button
-            className="tl-ctx__note-ok"
-            data-cut-marker-ctx="note-commit"
-            title="Save marker note"
-            onClick={commitNote}
-          >
-            <Icon name="return" size={14} />
-          </button>
+          <IconButton label="Save marker note" data-cut-marker-ctx="note-commit" onClick={commitNote} icon={<Icon name="return" size={14} />} />
         </div>
-        {/* Color swatches — one click sets the color; the hollow one clears. */}
-        <div className="tl-ctx__swatches" data-cut-marker-ctx="colors" role="group" aria-label="marker color">
-          {(Object.keys(MARKER_COLOR_SWATCH) as MarkerColor[]).map((c) => (
-            <button
-              key={c}
-              className={`tl-ctx__swatch${menu.color === c ? ' tl-ctx__swatch--active' : ''}`}
-              style={{ background: MARKER_COLOR_SWATCH[c] }}
-              title={c}
-              data-cut-marker-color-swatch={c}
-              onClick={() => {
-                onColor(menu.id, c)
-                onClose()
-              }}
-            />
-          ))}
-          <button
-            className={`tl-ctx__swatch tl-ctx__swatch--none${!menu.color ? ' tl-ctx__swatch--active' : ''}`}
-            title="default (no color)"
-            data-cut-marker-color-swatch="none"
-            onClick={() => {
-              onColor(menu.id, 'none')
-              onClose()
-            }}
-          />
+      ),
+    },
+    {
+      type: 'row', label: 'Marker color', render: () => (
+        <div className="tl-ctx__swatches" data-cut-marker-ctx="colors">
+          {colors.map((c) => {
+            const active = c === 'none' ? !menu.color : menu.color === c
+            return (
+              <Hint as="button"
+                key={c}
+                type="button"
+                className={`tl-ctx__swatch${c === 'none' ? ' tl-ctx__swatch--none' : ''}${active ? ' tl-ctx__swatch--active' : ''} ds-focusable`}
+                style={c === 'none' ? undefined : { background: MARKER_COLOR_SWATCH[c] }}
+                aria-label={c === 'none' ? 'Default color' : c}
+                aria-pressed={active}
+                tip={c === 'none' ? 'Default (no color)' : c}
+                data-cut-marker-color-swatch={c}
+                onClick={() => { onColor(menu.id, c); onClose() }}
+              />
+            )
+          })}
         </div>
-        <TemporalPoint
-          atMs={menu.atMs}
-          className="tl-ctx__item"
-          data={{ 'data-cut-marker-ctx': 'seek' }}
-          role="menuitem"
-          onActivate={() => {
-            onSeek(menu.atMs)
-            onClose()
-          }}
-        >
-          <Icon name="marker" size={14} /> Seek to marker · {formatTemporalTime(menu.atMs)}
-        </TemporalPoint>
-        <button
-          className="tl-ctx__item tl-ctx__item--danger"
-          data-cut-marker-ctx="delete"
-          role="menuitem"
-          onClick={() => {
-            onDelete(menu.id, menu.label)
-            onClose()
-          }}
-        >
-          <Icon name="trash" size={14} /> Delete marker
-        </button>
-  </ContextMenuFrame>
+      ),
+    },
+    {
+      label: `Seek to marker · ${formatTemporalTime(menu.atMs)}`, icon: <Icon name="marker" size={14} />,
+      'data-cut-marker-ctx': 'seek', 'data-cut-temporal-point': String(Math.round(menu.atMs)),
+      onSelect: () => onSeek(menu.atMs),
+    },
+    { label: 'Delete marker', icon: <Icon name="trash" size={14} />, danger: true, 'data-cut-marker-ctx': 'delete', onSelect: () => onDelete(menu.id, menu.label) },
+  ]}
+    onClose={() => onClose()}
+    data-cut-marker-menu=""
+  />
 }

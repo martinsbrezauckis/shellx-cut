@@ -90,6 +90,10 @@ fn oversized_timing_sidecar_is_rejected_before_json_parse() {
     let error = read_timing(dir.path()).unwrap_err();
     assert_eq!(error.code, error_codes::INVALID_ARGS);
     assert!(error.message.contains("64 KiB limit"));
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("restore the matching timing file"));
 }
 
 #[test]

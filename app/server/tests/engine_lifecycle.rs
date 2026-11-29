@@ -80,11 +80,20 @@ fn start_engine_under_a_shell(
     wait_until("the engine to listen", Duration::from_secs(30), || {
         listening(addr)
     });
-    let pid = fs::read_to_string(&pid_file)
-        .expect("engine pid file")
-        .trim()
-        .parse()
-        .expect("engine pid");
+    // The shell writes this separately from the engine binding its socket.
+    // It can create the file before it has written the PID, too.
+    let mut pid = None;
+    wait_until(
+        "the shell to write the engine pid",
+        Duration::from_secs(30),
+        || {
+            pid = fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok());
+            pid.is_some()
+        },
+    );
+    let pid = pid.expect("engine pid was read");
     (shell, pid)
 }
 

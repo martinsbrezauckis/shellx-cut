@@ -24,14 +24,25 @@
 // claimed. Sliders step 0.01 so grades applied by the agent API at fine
 // precision stay reproducible/tunable from the UI (0.05 locked them out).
 //
+// Greying (WP15, wp15b): with no video clip selected (or an audio / title clip) the body is ONE sentence
+// (group `grade-clip`); a clip on a locked track shows one line with [Unlock track] and greys the form in
+// place (group `grade-edit`). The browser build has no .cube picker: that button is not drawn (0.6.120).
+//
 // Callers: App.tsx (mounted when open, with the selected clip id). Deps:
-// lib/client, ../drawer.css.
+// lib/client, ds/ (shared components).
 
 import { useEffect, useMemo, useState } from 'react'
 import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button, Checkbox } from '../../ds/controls'
+import { Slider } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
 import { callVerb, type ClipGrade, type Project } from '../../lib/client'
 import { pickCube } from '../../lib/tauri'
-import '../drawer.css'
+import { emptyFor } from '../toolpanel/emptyFor'
+import { failureSentence, findVideoClip, NO_ANSWER, unlockTrack } from '../toolpanel/toolText'
+import '../toolpanel/toolpanel.css'
+import './grade.css'
 
 export interface GradeDrawerProps {
   project: Project | null
@@ -49,54 +60,72 @@ interface GradeResult {
 /** Identity grade (matches cut-core defaults: 1/0/1/1, no temp/lut). */
 const NEUTRAL = { contrast: 1, brightness: 0, saturation: 1, gamma: 1 }
 
-/** Find a MEDIA clip by id and return its current grade (or null). null clip =
- *  not found / not a media clip. */
+/** The current grade of a clip on a VIDEO track (or null). `found` is false for an audio or title clip. */
 function findMediaGrade(project: Project | null, clipId: string | null): { found: boolean; grade: ClipGrade | null } {
-  if (!project || !clipId) return { found: false, grade: null }
-  for (const t of project.tracks) {
+  if (!findVideoClip(project, clipId).found) return { found: false, grade: null }
+  for (const t of project?.tracks ?? []) {
     for (const c of t.clips) {
-      if ('asset' in c && c.id === clipId) {
-        return { found: true, grade: c.grade ?? null }
-      }
+      if ('asset' in c && c.id === clipId) return { found: true, grade: c.grade ?? null }
     }
   }
   return { found: false, grade: null }
 }
 
-/** A single grade slider (label + live value + range input). Defined at MODULE level
- *  on purpose: a component defined INSIDE GradeDrawer gets a fresh identity on every
- *  render, so React unmounts+remounts this `<input>` on each onChange — which INTERRUPTS
- *  the native pointer-drag → the slider sticks/freezes mid-drag and grading feels like it
- *  "hangs" (reproduced pointer-capture bug). Module scope keeps the input identity
- *  stable so a drag runs to completion. */
-function GradeSlider({ label, attr, value, set, min, max, step }: {
+/** A single grade slider (label + live value + slider). Module scope keeps the slider's identity stable
+ *  across renders, so a drag runs to completion (a component defined inside GradeDrawer is remounted on
+ *  every change and freezes the drag). 2-decimal display matches the 0.01 step; programmatic consumers read
+ *  the value numerically (parseFloat), so fixed formatting stays compatible. */
+function GradeSlider({ label, attr, value, set, min, max, step, format, availability }: {
   label: string; attr: string; value: number; set: (n: number) => void; min: number; max: number; step: number
+  format?: (n: number) => string
+  availability?: ReturnType<typeof useControl>
 }) {
+  // The shared slider also asks for the text of a second thumb that a single slider does not have (undefined): tolerate it.
+  const fmt = format ?? ((n: number) => (Number.isFinite(n) ? n.toFixed(2) : ''))
   return (
-    <label className="cd-field">
-      <span className="cd-field-label">
-        {/* 2-decimal display matches the 0.01 step; an API-precision seed
-            beyond 2 decimals still holds its EXACT value on the input itself.
-            Programmatic consumers read this numerically (parseFloat), so fixed formatting
-            stays compatible. */}
-        {label} <span className="cd-val" data-cut-grade-val={attr}>{value.toFixed(2)}</span>
+    <div className="tp-field">
+      <span className="tp-label">
+        {label} <span className="tp-value" data-cut-grade-val={attr}>{fmt(value)}</span>
       </span>
-      <input
-        className="cd-range"
+      <Slider
+        aria-label={label}
         data-cut-grade-input={attr}
-        type="range"
         min={min}
         max={max}
         step={step}
         value={value}
-        onChange={(e) => set(Number(e.target.value))}
+        formatValue={fmt}
+        availability={availability}
+        onChange={set}
       />
-    </label>
+    </div>
   )
 }
 
 export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
   const { found, grade } = useMemo(() => findMediaGrade(project, clipId), [project, clipId])
+  const place = useMemo(() => findVideoClip(project, clipId), [project, clipId])
+  return (
+    <section className="gr-embed" data-cut-grade data-cut-grade-open="true" data-cut-grade-embed aria-label="Color grade">
+      <div className="tp-stack gr-body">
+        <AvailabilityGroup id="grade-clip" conditions={{ 'selection.no-video-clip': !found }} blocked="replace" renderEmpty={emptyFor()}>
+          <AvailabilityGroup
+            id="grade-edit"
+            conditions={{ 'track.locked': place.locked }}
+            blocked="grey"
+            onNext={() => void unlockTrack(place.trackId)}
+          >
+            <GradeForm grade={grade} clipId={clipId} fileName={place.fileName} />
+          </AvailabilityGroup>
+        </AvailabilityGroup>
+      </div>
+    </section>
+  )
+}
+
+function GradeForm({ grade, clipId, fileName }: { grade: ClipGrade | null; clipId: string | null; fileName: string | null }) {
+  const shared = useControl('grade-controls')
+  const greyed = shared.state === 'ready' ? undefined : shared
   const gradeSeedKey = [
     clipId ?? '',
     grade?.contrast ?? NEUTRAL.contrast,
@@ -116,7 +145,7 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
   const [tempOn, setTempOn] = useState(grade?.temperature_k != null)
   const [tempK, setTempK] = useState<number>(grade?.temperature_k ?? 6500)
   const [lut, setLut] = useState<string>(grade?.lut ?? '')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'apply' | 'reset' | null>(null)
   const [result, setResult] = useState<GradeResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
 
@@ -136,6 +165,7 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
     setTempOn(grade?.temperature_k != null)
     setTempK(grade?.temperature_k ?? 6500)
     setLut(grade?.lut ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gradeSeedKey])
 
   // Receipt lifecycle: the receipt (and any error) belongs to the clip it was
@@ -154,10 +184,10 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
    *  setState below (state updates aren't visible until the next render). */
   type GradeVals = { contrast: number; brightness: number; saturation: number; gamma: number; tempOn: boolean; tempK: number; lut: string }
 
-  const fire = async (override?: GradeVals) => {
-    if (!found || !clipId || busy) return
+  const fire = async (kind: 'apply' | 'reset', override?: GradeVals) => {
+    if (!clipId || busy) return
     const v: GradeVals = override ?? { contrast, brightness, saturation, gamma, tempOn, tempK, lut }
-    setBusy(true)
+    setBusy(kind)
     setErr(null)
     setResult(null)
     try {
@@ -177,20 +207,15 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
         // (the raw proxy never shows a grade) — makes the receipt below true.
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'edit.grade failed'}`)
+        setErr(failureSentence('grade'))
       }
     } catch {
-      setErr('server unreachable')
+      setErr(NO_ANSWER)
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
-  /** "Reset to neutral" — resets the sliders AND fires an all-identity edit.grade
-   *  so the clip is actually neutralized (temp off + lut cleared → the engine
-   *  stores None), matching the button's "neutral" promise. Previously this only
-   *  reset local state, leaving the clip's grade untouched (the dead-control bug).
-   *  Reuses fire() with explicit identity values to avoid the async-setState race. */
   /** Open the native .cube picker (desktop only). Absolute LUT paths are never
    *  user-editable: the picker owns selection and the engine still validates the
    *  chosen file before applying it. */
@@ -203,6 +228,10 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
     if (p) setLut(p)
   }
 
+  /** "Reset to neutral" — resets the sliders AND fires an all-identity edit.grade
+   *  so the clip is actually neutralized (temp off + lut cleared → the engine
+   *  stores None), matching the button's "neutral" promise. Reuses fire() with
+   *  explicit identity values to avoid the async-setState race. */
   const reset = () => {
     if (busy) return
     setContrast(NEUTRAL.contrast)
@@ -211,142 +240,115 @@ export default function GradeDrawer({ project, clipId }: GradeDrawerProps) {
     setGamma(NEUTRAL.gamma)
     setTempOn(false)
     setLut('')
-    if (found && clipId) {
-      void fire({
-        contrast: NEUTRAL.contrast,
-        brightness: NEUTRAL.brightness,
-        saturation: NEUTRAL.saturation,
-        gamma: NEUTRAL.gamma,
-        tempOn: false,
-        tempK,
-        lut: '',
-      })
-    }
+    void fire('reset', {
+      contrast: NEUTRAL.contrast,
+      brightness: NEUTRAL.brightness,
+      saturation: NEUTRAL.saturation,
+      gamma: NEUTRAL.gamma,
+      tempOn: false,
+      tempK,
+      lut: '',
+    })
   }
 
-  const body = (
-        <div className="cd-body">
-          {!found ? (
-            <div className="cd-empty" data-cut-grade-empty>
-              Select a video clip on the timeline to grade it.
-            </div>
-          ) : (
-            <>
-              <p className="cd-note" data-cut-grade-clip>Grading clip <code>{clipId}</code>.</p>
-
-              {/* 0.01 step: grades the agent applies via the API at fine
-                  precision must stay reproducible/tunable from these sliders
-                  (0.05 quantization would lock them out).
-                  Temperature below keeps its designed 100 K step: Kelvin
-                  scale, engine rounds to an integer. */}
-              <GradeSlider label="Contrast" attr="contrast" value={contrast} set={setContrast} min={0} max={2} step={0.01} />
-              <GradeSlider label="Brightness" attr="brightness" value={brightness} set={setBrightness} min={-1} max={1} step={0.01} />
-              <GradeSlider label="Saturation" attr="saturation" value={saturation} set={setSaturation} min={0} max={2} step={0.01} />
-              <GradeSlider label="Gamma" attr="gamma" value={gamma} set={setGamma} min={0.1} max={3} step={0.01} />
-
-              {/* white balance — opt-in */}
-              <label className="cd-toggle" data-cut-grade-temp-toggle>
-                <input
-                  type="checkbox"
-                  data-cut-grade-temp-on
-                  checked={tempOn}
-                  onChange={(e) => setTempOn(e.target.checked)}
-                />
-                <span className="cd-field-label">White balance (Kelvin)</span>
-              </label>
-              {tempOn && (
-                <label className="cd-field">
-                  <span className="cd-field-label">
-                    Temperature <span className="cd-val" data-cut-grade-val="temperature_k">{Math.round(tempK)}K</span>
-                  </span>
-                  <input
-                    className="cd-range"
-                    data-cut-grade-input="temperature_k"
-                    type="range"
-                    min={2000}
-                    max={12000}
-                    step={100}
-                    value={tempK}
-                    onChange={(e) => setTempK(Number(e.target.value))}
-                  />
-                </label>
-              )}
-
-              {/* LUT (.cube): selection is native-picker only. The absolute path
-                  remains internal; users see only the chosen file name. */}
-              <label className="cd-field">
-                <span className="cd-field-label">Look-up table (.cube)</span>
-                <div className="cd-lut-row">
-                  <Availability rule="shell.desktop">
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--ghost"
-                      data-cut-action="grade-lut-pick"
-                      data-cut-grade-lut-pick
-                      onClick={() => void pickLut()}
-                      style={{ flexShrink: 0 }}
-                    >
-                      {lut ? 'Change .cube…' : 'Choose .cube…'}
-                    </button>
-                  </Availability>
-                  <span className="cd-lut-chip" data-cut-grade-lut-picked>
-                    {lut ? lut.split(/[\\/]/).pop() : 'No LUT selected'}
-                  </span>
-                </div>
-                <p className="cd-note">{lutAvailability.state === 'absent'
-                  ? 'Open the desktop app to choose a .cube file.'
-                  : 'Optional 3D color preset. Choose a .cube file; Apply commits it to the selected clip.'}</p>
-              </label>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                <button
-                  className="cd-btn cd-btn--primary"
-                  data-cut-grade-apply
-                  disabled={busy}
-                  onClick={() => void fire()}
-                  style={{ flex: 1 }}
-                >
-                  {busy ? 'Grading…' : 'Apply grade'}
-                </button>
-                <button className="cd-reset" data-cut-grade-reset onClick={reset} type="button" disabled={busy}>
-                  Reset to neutral
-                </button>
-              </div>
-
-              <p className="cd-note">The preview refreshes to show the graded frame. An all-neutral grade clears it.</p>
-
-              {err && (
-                <div className="cd-err" data-cut-grade-error role="alert">{err}</div>
-              )}
-
-              {result && (
-                <div className="cd-result" data-cut-grade-result>
-                  <div className="cd-result-head">
-                    {result.grade ? 'grade applied' : 'grade cleared (neutral)'} · {result.clip}
-                  </div>
-                  {result.grade && (
-                    <dl className="cd-result-grid">
-                      <dt>contrast</dt><dd>{result.grade.contrast}</dd>
-                      <dt>brightness</dt><dd>{result.grade.brightness}</dd>
-                      <dt>saturation</dt><dd>{result.grade.saturation}</dd>
-                      <dt>gamma</dt><dd>{result.grade.gamma}</dd>
-                      {result.grade.temperature_k != null && (<><dt>temp</dt><dd>{result.grade.temperature_k}K</dd></>)}
-                      {result.grade.lut && (<><dt>lut</dt><dd>{result.grade.lut.split('/').pop()}</dd></>)}
-                    </dl>
-                  )}
-                  <div className="cd-result-foot">
-                    Scrub the preview over <strong>{result.clip}</strong> to see the graded frame.
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-  )
-
   return (
-    <section className="cd-embed" data-cut-grade data-cut-grade-open="true" data-cut-grade-embed aria-label="Color grade">
-      {body}
-    </section>
+    <>
+      <p className="tp-note" data-cut-grade-clip>Grading {fileName ?? 'this clip'}.</p>
+
+      {/* 0.01 step: grades the agent applies via the API at fine precision must stay
+          reproducible/tunable from these sliders (0.05 quantization would lock them out).
+          Temperature below keeps its designed 100 K step: Kelvin scale, engine rounds to an integer. */}
+      <GradeSlider label="Contrast" attr="contrast" value={contrast} set={setContrast} min={0} max={2} step={0.01} availability={greyed} />
+      <GradeSlider label="Brightness" attr="brightness" value={brightness} set={setBrightness} min={-1} max={1} step={0.01} availability={greyed} />
+      <GradeSlider label="Saturation" attr="saturation" value={saturation} set={setSaturation} min={0} max={2} step={0.01} availability={greyed} />
+      <GradeSlider label="Gamma" attr="gamma" value={gamma} set={setGamma} min={0.1} max={3} step={0.01} availability={greyed} />
+
+      {/* white balance — opt-in */}
+      <div data-cut-grade-temp-toggle>
+        <Checkbox
+          label="White balance"
+          data-cut-grade-temp-on
+          checked={tempOn}
+          availability={greyed}
+          onChange={(e) => setTempOn(e.target.checked)}
+        />
+      </div>
+      {tempOn && (
+        <GradeSlider
+          label="Temperature"
+          attr="temperature_k"
+          value={tempK}
+          set={setTempK}
+          min={2000}
+          max={12000}
+          step={100}
+          format={(n) => (Number.isFinite(n) ? `${Math.round(n)} K` : '')}
+          availability={greyed}
+        />
+      )}
+
+      {/* LUT (.cube): selection is native-picker only. The absolute path
+          remains internal; users see only the chosen file name. */}
+      <div className="tp-field">
+        <span className="tp-label">Color look (.cube file)</span>
+        <div className="tp-row">
+          <Availability rule="shell.desktop">
+            <Button
+              size="sm"
+              data-cut-action="grade-lut-pick"
+              data-cut-grade-lut-pick
+              availability={greyed}
+              onClick={() => void pickLut()}
+            >
+              {lut ? 'Change file…' : 'Choose file…'}
+            </Button>
+          </Availability>
+          <span className="tp-value gr-chip" data-cut-grade-lut-picked>
+            {lut ? lut.split(/[\\/]/).pop() : 'No file chosen'}
+          </span>
+        </div>
+        <p className="tp-note">{lutAvailability.state === 'absent'
+          ? 'Open the desktop app to choose a .cube file.'
+          : 'Optional color look from a .cube file. Apply puts it on the clip.'}</p>
+      </div>
+
+      <div className="tp-row">
+        <div className="tp-grow">
+          <Button
+            variant="primary"
+            block
+            data-cut-action="grade-apply"
+            data-cut-grade-apply
+            availability={greyed}
+            busy={busy === 'apply'}
+            onClick={() => void fire('apply')}
+          >
+            {busy === 'apply' ? 'Grading…' : 'Apply grade'}
+          </Button>
+        </div>
+        <Button
+          variant="quiet"
+          data-cut-action="grade-reset"
+          data-cut-grade-reset
+          availability={greyed}
+          busy={busy === 'reset'}
+          onClick={reset}
+        >
+          Reset to neutral
+        </Button>
+      </div>
+
+      <p className="tp-note">The preview refreshes to show the graded frame. An all-neutral grade clears it.</p>
+
+      {err && <Notice tone="error" live="assertive"><span data-cut-grade-error>{err}</span></Notice>}
+
+      {result && (
+        <Notice tone="success">
+          <span data-cut-grade-result>
+            {result.grade ? 'Grade applied.' : 'Grade cleared.'} Scrub the preview over this clip to see it.
+          </span>
+        </Notice>
+      )}
+    </>
   )
 }

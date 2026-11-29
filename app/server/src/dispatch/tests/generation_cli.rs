@@ -71,6 +71,14 @@ fn output_path(prompt: &str) -> Option<&str> {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args == ["login", "status"] {
+        if env::var_os("SHELLX_CUT_TEST_GENERATION_SIGNED_OUT").is_some() {
+            eprintln!("Not logged in");
+            process::exit(1);
+        }
+        println!("Logged in");
+        return;
+    }
     if args.iter().any(|arg| arg == "--version") {
         println!("1.1.9");
         return;
@@ -90,12 +98,10 @@ fn main() {
     if prompt.is_empty() {
         if let Some(index) = args.iter().position(|arg| arg == "--print") {
             prompt = args.get(index + 1).cloned().unwrap_or_default();
+        } else if let Some(index) = args.iter().position(|arg| arg == "--prompt-file") {
+            prompt = fs::read_to_string(&args[index + 1]).expect("read prompt file");
         }
     }
-
-    let output = output_path(&prompt)
-        .filter(|path| Path::new(path).is_absolute())
-        .unwrap_or_else(|| fail("generation prompt did not contain an absolute output path", 4));
 
     if let Ok(trigger) = env::var(REQUIRE_REFERENCE_TRIGGER) {
         if !trigger.is_empty() && prompt.contains(&trigger) && !prompt.contains("Reference 1:") {
@@ -111,6 +117,14 @@ fn main() {
             .unwrap_or_else(|error| fail(&format!("open invocation log: {error}"), 5));
         writeln!(log, "run").unwrap_or_else(|error| fail(&format!("write invocation log: {error}"), 5));
     }
+
+    if env::var_os("SHELLX_CUT_TEST_GENERATION_AUTH_FAILURE").is_some() {
+        fail("status 401 Unauthorized: https://example.invalid /project/cache/gen", 1);
+    }
+
+    let output = output_path(&prompt)
+        .filter(|path| Path::new(path).is_absolute())
+        .unwrap_or_else(|| fail("generation prompt did not contain an absolute output path", 4));
 
     sleep_from_env(DEFAULT_DELAY_MS);
     if let Ok(trigger) = env::var(EXTRA_DELAY_TRIGGER) {
@@ -152,6 +166,8 @@ pub(super) struct FakeGenerationCliConfig {
     default_delay_ms: u64,
     extra_delay: Option<(String, u64)>,
     delayed_probe: Option<PathBuf>,
+    signed_out: bool,
+    auth_failure: bool,
 }
 
 impl FakeGenerationCliConfig {
@@ -164,6 +180,8 @@ impl FakeGenerationCliConfig {
             default_delay_ms: 0,
             extra_delay: None,
             delayed_probe: None,
+            signed_out: false,
+            auth_failure: false,
         }
     }
 
@@ -176,11 +194,23 @@ impl FakeGenerationCliConfig {
             default_delay_ms: 0,
             extra_delay: None,
             delayed_probe: None,
+            signed_out: false,
+            auth_failure: false,
         }
     }
 
     pub(super) fn with_delayed_probe(mut self, witness: PathBuf) -> Self {
         self.delayed_probe = Some(witness);
+        self
+    }
+
+    pub(super) fn signed_out(mut self) -> Self {
+        self.signed_out = true;
+        self
+    }
+
+    pub(super) fn auth_failure(mut self) -> Self {
+        self.auth_failure = true;
         self
     }
 
@@ -262,6 +292,14 @@ impl FakeGenerationCli {
         }
         cli.set_optional_string(REQUIRE_REFERENCE_TRIGGER, config.require_reference_trigger);
         cli.set_optional_path(INVOCATION_LOG, config.invocation_log);
+        cli.set_optional_string(
+            "SHELLX_CUT_TEST_GENERATION_SIGNED_OUT",
+            config.signed_out.then(|| "1".into()),
+        );
+        cli.set_optional_string(
+            "SHELLX_CUT_TEST_GENERATION_AUTH_FAILURE",
+            config.auth_failure.then(|| "1".into()),
+        );
         cli.set(DEFAULT_DELAY_MS, config.default_delay_ms.to_string());
         let probe_delay = if config.delayed_probe.is_some() {
             30_000

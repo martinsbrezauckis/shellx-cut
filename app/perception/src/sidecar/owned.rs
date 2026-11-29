@@ -150,20 +150,22 @@ pub(super) fn run_subject_with_owner(
         None => spawn_with_optional_owner(&request, control)?,
     };
     let report: PerceptionReport = serde_json::from_str(stdout.trim())
-        .map_err(|e| invalid_json("sidecar emitted invalid PerceptionReport JSON", &stdout, e))?;
+        .map_err(|e| invalid_json("The analysis result could not be read", &stdout, e))?;
     if report.schema != PERCEPTION_SCHEMA {
         return Err(CutError::new(
             error_codes::SIDECAR,
-            "sidecar emitted wrong schema",
-            format!("found '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
-        ));
+            "The analysis result is from an unsupported version",
+            format!("the result version is '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
+        )
+        .with_suggested_action("Run the analysis again; if the problem persists, repair captions with system.setup_perception.") );
     }
     report.subject_track.ok_or_else(|| {
         CutError::new(
             error_codes::SIDECAR,
-            "subject instrument produced no track",
-            "the perception sidecar may be missing the CV deps (torchvision/supervision)",
+            "No subject track was produced",
+            "the analysis result did not include a subject track",
         )
+        .with_suggested_action("Try another clip or run the subject analysis again; if it still fails, repair captions with system.setup_perception.")
     })
 }
 
@@ -224,7 +226,7 @@ pub(super) fn build_contact_sheet_with_owner(
         None => spawn_with_optional_owner(&request, control)?,
     };
     serde_json::from_str(stdout.trim())
-        .map_err(|e| invalid_json("contact-sheet sidecar emitted invalid JSON", &stdout, e))
+        .map_err(|e| invalid_json("The contact sheet result could not be read", &stdout, e))
 }
 
 /// Job-owned output QC-sheet generation.
@@ -284,7 +286,7 @@ pub(super) fn build_qc_sheet_with_owner(
         None => spawn_with_optional_owner(&request, control)?,
     };
     serde_json::from_str(stdout.trim())
-        .map_err(|e| invalid_json("qc-sheet sidecar emitted invalid JSON", &stdout, e))
+        .map_err(|e| invalid_json("The quality check result could not be read", &stdout, e))
 }
 
 fn spawn_with_optional_owner(
@@ -326,5 +328,8 @@ fn invalid_json(message: &str, stdout: &str, error: serde_json::Error) -> CutErr
             "{error}; first 200 chars: {}",
             stdout.chars().take(200).collect::<String>()
         ),
+    )
+    .with_suggested_action(
+        "Run the analysis again; if the result still cannot be read, report this message.",
     )
 }

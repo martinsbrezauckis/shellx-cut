@@ -1,3 +1,6 @@
+import { messageWithNextStep } from '../../lib/jobFailureText'
+import { failureSentence } from '../toolpanel/toolText'
+
 import type { Project } from '../../lib/clientModel'
 import { sourceFrameMatch } from '../Timeline/layout'
 
@@ -45,4 +48,15 @@ export function matteResultFromReceipt(value: unknown, clipId: string, enabled: 
     throw new Error('Cut did not return a matching background-removal result. Check the selected clip before trying again.')
   }
   return { clip: clipId, enabled }
+}
+
+/** The engine's reason and next step, with the drawer's existing fallback. */
+export function matteFailureText(error: { message?: string | null; suggested_action?: string | null } | null | undefined, kind: 'installation' | 'job' | 'background removal'): string {
+  const fallback = kind === 'job' ? 'The installation did not finish. Try again.' : failureSentence(kind)
+  return messageWithNextStep(error, fallback)
+}
+
+/** A long wait does not cancel the setup job. */
+export function matteSetupStillRunningText(jobId: string): string {
+  return `Background removal setup is still running in the background (job ${jobId}). See it in the Jobs list; wait for it to finish before starting another.`
 }

@@ -1,5 +1,8 @@
 import { Fragment, useState } from 'react'
 import { callVerb } from '../../lib/client'
+import { Button } from '../../ds/controls'
+import { OPEN_SURFACE_EVENT } from '../../ds/base/ReasonLine'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import InspectorSection from '../../components/inspector/InspectorSection'
 
 const isObject = (v: unknown): v is object => v !== null && typeof v === 'object'
@@ -34,7 +37,12 @@ function clipScoreFrom(v: unknown): ClipScore | null {
   }
 }
 
-export default function EngagementSection({ clipId }: { clipId: string }) {
+/** Opens the Settings page whose card installs the captions and analysis tool (the step of `captions.not-installed`). */
+const openCaptionsSetup = () => {
+  document.dispatchEvent(new CustomEvent(OPEN_SURFACE_EVENT, { detail: { id: 'settings-ai-transcription' } }))
+}
+
+export default function EngagementSection({ clipId, analysisMissing }: { clipId: string; analysisMissing: boolean }) {
   const [busy, setBusy] = useState(false)
   const [score, setScore] = useState<ClipScore | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -48,10 +56,12 @@ export default function EngagementSection({ clipId }: { clipId: string }) {
       if (scoreResult) {
         setScore(scoreResult)
       } else {
-        setErr(r.error?.message ?? 'could not score this clip')
+        setErr(r.error?.code === 'not_found'
+          ? 'Wait for the clip analysis to finish, then score it.'
+          : 'The clip could not be scored. Try again.')
       }
     } catch {
-      setErr('server unreachable')
+      setErr('The clip could not be scored. Try again.')
     } finally {
       setBusy(false)
     }
@@ -63,19 +73,13 @@ export default function EngagementSection({ clipId }: { clipId: string }) {
       titleHint="Rates speech density, pace, audio energy, and visual motion for short-form potential"
       sectionKey="engagement"
       defaultCollapsed
+      summary={score ? `Scored ${Math.round(score.score)} out of 100` : 'Not scored yet'}
+      summaryTone={score ? 'active' : 'neutral'}
     >
+      <AvailabilityGroup id="inspector-score" conditions={{ 'captions.not-installed': analysisMissing }} blocked="grey" onNext={openCaptionsSetup}>
       <div className="insp__group" data-cut-inspector-group="engagement">
         {!score && (
-          <button
-            type="button"
-            className="insp__btn insp__btn--accent"
-            data-cut-action="score-clip"
-            disabled={busy}
-            title="Rate how engaging this clip is for short-form edits. Requires captions and content analysis."
-            onClick={() => void run()}
-          >
-            {busy ? 'Scoring…' : 'Score this clip'}
-          </button>
+          <ScoreButton busy={busy} again={false} onRun={() => void run()} />
         )}
         {err && <p className="insp__hint" data-cut-inspector-score-error>{err}</p>}
         {score && (
@@ -101,19 +105,38 @@ export default function EngagementSection({ clipId }: { clipId: string }) {
                 {typeof score.signals.scenes === 'number' && `${score.signals.scenes} scenes`}
               </p>
             )}
-            <button
-              type="button"
-              className="insp__btn"
-              data-cut-action="score-clip-again"
-              disabled={busy}
-              onClick={() => void run()}
-              title="Re-score this clip"
-            >
-              {busy ? 'Scoring…' : 'Re-score'}
-            </button>
+            <ScoreButton busy={busy} again onRun={() => void run()} />
           </>
         )}
       </div>
+      </AvailabilityGroup>
     </InspectorSection>
+  )
+}
+
+/** Score this clip / Re-score: one Button that is busy while the score is being worked out. */
+function ScoreButton({ busy, again, onRun }: { busy: boolean; again: boolean; onRun: () => void }) {
+  // Inside the "install captions" group this is the group's answer; ready otherwise.
+  const answer = useControl('score-clip', {})
+  return again ? (
+    <Button
+      data-cut-action="score-clip-again"
+      availability={answer}
+      busy={busy}
+      tooltip="Re-score this clip"
+      onClick={onRun}
+    >
+      {busy ? 'Scoring…' : 'Re-score'}
+    </Button>
+  ) : (
+    <Button
+      data-cut-action="score-clip"
+      availability={answer}
+      busy={busy}
+      tooltip="Rate how engaging this clip is for short-form edits. Requires captions and content analysis."
+      onClick={onRun}
+    >
+      {busy ? 'Scoring…' : 'Score this clip'}
+    </Button>
   )
 }

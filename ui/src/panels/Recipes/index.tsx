@@ -22,11 +22,11 @@
 // HONEST surfacing: recipe.run requires an OPEN PROJECT (the engine fails fast,
 // even for dry_run), so both actions are disabled with an inline hint when none
 // is open; a missing required param is named by the server and shown verbatim.
-// Errors are never swallowed (cd-err). Every element carries data-cut-* for the
+// Errors are never swallowed (a Notice). Every element carries data-cut-* for the
 // Debug API + the full-coverage gate (secRecipe).
 //
 // Callers: App.tsx (activeDrawer === 'recipes'). Deps: lib/client (callVerb +
-// the recipe result types), ../drawer.css (shared cd-* styles), ./recipes.css.
+// the recipe result types), the shared Drawer (ds/overlays), ./recipes.css.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -34,17 +34,25 @@ import {
   type Project,
   type RecipeSummary,
   type RecipeManifest,
-  type RecipeParam,
-  type RecipeGate,
   type RecipeDryRun,
   type RecipeRunHandle,
   type RecipeReport,
 } from '../../lib/client'
 import { humanFailureMessage, humanFailureReason } from '../../lib/userActionFeedback'
+import { projectChangeRefusal, type ProjectChangeRefusal } from '../../lib/projectChangeRefusal'
+import ProjectChangeRefusalNotice from '../../components/ProjectChangeRefusalNotice'
 import { Icon } from '../../icons'
+import { Badge, Button } from '../../ds/controls'
+import { Card } from '../../ds/containers'
+import { Drawer } from '../../ds/overlays'
+import { Loading, Notice, EmptyState } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { RecipeRestoreQuestion, returnFocus } from '../Review/restoreQuestions'
+import { askRestore, cancelRestore, confirmRestore, type PendingRestore } from '../Review/restoreConfirmModel'
+import { openSurface } from '../drawers/StartState'
 import { recipeNeedsPreview } from './model'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { BackButton, RecipePlan, RecipeParamField, RecipeReportView, RecipeStages, recipePlanErrorMessage } from './RecipeParts'
+import '../drawers/drawers.css'
 import './recipes.css'
 
 export interface RecipesDrawerProps {
@@ -55,84 +63,7 @@ export interface RecipesDrawerProps {
 
 type View = 'list' | 'detail'
 
-/** A gate rendered as a compact, readable chip-line ("gate: lufs · cut_on_word"
- *  or "gate: transcript_words gt 0"). Empty/null gate → null (caller hides it). */
-function gateLabel(gate: RecipeGate | null | undefined): string | null {
-  if (!gate) return null
-  const parts: string[] = []
-  if (gate.checks?.length) parts.push(...gate.checks)
-  if (gate.state?.length) parts.push(...gate.state.map((s) => `${s.fact} ${s.op}${s.value != null ? ` ${s.value}` : ''}`))
-  return parts.length ? parts.join(' · ') : null
-}
-
-/** Pretty-print a stage's interpolated args for the plan/manifest view (the
- *  op-level receipt). Skips the threaded `rationale` (provenance, not an edit
- *  param) so the line shows only what the verb actually does. */
-function argsLabel(args: Record<string, unknown> | undefined): string {
-  if (!args) return ''
-  const entries = Object.entries(args).filter(([k]) => k !== 'rationale')
-  if (entries.length === 0) return ''
-  return entries.map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('  ')
-}
-
-function recipePlanErrorMessage(result: unknown, error: { code?: string; message?: string } | null | undefined): string {
-  const r = result as { status?: unknown; reason?: unknown; message?: unknown; error?: { code?: string; message?: string } } | null | undefined
-  const detail = (typeof r?.reason === 'string' && r.reason.trim()) ||
-    r?.error?.message || (typeof r?.message === 'string' && r.message.trim()) || error?.message
-  const reason = humanFailureReason(detail, 'Could not plan this recipe')
-  return humanFailureMessage({ ...error, ...r?.error, message: reason }, 'Could not plan this recipe')
-}
-
-function recipeSummaryText(summary: string): string {
-  return humanFailureReason(summary, 'The recipe stopped. Review the details below.')
-}
-
-function cleanStageText(value: string | null | undefined): string {
-  const text = String(value ?? '').trim()
-  if (!text) return ''
-  return text.charAt(0).toUpperCase() + text.slice(1)
-}
-
-function recipeOptionLabel(paramName: string, option: string): string {
-  if ((paramName === 'intensity' || paramName === 'aggressiveness') && option === 'jumpy') return 'Tight'
-  return cleanStageText(option.replaceAll('_', ' '))
-}
-
-function stageTitle(stage: { id?: string; verb?: string; rationale?: string }): string {
-  switch (stage.id) {
-    case 'transcribe': return 'Create transcript'
-    case 'analyze': return 'Find pauses'
-    case 'retakes': return 'Remove repeated takes'
-    case 'tighten': return 'Remove long pauses'
-    case 'fillers': return 'Remove filler words'
-    case 'voice': return 'Clean voice audio'
-    case 'captions': return 'Add captions'
-    case 'render': return 'Render final video'
-    case 'trim_edges': return 'Trim start and end'
-    case 'bundle': return 'Make social versions'
-    case 'mask': return 'Mask selected area'
-    case 'publish': return 'Export for platform'
-    default: break
-  }
-  switch (stage.verb) {
-    case 'media.transcribe': return 'Create transcript'
-    case 'media.perception': return 'Find pauses'
-    case 'transcript.remove_retakes': return 'Remove repeated takes'
-    case 'transcript.remove_silences': return 'Remove long pauses'
-    case 'transcript.remove_fillers': return 'Remove filler words'
-    case 'audio.cleanup_voice': return 'Clean voice audio'
-    case 'captions.generate': return 'Add captions'
-    case 'render.final': return 'Render final video'
-    case 'edit.trim_edges': return 'Trim start and end'
-    case 'render.bundle': return 'Make social versions'
-    case 'edit.add_mask': return 'Mask selected area'
-    case 'export.publish': return 'Export for platform'
-    default: return cleanStageText(stage.rationale) || 'Apply workflow step'
-  }
-}
-
 export default function RecipesDrawer({ project, onProjectSwitched, onClose }: RecipesDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const [view, setView] = useState<View>('list')
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null)
   const [manifest, setManifest] = useState<RecipeManifest | null>(null)
@@ -182,7 +113,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
       if (r.ok && r.result) setRecipes(r.result.recipes ?? [])
       else setErr(humanFailureMessage(r.error, 'Could not list recipes'))
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setBusy(false)
     }
@@ -220,7 +151,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
         setErr(humanFailureMessage(r.error, 'Could not open this recipe'))
       }
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setBusy(false)
     }
@@ -260,9 +191,12 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
     return out
   }, [manifest, paramValues])
 
-  const openFirstEditSample = useCallback(async () => {
-    if (busy || manifest?.name !== 'first-project') return
-    setBusy(true); resetResults(); setPhase('Preparing sample...')
+  // The refusal stays in the drawer (the drawer is modal: an app banner behind it could not be pressed); Try again repeats this same sample.
+  const [sampleRefusal, setSampleRefusal] = useState<ProjectChangeRefusal | null>(null)
+  const openFirstEditSampleRef = useRef<() => Promise<ProjectChangeRefusal | null>>(async () => null)
+  const openFirstEditSample = useCallback(async (): Promise<ProjectChangeRefusal | null> => {
+    if (busy || manifest?.name !== 'first-project') return null
+    setBusy(true); resetResults(); setPhase('Preparing sample…')
     try {
       const listed = await callVerb('project.list', { sort: 'recent' })
       const names = new Set(listed.ok ? (listed.result?.projects ?? []).map((p) => p.name) : [])
@@ -275,6 +209,13 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
         starter: 'first-edit',
       })
       if (!created.ok || !created.result?.starter_asset_path) {
+        // The old project's work is still stopping: the cause, the next step and a Try again that makes the same sample again.
+        const refusal = projectChangeRefusal(created.error)
+        if (refusal) {
+          setPhase('')
+          setSampleRefusal(refusal)
+          return refusal
+        }
         throw new Error(humanFailureMessage(created.error, 'Could not create the sample project'))
       }
       await onProjectSwitched()
@@ -302,13 +243,18 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
       setParamValues((cur) => ({ ...cur, asset: importResult.asset_id! }))
       await onProjectSwitched()
       setPhase('')
+      setSampleRefusal(null)
+      return null
     } catch (error) {
       setErr(humanFailureReason(error instanceof Error ? error.message : null, 'Could not prepare the sample project. Check your settings and try again.'))
       setPhase('')
+      setSampleRefusal(null)
+      return null
     } finally {
       setBusy(false)
     }
   }, [busy, manifest, onProjectSwitched])
+  openFirstEditSampleRef.current = openFirstEditSample
 
   // Preview plan — recipe.run{dry_run}. Returns the PLAN directly (no job).
   const previewPlan = useCallback(async () => {
@@ -322,7 +268,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
         setErr(recipePlanErrorMessage(r.result, r.error))
       }
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
     } finally {
       setBusy(false)
     }
@@ -332,7 +278,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
   // for the clean receipt (RecipeReport) that lands in the job result.
   const runRecipe = useCallback(async () => {
     if (!manifest || busy) return
-    setBusy(true); resetResults(); setPhase('starting…')
+    setBusy(true); resetResults(); setPhase('Starting…')
     try {
       const r = await callVerb('recipe.run', { name: manifest.name, args: buildArgs(), policy: 'run', rationale: `human: run recipe ${manifest.name}` })
       if (!r.ok || !r.result || !('job_id' in r.result)) {
@@ -343,7 +289,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
       const handle = r.result as RecipeRunHandle
       const n = handle.stages?.length ?? 0
       activeRunJobRef.current = handle.job_id
-      setPhase(`running ${n} stage${n === 1 ? '' : 's'}…`)
+      setPhase(`Running ${n} step${n === 1 ? '' : 's'}…`)
       const poll = async () => {
         if (activeRunJobRef.current !== handle.job_id) return
         const j = await callVerb('jobs.status', { job_id: handle.job_id })
@@ -365,13 +311,13 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
             setBusy(false); setPhase('')
             return
           }
-          if (typeof j.result.progress === 'number') setPhase(`running… ${Math.round(j.result.progress * 100)}%`)
+          if (typeof j.result.progress === 'number') setPhase(`Running… ${Math.round(j.result.progress * 100)}%`)
         }
         pollTimer.current = window.setTimeout(() => void poll(), 1200)
       }
       pollTimer.current = window.setTimeout(() => void poll(), 1000)
     } catch {
-      setErr('server unreachable')
+      setErr('Cut did not answer. Try again.')
       setBusy(false); setPhase('')
     }
   }, [manifest, busy, buildArgs])
@@ -384,355 +330,141 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
     else setErr(humanFailureMessage(r.error, 'Could not restore the recipe'))
   }, [report])
 
+  // Taking back the run asks first: the button only remembers the checkpoint; "Undo run" runs the revert once.
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore>(null)
+  const answerRestore = (yes: boolean) => {
+    setPendingRestore(yes ? confirmRestore(pendingRestore, () => void restore()) : cancelRestore())
+    returnFocus(yes ? '[data-cut-recipe-inspect]' : '[data-cut-recipe-restore]')
+  }
+
   const openInspect = () => document.dispatchEvent(new CustomEvent('cut:open-receipts'))
 
   const requiresPreview = useMemo(() => manifest ? recipeNeedsPreview(manifest) : false, [manifest])
   const planMatchesCurrentRecipe = !!manifest && !!plan && plan.recipe === manifest.name && plan.status === 'planned'
   const previewRequired = requiresPreview && !planMatchesCurrentRecipe
-  const actionsDisabled = busy || !hasProject || missingRequired.length > 0
-  const runDisabled = actionsDisabled || previewRequired
+  // A run (a job, or the sample project being prepared) is working; a plan being computed is the Preview's own busy.
+  const running = busy && Boolean(phase)
+  const planning = busy && !phase
+  const missing = missingRequired.length > 0
+  const projectMissing = !hasProject
 
   return (
-    <div className="cd-scrim" data-cut-recipes-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-panel="recipes"
-        data-cut-recipes
-        data-cut-recipes-open="true"
-        data-cut-recipes-view={view}
-        role="dialog"
-        aria-modal="true"
-        aria-label={view === 'detail' ? manifest?.title ?? 'Recipe' : 'Recipes'}
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">
-              {view === 'detail' && (
-                <button className="rc-back" data-cut-recipes-back onClick={backToList} aria-label="Back to recipes">
-                  <Icon name="chevronLeft" size={16} />
-                </button>
-              )}
-              {view === 'detail' ? manifest?.title ?? 'Recipe' : 'Recipes'}
-            </h2>
-            <p className="cd-sub">
-              {view === 'list'
-                ? 'Guided workflows for common edits. Preview the steps first, then run them when the plan looks right.'
-                : manifest?.description ?? 'Loading…'}
-            </p>
+    <Drawer
+      title={view === 'detail' ? manifest?.title ?? 'Recipe' : 'Recipes'}
+      description={view === 'list'
+        ? 'Guided workflows for common edits. Preview the steps first, then run them when the plan looks right.'
+        : manifest?.description ?? 'Loading…'}
+      headerActions={view === 'detail' ? <BackButton onBack={backToList} /> : undefined}
+      onClose={onClose}
+      closeProps={{ 'data-cut-recipes-close': '' }}
+      scrimProps={{ 'data-cut-recipes-scrim': '' }}
+      data-cut-panel="recipes"
+      data-cut-recipes
+      data-cut-recipes-open="true"
+      data-cut-recipes-view={view}
+    >
+      <div className="dr-body" data-cut-recipes-body>
+        {err && <Notice tone="error" live="assertive" data-cut-recipes-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-recipes-error-dismiss': '' }}>{err}</Notice>}
+
+        {view === 'list' && (
+          <div className="rc-list" data-cut-recipes-list>
+            {busy && !recipes && <Loading label="Loading recipes" data-cut-recipes-loading />}
+            {recipes && recipes.length === 0 && (
+              <div data-cut-recipes-empty><EmptyState form="rail" variant="no-content" text="No recipes are installed." /></div>
+            )}
+            {recipes?.map((r) => (
+              <Card
+                key={r.name}
+                variant="action"
+                className={`rc-card${r.name === 'first-project' ? ' rc-card--starter' : ''}`}
+                data-cut-recipe={r.name}
+                title={r.title}
+                badge={(
+                  <span className="rc-card-badges">
+                    {r.name === 'first-project' && <Badge status="info" data-cut-recipe-starter>Start here</Badge>}
+                    <span className="rc-card-stages" data-cut-recipe-stages={r.stage_count}>{r.stage_count} steps</span>
+                  </span>
+                )}
+                onPress={() => void selectRecipe(r.name)}
+              >
+                <span className="rc-card-desc">{r.description}</span>
+              </Card>
+            ))}
           </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-recipes-close onClick={onClose}>Close</button>
-        </header>
+        )}
 
-        <div className="cd-body" data-cut-recipes-body>
-          {err && <div className="cd-err" data-cut-recipes-error role="alert">{err}</div>}
-
-          {/* ── LIST ──────────────────────────────────────────────────── */}
-          {view === 'list' && (
-            <div className="rc-list" data-cut-recipes-list>
-              {busy && !recipes && <p className="cd-note" data-cut-recipes-loading>Loading recipes…</p>}
-              {recipes && recipes.length === 0 && (
-                <div className="cd-empty" data-cut-recipes-empty>No recipes are installed.</div>
-              )}
-              {recipes?.map((r) => (
-                <button
-                  key={r.name}
-                  className={`rc-card${r.name === 'first-project' ? ' rc-card--starter' : ''}`}
-                  data-cut-recipe={r.name}
-                  onClick={() => void selectRecipe(r.name)}
-                  disabled={busy}
-                >
-                  <div className="rc-card-head">
-                    <Icon name="bolt" size={14} tone="brand" />
-                    <span className="rc-card-title">{r.title}</span>
-                    {r.name === 'first-project' && (
-                      <span className="rc-card-starter" data-cut-recipe-starter>Start here</span>
-                    )}
-                    <span className="rc-card-stages" data-cut-recipe-stages={r.stage_count}>{r.stage_count} stages</span>
-                  </div>
-                  <p className="rc-card-desc">{r.description}</p>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* ── DETAIL ────────────────────────────────────────────────── */}
-          {view === 'detail' && manifest && (
-            <div className="rc-detail" data-cut-recipe-detail={manifest.name}>
-              {!hasProject && (
-                <div className="rc-no-project" data-cut-recipes-noproject>
-                  <p className="cd-note cd-note--warn">
-                    Open a project to run this recipe — it edits the open timeline. You can still read its stages below.
-                  </p>
-                  {manifest.name === 'first-project' && (
-                    <button
-                      className="cd-btn cd-btn--primary rc-sample"
-                      data-cut-recipe-sample
-                      disabled={busy}
-                      onClick={() => void openFirstEditSample()}
-                    >
-                      <Icon name="play" size={14} /> {phase || 'Open sample project'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* PARAMS — rendered from the manifest's param summaries. */}
-              {manifest.params.length > 0 && (
-                <div className="rc-params" data-cut-recipe-params>
-                  {manifest.params.map((p) => (
-                    <RecipeParamField
-                      key={p.name}
-                      param={p}
-                      value={paramValues[p.name] ?? ''}
-                      onChange={(v) => setParam(p.name, v)}
-                      assetOptions={assetOptions}
-                    />
-                  ))}
-                </div>
-              )}
-
-              {/* STAGES — default path: what happens in human terms. */}
-              <div className="rc-stages" data-cut-recipe-stages-list>
-                <div className="rc-stages-head">What will happen</div>
-                {manifest.stages.map((s, i) => {
-                  const g = gateLabel(s.gate)
-                  return (
-                    <div className="rc-stage" key={s.id} data-cut-recipe-stage={s.id}>
-                      <span className="rc-stage-n">{i + 1}</span>
-                      <div className="rc-stage-main">
-                        <span className="rc-stage-title">{stageTitle(s)}</span>
-                        {s.rationale && <span className="rc-stage-why">{cleanStageText(s.rationale)}</span>}
-                        {g && <span className="rc-stage-gate" data-cut-recipe-stage-gate><Icon name="qc" size={14} /> checked after this step</span>}
-                      </div>
-                    </div>
-                  )
-                })}
+        {view === 'detail' && manifest && (
+          <div className="rc-detail" data-cut-recipe-detail={manifest.name}>
+            {manifest.name === 'first-project' && projectMissing && (
+              <div className="rc-no-project" data-cut-recipes-noproject>
+                <Button variant="cut" className="rc-sample" data-cut-recipe-sample icon={<Icon name="play" size={14} />} busy={running} onClick={() => void openFirstEditSample()}>
+                  {phase || 'Open sample project'}
+                </Button>
+                {sampleRefusal && (
+                  <ProjectChangeRefusalNotice
+                    refusal={sampleRefusal}
+                    retry={() => openFirstEditSampleRef.current()}
+                    onRefused={setSampleRefusal}
+                    onDone={() => setSampleRefusal(null)}
+                  />
+                )}
               </div>
+            )}
 
-              <details className="rc-technical" data-cut-recipe-technical>
-                <summary data-cut-recipe-technical-toggle>Technical stages</summary>
-                <div className="rc-technical-list">
-                  {manifest.stages.map((s, i) => {
-                    const g = gateLabel(s.gate)
-                    return (
-                      <div className="rc-op" key={s.id} data-cut-recipe-technical-stage={s.id}>
-                        <span className="rc-op-n">{i + 1}</span>
-                        <div className="rc-op-main">
-                          <span className="rc-op-verb">{s.verb}</span>
-                          {g && <span className="rc-op-gate"><Icon name="qc" size={14} /> {g}</span>}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </details>
-
-              {/* ACTIONS — Preview (dry-run plan) + Run. */}
-              <div className="rc-actions">
-                <button
-                  className="cd-btn cd-btn--ghost"
-                  data-cut-recipe-preview
-                  disabled={actionsDisabled}
-                  onClick={() => void previewPlan()}
-                  title="Resolve + validate the recipe and show the planned ops WITHOUT running anything"
-                >
-                  <Icon name="eye" size={14} /> Preview plan
-                </button>
-                <button
-                  className="cd-btn cd-btn--primary"
-                  data-cut-recipe-run
-                  disabled={runDisabled}
-                  onClick={() => void runRecipe()}
-                  title={previewRequired ? 'Preview the exact plan before running this recipe' : 'Run this recipe'}
-                >
-                  {busy && phase ? phase : <><Icon name="bolt" size={14} tone="brand" /> Run recipe</>}
-                </button>
+            {manifest.params.length > 0 && (
+              <div className="rc-params" data-cut-recipe-params>
+                {manifest.params.map((p) => (
+                  <RecipeParamField key={p.name} param={p} value={paramValues[p.name] ?? ''} running={running} onChange={(v) => setParam(p.name, v)} assetOptions={assetOptions} />
+                ))}
               </div>
-              {missingRequired.length > 0 && hasProject && (
-                <p className="cd-note" data-cut-recipe-missing>Fill required: {missingRequired.join(', ')}.</p>
-              )}
-              {previewRequired && hasProject && missingRequired.length === 0 && (
-                <p className="cd-note" data-cut-recipe-preview-required>
-                  Preview the plan first. This recipe changes the timeline or writes deliverables, and the preview shows the exact steps before anything runs.
-                </p>
-              )}
+            )}
 
-              {/* ── DRY-RUN PLAN (the receipt-legibility preview) ───────── */}
-              {plan && (
-                <div className="rc-plan" data-cut-recipe-plan data-cut-recipe-plan-status={plan.status}>
-                  <div className="rc-plan-head" data-cut-recipe-plan-head>
-                    <Icon name="pending" size={14} tone="brand" />
-                    Plan only — {plan.stages.length} op{plan.stages.length === 1 ? '' : 's'}, nothing applied
-                  </div>
-                  {plan.stages.map((s, i) => {
-                    const g = gateLabel(s.gate)
-                    const a = argsLabel(s.args)
-                    return (
-                      <div className="rc-op" key={s.id} data-cut-recipe-plan-op={s.id}>
-                        <span className="rc-op-n">{i + 1}</span>
-                        <div className="rc-op-main">
-                          <span className="rc-op-title">{stageTitle(s)}</span>
-                          {s.rationale && <span className="rc-op-args">{cleanStageText(s.rationale)}</span>}
-                          {g && <span className="rc-op-gate"><Icon name="qc" size={14} /> checked after this step</span>}
-                          {a && (
-                            <details className="rc-op-technical" data-cut-recipe-plan-technical={s.id}>
-                              <summary data-cut-recipe-plan-technical-toggle={s.id}>Technical args</summary>
-                              <span className="rc-op-args">{s.verb} · {a}</span>
-                            </details>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
+            <RecipeStages manifest={manifest} />
 
-              {/* ── RUN RECEIPT (the applied ops + per-stage gates) ─────── */}
-              {report && (
-                <div className="rc-report" data-cut-recipe-report data-cut-recipe-status={report.status}>
-                  <div
-                    className={`rc-summary ${report.status === 'completed' ? 'rc-summary--pass' : 'rc-summary--warn'}`}
-                    data-cut-recipe-summary
-                  >
-                    <span className="rc-summary-badge">
-                      {report.status === 'completed'
-                        ? <Icon name="check" size={16} tone="success" label="completed" />
-                        : <Icon name="warning" size={16} tone="warn" label={report.status} />}
-                    </span>
-                    <span>{recipeSummaryText(report.summary_line)}</span>
-                  </div>
-
-                  {report.changed && (report.changed.ops ?? 0) > 0 && (
-                    <div className="rc-changed" data-cut-recipe-changed>
-                      {report.changed.ops} timeline change{report.changed.ops === 1 ? '' : 's'}
-                      {report.changed.duration_delta_ms != null && report.changed.duration_delta_ms !== 0 && (
-                        <> · {report.changed.duration_delta_ms > 0 ? '+' : ''}{(report.changed.duration_delta_ms / 1000).toFixed(1)}s</>
-                      )}
-                    </div>
-                  )}
-
-                  {/* per-stage applied results + gate verdict */}
-                  <div className="rc-stage-results" data-cut-recipe-stage-results>
-                    {report.stage_results.map((sr, i) => {
-                      const gatePass = sr.gate ? sr.gate.pass : null
-                      return (
-                        <div
-                          className={`rc-op rc-op--result ${sr.ok ? '' : 'rc-op--fail'}`}
-                          key={sr.id}
-                          data-cut-recipe-result={sr.id}
-                          data-cut-recipe-result-ok={String(sr.ok)}
-                        >
-                          <span className="rc-op-n">
-                            {sr.ok
-                              ? <Icon name="check" size={14} tone="success" />
-                              : <Icon name="error" size={14} tone="danger" />}
-                          </span>
-                          <div className="rc-op-main">
-                            <span className="rc-op-title">{stageTitle(sr)}</span>
-                            {sr.op_ids.length > 0 && <span className="rc-op-args">{sr.op_ids.length} timeline change{sr.op_ids.length === 1 ? '' : 's'}</span>}
-                            {gatePass != null && (
-                              <span className={`rc-op-gate ${gatePass ? 'rc-op-gate--pass' : 'rc-op-gate--fail'}`} data-cut-recipe-result-gate={String(gatePass)}>
-                                <Icon name={gatePass ? 'check' : 'warning'} size={14} tone={gatePass ? 'success' : 'warn'} />
-                                check {gatePass ? 'passed' : 'failed'}
-                              </span>
-                            )}
-                            {sr.error && <span className="rc-op-err">{humanFailureMessage(sr.error, 'This step did not finish')}</span>}
-                          </div>
-                          {i === report.stages_run - 1 && !report.status.startsWith('completed') && (
-                            <span className="rc-op-stop" title="run stopped here">stopped</span>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-
-                  <div className="rc-report-actions">
-                    {report.checkpoint && !restored && (
-                      <button className="cd-btn cd-btn--ghost" data-cut-recipe-restore onClick={() => void restore()}>
-                        Restore (undo run)
-                      </button>
-                    )}
-                    {restored && <span className="rc-restored" data-cut-recipe-restored><Icon name="undo" size={14} /> restored to before the recipe</span>}
-                    <button className="cd-btn cd-btn--ghost rc-inspect" data-cut-recipe-inspect onClick={openInspect}>
-                      Review details
-                    </button>
-                  </div>
-                </div>
-              )}
+            <div className="dr-group">
+              <AvailabilityGroup id="recipe-actions" conditions={{ 'project.none': projectMissing }} blocked="grey" linePlace="end" onNext={() => openSurface('projects')}>
+                <RecipeActions
+                  planning={planning} running={running} missing={missing} previewRequired={previewRequired}
+                  phase={phase} onPreview={() => void previewPlan()} onRun={() => void runRecipe()}
+                />
+              </AvailabilityGroup>
             </div>
-          )}
-        </div>
-      </aside>
-    </div>
+
+            {plan && <RecipePlan plan={plan} />}
+            {report && <RecipeReportView report={report} restored={restored} onRestore={() => setPendingRestore(askRestore(report.checkpoint ?? ''))} onInspect={openInspect} />}
+          </div>
+        )}
+      </div>
+      <RecipeRestoreQuestion open={pendingRestore !== null} onCancel={() => answerRestore(false)} onConfirm={() => answerRestore(true)} />
+    </Drawer>
   )
 }
 
-/** One param input, rendered from its manifest summary: enum → select, the
- *  `asset` param → an asset picker (project assets), integer/number → number,
- *  else text. The label shows the param name + a (required) marker; the
- *  description (when present) is the field hint. */
-function RecipeParamField({
-  param,
-  value,
-  onChange,
-  assetOptions,
-}: {
-  param: RecipeParam
-  value: string
-  onChange: (v: string) => void
-  assetOptions: { id: string; name: string; transcribed: boolean }[]
+/** Preview plan and Run recipe: the two buttons that edit the timeline. Children of the "recipe-actions" group. */
+function RecipeActions({ planning, running, missing, previewRequired, phase, onPreview, onRun }: {
+  planning: boolean
+  running: boolean
+  missing: boolean
+  previewRequired: boolean
+  phase: string
+  onPreview: () => void
+  onRun: () => void
 }) {
-  const isAsset = param.name === 'asset'
-  const isNum = param.type === 'integer' || param.type === 'number'
+  const preview = useControl('recipe-preview', { 'field.required-missing': missing, 'operation.running': running })
+  const run = useControl('recipe-run', { 'field.required-missing': missing, 'operation.running': running, 'drawers.preview-first': previewRequired })
   return (
-    <label className="cd-field" data-cut-recipe-param={param.name}>
-      <span className="cd-field-label">
-        {param.name}
-        {param.required && <span className="rc-req"> *</span>}
-        {!param.required && param.default != null && <span className="cd-val">default {String(param.default)}</span>}
-      </span>
-
-      {param.enum && param.enum.length > 0 ? (
-        <select className="cd-sel" data-cut-recipe-param-input={param.name} value={value} onChange={(e) => onChange(e.target.value)}>
-          {param.enum.map((opt) => <option key={opt} value={opt}>{recipeOptionLabel(param.name, opt)}</option>)}
-        </select>
-      ) : isAsset ? (
-        <select
-          className="cd-sel"
-          data-cut-recipe-param-input={param.name}
-          value={value}
-          disabled={assetOptions.length === 0}
-          onChange={(e) => onChange(e.target.value)}
-        >
-          {assetOptions.length === 0 && <option value="">No assets — import a clip first</option>}
-          {assetOptions.map((o) => (
-            <option key={o.id} value={o.id}>{o.name}{o.transcribed ? '' : ' — (transcribe first)'}</option>
-          ))}
-        </select>
-      ) : isNum ? (
-        <input
-          className="cd-input cd-input--mono"
-          type="number"
-          data-cut-recipe-param-input={param.name}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      ) : (
-        <input
-          className="cd-input"
-          type="text"
-          data-cut-recipe-param-input={param.name}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-      )}
-
-      {param.description && <span className="rc-param-hint">{param.description}</span>}
-    </label>
+    <div className="rc-actions">
+      <Button variant="quiet" data-cut-recipe-preview data-cut-action="recipe-preview" availability={preview} busy={planning} icon={<Icon name="eye" size={14} />} onClick={onPreview}>
+        {planning ? 'Planning…' : 'Preview plan'}
+      </Button>
+      <Button
+        variant="primary" data-cut-recipe-run data-cut-action="recipe-run" availability={run} busy={running}
+        icon={running ? undefined : <Icon name="bolt" size={14} tone="brand" />}
+        reasonPlace="inline" onNext={previewRequired && !missing && !running ? onPreview : undefined}
+        onClick={onRun}
+      >
+        {running && phase ? phase : 'Run recipe'}
+      </Button>
+    </div>
   )
 }

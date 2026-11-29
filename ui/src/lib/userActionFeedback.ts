@@ -10,8 +10,18 @@ import { VERB_NAMES } from './generatedVerbBehavior'
 
 export const USER_ACTION_FEEDBACK_EVENT = 'cut:user-action-feedback'
 
+/** The ONE step a message can offer ("Unlock the track to change this clip." + [Unlock track]).
+ * The message stays until dismissed, and running the step dismisses it. */
+export interface UserActionStep {
+  label: string
+  actionId?: string
+  run: () => void
+}
+
 export interface UserActionFeedbackDetail {
   message: string
+  /** Optional step button shown with the message (field name for other lanes: `step`). */
+  step?: UserActionStep
   /** The Settings panel (a ui.open surface id) the notice's Open setup button opens. */
   setupSurface?: string
   /** For `ui.state.notices`: the verb whose result is shown, or `drop` / `app`. */
@@ -22,6 +32,8 @@ export interface UserActionFeedbackDetail {
   count?: number
   /** When true, stays shown until explicitly dismissed rather than timing out. */
   persistent?: boolean
+  /** A message that is not a failure: `success` for "done" notes, `info` for a neutral hint. Both leave by themselves. */
+  tone?: 'success' | 'info'
 }
 
 /** Where an app-side message comes from, so an agent can tell what it is about. */
@@ -30,6 +42,8 @@ export interface UserActionMessageOrigin {
   code?: string | null
   count?: number
   persistent?: boolean
+  step?: UserActionStep
+  tone?: 'success' | 'info'
 }
 
 export function publishUserActionMessage(message: string, origin?: UserActionMessageOrigin): void {
@@ -37,6 +51,16 @@ export function publishUserActionMessage(message: string, origin?: UserActionMes
   document.dispatchEvent(new CustomEvent<UserActionFeedbackDetail>(USER_ACTION_FEEDBACK_EVENT, {
     detail: { message: message.trim(), ...(origin ?? {}) },
   }))
+}
+
+/** A "done" note ("Relinked tone.wav."): drawn as a success and gone by itself. Plain `publishUserActionMessage` is the FAILURE path. */
+export function publishUserActionDone(message: string, origin?: Omit<UserActionMessageOrigin, 'tone' | 'persistent'>): void {
+  publishUserActionMessage(message, { source: 'app', ...(origin ?? {}), tone: 'success' })
+}
+
+/** A hint that is not a failure ("Wait for the project to finish loading."): drawn neutral and gone by itself. */
+export function publishUserActionHint(message: string, origin?: Omit<UserActionMessageOrigin, 'tone' | 'persistent'>): void {
+  publishUserActionMessage(message, { source: 'app', ...(origin ?? {}), tone: 'info' })
 }
 
 const SETUP_SURFACE: Partial<Record<VerbName, UserActionFeedbackDetail['setupSurface']>> = {
@@ -148,7 +172,7 @@ export function humanFailureMessage(
   if (engineAction && !isAgentInstruction(engineAction)) {
     action = formatSentence(engineAction)
   } else if (code === 'invalid_args' && /audio is too long to label speakers/i.test(reason)) {
-    action = 'Trim or split the asset and run speaker labelling on the parts.'
+    action = 'Trim or split the asset and run speaker labeling on the parts.'
   } else if (code === 'guardrail' && /\blocked\b/i.test(reason)) {
     action = 'Unlock the track, then try again.'
   } else if (/(?:export|output)\s+folder\s+not\s+found\b/i.test(reason)) {

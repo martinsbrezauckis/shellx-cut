@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
-import { createPortal } from 'react-dom'
+import { Availability, availabilitySentence, greyAnswer, useAvailability, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Select, TextField } from '../../ds/inputs'
+import { Dialog } from '../../ds/overlays'
 import { callVerb, sourceUrl, type Project } from '../../lib/client'
 import { scopeMediaUrl } from '../../lib/mediaScope'
 import {
@@ -17,7 +19,6 @@ import { laidToLinkedPlacementPosition, laidToSharedEditorialPosition } from '..
 import { revealRegisteredSource } from '../../lib/tauri'
 import { requestSourceNavigation } from '../../app/sourceNavigation'
 import { Icon } from '../../icons'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
 import { useReleasedMediaRef } from '../Preview/mediaElementRelease'
 import { assetUsesFromSequenceIndex, type AssetUse } from './assetUses'
 import SourceWaveform from './SourceWaveform'
@@ -56,7 +57,6 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const overwriteButtonRef = useRef<HTMLButtonElement | null>(null)
   const overwriteFocusPending = useRef(false)
   const backdropArmedAt = useRef(Date.now() + 500)
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const initialSeekApplied = useRef(false)
   const [durationMs, setDurationMs] = useState(Math.max(0, asset.durationMs))
   const [stillDurationInput, setStillDurationInput] = useState(String(STILL_OVERWRITE_DEFAULT_DURATION_MS / 1000))
@@ -75,6 +75,23 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const streamSubject = { streams: { video: sourceHasVideo, audio: isStill ? false : asset.kind === 'audio' ? true : asset.hasAudio } }
   const videoTargets = sourceHasVideo ? overwriteTargets.video : []
   const audioTargets = sourceHasAudio ? overwriteTargets.audio : []
+  // Every track of the kind is listed; a locked one stays in the list, dimmed, with its reason.
+  const allVideoTracks = sourceHasVideo ? project.tracks.filter((track) => track.kind === 'video') : []
+  const allAudioTracks = sourceHasAudio ? project.tracks.filter((track) => track.kind === 'audio') : []
+  const trackOptions = (tracks: readonly { id: string; locked?: boolean }[]) => [
+    { value: '', label: 'Off' },
+    ...tracks.map((track) => track.locked
+      ? { value: track.id, label: `${track.id} · locked`, availability: greyAnswer({ 'track.locked-target': true }) }
+      : { value: track.id, label: track.id }),
+  ]
+  const videoAnswer = useControl('source-target-video', {
+    'library.assets-no-video-track': sourceHasVideo && allVideoTracks.length === 0,
+    'track.locked-target': sourceHasVideo && allVideoTracks.length > 0 && videoTargets.length === 0,
+  })
+  const audioAnswer = useControl('source-target-audio', {
+    'library.assets-no-audio-track': sourceHasAudio && allAudioTracks.length === 0,
+    'track.locked-target': sourceHasAudio && allAudioTracks.length > 0 && audioTargets.length === 0,
+  })
   const [videoTarget, setVideoTarget] = useState<string | null>(() => videoTargets[0] ?? null)
   const [audioTarget, setAudioTarget] = useState<string | null>(() => audioTargets[0] ?? null)
   const [videoTargetTouched, setVideoTargetTouched] = useState(false)
@@ -120,12 +137,14 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   }
 
   const markIn = () => {
+    if (busy) return // a placement is running: a second click is ignored while it runs
     const next = Math.min(currentMs, Math.max(0, outMs - 1))
     setInMs(next)
     setNote(null)
   }
 
   const markOut = () => {
+    if (busy) return
     const next = Math.max(currentMs, Math.min(durationMs, inMs + 1))
     setOutMs(next)
     setNote(null)
@@ -143,7 +162,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
       await media.play()
     } catch {
       setPlaying(false)
-      setNote('Playback could not start for this source')
+      setNote('This source could not be played.')
     }
   }
 
@@ -172,6 +191,13 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     ),
     [asset.hasAudio, asset.kind, insertTargets.audioTrack, insertTargets.videoTrack, playheadMs, project, sourceHasAudio],
   )
+  // Insert and Overwrite: the first condition that holds is the one reason shown (rules in grey/library.ts).
+  // Own running work is shown as busy by the button; a second click while it runs is ignored.
+  const sourceLoading = durationMs <= 0
+  const insertAnswer = useControl('source-insert', {
+    'library.assets-source-loading': !isStill && sourceLoading,
+    'library.assets-crossfade-at-playhead': !isStill && !insertPosition.ok,
+  })
   const insertState = busy
     ? 'busy'
     : !markedRangeReady
@@ -179,15 +205,6 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
       : !insertPosition.ok
         ? 'position-conflict'
         : 'ready'
-  const insertDisabledReason = !markedRangeReady
-    ? 'Mark a source range before inserting'
-    : !insertPosition.ok
-      ? insertPosition.error
-      : operation === 'overwrite'
-        ? 'Overwrite is running'
-        : operation === 'insert'
-          ? 'Insert range is running'
-          : ''
 
   const insert = async () => {
     const sourceIn = Math.max(0, Math.round(inMs))
@@ -208,12 +225,12 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
         project,
       })
       if (!result.ok) {
-        setNote(`Insert failed: ${result.error ?? 'error'}`)
+        setNote('The range could not be inserted. Try again.')
       } else {
         setNote(`Inserted ${formatTime(sourceOut - sourceIn)} at ${formatTime(playheadMs)}`)
       }
     } catch {
-      setNote('Insert failed: the editor did not respond')
+      setNote('The range could not be inserted. Try again.')
     } finally {
       setOperation(null)
     }
@@ -225,6 +242,12 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     () => laidToSharedEditorialPosition(project, playheadMs, [videoTarget, overwriteAudioTarget]),
     [overwriteAudioTarget, playheadMs, project, videoTarget],
   )
+  const overwriteAnswer = useControl('source-overwrite', {
+    'library.assets-source-loading': !isStill && sourceLoading,
+    'library.assets-still-length': isStill && !stillDurationValid,
+    'library.assets-no-target': !hasOverwriteTarget,
+    'library.assets-crossfade-at-playhead': !overwritePosition.ok,
+  })
   const overwriteState = busy
     ? 'busy'
     : isStill && !stillDurationValid
@@ -236,19 +259,6 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           : !overwritePosition.ok
             ? 'position-conflict'
             : 'ready'
-  const overwriteDisabledReason = isStill && !stillDurationValid
-    ? 'Set a still duration from 0.1 to 3,600 seconds'
-    : !isStill && !markedRangeReady
-    ? 'Mark a source range before overwriting'
-    : !hasOverwriteTarget
-      ? isStill ? 'Choose a video destination to overwrite' : 'Choose a V or A destination to overwrite'
-      : !overwritePosition.ok
-        ? overwritePosition.error
-      : operation === 'insert'
-        ? 'Insert range is running'
-        : operation === 'overwrite'
-          ? 'Overwrite is running'
-          : ''
 
   useEffect(() => {
     if (operation !== null || !overwriteFocusPending.current) return
@@ -283,7 +293,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           rationale: `overwrite source range ${sourceIn}-${sourceOut}ms from ${asset.id}`,
         })
       if (!result.ok) {
-        setNote(`Overwrite failed: ${result.error?.message ?? result.error?.code ?? 'error'}`)
+        setNote('The range could not be overwritten. Try again.')
       } else {
         const destinations = [videoTarget && `V ${videoTarget}`, !isStill && audioTarget && `A ${audioTarget}`].filter(Boolean).join(' + ')
         setNote(isStill
@@ -291,7 +301,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           : `Overwrote ${destinations} at ${formatTime(playheadMs)}`)
       }
     } catch {
-      setNote('Overwrite failed: the editor did not respond')
+      setNote('The range could not be overwritten. Try again.')
     } finally {
       overwriteFocusPending.current = true
       setOperation(null)
@@ -315,7 +325,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
       if (!result.ok || !result.result) {
         setUses(null)
         setUsesTruncated(false)
-        setUsesNote(result.error?.message ?? 'Could not load asset uses')
+        setUsesNote('The uses could not be loaded. Try again.')
         return
       }
       const next = assetUsesFromSequenceIndex(result.result, asset.id)
@@ -324,7 +334,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     } catch {
       setUses(null)
       setUsesTruncated(false)
-      setUsesNote('Server unreachable')
+      setUsesNote('Cut could not be reached. Try again.')
     } finally {
       setUsesBusy(false)
     }
@@ -349,7 +359,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const openUse = async (use: AssetUse) => {
     if (useBusy) return
     if (use.offline) {
-      setUsesNote('Relink this source before opening an offline occurrence')
+      setUsesNote('Relink this source first.')
       return
     }
     setUseBusy(use.clipId)
@@ -361,7 +371,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           rationale: 'human: open Source Monitor asset use',
         })
         if (!switched.ok) {
-          setUsesNote(switched.error?.message ?? 'Could not open that sequence')
+          setUsesNote('That sequence could not be opened.')
           return
         }
         await onProjectChanged?.()
@@ -373,13 +383,13 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
         // successfully switched occurrence trapped behind this modal.
         const ui = await callVerb('ui.state', {})
         if (!ui.ok || ui.result?.playhead_ms !== use.atMs) {
-          setUsesNote(jumped.error?.message ?? 'Could not move the playhead')
+          setUsesNote('The playhead could not be moved.')
           return
         }
       }
       onClose()
     } catch {
-      setUsesNote('Server unreachable')
+      setUsesNote('Cut could not be reached. Try again.')
     } finally {
       setUseBusy(null)
     }
@@ -398,271 +408,216 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
     onPlay: () => setPlaying(true),
     onPause: () => setPlaying(false),
     onEnded: () => setPlaying(false),
-    onError: () => { setPlaying(false); setNote('This source cannot be played in the monitor') },
+    onError: () => { setPlaying(false); setNote('This source could not be played.') },
   }
 
-  return createPortal(
-    <div
-      className="source-monitor__backdrop"
-      data-cut-source-monitor-backdrop
-      onMouseDown={(event) => {
-        // A process-bound native menu click can finish after this portal mounts
-        // on Linux/Wayland. Ignore only that short opening tail so one click
-        // cannot both open and dismiss the monitor; ordinary click-away works
-        // immediately afterward and Escape/Close remain active throughout.
-        if (event.target === event.currentTarget && Date.now() < backdropArmedAt.current) {
-          event.preventDefault()
-          return
-        }
-        overlay.onScrimMouseDown(event)
+  const overwriteReason = overwriteAnswer.state !== 'ready' ? overwriteAnswer.reason : null
+
+  return (
+    <Dialog
+      size="lg"
+      className="source-monitor"
+      title={<span className="source-monitor__title" data-cut-source-monitor-title title={asset.name}>{asset.name}</span>}
+      description="Source monitor"
+      closeLabel="Close source monitor"
+      closeProps={{ 'data-cut-source-monitor-close': '' }}
+      scrimProps={{ 'data-cut-source-monitor-backdrop': '' }}
+      data-cut-source-monitor={asset.id}
+      data-cut-source-monitor-kind={asset.kind}
+      // A process-bound native menu click can finish after this dialog mounts on Linux/Wayland: a click on the
+      // scrim in the first half second is ignored so one click cannot both open and dismiss the monitor.
+      onClose={(reason) => {
+        if (reason === 'scrim' && Date.now() < backdropArmedAt.current) return
+        onClose()
       }}
-    >
-      <section
-        ref={overlay.dialogRef}
-        className="source-monitor"
-        data-cut-source-monitor={asset.id}
-        data-cut-source-monitor-kind={asset.kind}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="source-monitor-title"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onMouseDown={(event) => event.stopPropagation()}
-        onKeyDown={overlay.onDialogKeyDown}
-      >
-        <header className="source-monitor__header">
-          <div className="source-monitor__identity">
-            <span className="source-monitor__eyebrow">Source</span>
-            <h2 id="source-monitor-title" title={asset.name}>{asset.name}</h2>
-          </div>
-          <button type="button" className="source-monitor__close" data-cut-source-monitor-close onClick={onClose} title="Close source monitor" aria-label="Close source monitor">
-            <Icon name="close" size={16} />
-          </button>
-        </header>
-
-        <div className={`source-monitor__stage source-monitor__stage--${asset.kind}`}>
-          {asset.kind === 'video'
-            ? <video {...mediaProps} playsInline />
-            : asset.kind === 'audio'
-              ? <audio {...mediaProps} />
-              : <img className="source-monitor__still" data-cut-source-still-preview src={sourceUrl(asset.id)} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still image could not be previewed in the monitor')} />}
-        </div>
-
-        {!isStill && <div className="source-monitor__readout" aria-live="polite">
-          <span data-cut-source-current>{formatTime(currentMs)}</span>
-          <button
-            type="button"
-            className="source-monitor__transport"
-            data-cut-action="source-monitor-play"
-            data-cut-source-play
-            aria-label={playing ? 'Pause source' : 'Play source'}
-            aria-pressed={playing}
-            onClick={() => void togglePlayback()}
-          >
-            <Icon name={playing ? 'pause' : 'play'} size={14} />
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <span>{formatTime(durationMs)}</span>
-        </div>}
-
-        {!isStill && sourceHasAudio && <SourceWaveform
-          asset={asset.id}
-          durationMs={durationMs}
-          currentMs={currentMs}
-          inMs={inMs}
-          outMs={outMs}
-          onSeek={seekSource}
-        />}
-
-        {!isStill && <div className="source-monitor__marks">
-          <button type="button" data-cut-source-mark-in disabled={busy} onClick={markIn}>Mark In</button>
-          <output data-cut-source-in>{formatTime(inMs)}</output>
-          <span className="source-monitor__range">{formatTime(Math.max(0, outMs - inMs))}</span>
-          <output data-cut-source-out>{formatTime(outMs)}</output>
-          <button type="button" data-cut-source-mark-out disabled={busy} onClick={markOut}>Mark Out</button>
-        </div>}
-
-        <div className="source-monitor__targets" data-cut-source-targets data-cut-source-overwrite-state={overwriteState} aria-label="Overwrite destinations">
-          <span className="source-monitor__targets-label">Overwrite to</span>
-          <Availability rule="source.video-target" subject={streamSubject}>
-          <label className="source-monitor__target-control">
-            <span>V</span>
-            <select
-              data-cut-action="source-target-video"
-              data-cut-source-video-target
-              data-cut-source-video-target-state={!sourceHasVideo ? 'source-unavailable' : videoTargets.length === 0 ? 'unavailable' : videoTarget ? 'targeted' : 'off'}
-              value={videoTarget ?? ''}
-              disabled={!sourceHasVideo || videoTargets.length === 0 || busy}
-              aria-label="Video overwrite target"
-              onChange={(event) => {
-                setVideoTarget(event.target.value || null)
-                setVideoTargetTouched(true)
-                setNote(null)
-              }}
-            >
-              <option value="">{!sourceHasVideo ? 'No source video' : videoTargets.length === 0 ? 'No unlocked V track' : 'Off'}</option>
-              {videoTargets.map((track) => <option key={track} value={track}>{track}</option>)}
-            </select>
-          </label>
-          </Availability>
-          <Availability rule="source.audio-target" subject={streamSubject}>
-          {!isStill && <label className="source-monitor__target-control">
-            <span>A</span>
-            <select
-              data-cut-action="source-target-audio"
-              data-cut-source-audio-target
-              data-cut-source-audio-target-state={!sourceHasAudio ? 'source-unavailable' : audioTargets.length === 0 ? 'unavailable' : audioTarget ? 'targeted' : 'off'}
-              value={audioTarget ?? ''}
-              disabled={!sourceHasAudio || audioTargets.length === 0 || busy}
-              aria-label="Audio overwrite target"
-              onChange={(event) => {
-                setAudioTarget(event.target.value || null)
-                setAudioTargetTouched(true)
-                setNote(null)
-              }}
-            >
-              <option value="">{!sourceHasAudio ? 'No source audio' : audioTargets.length === 0 ? 'No unlocked A track' : 'Off'}</option>
-              {audioTargets.map((track) => <option key={track} value={track}>{track}</option>)}
-            </select>
-          </label>}
-          </Availability>
-          {isStill && <label className="source-monitor__duration-control">
-            <span>Duration</span>
-            <input
-              type="number"
-              min={STILL_OVERWRITE_MIN_DURATION_MS / 1000}
-              max={STILL_OVERWRITE_MAX_DURATION_MS / 1000}
-              step="0.1"
-              inputMode="decimal"
-              data-cut-action="source-still-duration"
-              data-cut-source-still-duration
-              data-cut-source-still-duration-state={stillDurationValid ? 'valid' : 'invalid'}
-              value={stillDurationInput}
-              aria-label="Still overwrite duration in seconds"
-              aria-describedby="source-still-duration-help"
-              aria-invalid={!stillDurationValid}
-              disabled={busy}
-              onChange={(event) => { setStillDurationInput(event.target.value); setNote(null) }}
-            />
-            <span className="source-monitor__duration-unit">sec</span>
-            <span id="source-still-duration-help" className="source-monitor__duration-help">0.1–3,600 seconds</span>
-          </label>}
-          <span className="source-monitor__target-status" data-cut-source-target-status role="status">
-            {overwriteState === 'ready'
-              ? isStill ? 'Still replaces content at the playhead.' : 'Selected source range replaces content at the playhead.'
-              : overwriteDisabledReason}
-          </span>
-          {isStill && !stillDurationValid && <span className="source-monitor__duration-error" data-cut-source-still-duration-error role="alert">Set a still duration from 0.1 to 3,600 seconds.</span>}
-        </div>
-
-        {usesOpen && <section className="source-monitor__uses" data-cut-source-uses aria-label={`All uses of ${asset.name}`}>
-          <div className="source-monitor__uses-head">
-            <strong>All uses</strong>
-            {uses && <span data-cut-source-use-count>{uses.length}</span>}
-          </div>
-          {usesBusy && <p className="source-monitor__uses-empty" data-cut-source-uses-loading>Loading uses...</p>}
-          {!usesBusy && uses?.length === 0 && <p className="source-monitor__uses-empty">Not used in a sequence yet.</p>}
-          {!usesBusy && uses?.map((use) => (
-            <button
-              type="button"
-              className="source-monitor__use"
-              data-cut-action="source-monitor-use"
-              data-cut-source-use={`${use.sequenceId}:${use.trackId}:${use.clipId}`}
-              key={`${use.sequenceId}:${use.trackId}:${use.clipId}`}
-              disabled={!!useBusy || use.offline}
-              title={use.offline
-                ? 'Relink this source before opening an offline occurrence'
-                : `Open ${use.sequenceName}, ${use.trackId}, at ${formatTime(use.atMs)}`}
-              aria-description={use.offline ? 'Relink this source before opening an offline occurrence' : undefined}
-              onClick={() => void openUse(use)}
-            >
-              <span>{use.sequenceName}{use.active ? ' · current' : ''}</span>
-              <span>{use.trackId} · {formatTime(use.atMs)}</span>
-              {useBusy === use.clipId && <span>Opening...</span>}
-            </button>
-          ))}
-          {usesTruncated && <p className="source-monitor__uses-note" data-cut-source-uses-truncated>Only the first 500 matching clips were checked.</p>}
-        </section>}
-
-        <footer className="source-monitor__footer">
-          <span className="source-monitor__target">Playhead {formatTime(playheadMs)}</span>
+      meta={<span className="source-monitor__target">Playhead {formatTime(playheadMs)}</span>}
+      footer={(
+        <div className="source-monitor__footer">
           {(note ?? usesNote) && <span className="source-monitor__note" data-cut-source-note>{note ?? usesNote}</span>}
-          <button
-            type="button"
-            className="source-monitor__uses-button"
+          <Button
+            size="sm"
             data-cut-action="source-monitor-all-uses"
             data-cut-source-all-uses
             aria-expanded={usesOpen}
-            disabled={usesBusy}
+            busy={usesBusy}
             onClick={() => void toggleUses()}
           >
-            {usesBusy ? 'Loading...' : usesOpen ? 'Hide uses' : 'All uses'}
-          </button>
+            {usesBusy ? 'Loading' : usesOpen ? 'Hide uses' : 'All uses'}
+          </Button>
           <div className="source-monitor__reveal-actions" role="group" aria-label="Reveal registered source">
-            <button
-              type="button"
-              className="source-monitor__reveal"
-              data-cut-action="reveal-source-project"
-              data-cut-source-reveal-project={asset.id}
-              title="Reveal this exact registered asset in Project Assets"
-              onClick={() => revealInSurface('project')}
-            >
-              <Icon name="projectOpen" size={14} /> Project
-            </button>
-            <button
-              type="button"
-              className="source-monitor__reveal"
-              data-cut-action="reveal-source-library"
-              data-cut-source-reveal-library={asset.id}
-              title="Reveal this exact registered asset in the cross-project Library"
-              onClick={() => revealInSurface('library')}
-            >
-              <Icon name="folder" size={14} /> Library
-            </button>
+            <Button size="sm" data-cut-action="reveal-source-project" data-cut-source-reveal-project={asset.id} tooltip="Reveal this exact registered asset in Project Assets" icon={<Icon name="projectOpen" size={14} />} onClick={() => revealInSurface('project')}>Project</Button>
+            <Button size="sm" data-cut-action="reveal-source-library" data-cut-source-reveal-library={asset.id} tooltip="Reveal this exact registered asset in the cross-project Library" icon={<Icon name="folder" size={14} />} onClick={() => revealInSurface('library')}>Library</Button>
             <Availability rule="shell.desktop">
-            <button
-              type="button"
-              className="source-monitor__reveal"
-              data-cut-action="reveal-source-file"
-              data-cut-source-reveal-file={asset.id}
-              disabled={sourceFileBusy}
-              title="Reveal this registered local source file in the desktop file manager"
-              onClick={() => void revealSourceFile()}
-            >
-              <Icon name="file" size={14} /> {sourceFileBusy ? 'Revealing…' : 'Source file'}
-            </button>
+              <Button size="sm" data-cut-action="reveal-source-file" data-cut-source-reveal-file={asset.id} busy={sourceFileBusy} tooltip="Reveal this registered local source file in the desktop file manager" icon={<Icon name="file" size={14} />} onClick={() => void revealSourceFile()}>{sourceFileBusy ? 'Revealing' : 'Source file'}</Button>
             </Availability>
           </div>
           <div className="source-monitor__actions">
-            {!isStill && <button
-              type="button"
-              className="source-monitor__insert"
-              data-cut-source-insert
-              data-cut-source-insert-state={insertState}
-              disabled={insertState !== 'ready'}
-              title={insertDisabledReason || 'Insert the marked source range at the playhead'}
-              onClick={() => void insert()}
-            >
-              <Icon name="plus" size={14} />
-              {operation === 'insert' ? 'Inserting...' : 'Insert range'}
-            </button>}
-            <button
+            {!isStill && (
+              <Button
+                data-cut-action="source-insert"
+                data-cut-source-insert
+                data-cut-source-insert-state={insertState}
+                availability={insertAnswer}
+                busy={operation === 'insert'}
+                tooltip="Insert the marked source range at the playhead"
+                icon={<Icon name="plus" size={14} />}
+                onClick={() => void insert()}
+              >
+                {operation === 'insert' ? 'Inserting' : 'Insert range'}
+              </Button>
+            )}
+            <Button
               ref={overwriteButtonRef}
-              type="button"
-              className="source-monitor__overwrite"
+              variant="primary"
               data-cut-action="source-overwrite"
               data-cut-source-overwrite
               data-cut-source-overwrite-state={overwriteState}
-              disabled={overwriteState !== 'ready'}
-              title={overwriteDisabledReason || 'Replace the selected destinations at the playhead'}
+              availability={overwriteAnswer}
+              busy={operation === 'overwrite'}
+              tooltip="Replace the selected destinations at the playhead"
               onClick={() => void overwrite()}
             >
-              {operation === 'overwrite' ? 'Overwriting...' : isStill ? 'Overwrite still' : 'Overwrite range'}
-            </button>
+              {operation === 'overwrite' ? 'Overwriting' : isStill ? 'Overwrite still' : 'Overwrite range'}
+            </Button>
           </div>
-        </footer>
-      </section>
-    </div>,
-    document.body,
+        </div>
+      )}
+    >
+      <div className={`source-monitor__stage source-monitor__stage--${asset.kind}`}>
+        {asset.kind === 'video'
+          ? <video {...mediaProps} playsInline />
+          : asset.kind === 'audio'
+            ? <audio {...mediaProps} />
+            : <img className="source-monitor__still" data-cut-source-still-preview src={sourceUrl(asset.id)} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still could not be shown.')} />}
+      </div>
+
+      {!isStill && <div className="source-monitor__readout" aria-live="polite">
+        <span data-cut-source-current>{formatTime(currentMs)}</span>
+        <Button
+          size="sm"
+          className="source-monitor__transport"
+          data-cut-action="source-monitor-play"
+          data-cut-source-play
+          aria-label={playing ? 'Pause source' : 'Play source'}
+          pressed={playing}
+          icon={<Icon name={playing ? 'pause' : 'play'} size={14} />}
+          onClick={() => void togglePlayback()}
+        >
+          {playing ? 'Pause' : 'Play'}
+        </Button>
+        <span>{formatTime(durationMs)}</span>
+      </div>}
+
+      {!isStill && sourceHasAudio && <SourceWaveform
+        asset={asset.id}
+        durationMs={durationMs}
+        currentMs={currentMs}
+        inMs={inMs}
+        outMs={outMs}
+        onSeek={seekSource}
+      />}
+
+      {!isStill && <div className="source-monitor__marks">
+        <Button size="sm" data-cut-source-mark-in onClick={markIn}>Mark In</Button>
+        <output data-cut-source-in>{formatTime(inMs)}</output>
+        <span className="source-monitor__range">{formatTime(Math.max(0, outMs - inMs))}</span>
+        <output data-cut-source-out>{formatTime(outMs)}</output>
+        <Button size="sm" data-cut-source-mark-out onClick={markOut}>Mark Out</Button>
+      </div>}
+
+      <div className="source-monitor__targets" data-cut-source-targets data-cut-source-overwrite-state={overwriteState} aria-label="Overwrite destinations">
+        <span className="source-monitor__targets-label">Overwrite to</span>
+        <Availability rule="source.video-target" subject={streamSubject}>
+          <span className="source-monitor__target-control">
+            <span>V</span>
+            <Select
+              size="sm"
+              data-cut-action="source-target-video"
+              data-cut-source-video-target
+              data-cut-source-video-target-state={!sourceHasVideo ? 'source-unavailable' : videoTargets.length === 0 ? 'unavailable' : videoTarget ? 'targeted' : 'off'}
+              aria-label="Video overwrite target"
+              availability={videoAnswer}
+              options={trackOptions(allVideoTracks)}
+              value={videoTarget ?? ''}
+              onChange={(value) => {
+                if (busy) return // a placement is running: the choice waits for it
+                setVideoTarget(value || null)
+                setVideoTargetTouched(true)
+                setNote(null)
+              }}
+            />
+          </span>
+        </Availability>
+        <Availability rule="source.audio-target" subject={streamSubject}>
+        {!isStill && <span className="source-monitor__target-control">
+          <span>A</span>
+          <Select
+            size="sm"
+            data-cut-action="source-target-audio"
+            data-cut-source-audio-target
+            data-cut-source-audio-target-state={!sourceHasAudio ? 'source-unavailable' : audioTargets.length === 0 ? 'unavailable' : audioTarget ? 'targeted' : 'off'}
+            aria-label="Audio overwrite target"
+            availability={audioAnswer}
+            options={trackOptions(allAudioTracks)}
+            value={audioTarget ?? ''}
+            onChange={(value) => {
+              if (busy) return
+              setAudioTarget(value || null)
+              setAudioTargetTouched(true)
+              setNote(null)
+            }}
+          />
+        </span>}
+        </Availability>
+        {isStill && (
+          <TextField
+            type="number"
+            label="Duration"
+            inline
+            min={STILL_OVERWRITE_MIN_DURATION_MS / 1000}
+            max={STILL_OVERWRITE_MAX_DURATION_MS / 1000}
+            step="0.1"
+            inputMode="decimal"
+            data-cut-action="source-still-duration"
+            data-cut-source-still-duration
+            data-cut-source-still-duration-state={stillDurationValid ? 'valid' : 'invalid'}
+            value={stillDurationInput}
+            aria-label="Still overwrite duration in seconds"
+            invalid={!stillDurationValid}
+            errorText={stillDurationValid ? undefined : 'Enter a length from 0.1 to 3,600 seconds.'}
+            help={stillDurationValid ? '0.1–3,600 seconds' : undefined}
+            onChange={(event) => { setStillDurationInput(event.target.value); setNote(null) }}
+          />
+        )}
+        <span className="source-monitor__target-status" data-cut-source-target-status role="status">
+          {overwriteReason ?? (isStill ? 'Still replaces content at the playhead.' : 'Selected source range replaces content at the playhead.')}
+        </span>
+      </div>
+
+      {usesOpen && <section className="source-monitor__uses" data-cut-source-uses aria-label={`All uses of ${asset.name}`}>
+        <div className="source-monitor__uses-head">
+          <strong>All uses</strong>
+          {uses && <span data-cut-source-use-count>{uses.length}</span>}
+        </div>
+        {usesBusy && <p className="source-monitor__uses-empty" data-cut-source-uses-loading>Loading uses.</p>}
+        {!usesBusy && uses?.length === 0 && <p className="source-monitor__uses-empty">Not used in a sequence yet.</p>}
+        {!usesBusy && uses?.map((use) => (
+          <Button
+            variant="quiet"
+            className="source-monitor__use"
+            data-cut-action="source-monitor-use"
+            data-cut-source-use={`${use.sequenceId}:${use.trackId}:${use.clipId}`}
+            key={`${use.sequenceId}:${use.trackId}:${use.clipId}`}
+            busy={useBusy === use.clipId ? 'quiet' : false}
+            tooltip={`Open ${use.sequenceName}, ${use.trackId}, at ${formatTime(use.atMs)}`}
+            onClick={() => void openUse(use)}
+          >
+            <span>{use.sequenceName}{use.active ? ' · current' : ''}</span>
+            <span>{use.trackId} · {formatTime(use.atMs)}</span>
+          </Button>
+        ))}
+        {usesTruncated && <p className="source-monitor__uses-note" data-cut-source-uses-truncated>Only the first 500 matching clips were checked.</p>}
+      </section>}
+    </Dialog>
   )
 }

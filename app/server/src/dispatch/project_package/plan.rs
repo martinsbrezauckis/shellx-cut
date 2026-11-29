@@ -22,12 +22,12 @@ async fn snapshot_source(state: &AppState) -> Result<PackageSourceSnapshot, CutE
     let project_revision = store.log.current_revision()?.ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "portable package requires a durable source revision",
-            "save or reopen the project before packaging",
-        )
+            "Save the project before making a portable copy",
+            "the open project has no saved version to copy",
+        ).with_suggested_action("Save or reopen the project, then make the portable copy again.")
     })?;
     let ops = store.log.read_all()?;
-    let current_b5_receipt = current_relink_receipt(&ops)?;
+    let current_b5_receipt = store.current_relink_receipt()?;
     if ops.iter().any(|op| {
         matches!(
             op.verb.as_str(),
@@ -36,9 +36,9 @@ async fn snapshot_source(state: &AppState) -> Result<PackageSourceSnapshot, CutE
     }) {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "portable package refuses Motion-linked provenance",
-            "this first B6 slice will not silently detach or rewrite external Motion package links",
-        ));
+            "This project has external Motion links that cannot travel in a portable copy",
+            "the project history contains links to external Motion files",
+        ).with_suggested_action("Use a project without external Motion links for this portable copy."));
     }
     Ok(PackageSourceSnapshot {
         project: store.project.clone(),
@@ -73,7 +73,10 @@ fn build_prepared_with_recordings(
     target: PathBuf,
     name: String,
     b5_receipt_sha256: Option<String>,
-    add_recordings: impl FnOnce(&PackageSourceSnapshot, &mut Vec<PackageSourceFile>) -> Vec<RecordingNotCarried>,
+    add_recordings: impl FnOnce(
+        &PackageSourceSnapshot,
+        &mut Vec<PackageSourceFile>,
+    ) -> Vec<RecordingNotCarried>,
 ) -> Result<PreparedPackage, CutError> {
     let mut recording_files = Vec::new();
     let recordings_not_carried = add_recordings(&source, &mut recording_files);
@@ -83,16 +86,16 @@ fn build_prepared_with_recordings(
         let asset = source.project.assets.get(&asset_id).ok_or_else(|| {
             CutError::new(
                 error_codes::CONFLICT,
-                "timeline references an unavailable project asset",
-                format!("asset '{asset_id}' is not in the project asset map"),
-            )
+                "The timeline uses media missing from this project",
+                format!("asset '{asset_id}' is missing from this project"),
+            ).with_suggested_action(format!("Reopen the project and try again; if asset '{asset_id}' is still missing, report that id."))
         })?;
-        let source_path = source_path(&source.project_dir, &asset.path);
-        let (canonical, stamp, bytes, sha256) = inspect_source(&source_path)?;
-        raw.push((asset_id, canonical, stamp, bytes, sha256));
+        let (canonical, stamp, bytes, sha256) =
+            inspect_asset_source(&source.project_dir, &asset.path, &asset.hash)?;
+        raw.push((asset_id, canonical, PathBuf::from(&asset.path), stamp, bytes, sha256));
     }
     let mut extension_by_hash = BTreeMap::<String, String>::new();
-    for (_, path, _, _, sha256) in &raw {
+    for (_, path, _, _, _, sha256) in &raw {
         extension_by_hash
             .entry(sha256.clone())
             .or_insert_with(|| safe_extension(path));
@@ -107,19 +110,22 @@ fn build_prepared_with_recordings(
     let mut files = raw
         .into_iter()
         .map(
-            |(asset_id, source_path, stamp, bytes, sha256)| PackageSourceFile {
+            |(asset_id, source_path, recorded_path, stamp, bytes, sha256)| PackageSourceFile {
                 asset_id,
                 package_path: recording_media_by_source
                     .get(&source_path)
                     .map(|path| (*path).to_string())
-                    .unwrap_or_else(|| format!(
-                        "media/sha256/{}.{}",
-                        sha256,
-                        extension_by_hash
-                            .get(&sha256)
-                            .expect("every exact hash has a selected extension")
-                    )),
+                    .unwrap_or_else(|| {
+                        format!(
+                            "media/sha256/{}.{}",
+                            sha256,
+                            extension_by_hash
+                                .get(&sha256)
+                                .expect("every exact hash has a selected extension")
+                        )
+                    }),
                 source: source_path,
+                recorded_path,
                 stamp,
                 bytes,
                 sha256,
@@ -143,9 +149,9 @@ fn build_prepared_with_recordings(
                 asset: file.asset_id.clone(),
                 source_path: file.source.to_str().ok_or_else(|| CutError::new(
                     error_codes::INVALID_ARGS,
-                    "portable package source path cannot be shown exactly",
-                    format!("asset '{}' has a source filename outside Unicode; rename the file before making a portable copy", file.asset_id),
-                ))?.to_owned(),
+                    "A media file name cannot be shown exactly",
+                    format!("asset '{}' has a filename that cannot be shown as text", file.asset_id),
+                ).with_suggested_action(format!("Rename the source file for asset '{}' using standard characters, then make the portable copy again.", file.asset_id)))?.to_owned(),
                 bytes: file.bytes,
                 sha256: format!("sha256:{}", file.sha256),
                 package_path: file.package_path.clone(),
@@ -199,12 +205,8 @@ fn referenced_asset_ids(
             result.insert(camera.clone());
         }
     }
-    for track in project.all_sequence_tracks() {
-        for clip in &track.clips {
-            if let Clip::Media(media) = clip {
-                result.insert(media.asset.clone());
-            }
-        }
+    for reference in cut_core::asset_references::all(project) {
+        result.insert(reference.asset.to_owned());
     }
     Ok(result)
 }
@@ -213,16 +215,16 @@ fn validate_destination(destination: PathBuf) -> Result<PathBuf, CutError> {
     let metadata = fs::symlink_metadata(&destination).map_err(|error| {
         CutError::new(
             error_codes::NOT_FOUND,
-            "portable package destination is unavailable",
-            error.to_string(),
-        )
+            "The portable copy folder is unavailable",
+            format!("{}: {error}", destination.display()),
+        ).with_suggested_action("Choose an existing folder you can access, then make the portable copy again.")
     })?;
     if !is_plain_dir(&metadata) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "portable package destination must be a real local directory",
-            "symlink and reparse-point destinations are refused",
-        ));
+            "Choose a normal local folder for the portable copy",
+            format!("{} is a link or is not a folder", destination.display()),
+        ).with_suggested_action("Choose a normal local folder for the portable copy."));
     }
     destination.canonicalize().map_err(Into::into)
 }
@@ -259,8 +261,8 @@ fn validate_package_name(name: &str) -> Result<(), CutError> {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             "portable package name is not cross-platform safe",
-            "use 1-80 ASCII letters, digits, spaces, hyphens, or underscores; do not end with a dot",
-        ))
+            "the name is empty, too long, ends in a dot, or contains a character unsafe on another system",
+        ).with_suggested_action("Choose a package name of 1 to 80 ASCII letters, digits, spaces, hyphens, or underscores; do not end it with a dot."))
     }
 }
 
@@ -277,10 +279,11 @@ fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutE
     let canonical = path.canonicalize().map_err(|error| {
         CutError::new(
             error_codes::NOT_FOUND,
-            "referenced media is offline",
-            format!("{}: {error}", path.display()),
-        )
+            format!("{} is not where it was.", source_name(path)),
+            format!("{} could not be opened: {error}", path.display()),
+        ).with_suggested_action(format!("Restore access to {}, then make the portable copy again.", path.display()))
     })?;
+    ensure_not_state_source(&canonical)?;
     let mut file = open_plain_regular(&canonical)?;
     let before = file_stamp(&file.metadata()?);
     let (bytes, sha256) = stream_sha256(&mut file, None)?;
@@ -291,23 +294,42 @@ fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutE
     Ok((canonical, after, bytes, sha256))
 }
 
+fn inspect_asset_source(
+    project_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
+    let admitted = crate::project_copy_source::admit(
+        project_dir,
+        recorded_path,
+        recorded_hash,
+        "Relink this file or add it to the project again, then make the portable copy.",
+    )?;
+    let inspected = inspect_source(&admitted.canonical)
+        .map_err(|error| name_source_error(error, &admitted.canonical, Path::new(recorded_path)))?;
+    admitted.verify_with_full_digest(&inspected.3)?;
+    Ok(inspected)
+}
+
 fn verify_source(
     file: &PackageSourceFile,
     cancel: Option<&crate::jobs::JobCancellation>,
 ) -> Result<(), CutError> {
-    let mut input = open_plain_regular(&file.source)?;
-    let before = file_stamp(&input.metadata()?);
+    let mut input = open_plain_regular(&file.source)
+        .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
+    let before = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
     if before != file.stamp {
-        return Err(source_changed(&file.source));
+        return Err(source_changed(&file.recorded_path));
     }
-    let (bytes, sha256) = stream_sha256(&mut input, cancel)?;
-    let after = file_stamp(&input.metadata()?);
+    let (bytes, sha256) = stream_sha256(&mut input, cancel)
+        .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
+    let after = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
     let expected_hash = file
         .rewritten
         .as_ref()
         .map_or(file.sha256.as_str(), |(hash, _)| hash.as_str());
     if before != after || bytes != file.stamp.len || sha256 != expected_hash {
-        return Err(source_changed(&file.source));
+        return Err(source_changed(&file.recorded_path));
     }
     Ok(())
 }

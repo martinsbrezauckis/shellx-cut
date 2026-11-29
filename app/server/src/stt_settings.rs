@@ -26,8 +26,6 @@ pub(crate) async fn system_set_stt_model(
         /// Reset to the built-in default model (ignores model/language).
         #[serde(default)]
         clear: Option<bool>,
-        #[serde(rename = "rationale")]
-        _rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
     let (model, language) = if a.clear.unwrap_or(false) {
@@ -45,8 +43,8 @@ pub(crate) async fn system_set_stt_model(
         CutError::new(
             error_codes::IO,
             format!("could not save the STT model choice: {e}"),
-            "check the perception app-data directory is writable",
-        )
+            "Cut could not save the chosen transcription model setting",
+        ).with_suggested_action("Check that Cut can save settings in the current account, then choose the transcription model again.")
     })?;
     // Rescan so the perception doctor card reflects the new active model.
     let report = state.doctor_rescan().await;

@@ -1,4 +1,8 @@
-import { useCallback, useRef, type KeyboardEvent } from 'react'
+import { useCallback, useRef, useState, type KeyboardEvent } from 'react'
+import { openPermissionSettings } from '../../lib/tauri'
+import { Button } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
+import { Notice } from '../../ds/feedback'
 import { useDismissOnOutside } from './useDismissOnOutside'
 import { recordingNotice, recordingCardNotice, recordCardLabel, recordingInputAdvice, recordingInputUnavailable, type RecordCard } from './recordingUiModel'
 import { RECORDING_FRAME_RATE_MIN } from './recordingFrameRate'
@@ -34,12 +38,6 @@ const CARD_STATE_WORDS: Record<ReturnType<typeof cardStatus>, string> = {
   missing: 'Unavailable',
 }
 
-function closeChecksOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
-  if (event.key !== 'Escape' || !event.currentTarget.open) return
-  event.currentTarget.open = false
-  event.currentTarget.querySelector('summary')?.focus()
-}
-
 /** What a screen capture that has not been checked yet says. Only macOS may ask for screen access at the check, so that clause is shown there alone. */
 export function screenNotCheckedDetail(hostOs: string | null | undefined): string {
   const start = 'ShellX Cut checks it when you start recording. Check now to see the result first'
@@ -50,7 +48,7 @@ function readinessSummary(cards: readonly RecordCard[], videoEncoder: unknown, r
   if (screenCheck === 'permission_needed') {
     return {
       label: 'Screen recording permission needed',
-      detail: 'Turn on ShellX Cut in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen ShellX Cut. Check again afterwards.',
+      detail: hostOs === 'macos' ? 'macOS may ask for screen recording access, then open privacy settings. Turn on ShellX Cut there, then quit and reopen it.' : 'Turn on ShellX Cut in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen ShellX Cut. Check again afterwards.',
       state: 'attention',
     }
   }
@@ -112,46 +110,79 @@ export function RecordingReadinessSummary({ cards, videoEncoder, ready, startAll
   const inputUnavailable = recordingInputUnavailable(cards)
   const summary = readinessSummary(cards, videoEncoder, ready, startAllowed, screenCheck, hostOs)
   const encoderBlocked = startAllowed === false && cards.some(card => card.name === 'video_encoder' && card.status === 'degraded')
+  const [settingsNote, setSettingsNote] = useState<string | null>(null)
+  // The privacy page exists on Windows and macOS; when the system is not known the step is drawn and the refusal answers.
+  const offerSettings = screenCheck === 'permission_needed' && hostOs !== 'linux'
+  const openSettings = async () => {
+    const reply = await openPermissionSettings('screen')
+    setSettingsNote(reply.status === 'opened'
+      ? 'Privacy settings opened. Turn on ShellX Cut there, then check again.'
+      : `${reply.cause} ${reply.suggested_action}`)
+  }
   const offerCheck = onCheck && (screenCheck === 'not_checked' || screenCheck === 'permission_needed')
-  // The list is a native <details>: a click or focus move outside it closes it, as every other drop-down does.
-  const detailsRef = useRef<HTMLDetailsElement>(null)
-  const checksOpen = useCallback(() => detailsRef.current?.open === true, [])
-  const closeChecks = useCallback(() => { if (detailsRef.current) detailsRef.current.open = false }, [])
-  useDismissOnOutside(detailsRef, checksOpen, closeChecks)
+  // The checks are a drop-down list under the card: closed by default; Escape, a press or a focus move outside closes it.
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [checksOpen, setChecksOpen] = useState(false)
+  const openRef = useRef(false)
+  openRef.current = checksOpen
+  const isChecksOpen = useCallback(() => openRef.current, [])
+  const closeChecks = useCallback(() => setChecksOpen(false), [])
+  useDismissOnOutside(wrapRef, isChecksOpen, closeChecks)
+  const closeChecksOnEscape = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape' || !checksOpen) return
+    setChecksOpen(false)
+    wrapRef.current?.querySelector<HTMLElement>('[data-cut-action="record-readiness-details-toggle"]')?.focus()
+  }
   return (
     <section className="rec__readiness" data-cut-rec-cards data-cut-rec-encoder-blocked={encoderBlocked || undefined} data-cut-rec-readiness data-cut-rec-readiness-state={summary.state} data-cut-rec-screen-check={screenCheck ?? undefined}>
       <div className="rec__readiness-summary">
         <span className="rec__eyebrow">Capture readiness</span>
         <strong data-cut-rec-readiness-label>{summary.label}</strong>
         <p data-cut-rec-readiness-detail>{summary.detail}</p>
+        {offerSettings && (
+          <Button size="sm" className="rec__readiness-check" data-cut-action="record-permission-settings-screen" data-cut-rec-permission-settings="screen" onClick={() => { void openSettings() }}>
+            {hostOs === 'macos' ? 'Ask and open privacy settings' : 'Open privacy settings'}
+          </Button>
+        )}
+        {settingsNote && <Notice tone="info" className="rec__source-note" data-cut-rec-permission-settings-note>{settingsNote}</Notice>}
         {offerCheck && (
-          <button type="button" className="rec__readiness-check" data-cut-action="record-capture-check" onClick={onCheck}>
+          <Button size="sm" className="rec__readiness-check" data-cut-action="record-capture-check" onClick={onCheck}>
             {screenCheck === 'permission_needed' ? 'Check again' : 'Check now'}
-          </button>
+          </Button>
         )}
       </div>
       {inputUnavailable !== null && (
-        <p className="rec__source-note rec__source-note--unavailable" data-cut-rec-input-unavailable role="status">
+        <Notice tone="warning" className="rec__source-note" data-cut-rec-input-unavailable>
           Show keystrokes, click highlights and click-based automatic zoom are unavailable. Scroll and input activity data will also be absent.
           {' '}You can start a plain recording with screen and sound. Turn off Show keystrokes if it was selected.
           {' '}{recordingInputAdvice(inputUnavailable)}
-        </p>
+        </Notice>
       )}
-      <details ref={detailsRef} className="rec__readiness-details" data-cut-rec-readiness-details onKeyDown={closeChecksOnEscape}>
-        <summary data-cut-action="record-readiness-details-toggle">{cards.length} technical checks</summary>
-        <div className="rec__cards" role="list">
-          {cards.map((card) => {
-            const status = cardStatus(card)
-            return (
-              <div key={card.name} className={`rec__card rec__card--${status}`} data-cut-rec-card={card.name} data-cut-rec-card-status={status} role="listitem">
-                <span className="rec__card-name">{recordCardLabel(card.name)}</span>
-                <span className="rec__card-state"><span className="rec__card-mark" aria-hidden="true" />{CARD_STATE_WORDS[status]}</span>
-                <span className="rec__card-detail">{recordingCardNotice(card, status === 'unknown' ? 'Not checked yet. Check when you start recording.' : status === 'ok' ? 'Available for recording.' : 'Unavailable with the current setup. Check your devices and system permissions, then check again.')}</span>
-              </div>
-            )
-          })}
-        </div>
-      </details>
+      <div ref={wrapRef} className="rec__readiness-wrap" onKeyDown={closeChecksOnEscape}>
+        <Disclosure
+          variant="details"
+          title={<>{cards.length} technical checks</>}
+          open={checksOpen}
+          onOpenChange={setChecksOpen}
+          keepMounted
+          data-cut-action="record-readiness-details-toggle"
+          containerProps={{ className: 'rec__readiness-details', 'data-cut-rec-readiness-details': '' }}
+          bodyProps={{ className: 'rec__readiness-body' }}
+        >
+          <div className="rec__cards" role="list">
+            {cards.map((card) => {
+              const status = cardStatus(card)
+              return (
+                <div key={card.name} className={`rec__card rec__card--${status}`} data-cut-rec-card={card.name} data-cut-rec-card-status={status} role="listitem">
+                  <span className="rec__card-name">{recordCardLabel(card.name)}</span>
+                  <span className="rec__card-state"><span className="rec__card-mark" aria-hidden="true" />{CARD_STATE_WORDS[status]}</span>
+                  <span className="rec__card-detail">{recordingCardNotice(card, status === 'unknown' ? 'Not checked yet. Check when you start recording.' : status === 'ok' ? 'Available for recording.' : 'Unavailable with the current setup. Check your devices and system permissions, then check again.')}</span>
+                </div>
+              )
+            })}
+          </div>
+        </Disclosure>
+      </div>
     </section>
   )
 }

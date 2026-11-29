@@ -5,29 +5,42 @@
 // matte runtime is absent.
 //
 // UX LOCKED: an in-app sidebar/tab — NEVER a second window. When the
-// runtime is missing the drawer shows a REQUIREMENTS CARD (install Background
-// Removal ~14 MB, or the Premium MatAnyone2 tier with a non-commercial consent),
-// gated off the doctor `matte` / `matte_premium` cards. When ready it shows the
-// manual controls (model · mode · quality · replace-bg · premium subject seed) —
-// usable WITHOUT an agent. The preview composite already works through the render
-// pipeline, so applying a matte flips the Preview to COMPOSED and the cutout
-// shows at the playhead.
+// runtime is missing the drawer shows ONE sentence + the install step (Background
+// Removal ~14 MB, or the Premium tier with a non-commercial consent), gated off the
+// doctor `matte` / `matte_premium` cards. When ready it shows the manual controls
+// (model · mode · quality · replace-bg · premium subject seed) — usable WITHOUT an agent.
+// The preview composite already works through the render pipeline, so applying a matte
+// flips the Preview to COMPOSED and the cutout shows at the playhead.
+//
+// Greying (WP15, wp15b): ONE state at a time at the top (group `matte-state`: checking, could not
+// check, not installed, no video clip); a clip on a locked track greys the controls (group
+// `matte-edit`); an install in progress greys the model choice and the Premium offer (group
+// `matte-installing`). Opened with no usable clip the drawer is docked (the timeline stays usable
+// so a clip can be chosen); opened with a clip it is modal as before.
 //
 // TRUST STORY: no live preview in the drawer. Fires the verb; the Preview poster
 // shows the actually-matted frame. Receipt = the verb result. Relay-drivable:
 // ui.open{panel:"matte"} opens it; the drawer is visible in ui.state.
 //
 // Callers: App.tsx (mounted when open, with the selected clip id + playhead).
-// Deps: lib/client (verbs), ../drawer.css.
+// Deps: lib/client (verbs), ds/ (shared components).
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Checkbox, Segmented } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { ColorField, NumberField, PositionPad } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import { matteSubjectSeed, matteResultFromReceipt, type MatteResult } from './contract'
-import { useMatteDoctor } from './useMatteDoctor'
+import { matteSubjectSeed, matteResultFromReceipt, matteFailureText, matteSetupStillRunningText, type MatteResult } from './contract'
+import { matteDoctorFailureText, useMatteDoctor } from './useMatteDoctor'
+import { matteToolReady } from './matteState'
 import { premiumMatteAvailability } from '../../lib/doctor'
 import { PremiumTierPanel } from './PremiumTierPanel'
-import '../drawer.css'
+import { emptyFor } from '../toolpanel/emptyFor'
+import { findVideoClip, NO_ANSWER, unlockTrack } from '../toolpanel/toolText'
+import '../toolpanel/toolpanel.css'
+import './matte.css'
 
 export interface MatteDrawerProps {
   project: Project | null
@@ -38,92 +51,138 @@ export interface MatteDrawerProps {
   onClose: () => void
 }
 
-/** Is `clipId` a media clip in the project? (matte applies to media only.) */
-function isMediaClip(project: Project | null, clipId: string | null): boolean {
-  if (!project || !clipId) return false
-  for (const t of project.tracks) {
-    for (const c of t.clips) {
-      if ('asset' in c && c.id === clipId) return true
-    }
-  }
-  return false
+type Tier = 'rvm' | 'matanyone'
+type MatteMode = 'remove' | 'replace'
+type MatteQuality = 'fast' | 'good'
+
+/** The choices of the form. They live in the drawer, not in the controls: a re-check of the tool replaces the controls with
+ *  the checking sentence for a moment, and the person's choices (and an open Premium offer) must survive that. */
+interface MatteForm {
+  model: Tier; setModel: (tier: Tier) => void
+  mode: MatteMode; setMode: (mode: MatteMode) => void
+  quality: MatteQuality; setQuality: (quality: MatteQuality) => void
+  bgColor: string; setBgColor: (color: string) => void
+  usePick: boolean; setUsePick: (on: boolean) => void
+  pickX: number; setPickX: (x: number) => void
+  pickY: number; setPickY: (y: number) => void
+  showPremiumConsent: boolean; setShowPremiumConsent: (on: boolean) => void
+}
+
+interface ControlsProps {
+  form: MatteForm
+  project: Project | null
+  clipId: string | null
+  playheadMs: number
+  probeState: 'probing' | 'error' | 'absent' | 'ready'
+  premiumReady: boolean
+  premiumCard: ReturnType<typeof useMatteDoctor>['premiumCard']
+  installing: string | null
+  err: string | null
+  setErr: (e: string | null) => void
+  install: (tier: Tier) => Promise<void>
+  probe: (refresh?: boolean) => Promise<void>
 }
 
 export default function MatteDrawer({ project, clipId, playheadMs, onClose }: MatteDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const projectOrigin = project?.project_identity?.origin_path_sha256 ?? null
-  const { probeState, premiumReady, premiumCard, docHint, probe, currentScope } = useMatteDoctor(projectOrigin)
-  const premiumAvailability = premiumMatteAvailability(premiumCard)
-  // The controls-view Premium tab reveals the current Doctor state. Confirmed
-  // missing Premium offers consent; hardware and probe problems offer guidance.
-  const [showPremiumConsent, setShowPremiumConsent] = useState(false)
+  const { probeState, premiumReady, premiumCard, docHint, probeError, probe, currentScope } = useMatteDoctor(projectOrigin)
+  const place = useMemo(() => findVideoClip(project, clipId), [project, clipId])
+  // Docked (no scrim, the timeline stays usable) when opened without a usable clip, so a clip can be chosen
+  // while the drawer is open; modal as before when opened with one. Decided at open, never flipped later.
+  const [docked] = useState(() => !place.found)
 
   // The runtime is usable when either tier is installed. Premium is a complete
   // matte path, not merely an add-on to the base RVM card.
-  const ready = probeState === 'ready' || (probeState === 'absent' && premiumReady)
+  const ready = matteToolReady(probeState, premiumReady)
 
-  // Controls.
-  const [model, setModel] = useState<'rvm' | 'matanyone'>('rvm')
-  const [mode, setMode] = useState<'remove' | 'replace'>('remove')
-  const [quality, setQuality] = useState<'fast' | 'good'>('good')
+  const [model, setModel] = useState<Tier>('rvm')
+  const [mode, setMode] = useState<MatteMode>('remove')
+  const [quality, setQuality] = useState<MatteQuality>('good')
   const [bgColor, setBgColor] = useState('#00B140') // a green for replace
-  const [usePick, setUsePick] = useState(false) // premium: SAM2 subject seed
+  const [usePick, setUsePick] = useState(false) // premium: subject point
   const [pickX, setPickX] = useState(0.5)
   const [pickY, setPickY] = useState(0.5)
+  const [showPremiumConsent, setShowPremiumConsent] = useState(false)
+  const form: MatteForm = { model, setModel, mode, setMode, quality, setQuality, bgColor, setBgColor, usePick, setUsePick, pickX, setPickX, pickY, setPickY, showPremiumConsent, setShowPremiumConsent }
 
-  const [busy, setBusy] = useState(false)
   const [installing, setInstalling] = useState<string | null>(null)
-  const [result, setResult] = useState<MatteResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const installScopeEpoch = useRef(0)
-  useEffect(() => {
-    installScopeEpoch.current += 1
-    setInstalling(null)
-    setErr(null)
-    return () => { installScopeEpoch.current += 1 }
-  }, [projectOrigin])
-
-  const hasClip = isMediaClip(project, clipId)
-
-  useEffect(() => {
-    if (premiumReady && probeState !== 'ready') setModel('matanyone')
-    else if (!premiumReady && probeState === 'ready' && model === 'matanyone') {
-      setModel('rvm')
-      setShowPremiumConsent(true)
-    }
-  }, [premiumReady, probeState, model])
-
-  // A new Doctor response can make a previously selected tier unavailable before
-  // the state-sync effect runs. Never submit that stale Premium choice.
-  const effectiveModel = model === 'matanyone' && !premiumReady ? 'rvm' : model
-
   const pollSetupJob = useCallback(async (jobId: string, current: () => boolean) => {
-    for (let i = 0; i < 720; i += 1) {
+    for (let i = 0; ; i += 1) {
+      if (i === 720 && current()) setErr(matteSetupStillRunningText(jobId))
       if (!current()) return false
-      const r = await callVerb('jobs.status', { job_id: jobId })
+      let r
+      const statusController = new AbortController()
+      const statusDeadline = window.setTimeout(() => statusController.abort(), 15000)
+      try {
+        r = await callVerb('jobs.status', { job_id: jobId }, statusController.signal)
+      } catch {
+        if (current()) setErr(`Could not check background removal setup. It may still be running (job ${jobId}); check the Jobs list before starting another.`)
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+        continue
+      } finally {
+        window.clearTimeout(statusDeadline)
+      }
       if (!current()) return false
       if (!r.ok) {
-        const msg = r.error?.message ?? 'could not read setup job status'
-        setErr(`setup failed: ${msg}`)
-        return false
+        if (r.error?.code === 'not_found') {
+          setErr('This setup is no longer running. Check again, and start it again if it is still needed.')
+          return true
+        }
+        setErr(`${matteFailureText(r.error, 'installation')} The setup may still be running (job ${jobId}); check the Jobs list before starting another.`)
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+        continue
       }
-      const job = r.result as { state?: string; error?: { message?: string }; message?: string } | undefined
-      if (job?.state === 'done') return true
+      const job = r.result as { state?: string; error?: { message?: string; suggested_action?: string }; message?: string } | undefined
+      if (job?.state === 'done') { setErr(null); return true }
       if (job?.state === 'failed') {
-        const msg = job.error?.message ?? job.message ?? 'installer job failed'
-        setErr(`setup failed: ${msg}`)
+        setErr(matteFailureText(job.error, 'job'))
         return false
       }
       await new Promise((resolve) => window.setTimeout(resolve, 1000))
     }
-    if (current()) setErr('setup failed: timed out waiting for installer job')
-    return false
   }, [])
 
-  // Esc closes (drawer family convention).
+  // A drawer can be closed while its setup continues, or opened after setup
+  // started in Settings. Reattach to that job before offering another install.
+  useEffect(() => {
+    installScopeEpoch.current += 1
+    const epoch = installScopeEpoch.current
+    const current = () => installScopeEpoch.current === epoch && currentScope(projectOrigin)
+    const controller = new AbortController()
+    const deadline = window.setTimeout(() => controller.abort(), 15000)
+    setInstalling('checking')
+    setErr(null)
+    void (async () => {
+      try {
+        const reply = await callVerb('jobs.list', {}, controller.signal)
+        window.clearTimeout(deadline)
+        if (!current()) return
+        if (!reply.ok) {
+          setErr(`${matteDoctorFailureText(reply.error)} A setup may still be running; check the Jobs list.`)
+          return
+        }
+        const jobs = (reply.result as { jobs?: { job_id: string; kind: string; state: string }[] } | undefined)?.jobs ?? []
+        const active = jobs.find((job) => job.kind === 'setup_matte' && (job.state === 'queued' || job.state === 'running'))
+        if (!active) return
+        setInstalling('background')
+        setErr(matteSetupStillRunningText(active.job_id))
+        if (await pollSetupJob(active.job_id, current)) {
+          if (current()) await probe(true)
+        }
+      } catch {
+        window.clearTimeout(deadline)
+        if (current()) setErr('Could not check setup jobs. A setup may still be running; check the Jobs list.')
+      } finally {
+        if (current()) setInstalling(null)
+      }
+    })()
+    return () => { installScopeEpoch.current += 1; window.clearTimeout(deadline); controller.abort() }
+  }, [projectOrigin, currentScope, pollSetupJob, probe])
 
   // Install the base (RVM) or premium (MatAnyone2) runtime via system.setup_matte.
-  const install = async (tier: 'rvm' | 'matanyone') => {
+  const install = async (tier: Tier) => {
     const installOrigin = projectOrigin
     const installEpoch = installScopeEpoch.current
     const current = () => installScopeEpoch.current === installEpoch && currentScope(installOrigin)
@@ -136,7 +195,7 @@ export default function MatteDrawer({ project, clipId, playheadMs, onClose }: Ma
       const r = await callVerb('system.setup_matte', args)
       if (!current()) return
       if (!r.ok) {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'setup failed'}`)
+        setErr(matteFailureText(r.error, 'installation'))
         return
       }
       const jobId = (r.result as { job_id?: string } | undefined)?.job_id
@@ -147,16 +206,157 @@ export default function MatteDrawer({ project, clipId, playheadMs, onClose }: Ma
       // Re-probe so the card flips ready when the model lands.
       if (current()) await probe(true)
     } catch {
-      if (current()) setErr('server unreachable')
+      if (current()) setErr(NO_ANSWER)
     } finally {
       if (current()) setInstalling(null)
     }
   }
 
+  const premiumAvailability = premiumMatteAvailability(premiumCard)
+  // ONE state at a time; the first that holds is the sentence (written order = priority: setup first, then the clip).
+  const stateConditions = {
+    'drawers.matte-checking': probeState === 'probing',
+    'drawers.matte-check-failed': probeState === 'error',
+    'drawers.matte-not-installed': probeState === 'absent' && !ready,
+    'selection.no-video-clip': ready && !place.found,
+  }
+
+  return (
+    <Drawer
+      title="Background removal"
+      description="Cut the subject out of the selected clip without a green screen."
+      modal={!docked}
+      data-cut-matte=""
+      data-cut-matte-open="true"
+      data-cut-matte-ready={ready ? 'true' : 'false'}
+      scrimProps={{ 'data-cut-matte-scrim': '' }}
+      closeProps={{ 'data-cut-matte-close': '' }}
+      onClose={onClose}
+    >
+      <div className="tp-stack">
+        {/* ONE state at a time: checking, could not check, not installed, no video clip; else the controls. */}
+        <AvailabilityGroup id="matte-state" conditions={stateConditions} blocked="replace" renderEmpty={emptyFor(undefined, (answer) => (answer.rule === 'drawers.matte-check-failed' ? 'error' : answer.rule === 'drawers.matte-not-installed' ? 'no-content' : 'no-selection'))}>
+          <AvailabilityGroup
+            id="matte-edit"
+            conditions={{ 'track.locked': place.locked }}
+            blocked="grey"
+            onNext={() => void unlockTrack(place.trackId)}
+          >
+            <MatteControls
+              key={clipId ?? 'none'}
+              form={form}
+              project={project}
+              clipId={clipId}
+              playheadMs={playheadMs}
+              probeState={probeState}
+              premiumReady={premiumReady}
+              premiumCard={premiumCard}
+              installing={installing}
+              err={err}
+              setErr={setErr}
+              install={install}
+              probe={probe}
+            />
+          </AvailabilityGroup>
+        </AvailabilityGroup>
+
+        {probeState === 'error' && (
+          <div className="tp-stack" data-cut-matte-probe-error="">
+            <Button data-cut-action="matte-recheck" data-cut-matte-recheck onClick={() => { void probe(true) }}>
+              Check again
+            </Button>
+            {(probeError || err) && <Notice tone="error" live="assertive"><span data-cut-matte-error="">{probeError || err}</span></Notice>}
+          </div>
+        )}
+
+        {probeState === 'absent' && !ready && (
+          <AvailabilityGroup id="matte-installing" conditions={{ 'drawers.matte-installing': installing !== null }} blocked="grey">
+            <SetupCard
+              docHint={docHint}
+              premiumAvailability={premiumAvailability}
+              premiumCard={premiumCard}
+              installing={installing}
+              err={err}
+              install={install}
+              probe={probe}
+            />
+          </AvailabilityGroup>
+        )}
+      </div>
+    </Drawer>
+  )
+}
+
+/** The setup place: the install step of the base tool, the Premium offer, Check again. */
+function SetupCard({ docHint, premiumAvailability, premiumCard, installing, err, install, probe }: {
+  docHint: string | null
+  premiumAvailability: ReturnType<typeof premiumMatteAvailability>
+  premiumCard: ControlsProps['premiumCard']
+  installing: string | null
+  err: string | null
+  install: ControlsProps['install']
+  probe: ControlsProps['probe']
+}) {
+  const shared = useControl('matte-setup-controls')
+  const greyed = shared.state === 'ready' ? undefined : shared
+  return (
+    <div className="tp-stack" data-cut-matte-requirements="">
+      <p className="tp-note">{docHint ?? 'AI background removal needs a small on-device model.'}</p>
+      <Button
+        variant="primary"
+        block
+        data-cut-action="matte-install-rvm"
+        data-cut-matte-install-rvm
+        availability={greyed}
+        busy={installing === 'rvm'}
+        onClick={() => void install('rvm')}
+      >
+        {installing === 'rvm' ? 'Installing…' : 'Install Background Removal (~14 MB)'}
+      </Button>
+      <PremiumTierPanel
+        availability={premiumAvailability}
+        hint={premiumCard?.hint ?? null}
+        setupBlocked={premiumCard?.details?.setup_supported === false}
+        installing={installing}
+        error={err}
+        context="requirements"
+        onInstall={() => void install('matanyone')}
+        onRecheck={() => void probe(true)}
+      />
+      <Button variant="quiet" data-cut-action="matte-recheck" data-cut-matte-recheck availability={greyed} onClick={() => void probe(true)}>
+        Check again
+      </Button>
+      {err && <Notice tone="error" live="assertive"><span data-cut-matte-error="">{err}</span></Notice>}
+    </div>
+  )
+}
+
+/** The controls: the tool is ready and a video clip is selected. */
+function MatteControls({ form, project, clipId, playheadMs, probeState, premiumReady, premiumCard, installing, err, setErr, install, probe }: ControlsProps) {
+  const shared = useControl('matte-controls')
+  const greyed = shared.state === 'ready' ? undefined : shared
+  const premiumAvailability = premiumMatteAvailability(premiumCard)
+  const { model, setModel, mode, setMode, quality, setQuality, bgColor, setBgColor, usePick, setUsePick, pickX, setPickX, pickY, setPickY, showPremiumConsent, setShowPremiumConsent } = form
+
+  const [busy, setBusy] = useState<'apply' | 'clear' | null>(null)
+  const [result, setResult] = useState<MatteResult | null>(null)
+
+  useEffect(() => {
+    if (premiumReady && probeState !== 'ready') setModel('matanyone')
+    else if (!premiumReady && probeState === 'ready' && model === 'matanyone') {
+      setModel('rvm')
+      setShowPremiumConsent(true)
+    }
+  }, [premiumReady, probeState, model])
+
+  // A new Doctor response can make a previously selected tier unavailable before
+  // the state-sync effect runs. Never submit that stale Premium choice.
+  const effectiveModel: Tier = model === 'matanyone' && !premiumReady ? 'rvm' : model
+
   // Fire edit.matte for the selected clip.
   const apply = async (enabled: boolean) => {
-    if (!hasClip || !clipId) return
-    setBusy(true)
+    if (!clipId || busy) return
+    setBusy(enabled ? 'apply' : 'clear')
     setErr(null)
     setResult(null)
     try {
@@ -173,217 +373,187 @@ export default function MatteDrawer({ project, clipId, playheadMs, onClose }: Ma
         setResult(matteResultFromReceipt(r.result, clipId, enabled))
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'edit.matte failed'}`)
+        setErr(matteFailureText(r.error, 'background removal'))
       }
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Background removal could not be applied.')
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
+  // Apply and Restore are two edits of one clip: while one runs the other waits (a bake can take a while).
+  const applyAnswer = useControl('matte-apply', { 'operation.running': busy === 'clear' })
+  const clearAnswer = useControl('matte-remove', { 'operation.running': busy === 'apply' })
+  const premiumSuffix = premiumReady ? ''
+    : premiumAvailability === 'missing' ? ' (install)'
+      : premiumAvailability === 'hardware-unavailable' ? (premiumCard?.details?.setup_supported === false ? ' (not supported)' : ' (needs NVIDIA)')
+        : ' (check)'
+
   return (
-    <div className="cd-scrim" data-cut-matte-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-matte
-        data-cut-matte-open="true"
-        data-cut-matte-ready={ready ? 'true' : 'false'}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Background removal"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Background removal</h2>
-            <p className="cd-sub">Cut the subject out of the selected clip without a green screen.</p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-matte-close onClick={onClose}>Close</button>
-        </header>
+    <>
+      {/* model + the Premium offer: greyed together while a tier installs */}
+      <AvailabilityGroup id="matte-installing" conditions={{ 'drawers.matte-installing': installing !== null }} blocked="grey">
+        <ModelChoice
+          effectiveModel={effectiveModel}
+          premiumReady={premiumReady}
+          premiumSuffix={premiumSuffix}
+          onChoose={(tier) => { if (tier === 'matanyone' && !premiumReady) setShowPremiumConsent(true); else setModel(tier) }}
+          showPanel={!premiumReady && (showPremiumConsent || model === 'matanyone')}
+          premiumAvailability={premiumAvailability}
+          premiumCard={premiumCard}
+          installing={installing}
+          err={err}
+          install={install}
+          probe={probe}
+          outerGreyed={greyed}
+        />
+      </AvailabilityGroup>
 
-        <div className="cd-body">
-          {probeState === 'probing' ? (
-            <div className="cd-empty" data-cut-matte-probing>Checking the background-removal runtime…</div>
-          ) : probeState === 'error' ? (
-            /* PROBE FAILED — we could NOT determine install state (doctor !ok, threw,
-               or no matte card). Do NOT claim "isn't set up"; offer a Re-check. The
-               runtime may well be installed and the read merely failed transiently
-               (e.g. cutd still starting or the perception env not inherited). */
-            <div className="cd-result" data-cut-matte-probe-error>
-              <div className="cd-result-head">Couldn’t check background removal</div>
-              <p className="cd-note">
-                The runtime check didn’t complete — cutd may still be starting, or its
-                perception environment wasn’t available. This does <strong>not</strong> mean
-                background removal isn’t installed.
-              </p>
-              <button
-                className="cd-btn cd-btn--primary"
-                data-cut-matte-recheck
-                onClick={() => { void probe(true) }}
-              >
-                Re-check
-              </button>
-              {err && <div className="cd-err" data-cut-matte-error role="alert">{err}</div>}
-            </div>
-          ) : !ready && probeState === 'absent' ? (
-            /* REQUIREMENTS CARD — neither tier is ready. Each tier keeps its own Doctor status. */
-            <div className="cd-result" data-cut-matte-requirements>
-              <div className="cd-result-head">Background removal isn’t set up yet</div>
-              <p className="cd-note">{docHint ?? 'AI background removal needs a small on-device model.'}</p>
-              <button
-                className="cd-btn cd-btn--primary"
-                data-cut-matte-install-rvm
-                disabled={installing !== null}
-                onClick={() => void install('rvm')}
-              >
-                {installing === 'rvm' ? 'Installing…' : 'Install Background Removal (~14 MB)'}
-              </button>
-              <div style={{ height: 10 }} />
-              <PremiumTierPanel availability={premiumAvailability} hint={premiumCard?.hint ?? null}
-                setupBlocked={premiumCard?.details?.setup_supported === false}
-                installing={installing} error={err} context="requirements"
-                onInstall={() => void install('matanyone')} onRecheck={() => void probe(true)} />
-              <div style={{ height: 10 }} />
-              <button className="cd-btn cd-btn--ghost" data-cut-matte-recheck onClick={() => void probe(true)}>
-                Re-check
-              </button>
-              {err && <div className="cd-err" data-cut-matte-error role="alert">{err}</div>}
-            </div>
-          ) : !hasClip ? (
-            <div className="cd-empty" data-cut-matte-noclip>
-              Select a <strong>media clip</strong> on the timeline to remove its background.
-            </div>
-          ) : (
-            /* CONTROLS — the runtime is ready and a media clip is selected. */
-            <>
-              {/* model */}
-              <div className="cd-field">
-                <span className="cd-field-label">Model</span>
-                <div className="cd-seg" role="tablist" data-cut-matte-model>
-                  <button
-                    role="tab" aria-selected={effectiveModel === 'rvm'}
-                    className={`cd-seg-btn ${effectiveModel === 'rvm' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-model-rvm onClick={() => setModel('rvm')}
-                  >Standard (RVM)</button>
-                  <button
-                    role="tab" aria-selected={effectiveModel === 'matanyone'}
-                    className={`cd-seg-btn ${effectiveModel === 'matanyone' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-model-premium
-                    // Keep unavailable Premium clickable for status and Re-check.
-                    disabled={installing !== null}
-                    title={premiumReady ? 'MatAnyone2 premium' : 'Check Premium availability'}
-                    onClick={() => { if (premiumReady) setModel('matanyone'); else setShowPremiumConsent(true) }}
-                  >Premium{premiumReady ? '' : premiumAvailability === 'missing' ? ' (install)' : premiumAvailability === 'hardware-unavailable' ? (premiumCard?.details?.setup_supported === false ? ' (not supported)' : ' (no GPU)') : ' (check)'}</button>
-                </div>
+      {/* mode */}
+      <Segmented
+        label="Mode"
+        value={mode}
+        onChange={(v) => setMode(v === 'replace' ? 'replace' : 'remove')}
+        data-cut-matte-mode=""
+        options={[
+          { value: 'remove', label: 'Remove', availability: greyed, props: { 'data-cut-matte-mode-remove': '' } },
+          { value: 'replace', label: 'Replace', availability: greyed, props: { 'data-cut-matte-mode-replace': '' } },
+        ]}
+      />
+      <p className="tp-note">{mode === 'remove' ? 'The video layer below shows through.' : 'The background becomes one color.'}</p>
+
+      {mode === 'replace' && (
+        <ColorField label="Background color" swatchLabel="Background color" data-cut-matte-bg value={bgColor} availability={greyed} onChange={setBgColor} />
+      )}
+
+      {/* quality */}
+      <Segmented
+        label="Quality"
+        value={quality}
+        onChange={(v) => setQuality(v === 'fast' ? 'fast' : 'good')}
+        data-cut-matte-quality=""
+        options={[
+          { value: 'fast', label: 'Fast', availability: greyed, props: { 'data-cut-matte-quality-fast': '' } },
+          { value: 'good', label: 'Good', availability: greyed, props: { 'data-cut-matte-quality-good': '' } },
+        ]}
+      />
+
+      {/* premium subject seed (click-to-pick, manual point) */}
+      {effectiveModel === 'matanyone' && (
+        <div className="tp-stack">
+          <Checkbox
+            label="Choose which person or object to keep"
+            data-cut-matte-pick
+            checked={usePick}
+            availability={greyed}
+            onChange={(e) => setUsePick(e.target.checked)}
+          />
+          {usePick && (
+            <div className="mt-pick" data-cut-matte-pick-xy="">
+              <PositionPad
+                label="Subject point"
+                data-cut-matte-pick-pad
+                anchors={false}
+                x={pickX}
+                y={pickY}
+                availability={greyed}
+                onChange={(x, y) => { setPickX(x); setPickY(y) }}
+              />
+              <div className="mt-pick__fields">
+                <NumberField label="Across (0 to 1)" data-cut-matte-pick-x min={0} max={1} step={0.01} value={pickX} availability={greyed} onPreview={setPickX} onCommit={setPickX} />
+                <NumberField label="Down (0 to 1)" data-cut-matte-pick-y min={0} max={1} step={0.01} value={pickY} availability={greyed} onPreview={setPickY} onCommit={setPickY} />
               </div>
-
-              {/* The same status panel shows consent only for confirmed missing Premium. */}
-              {!premiumReady && (showPremiumConsent || model === 'matanyone') && (
-                <PremiumTierPanel availability={premiumAvailability} hint={premiumCard?.hint ?? null}
-                  setupBlocked={premiumCard?.details?.setup_supported === false}
-                  installing={installing} error={err} context="controls"
-                  onInstall={() => void install('matanyone')} onRecheck={() => void probe(true)} />
-              )}
-
-              {/* mode */}
-              <div className="cd-field">
-                <span className="cd-field-label">Mode</span>
-                <div className="cd-seg" role="tablist" data-cut-matte-mode>
-                  <button
-                    role="tab" aria-selected={mode === 'remove'}
-                    className={`cd-seg-btn ${mode === 'remove' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-mode-remove onClick={() => setMode('remove')}
-                  >Remove (reveal track below)</button>
-                  <button
-                    role="tab" aria-selected={mode === 'replace'}
-                    className={`cd-seg-btn ${mode === 'replace' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-mode-replace onClick={() => setMode('replace')}
-                  >Replace background</button>
-                </div>
-              </div>
-
-              {mode === 'replace' && (
-                <label className="cd-field cd-field--inline">
-                  <span className="cd-field-label">Background color</span>
-                  <input
-                    className="cd-input cd-input--mono" data-cut-matte-bg type="text"
-                    spellCheck={false} placeholder="#00B140" value={bgColor}
-                    onChange={(e) => setBgColor(e.target.value)} style={{ maxWidth: 120 }}
-                  />
-                </label>
-              )}
-
-              {/* quality */}
-              <div className="cd-field">
-                <span className="cd-field-label">Quality</span>
-                <div className="cd-seg" role="tablist" data-cut-matte-quality>
-                  <button
-                    role="tab" aria-selected={quality === 'fast'}
-                    className={`cd-seg-btn ${quality === 'fast' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-quality-fast onClick={() => setQuality('fast')}
-                  >Fast</button>
-                  <button
-                    role="tab" aria-selected={quality === 'good'}
-                    className={`cd-seg-btn ${quality === 'good' ? 'cd-seg-btn--on' : ''}`}
-                    data-cut-matte-quality-good onClick={() => setQuality('good')}
-                  >Good</button>
-                </div>
-              </div>
-
-              {/* premium subject seed (SAM2 click-to-pick, manual point) */}
-              {effectiveModel === 'matanyone' && (
-                <div className="cd-field">
-                  <label className="cd-check">
-                    <input
-                      type="checkbox" data-cut-matte-pick checked={usePick}
-                      onChange={(e) => setUsePick(e.target.checked)}
-                    />
-                    <span>Pick the subject (SAM2) at a point</span>
-                  </label>
-                  {usePick && (
-                    <div className="cd-row" data-cut-matte-pick-xy>
-                      <label className="cd-field"><span className="cd-field-label">x (0–1)</span>
-                        <input className="cd-input cd-input--mono" data-cut-matte-pick-x type="number" min={0} max={1} step={0.01}
-                          value={pickX} onChange={(e) => setPickX(Math.min(1, Math.max(0, Number(e.target.value) || 0)))} />
-                      </label>
-                      <label className="cd-field"><span className="cd-field-label">y (0–1)</span>
-                        <input className="cd-input cd-input--mono" data-cut-matte-pick-y type="number" min={0} max={1} step={0.01}
-                          value={pickY} onChange={(e) => setPickY(Math.min(1, Math.max(0, Number(e.target.value) || 0)))} />
-                      </label>
-                    </div>
-                  )}
-                  <p className="cd-note">The point picks WHICH subject to keep (at the current playhead).</p>
-                </div>
-              )}
-
-              <button
-                className="cd-btn cd-btn--primary" data-cut-matte-apply
-                disabled={busy} onClick={() => void apply(true)}
-              >{busy ? 'Baking…' : 'Apply background removal'}</button>
-              <div style={{ height: 8 }} />
-              <button
-                className="cd-btn cd-btn--ghost" data-cut-matte-remove
-                disabled={busy} onClick={() => void apply(false)}
-              >Clear matte (restore the clip)</button>
-
-              {err && <div className="cd-err" data-cut-matte-error role="alert">{err}</div>}
-              {result && (
-                <div className="cd-result" data-cut-matte-result>
-                  <div className="cd-result-head" data-cut-matte-result-state>
-                    {result.enabled === false ? 'matte cleared' : 'matte applied'} · {result.clip}
-                  </div>
-                  <div className="cd-result-foot">Scrub to the clip — the cutout shows in the composed preview.</div>
-                </div>
-              )}
-            </>
+            </div>
           )}
+          <p className="tp-note">The point is taken at the playhead.</p>
         </div>
-      </aside>
-    </div>
+      )}
+
+      <Button
+        variant="primary"
+        block
+        data-cut-action="matte-apply"
+        data-cut-matte-apply
+        availability={greyed ?? applyAnswer}
+        busy={busy === 'apply'}
+        onClick={() => void apply(true)}
+      >
+        {busy === 'apply' ? 'Removing…' : 'Apply background removal'}
+      </Button>
+      <Button
+        data-cut-action="matte-remove"
+        data-cut-matte-remove
+        block
+        availability={greyed ?? clearAnswer}
+        busy={busy === 'clear'}
+        onClick={() => void apply(false)}
+      >
+        {busy === 'clear' ? 'Restoring…' : 'Restore the clip'}
+      </Button>
+
+      {err && <Notice tone="error" live="assertive"><span data-cut-matte-error="">{err}</span></Notice>}
+      {result && (
+        <Notice tone="success">
+          <span data-cut-matte-result="">
+            <span data-cut-matte-result-state={result.enabled === false ? 'cleared' : 'applied'}>
+              {result.enabled === false ? 'Clip restored.' : 'Background removed.'}
+            </span>{' '}
+            Scrub to the clip to see the cutout in the composed preview.
+          </span>
+        </Notice>
+      )}
+    </>
+  )
+}
+
+/** Standard / Premium, and the Premium offer when Premium is chosen and not ready. */
+function ModelChoice({ effectiveModel, premiumReady, premiumSuffix, onChoose, showPanel, premiumAvailability, premiumCard, installing, err, install, probe, outerGreyed }: {
+  effectiveModel: Tier
+  premiumReady: boolean
+  premiumSuffix: string
+  onChoose: (tier: Tier) => void
+  showPanel: boolean
+  premiumAvailability: ReturnType<typeof premiumMatteAvailability>
+  premiumCard: ControlsProps['premiumCard']
+  installing: string | null
+  err: string | null
+  install: ControlsProps['install']
+  probe: ControlsProps['probe']
+  outerGreyed: ReturnType<typeof useControl> | undefined
+}) {
+  const shared = useControl('matte-model-controls')
+  const greyed = shared.state === 'ready' ? outerGreyed : shared
+  return (
+    <>
+      <Segmented
+        label="Model"
+        value={effectiveModel}
+        onChange={(v) => onChoose(v === 'matanyone' ? 'matanyone' : 'rvm')}
+        data-cut-matte-model=""
+        options={[
+          { value: 'rvm', label: 'Standard', availability: greyed, props: { 'data-cut-matte-model-rvm': '' } },
+          {
+            value: 'matanyone',
+            label: `Premium${premiumSuffix}`,
+            availability: greyed,
+            tooltip: premiumReady ? 'Cleaner edges and subject picking' : 'Check Premium availability',
+            props: { 'data-cut-matte-model-premium': '' },
+          },
+        ]}
+      />
+      {showPanel && (
+        <PremiumTierPanel
+          availability={premiumAvailability}
+          hint={premiumCard?.hint ?? null}
+          setupBlocked={premiumCard?.details?.setup_supported === false}
+          installing={installing}
+          error={err}
+          context="controls"
+          onInstall={() => void install('matanyone')}
+          onRecheck={() => void probe(true)}
+        />
+      )}
+    </>
   )
 }

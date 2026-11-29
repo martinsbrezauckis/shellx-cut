@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 fn unsafe_entry(path: &Path) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
-        "unsafe matte cache entry",
+        "A temporary mask file or folder cannot be used",
         format!(
-            "matte cache requires plain unlinked local entries: {}",
+            "{} is not a regular unlinked local file or folder",
             path.display()
         ),
+    )
+    .with_suggested_action(
+        "Restore a regular local file or folder at the reported path, then try again.",
     )
 }
 #[cfg(test)]
@@ -188,9 +191,10 @@ pub fn validate_asset_hash(hash: &str) -> Result<(), CutError> {
     }
     Err(CutError::new(
         error_codes::INVALID_ARGS,
-        "unsafe asset hash for matte cache",
-        "asset hashes must identify one portable cache leaf",
-    ))
+        "The clip cannot be used for this mask",
+        "the clip's saved file identity cannot be used as a local file name",
+    )
+    .with_suggested_action("Import the source file again and apply the mask to the new clip."))
 }
 
 #[cfg(test)]
@@ -220,7 +224,11 @@ mod tests {
             portable_asset_key("sha256s:abcd"),
             portable_asset_key("sha256s-abcd")
         );
-        assert!(validate_asset_hash("sha256=a2").is_err());
+        let error = validate_asset_hash("sha256=a2").unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Import the source file again and apply the mask to the new clip.")
+        );
     }
 
     #[test]

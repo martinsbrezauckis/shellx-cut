@@ -26,15 +26,20 @@ pub(super) fn resolve_receipt_path(
         CutError::new(
             error_codes::INVALID_ARGS,
             "invalid receipts directory",
-            receipts.display().to_string(),
+            format!("{} has no parent project folder", receipts.display()),
         )
+        .with_suggested_action("Open the project again, then repeat the render check.")
     })?;
     if super::rendering::checked_internal_dir(project_dir, Path::new("receipts"))? != receipts {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "invalid receipts directory",
-            receipts.display().to_string(),
-        ));
+            format!(
+                "{} is not this project's receipts folder",
+                receipts.display()
+            ),
+        )
+        .with_suggested_action("Open the intended project and repeat the render check."));
     }
     let path = match render_id {
         Some(id) => {
@@ -542,8 +547,9 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
                     CutError::new(
                         error_codes::INVALID_ARGS,
                         format!("unknown scope kind '{k}'"),
-                        "kinds: vectorscope | waveform | histogram",
+                        format!("'{k}' is not one of the available picture scopes"),
                     )
+                    .with_suggested_action("Choose vectorscope, waveform, or histogram in kinds, then check the picture again.")
                 })
             })
             .collect::<Result<_, _>>()?,
@@ -553,6 +559,7 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
             cut_media::scopes::ScopeKind::Histogram,
         ],
     };
+    let generation = state.frame_generation();
     let (asset_path, asset_hash) = match &a.asset {
         Some(id) => {
             let (p, h) = asset_info(state, id).await?;
@@ -578,7 +585,8 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
         "timeline"
     };
     let frame_for_receipt = frame_path.clone();
-    let measured = run_blocking("verify.scopes", move || {
+    let scope_dir = dir.clone();
+    let measured = super::rendering::process::run_frame(state, &scope_dir, generation, "verify.scopes", move || {
         // 1. Materialize the frame to analyze.
         if let Some(src) = &asset_path {
             // A source asset's frame at at_ms (seek-then-decode one frame).
@@ -605,8 +613,9 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
                 CutError::new(
                     cut_core::error_codes::FFMPEG,
                     "failed to write the scope frame",
-                    e.to_string(),
+                    format!("{}: {e}", frame_path.display()),
                 )
+                .with_suggested_action("Check free space and write access in this project's exports folder, then check the picture again.")
             })?;
         }
         // 2. Measure signal stats.
@@ -744,11 +753,22 @@ pub(super) fn find_judge_adapter() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod judge_adapter_contract_tests {
-    use super::{judge_adapter_from, validate_judge_envelope, JUDGE_SCHEMA};
+    use super::{judge_adapter_from, resolve_receipt_path, validate_judge_envelope, JUDGE_SCHEMA};
     use crate::provider_runtime::{python_child_launches_value, ProviderChildLaunch};
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn wrong_receipt_folder_explains_the_next_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let wrong = dir.path().join("other");
+        let err = resolve_receipt_path(&wrong, None).unwrap_err();
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Open the intended project and repeat the render check.")
+        );
+    }
 
     #[test]
     fn bundled_adapter_is_discovered_beside_perception_entrypoint() {
@@ -896,13 +916,14 @@ fn judge_intent(
         // would walk it, and at most a fixed total of receipt text is read;
         // the intent is advisory, so the search just stops.
         let mut budget = receipt_file::MAX_EARLIER_RECEIPTS_TOTAL_BYTES;
+        let mut read_budget = std::time::Duration::from_millis(1550);
         for e in rd.take(receipt_file::MAX_RECEIPT_FOLDER_ENTRIES).flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if !receipt_file::is_render_receipt_name(&name) {
                 continue;
             }
             // Ordinary files only: a planted link, pipe or huge file is skipped.
-            let Some(text) = receipt_file::earlier_receipt_text(&e.path()) else {
+            let Some(text) = receipt_file::earlier_receipt_text(&e.path(), &mut read_budget) else {
                 continue;
             };
             let Some(left) = budget.checked_sub(text.len() as u64) else {
@@ -1143,7 +1164,7 @@ async fn run_judge_adapter(
                     "judge adapter exceeded the {outer_s}s wall-clock timeout (CUTD_JUDGE_TIMEOUT_S) and was stopped"
                 ),
                 Some(ProcessTermination::Cancelled(reason)) => {
-                    format!("judge adapter cancelled ({})", reason.label())
+                    format!("judge adapter canceled ({})", reason.label())
                 }
                 None => format!("judge adapter failed: {error}"),
             };
@@ -1241,8 +1262,9 @@ pub(super) fn attach_judge_to_receipt(
         CutError::new(
             error_codes::INVALID_ARGS,
             "invalid receipts directory",
-            receipts_dir.display().to_string(),
+            format!("{} has no parent project folder", receipts_dir.display()),
         )
+        .with_suggested_action("Open the project again, then review the render.")
     })?;
     let plain_receipts =
         super::rendering::checked_internal_dir(project_dir, Path::new("receipts"))?;
@@ -1255,8 +1277,12 @@ pub(super) fn attach_judge_to_receipt(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "receipt is not a plain project-owned file",
-            receipt_path.display().to_string(),
-        ));
+            format!(
+                "{} is outside this project's receipts folder or is not an ordinary file",
+                receipt_path.display()
+            ),
+        )
+        .with_suggested_action("Render this project again, then review its new render."));
     }
     fenced_existing_file_under_dir(
         receipts_dir,
@@ -1345,6 +1371,9 @@ pub(super) async fn verify_judge(state: &AppState, args: Value) -> Result<VerbRe
             "judge provider context is unavailable",
             reason,
         )
+        .with_suggested_action(
+            "Check the selected review provider setup, then start the review again.",
+        )
     })?;
     if provider != "auto"
         && provider_launches
@@ -1354,8 +1383,9 @@ pub(super) async fn verify_judge(state: &AppState, args: Value) -> Result<VerbRe
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("selected judge provider '{provider}' is absent from the admitted provider runtime context"),
-            "the selected context forbids discovery or a fallback provider",
-        ));
+            format!("'{provider}' is unavailable in the current review provider selection"),
+        )
+        .with_suggested_action("Choose a provider available in this session, or omit backend to use the available provider."));
     }
     // Resolve everything the job needs UNDER the read lock, then release it —
     // the review takes minutes and must not block the verb loop (the background-job contract).
@@ -1380,8 +1410,12 @@ pub(super) async fn verify_judge(state: &AppState, args: Value) -> Result<VerbRe
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "invalid receipt render id",
-                receipt.render_id,
-            ));
+                format!(
+                    "saved render id '{}' contains path characters or is empty",
+                    receipt.render_id
+                ),
+            )
+            .with_suggested_action("Render this project again, then review the new render id."));
         }
         let render_abs = PathBuf::from(&receipt.output_path);
         if !render_abs.is_file() {

@@ -1,3 +1,8 @@
+import { desktopRelayHello } from './desktopRelayHello'
+import { desktopRelayIdentity, desktopSnapshot, isTauri } from './tauri'
+import { captureWithRoute } from './snapshotRouting'
+export const UI_RELAY_ARGUMENT_KEYS = ['request_id', 'expected_revision'] as const
+
 // events.ts — WS events client with auto-reconnect (public verb contract "events").
 // Role: single shared connection to GET /api/events; typed event union
 // mirroring server::events::Event; exponential-backoff reconnect (0.5s→8s)
@@ -41,7 +46,7 @@ export type CutEvent =
   // The export destination changed (a person's choice or an agent's
   // project.set_output_dir); `status` is what project.get_output_dir returns.
   | { type: 'output_folder_changed'; status: OutputFolderStatus }
-  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.highlight' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
+  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.theme' | 'ui.keymap' | 'ui.update' | 'ui.highlight' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
   // The environment doctor's capabilities changed (startup scan, refresh,
   // or a completed system.fetch_tool) — the wizard + status-bar chip re-render.
   | { type: 'doctor_updated'; report: DoctorReport }
@@ -58,11 +63,16 @@ export interface UiCommandResult {
   state: UiObservableState
   surface?: string
   selector?: string
+  changed?: boolean
+  keymap?: unknown
+  update?: unknown
   /** Exact durable identity echoed only after Preview seeks and begins playback. */
   voiceover_playback?: { request_id: string; request_fingerprint: string; bridge_epoch: number }
   error?: {
     code: 'invalid_args' | 'not_found' | 'conflict' | 'no_ui_client'
     message: string
+    /** The reason in plain words (a greyed control's sentence); the server uses it as the refusal's cause. */
+    cause?: string
     suggested_action?: string
   }
 }
@@ -452,6 +462,9 @@ export function cutEventFrom(v: unknown): CutEvent | null {
         case 'ui.playhead':
         case 'ui.select':
         case 'ui.preview':
+        case 'ui.theme':
+        case 'ui.keymap':
+        case 'ui.update':
         case 'ui.highlight':
         case 'preview.voiceover.playback':
           return { type: 'ui_command', verb, args, ...(requestId == null ? {} : { request_id: requestId }) }
@@ -490,12 +503,14 @@ export function cutEventFrom(v: unknown): CutEvent | null {
  */
 export class EventsClient {
   private ws: WebSocket | null = null
+  private announcedSocket: WebSocket | null = null
   private listeners = new Set<EventListener>()
   private statusListeners = new Set<StatusListener>()
   private connectionState: ConnectionState = 'connecting'
   private backoffMs = 500
   private closedByUser = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private registrationTimer: ReturnType<typeof setTimeout> | null = null
 
   /** ws(s)://<host>/api/events — same origin (cutd serves us / vite proxies). */
   private url(): string {
@@ -509,13 +524,19 @@ export class EventsClient {
     this.emitStatus('connecting')
     const ws = new WebSocket(this.url())
     this.ws = ws
-    ws.onopen = () => {
-      this.backoffMs = 500 // reset backoff on success
+    ws.onopen = async () => {
       // Register as THE UI client immediately — ui.screenshot / ui.state /
       // ui_command relay all target sockets that announced themselves.
       // (Piggybacking on the first ui_state push raced the CONNECTING state
       // and could leave the tab unregistered → no_ui_client errors.)
-      ws.send(JSON.stringify({ type: 'ui_hello' }))
+      const hello = await desktopRelayHello(desktopRelayIdentity, identity => {
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ui_hello', desktop_identity: identity }))
+        }
+      })
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return
+      ws.send(JSON.stringify(hello))
+      this.announcedSocket = ws
       // App's ref callback records this only once React has committed the real
       // [data-cut-app-root]. Re-send it after reconnects; the server gate is
       // one-shot, and the initial ui_hello frame keeps this inside the existing
@@ -528,11 +549,27 @@ export class EventsClient {
       if (this.lastUiState) {
         ws.send(JSON.stringify({ type: 'ui_state', state: this.lastUiState }))
       }
-      this.emitStatus('open')
+      // UI and engine ship in one bundle; older protocol peers are unsupported.
+      this.registrationTimer = setTimeout(() => {
+        if (this.ws === ws) ws.close()
+      }, 2000)
     }
     ws.onmessage = (m) => {
       try {
         const ev = JSON.parse(String(m.data))
+        if (this.ws === ws && ev?.type === 'ui_registered' && typeof ev.desktop === 'boolean') {
+          if (this.registrationTimer) clearTimeout(this.registrationTimer)
+          this.registrationTimer = null
+          if (this.connectionState !== 'open') {
+            this.backoffMs = 500
+            this.emitStatus('open')
+          }
+          return
+        }
+        if (this.ws === ws && ev?.type === 'ui_state_error') {
+          console.warn('Cut could not share window state:', ev.error?.message, ev.error?.cause, ev.error?.suggested_action)
+          return
+        }
         const screenshotReq = screenshotRequestFrom(ev)
         if (screenshotReq) {
           // Bridge round-trip, not a broadcast event — answer it here.
@@ -548,6 +585,10 @@ export class EventsClient {
       }
     }
     ws.onclose = () => {
+      if (this.ws !== ws) return
+      if (this.registrationTimer) clearTimeout(this.registrationTimer)
+      this.registrationTimer = null
+      this.announcedSocket = null
       this.ws = null
       this.emitStatus('closed')
       this.scheduleReconnect()
@@ -558,8 +599,8 @@ export class EventsClient {
   }
 
   /**
-   * Answer a relayed ui.screenshot request: capture the app root and send
-   * screenshot_result back with the correlation id (ui_bridge.rs contract).
+   * Answer a relayed ui.screenshot request with a picture and route notes,
+   * then send screenshot_result with the correlation id.
    *
    * Reliability contract for the ui.screenshot primitive:
    * - ONE bounded retry after a short settle: the observed failure class is a
@@ -577,11 +618,11 @@ export class EventsClient {
         const capture = await import('./capture')
         let cap: Awaited<ReturnType<typeof capture.captureApp>>
         try {
-          cap = await capture.captureApp()
+          cap = await captureWithRoute(isTauri() ? async () => { await capture.waitForNativePreview(); return desktopSnapshot() } : null, capture.captureApp, capture.verifyNativePreview)
         } catch (firstErr) {
           await new Promise((resolve) => setTimeout(resolve, 300))
           try {
-            cap = await capture.captureApp()
+            cap = await captureWithRoute(isTauri() ? async () => { await capture.waitForNativePreview(); return desktopSnapshot() } : null, capture.captureApp, capture.verifyNativePreview)
           } catch (finalErr) {
             const described = capture.describeCaptureError(finalErr)
             const first = capture.describeCaptureError(firstErr)
@@ -609,6 +650,7 @@ export class EventsClient {
             request_id: req.request_id,
             png_base64: cap.png_base64,
             notes: cap.notes,
+            ...("preview_frame_unverified" in cap && cap.preview_frame_unverified ? { preview_frame_unverified: true } : {}),
           }),
         )
       } catch (err) {
@@ -638,6 +680,8 @@ export class EventsClient {
   close(): void {
     this.closedByUser = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    if (this.registrationTimer) clearTimeout(this.registrationTimer)
+    this.registrationTimer = null
     this.ws?.close()
     this.ws = null
   }
@@ -673,6 +717,14 @@ export class EventsClient {
     }))
   }
 
+  /** Send a page refusal on this registered connection so the engine can
+   * identify whether the desktop window or an ordinary page observed it. */
+  reportCspViolation(violation: unknown): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN || this.announcedSocket !== this.ws) return false
+    this.ws.send(JSON.stringify({ type: 'csp_violation', violation }))
+    return true
+  }
+
   private emitStatus(s: ConnectionState): void {
     this.connectionState = s
     this.statusListeners.forEach((l) => l(s))
@@ -689,7 +741,7 @@ export class EventsClient {
     // the server has no ui_state and the first ui.state verb returns no_ui_client
     // until some later UI change happens to push again.
     this.lastUiState = state
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.ws?.readyState === WebSocket.OPEN && this.announcedSocket === this.ws) {
       this.ws.send(JSON.stringify({ type: 'ui_state', state }))
     }
   }
@@ -698,7 +750,7 @@ export class EventsClient {
   reportCutAppMounted(): void {
     if (this.cutAppMounted) return
     this.cutAppMounted = true
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.ws?.readyState === WebSocket.OPEN && this.announcedSocket === this.ws) {
       this.ws.send(JSON.stringify({ type: 'ui_mounted' }))
     }
   }

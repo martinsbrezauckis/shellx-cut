@@ -78,8 +78,11 @@ const early = { code: 'capture', message: 'nothing was recorded', suggested_acti
 assert.equal(isNothingRecorded(early), true)
 assert.equal(isNothingRecorded({ message: 'screen capture stopped before the first frame' }), true, 'the Linux portal wording counts too')
 assert.equal(isNothingRecorded({ message: 'finalize WGC checkpoint' }), false)
+const cancelled = { code: 'screen_share_cancelled', message: 'screen sharing question was closed without a choice', suggested_action: 'start again, choose a screen or window, and press Share' }
+assert.equal(isNothingRecorded(cancelled), true)
+assert.equal(nothingRecordedText(cancelled), 'Nothing was recorded. The screen sharing question was closed without a choice. Start again, choose a screen or window, and press Share.')
 assert.equal(nothingRecordedText(early),
-  'Nothing was recorded: Stop came before the first screen frame was captured. Start the recording again and wait until the timer is running before you stop.')
+  'Nothing was recorded: no screen was shared or the recording stopped before its first picture. Start the recording again and wait until the timer is running before you stop.')
 assert.doesNotMatch(classifyStopFailure('capture-1', { ok: false, code: 'not_found' }).detail, /inspect Recording Recovery/,
   'the recovery hint names the real place')
 

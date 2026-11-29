@@ -13,6 +13,8 @@ fn lock_agent_cli_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+mod private_home;
+
 struct TestAdapterPythonEnv {
     previous: Option<std::ffi::OsString>,
 }
@@ -45,6 +47,7 @@ fn test_actor() -> Actor {
 }
 
 mod pending_retry;
+mod refusal_guidance;
 
 /// Follow the API's pending reply without masking any other error.
 async fn dispatch_retry_pending(
@@ -101,6 +104,7 @@ mod detach_audio;
 mod diarize_project_files;
 mod edit_point_snap;
 mod engine_reports;
+mod engine_small_fixes;
 mod export_chapters;
 mod export_private_staging;
 mod generate_project_transition;
@@ -109,13 +113,17 @@ mod group_review_request_idempotency;
 mod hdr_render;
 mod hdr_tone_map_gate;
 mod interchange_warnings;
+mod jobs_interrupted_notices;
 mod jobs_project_binding;
 mod jobs_retry;
 mod judge_checked_inputs;
 mod judge_project_files;
 mod legacy_keyframe_open;
+mod library_verbs;
 mod linked_insert;
 mod linked_move;
+mod lock_replies;
+mod locked_track_classification;
 mod media_async_transition;
 mod media_tool_gate;
 #[cfg(unix)]
@@ -140,6 +148,7 @@ mod proxy_rebuild_truth;
 mod receipt_size_limits;
 mod received_cache_facts;
 mod recipe_runner;
+mod recording_landing;
 mod recording_recovery_background;
 mod render_check_outcome;
 mod render_look_cache;
@@ -172,8 +181,10 @@ mod subframe_guard;
 mod system_tools;
 mod title_remake_paths;
 mod transition_test_support;
+mod transitions_catalog;
 mod truncated_source;
 mod ui_command_confirmation;
+mod ui_update;
 mod unreadable_import;
 mod vfr_decode;
 #[test]
@@ -1215,7 +1226,7 @@ async fn split_title_and_shape_overlays_keep_independent_editable_metadata() {
 /// audio.cleanup_voice (orchestrator): on a project with one audio clip, the
 /// macro applies eq:voice + the [denoise, gate, compressor] chain (in order)
 /// under ONE auto-checkpoint, returns a composite receipt, and the whole pass
-/// reverts in a single step. Proves the agent-first "one-step-revertible voice
+/// reverts in a single step. Proves the agent-native "one-step-revertible voice
 /// chain" contract with NO new core/replay arm (the sub-ops carry the state).
 #[tokio::test]
 async fn cleanup_voice_applies_chain_and_reverts_as_one_unit() {
@@ -1617,6 +1628,9 @@ async fn project_lifecycle_live() {
 async fn project_close_restores_the_open_project_while_jobs_are_still_draining() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::new();
+    state
+        .jobs
+        .set_drain_timeout_for_test(std::time::Duration::from_millis(500));
     let old_path = dir.path().join("close-drain.cutproj");
     let created = dispatch(
         &state,
@@ -1660,6 +1674,9 @@ async fn project_close_restores_the_open_project_while_jobs_are_still_draining()
 async fn project_create_rolls_back_directory_and_index_when_job_drain_times_out() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::new();
+    state
+        .jobs
+        .set_drain_timeout_for_test(std::time::Duration::from_millis(500));
     let old_path = dir.path().join("old-project.cutproj");
     let next_path = dir.path().join("new-project.cutproj");
     let created = dispatch(

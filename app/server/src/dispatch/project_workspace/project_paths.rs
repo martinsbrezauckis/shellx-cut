@@ -61,6 +61,7 @@ fn default_projects_dir_for(
         resolve_projects_dir(override_dir, cut_home, user_profile, unix_home, current_dir)
             .map_err(|reason| {
                 CutError::new(error_codes::IO, "cannot resolve projects directory", reason)
+                    .with_suggested_action("Clear the custom Cut home folder or point it to an existing full folder path, then restart Cut.")
             })?;
     let _ = std::fs::create_dir_all(&directory);
     Ok(directory)
@@ -155,14 +156,19 @@ mod tests {
             tmp.path().join("missing-home"),
             tmp.path().join("..").join("bad-home"),
         ] {
-            assert!(default_projects_dir_for(
+            let error = default_projects_dir_for(
                 None,
                 Some(invalid.into_os_string()),
                 Some(profile.clone().into_os_string()),
                 None,
                 tmp.path().to_path_buf(),
             )
-            .is_err());
+            .unwrap_err();
+            assert_eq!(error.code, error_codes::IO);
+            assert_eq!(
+                error.suggested_action.as_deref(),
+                Some("Clear the custom Cut home folder or point it to an existing full folder path, then restart Cut.")
+            );
             assert!(!profile.join("ShellX Cut Projects").exists());
         }
     }

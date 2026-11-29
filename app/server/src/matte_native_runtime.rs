@@ -160,11 +160,13 @@ pub(crate) fn regular_file(path: &Path) -> bool {
 }
 
 pub(crate) fn prepared_error(reason: impl Into<String>) -> CutError {
+    let reason = reason.into();
     CutError::new(
         error_codes::SIDECAR,
-        format!("prepared native runtime rejected: {}", reason.into()),
-        "repair or reprepare the declared native runtime and its required model inputs before using Background Removal",
+        format!("Background Removal is unavailable: {reason}"),
+        format!("the prepared Background Removal resources were rejected: {reason}"),
     )
+    .with_suggested_action("Repair or reinstall the Background Removal resources, then try again.")
 }
 
 #[cfg(test)]
@@ -225,6 +227,10 @@ mod tests {
         let expected = hash(b"rvm");
         let error = prepared_rvm_from_context(&context, &python, &instruments).unwrap_err();
         assert!(error.message.contains("Cut-pinned model"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Repair or reinstall the Background Removal resources, then try again.")
+        );
         let runtime =
             prepared_rvm_from_context_with_hash(&context, &python, &instruments, &expected)
                 .unwrap();

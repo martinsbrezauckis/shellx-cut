@@ -28,7 +28,7 @@ pub(super) fn checked_retry(
         } else {
             error_codes::OUT_OF_MEMORY
         };
-        let mut error = CutError::new(
+        let error = CutError::new(
             code,
             format!(
                 "the hardware encoder ({}) failed, and the software encoder ({}) cannot \
@@ -39,8 +39,10 @@ pub(super) fn checked_retry(
                 "hardware: {}; software: {}",
                 fallback.message, refusal.cause
             ),
-        );
-        error.suggested_action = refusal.suggested_action.clone();
+        )
+        .with_suggested_action(refusal.suggested_action.clone().unwrap_or_else(|| {
+            "Free disk space or close other applications, then try the export again.".to_string()
+        }));
         return Err(error);
     }
     let mut preset = retry.preset.clone();
@@ -142,6 +144,7 @@ mod tests {
         assert!(err.message.contains("9.8 GB"), "{}", err.message);
         assert!(err.cause.contains("video memory"), "{}", err.cause);
         assert!(err.suggested_action.is_some());
+        assert_eq!(err.suggested_action, pf.refusal.unwrap().suggested_action);
     }
 
     /// Short but possible: the retry pins 4 encoder threads and says so.

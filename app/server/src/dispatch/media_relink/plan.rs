@@ -150,7 +150,10 @@ pub(super) fn accepted_changes(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "bulk relink accept list repeats an asset",
-            "select each eligible asset once",
+            "the accept list contains the same asset more than once",
+        )
+        .with_suggested_action(
+            "Keep each eligible asset id only once in accept for media.relink_apply.",
         ));
     }
     let mut result = Vec::new();
@@ -163,8 +166,8 @@ pub(super) fn accepted_changes(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("asset '{asset_id}' is not in this offline-media preview"),
-                    "refresh the preview",
-                )
+                    "the asset id is absent from the current offline-media preview",
+                ).with_suggested_action("Call media.relink_preview again, then pass an eligible asset id from that result to media.relink_apply.")
             })?;
         if row.disposition != "eligible_exact_hash" {
             return Err(CutError::new(
@@ -173,8 +176,11 @@ pub(super) fn accepted_changes(
                     "asset '{asset_id}' is {} and cannot be applied",
                     row.disposition
                 ),
-                "only a unique complete-SHA-256 candidate may be selected",
-            ));
+                format!("asset '{asset_id}' has a {} result, so no single matching file is confirmed", row.disposition),
+            )
+            .with_suggested_action(format!(
+                "Choose a folder with one exact matching file for '{}', then run media.relink_preview again.", row.display_name
+            )));
         }
         result.push(RelinkGroupChange {
             asset_id: row.asset_id.clone(),

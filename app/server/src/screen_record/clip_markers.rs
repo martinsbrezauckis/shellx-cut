@@ -74,7 +74,8 @@ fn jsonl_or_legacy_markers(capture_dir: &Path) -> Result<Vec<MarkerSeed>, CutErr
                     legacy.display()
                 ),
                 "legacy studio-events.json is missing, linked, or oversized",
-            ));
+            )
+            .with_suggested_action("Another program may be using this file. Wait a moment and try screen_record.recover again; if it still cannot be read, keep the take and check that the file is local and below 4 MiB."));
         };
         serde_json::from_slice(&bytes)?
     } else {
@@ -208,6 +209,8 @@ pub(crate) fn for_polish(
         Err(_) => return (0, None),
     };
     if markers.is_empty() {
+        // Safe to discard: an empty sidecar only repeats what a missing one
+        // means (no markers for this file), so nothing is lost if it is not written.
         let _ = write_baked_sidecar(baked, baked_hash, Vec::new(), None);
         return (0, None);
     }
@@ -245,6 +248,8 @@ pub(crate) fn for_polish(
             markers.len(),
             if markers.len() == 1 { " was" } else { "s were" },
         );
+        // Safe to discard: the notice is returned to the caller right here, and a
+        // file without a sidecar resolves to no markers, the same as this empty one.
         let _ = write_baked_sidecar(baked, baked_hash, Vec::new(), Some(notice.clone()));
         return (0, Some(notice));
     }
@@ -270,6 +275,19 @@ pub(crate) fn for_polish(
         return (0, notice);
     }
     (added, notice)
+}
+
+/// The sentence for take markers that could not be written beside a file the
+/// timeline will read them from. `None` when there were no markers to lose.
+pub(crate) fn sidecar_failure_notice(count: usize, what: &str, error: &CutError) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{count} take marker{} could not be saved with {what} ({}), so {} may be missing from its clip. Check that the project folder has free space and is not read-only, then try again.",
+            plural(count),
+            error.message,
+            if count == 1 { "it" } else { "they" },
+        )
+    })
 }
 
 pub(crate) fn notice_warnings(notice: &Option<String>) -> Vec<VerbWarning> {
@@ -338,13 +356,18 @@ pub(crate) fn resolve_markers_for_asset(
     let Ok(entries) = std::fs::read_dir(cache) else {
         return Vec::new();
     };
+    let mut read_budget = std::time::Duration::from_millis(1550);
     for entry in entries.flatten().take(MAX_CAPTURE_DIRS_SCAN) {
         let cap_dir = entry.path();
         if !cap_dir.is_dir() {
             continue;
         }
         let link_path = cap_dir.join(RAW_LINK_FILE);
-        let BoundedCacheRead::Bytes(bytes) = read_bounded_cache(&link_path, 64 * 1024) else {
+        let BoundedCacheRead::Bytes(bytes) = cut_core::store::read_bounded_cache_with_budget(
+            &link_path,
+            64 * 1024,
+            &mut read_budget,
+        ) else {
             continue;
         };
         let Ok(link) = serde_json::from_slice::<RawLinkRecord>(&bytes) else {
@@ -432,6 +455,42 @@ pub(crate) fn apply_insert_with_markers(
         set_clip_markers_step(&clip_id, markers),
     ];
     store.apply_lowered("edit.insert", args, actor, rationale, steps, vec![])
+}
+
+/// Stage `edit.insert` with the clip markers [`apply_insert_with_markers`]
+/// would attach, on a recording landing instead of as its own history step.
+/// Returns the staged clip.
+pub(crate) fn stage_insert_with_markers(
+    landing: &mut cut_core::RecordingLanding,
+    project_dir: &Path,
+    args: Value,
+) -> Result<String, CutError> {
+    let asset = args["asset"].as_str().unwrap_or("").to_owned();
+    let track = args["track"].as_str().unwrap_or("").to_owned();
+    let seeds = if should_attach_for_track(landing.project(), &asset, &track) {
+        resolve_markers_for_asset(Some(project_dir), landing.project(), &asset)
+    } else {
+        Vec::new()
+    };
+    let markers = marker_inputs_with_ids(landing.project(), &seeds, 0);
+    let effects = landing.apply("edit.insert", args)?;
+    let clip_id = effects
+        .iter()
+        .find_map(|effect| effect.detail.get("added_clip").and_then(Value::as_str))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            CutError::new(
+                error_codes::CONFLICT,
+                "the recording clip was not created",
+                "the insert did not return a clip identity",
+            )
+            .with_suggested_action("retry adding the recording")
+        })?;
+    if !seeds.is_empty() {
+        let step = set_clip_markers_step(&clip_id, markers);
+        landing.apply(&step.verb, step.args)?;
+    }
+    Ok(clip_id)
 }
 
 /// Dispatch `edit.insert` atomically with any capture/polish/recover clip markers attached.

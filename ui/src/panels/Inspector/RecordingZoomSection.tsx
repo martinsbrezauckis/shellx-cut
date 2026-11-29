@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import InspectorSection from '../../components/inspector/InspectorSection'
 import { callVerb, type RecordingZoomListResult, type RecordingTakeRefreshResult } from '../../lib/client'
 import { runUserVerb } from '../../lib/userActionFeedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Loading, Notice } from '../../ds/feedback'
+import { failureText } from './inspectorFeedback'
 import RecordingZoomControls, { type ZoomPatch } from './RecordingZoomControls'
 import { RecordingZoomList, RecordingZoomRedo, RecordingZoomRefresh } from './RecordingZoomParts'
 import './recording-zoom.css'
@@ -10,9 +14,13 @@ interface RecordingZoomSectionProps {
   clip: string
   revision?: string | null
   timelineAtPlayhead: number | null
+  /** Offered as the step after "Move the playhead onto this clip first." */
+  onGoToClipStart?: () => void
 }
 
-export default function RecordingZoomSection({ clip, revision, timelineAtPlayhead }: RecordingZoomSectionProps) {
+const PLAYHEAD_NOTE = 'Move the playhead onto this clip first.'
+
+export default function RecordingZoomSection({ clip, revision, timelineAtPlayhead, onGoToClipStart }: RecordingZoomSectionProps) {
   const [data, setData] = useState<RecordingZoomListResult | null>(null)
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState(false)
@@ -21,6 +29,12 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
   const [job, setJob] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
   const [renderResult, setRenderResult] = useState('')
+  // The video update is a render of many seconds: only then do the zoom edits
+  // wait (quick edits are never greyed; a second click is ignored while one runs).
+  const [updating, setUpdating] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [reloadTick, setReloadTick] = useState(0)
+  const refreshAnswer = useControl('recording-zoom-refresh')
 
   useEffect(() => { setRenderResult('') }, [clip])
 
@@ -34,12 +48,13 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
         setData(result)
         setSelected((id) => result.segments.some((segment) => segment.id === id)
           ? id : result.segments[0]?.id ?? '')
+        setLoadFailed(false)
       } else {
-        setNote(response.error?.message ?? 'Could not read zooms. Select the clip again to retry.')
+        setLoadFailed(true)
       }
-    })
+    }).catch(() => { if (live) setLoadFailed(true) })
     return () => { live = false }
-  }, [clip, revision, busy])
+  }, [clip, revision, busy, reloadTick])
 
   useEffect(() => {
     if (!job) return
@@ -48,9 +63,9 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
       void callVerb('jobs.status', { job_id: job }).then((response) => {
         if (!live) return
         if (!response.ok || response.result?.state === 'failed') {
-          setNote(response.error?.message ?? response.result?.error?.message
-            ?? 'Update failed. Review the recording and try again.')
+          setNote(failureText(response, 'The video could not be updated. Try again.'))
           setJob(null)
+          setUpdating(false)
           setBusy(false)
         } else if (response.result) {
           setProgress(response.result.progress)
@@ -58,6 +73,7 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
             const result = response.result.result as Partial<RecordingTakeRefreshResult> | null
             setRenderResult(result?.earlier_render?.message ?? 'Earlier video kept so Undo brings it back at once.')
             setJob(null)
+            setUpdating(false)
             setBusy(false)
           }
         }
@@ -75,10 +91,10 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
       if (result && typeof result === 'object' && 'ok' in result && !result.ok) {
         const error = 'error' in result ? result.error : null
         setNote(error && typeof error === 'object' && 'message' in error
-          ? String(error.message) : 'Could not change zooms. Try again.')
+          ? failureText(result as Parameters<typeof failureText>[0], 'The zoom could not be changed. Try again.') : 'The zoom could not be changed. Try again.')
       }
     } catch {
-      setNote('Could not change zooms. Try again.')
+      setNote('The zoom could not be changed. Try again.')
     } finally {
       setBusy(false)
     }
@@ -88,26 +104,28 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
     const response = await runUserVerb('screen_record.zoom_update', {
       clip, id: selected, ...patch,
     }, 'Could not change this zoom.')
-    if (!response?.ok) setNote(response?.error?.message ?? 'Could not change this zoom.')
+    if (!response?.ok) setNote(response ? failureText(response, 'The zoom could not be changed. Try again.') : 'The zoom could not be changed. Try again.')
   })
 
   const refresh = () => {
     if (busy) return
     setBusy(true)
+    setUpdating(true)
     setNote('')
     setRenderResult('')
-    void runUserVerb('screen_record.take_refresh', { clip }, 'Could not update video.')
+    void runUserVerb('screen_record.take_refresh', { clip }, 'The video could not be updated. Try again.')
       .then((response) => {
         if (response?.ok && response.result) {
           setJob(response.result.job_id)
         } else {
           setBusy(false)
-          setNote(response?.error?.message
-            ?? 'Could not update video. Check the recording duration and try again.')
+          setUpdating(false)
+          setNote(response ? failureText(response, 'The video could not be updated. Try again.') : 'The video could not be updated. Try again.')
         }
       }).catch(() => {
         setBusy(false)
-        setNote('Could not update video. Try again.')
+        setUpdating(false)
+        setNote('The video could not be updated. Try again.')
       })
   }
 
@@ -118,54 +136,92 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
       <div className="insp__group">
         {renderResult && <p role="status" className="insp__hint" data-cut-earlier-render>{renderResult}</p>}
         {note && (
-          <p role="status" className="insp__hint">
-            {note} Update video only after resolving this issue.
-          </p>
+          <Notice
+            tone="warning"
+            form="inline"
+            live="polite"
+            actions={note === PLAYHEAD_NOTE && onGoToClipStart
+              ? <Button data-cut-action="recording-zoom-go-to-clip" size="sm" onClick={() => { setNote(''); onGoToClipStart() }}>Go to clip start</Button>
+              : undefined}
+          >{note}</Notice>
         )}
         <RecordingZoomRefresh
           stale={data?.stale ?? false}
           missingVideo={data?.missing_video ?? false}
-          busy={busy}
-          job={job}
+          updating={updating}
           progress={progress}
           refresh={refresh}
+          availability={refreshAnswer}
         />
-        {busy && <p className="insp__hint">Wait for the current zoom change to finish.</p>}
-        {!data && !busy && <p className="insp__hint">Zoom controls are waiting for recording data.</p>}
-        <fieldset className="insp__zoom-fields insp__group" disabled={busy || !data}>
-          <RecordingZoomList segments={data?.segments ?? []} selected={selected} select={setSelected} />
-          {segment && (
-            <RecordingZoomControls
-              key={segment.id}
-              segment={segment}
-              durationMs={data!.duration_ms}
-              update={update}
-              remove={() => void perform(() => runUserVerb('screen_record.zoom_remove', {
-                clip, id: selected,
-              }, 'Could not delete zoom.'))}
-            />
-          )}
-          <button
-            data-cut-action="recording-zoom-add"
-            className="insp__btn"
-            disabled={timelineAtPlayhead === null}
-            title={timelineAtPlayhead === null
-              ? 'Place the playhead inside this clip.' : 'Add a two-second pointer-target zoom'}
-            onClick={() => void perform(() => runUserVerb('screen_record.zoom_add', {
-              clip, timeline_ms: timelineAtPlayhead!, duration_ms: 2000, scale: 2,
-            }, 'Could not add zoom.'))}
-          >
-            Add zoom here
-          </button>
-          <RecordingZoomRedo
-            confirm={confirm}
-            setConfirm={setConfirm}
-            redo={() => void perform(() => runUserVerb('screen_record.zoom_auto', {
-              clip, keep_manual: true,
-            }, 'Could not redo zooms.'))}
-          />
-        </fieldset>
+        {!data && !loadFailed && <Loading label="Reading the zooms…" size="sm" />}
+        {!data && loadFailed && (
+          <Notice
+            tone="warning"
+            form="inline"
+            actions={<Button data-cut-action="recording-zoom-reload" size="sm" onClick={() => { setLoadFailed(false); setReloadTick((n) => n + 1) }}>Try again</Button>}
+          >The zooms could not be read.</Notice>
+        )}
+        {data && (
+          <div className="insp__zoom-fields insp__group">
+            <RecordingZoomList segments={data.segments} selected={selected} select={setSelected} />
+            {/* While the video is rebuilt (seconds) every zoom edit waits under ONE line; quick edits never grey. */}
+            <AvailabilityGroup id="recording-zoom-edit" conditions={{ 'inspector.zoom-updating': updating }} blocked="grey">
+              <ZoomEditArea
+                segment={segment}
+                durationMs={data.duration_ms}
+                confirm={confirm}
+                setConfirm={setConfirm}
+                update={update}
+                remove={() => void perform(() => runUserVerb('screen_record.zoom_remove', {
+                  clip, id: selected,
+                }, 'The zoom could not be deleted. Try again.'))}
+                add={() => {
+                  // The playhead changes with every move: the button stays ready and the click answers.
+                  if (timelineAtPlayhead === null) { setNote(PLAYHEAD_NOTE); return }
+                  void perform(() => runUserVerb('screen_record.zoom_add', {
+                    clip, timeline_ms: timelineAtPlayhead, duration_ms: 2000, scale: 2,
+                  }, 'The zoom could not be added. Try again.'))
+                }}
+                redo={() => void perform(() => runUserVerb('screen_record.zoom_auto', {
+                  clip, keep_manual: true,
+                }, 'The zooms could not be redone. Try again.'))}
+              />
+            </AvailabilityGroup>
+          </div>
+        )}
       </div>
     </InspectorSection>
+  )
+}
+
+// Inside the group the answer is the group's while the video updates, and the track lock's on a locked track.
+function ZoomEditArea({ segment, durationMs, confirm, setConfirm, update, remove, add, redo }: {
+  segment: RecordingZoomListResult['segments'][number] | undefined
+  durationMs: number
+  confirm: boolean
+  setConfirm: (confirm: boolean) => void
+  update: (patch: ZoomPatch) => void
+  remove: () => void
+  add: () => void
+  redo: () => void
+}) {
+  const controlsAnswer = useControl('recording-zoom-controls')
+  const addAnswer = useControl('recording-zoom-add')
+  const redoAnswer = useControl('recording-zoom-redo')
+  return (
+    <>
+      {segment && (
+        <RecordingZoomControls
+          key={segment.id}
+          segment={segment}
+          durationMs={durationMs}
+          availability={controlsAnswer}
+          update={update}
+          remove={remove}
+        />
+      )}
+      <Button data-cut-action="recording-zoom-add" availability={addAnswer} onClick={add}>Add zoom here</Button>
+      <RecordingZoomRedo confirm={confirm} setConfirm={setConfirm} availability={redoAnswer} redo={redo} />
+    </>
   )
 }

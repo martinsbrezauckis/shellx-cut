@@ -26,7 +26,7 @@ and review like a code reviewer reads a PR:
    you shouldn't have made. Fix the rationale or reject it — `edit.restore`
    recomputes and undoes the LATEST timeline op only (deeper targets are
    refused), so skim-reject newest-first as you work; a bad op buried under
-   later edits means `project.revert{to}` and redo from there.
+   later edits can be taken back with `project.revert{to}`; one `project.undo` returns to the timeline from before the restore.
 2. **Duration delta sanity** vs the format budget (10–30% talking-head, 3–8%
    podcast — see the format skills). Outside the band = re-review, don't render.
 3. **Cut clustering**: many ops inside one short region usually means the region

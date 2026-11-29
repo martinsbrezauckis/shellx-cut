@@ -13,8 +13,9 @@ pub(super) fn no_active_take() -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         "no active voiceover take",
-        "start a voiceover from an unlocked audio track first",
+        "no voiceover take is running in this session",
     )
+    .with_suggested_action("Choose an unlocked audio track and call voiceover.start before voiceover.tick, stop, or cancel.")
 }
 
 pub(super) fn phase_after_finalize(finalize: VoiceoverFinalize) -> Phase {
@@ -77,15 +78,16 @@ pub(super) fn claim_preview_bridge<C: VoiceoverCaptureControl>(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover playback bridge cannot be claimed before countdown",
-            "wait until the accepted take requests normal program playback",
-        ));
+            "the accepted take has not reached playback yet",
+        ).with_suggested_action("Call voiceover.tick and wait until the take requests program playback before claiming Preview."));
     }
     let session = active.session.as_mut().ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
             "voiceover take has no durable native session",
-            "only a project-owned native take can claim a Preview bridge epoch",
+            "this take has no saved recording session for Preview",
         )
+        .with_suggested_action("Keep the project and report the take request id.")
     })?;
     session.claim_preview_bridge(&active.take)
 }
@@ -109,8 +111,8 @@ pub(super) fn validate_preview_ack<C>(
         None => Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover playback acknowledgement does not match its take",
-            "acknowledge the exact request and bridge epoch currently awaiting playback",
-        )),
+            "the Preview response does not match the current take",
+        ).with_suggested_action("Call voiceover.tick and use the current Preview request before acknowledging playback.")),
     }
 }
 
@@ -127,8 +129,8 @@ pub(super) fn validate_preview_observation<C>(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover Out is not accepted before recording",
-            "wait until Preview has acknowledged the current voiceover playback claim",
-        ));
+            "the take has not entered its recording phase",
+        ).with_suggested_action("Wait for Preview to acknowledge playback, then call voiceover.tick before submitting Out."));
     }
     match active.session.as_ref() {
         Some(session) => {
@@ -143,7 +145,10 @@ pub(super) fn validate_preview_observation<C>(
         None => Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover Out does not match the active Preview claim",
-            "report Out only with the request id, fingerprint, and epoch that began recording",
+            "the Out observation does not match the recording that started",
+        )
+        .with_suggested_action(
+            "Call voiceover.tick and use the current Preview request when reporting Out.",
         )),
     }
 }

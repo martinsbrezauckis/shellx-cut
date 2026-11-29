@@ -50,7 +50,10 @@ pub(super) fn selected_render_receipt_with_path(
         CutError::new(
             error_codes::IO,
             "could not inspect the project receipt directory",
-            error.to_string(),
+            format!("{}: {error}", receipts.display()),
+        )
+        .with_suggested_action(
+            "Restore access to this project's render history, then repeat the output checks.",
         )
     })?;
     let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
@@ -58,8 +61,9 @@ pub(super) fn selected_render_receipt_with_path(
         CutError::new(
             error_codes::IO,
             "could not inspect the selected render receipt",
-            error.to_string(),
+            format!("{}: {error}", path.display()),
         )
+        .with_suggested_action("Restore access to the selected render history file, or render again before repeating output checks.")
     })?;
     if parent.as_deref() != Some(receipts_dir.as_path()) || !plain {
         return Err(CutError::new(
@@ -91,7 +95,10 @@ pub(super) fn plain_receipt_dir(receipts: &Path) -> Result<(), CutError> {
         CutError::new(
             error_codes::IO,
             "could not inspect the project receipt directory",
-            error.to_string(),
+            format!("{}: {error}", receipts.display()),
+        )
+        .with_suggested_action(
+            "Restore access to this project's render history, then repeat the output checks.",
         )
     })?;
     if !plain {
@@ -118,8 +125,9 @@ pub(super) fn write_verification_receipt(
         return Err(CutError::new(
             error_codes::IO,
             "could not allocate a separate verification receipt",
-            "the render receipt is immutable",
-        ));
+            format!("the output check tried to use reserved render history name '{name}'"),
+        )
+        .with_suggested_action("Report this failed output check with its job id so Cut can correct the saved result name."));
     }
     plain_receipt_dir(receipts)?;
     let path = receipts.join(name);
@@ -127,6 +135,23 @@ pub(super) fn write_verification_receipt(
         &path,
         serde_json::to_vec_pretty(result).map_err(CutError::from)?,
     )
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn reserved_result_name_explains_the_internal_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let err =
+            write_verification_receipt(dir.path(), "render_001.json", &Value::Null).unwrap_err();
+        assert_eq!(err.code, error_codes::IO);
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Report this failed output check with its job id so Cut can correct the saved result name.")
+        );
+    }
 }
 
 pub(super) fn profile_from_receipt(

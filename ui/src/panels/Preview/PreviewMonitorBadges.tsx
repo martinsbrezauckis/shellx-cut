@@ -1,5 +1,6 @@
 import type { ActiveVideo } from './model'
 import type { PosterChip } from './posterChip'
+import { Hint } from '../../components/Hint'
 
 interface PreviewMonitorBadgesProps {
   showVideo: boolean
@@ -41,14 +42,18 @@ export default function PreviewMonitorBadges({
       )}
       {!showVideo && posterActive && showSpinner && <div className="pv-spinner" data-cut-spinner />}
       {!showVideo && posterActive && posterChip && (
-        <div
-          className={posterChip.note ? 'pv-chip pv-chip--note' : 'pv-chip'}
-          title={posterChip.title}
+        <Hint as="div"
+          className={posterChip.kind === 'live-failed' ? 'pv-chip pv-chip--note pv-live-notice' : posterChip.note ? 'pv-chip pv-chip--note' : 'pv-chip'}
+          tip={posterChip.title}
           data-cut-proxy-chip
           data-cut-poster-chip={posterChip.kind}
+          data-cut-preview-media-problem={posterChip.kind === 'live-failed' ? posterChip.kind : undefined}
+          data-cut-preview-media-assets={posterChip.assetId}
         >
-          <span className={proxyBuilding ? 'pv-chip-dot pv-chip-dot--live' : 'pv-chip-dot'} />{posterChip.label}
-        </div>
+          <span className={proxyBuilding ? 'pv-chip-dot pv-chip-dot--live' : 'pv-chip-dot'} />
+          <span data-cut-preview-media-problem-title={posterChip.kind === 'live-failed' ? '' : undefined}>{posterChip.label}</span>
+          {posterChip.kind === 'live-failed' && <span data-cut-preview-media-problem-detail> {posterChip.title}</span>}
+        </Hint>
       )}
     </>
   )

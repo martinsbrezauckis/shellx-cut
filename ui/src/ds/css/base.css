@@ -1,0 +1,89 @@
+/* base.css -- the base layer every family of the shared components builds on (ui/src/ds/base). Tokens only.
+   What is here, once, for every family:
+     .ds-focusable            the focus ring (keyboard focus only; never removed). --inset for rows and items that touch.
+     .ds-greyable             the greyed paint on [aria-disabled="true"] (ink and cursor); --filled adds the fill and line.
+                              Busy ([aria-busy="true"]) shows the progress cursor. Text is never dimmed by opacity.
+     .ds-icon                 icon box sizes (lucide icons in shared components): --sm 14, default 16, --lg 18, --xl 20.
+     .ds-sr-only              text for assistive technology only.
+     .ds-layer, --<kind>      floating elements in the layer root: position and the z-order of the layer tokens.
+     .ds-tip                  Tooltip (variants label and reason).
+     .ds-reason               Reason line; --menu is a menu item's second line.
+     .ds-spinner              the spinner in an icon's place.
+     .ds-on-media             the text colour of the dark media scope (its colour roles are in tokens.css).
+   Families: write hover and pressed rules as  .ds-x:hover:not([aria-disabled="true"])  and variants with ONE class, so
+   the greyed paint (two-part selector) always wins. */
+
+/* ---------- the dark media scope ----------
+   tokens.css gives .ds-on-media the dark colour roles; the inherited text colour is a computed value, so it is set again
+   here, or text that does not set its own colour (a spinner's currentColor) keeps the page theme's ink on the monitor. */
+.ds-on-media { color: var(--ink); }
+
+/* ---------- focus ring ---------- */
+.ds-focusable:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: var(--focus-offset); }
+.ds-focusable--inset:focus-visible { outline-offset: calc(var(--focus-width) * -1); }
+.ds-on-media .ds-focusable:focus-visible, .ds-on-media.ds-focusable:focus-visible { outline-color: var(--media-focus); }
+
+/* ---------- greyed and busy paint ---------- */
+.ds-greyable[aria-disabled="true"] { color: var(--disabled-ink); cursor: not-allowed; }
+.ds-greyable--filled[aria-disabled="true"] { background: var(--disabled-bg); border-color: var(--disabled-line); }
+.ds-greyable[aria-disabled="true"] .ds-icon { color: var(--disabled-ink); }
+.ds-greyable[aria-busy="true"] { cursor: progress; }
+
+/* ---------- icons and assistive text ---------- */
+.ds-icon { width: var(--icon-md); height: var(--icon-md); flex: none; }
+.ds-icon--sm { width: var(--icon-sm); height: var(--icon-sm); }
+.ds-icon--lg { width: var(--icon-lg); height: var(--icon-lg); }
+.ds-icon--xl { width: var(--icon-xl); height: var(--icon-xl); }
+.ds-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------- layers: one root at the end of <body>, z-order from the layer tokens ----------
+   dialog --z-modal; popover and menu above any dialog they open from; toast --z-toast; tooltip above everything.
+   The gap to the anchor and the least distance to the window edge are read by useFloatingPosition from these two
+   properties; a family may set its own on its floating class. */
+.ds-layer { position: fixed; left: 0; top: 0; box-sizing: border-box; --ds-float-offset: var(--space-1_5); --ds-float-margin: var(--space-2); }
+.ds-layer[hidden] { display: none !important; } /* no family rule may show a closed layer */
+.ds-layer[data-ds-detached] { visibility: hidden; }
+.ds-layer--dialog { z-index: var(--z-modal); }
+.ds-layer--popover, .ds-layer--menu { z-index: calc(var(--z-modal) + 1); }
+.ds-layer--toast { z-index: var(--z-toast); }
+.ds-layer--tooltip { z-index: calc(var(--z-toast) + 1); }
+
+/* ---------- tooltip ---------- */
+.ds-tip {
+  display: flex; align-items: flex-start; gap: var(--space-1_5);
+  max-width: min(40ch, calc(100vw - 2 * var(--ds-float-margin)));
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-4); color: var(--ink); border: 1px solid var(--hairline-2); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-pop); font: var(--type-caption); text-align: start; overflow-wrap: anywhere;
+}
+.ds-tip--reason { padding: var(--space-1_5) var(--space-2); }
+.ds-tip__name { display: inline-flex; align-items: center; gap: var(--space-2); }
+.ds-tip--reason .ds-tip__name { color: var(--ink-2); }
+.ds-tip__key {
+  font: var(--type-mono-micro); color: var(--ink-2); background: var(--surface-3);
+  border: 1px solid var(--hairline-2); border-radius: var(--radius-xs); padding: var(--space-0_5) var(--space-1);
+}
+.ds-tip__icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; color: var(--amber); }
+/* a hint with a line break (\n) draws two lines; spaces still collapse and long lines still wrap */
+.ds-tip__label, .ds-tip__reason { white-space: pre-line; }
+.ds-tip__body { display: flex; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
+.ds-tip__reason { color: var(--ink); }
+
+/* ---------- reason line ---------- */
+.ds-reason { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; font: var(--type-caption); color: var(--ink-3); }
+.ds-reason__icon { width: var(--icon-sm); height: var(--icon-sm); flex: none; }
+.ds-reason__text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* the step sits in the sentence's flow: it wraps like a word, its own words never break */
+.ds-reason__next {
+  display: inline; margin: 0 0 0 var(--space-1_5); padding: 0; border: 0; background: none;
+  font: var(--type-caption-strong); color: var(--cut-ink); white-space: nowrap; cursor: pointer;
+  border-radius: var(--radius-xs); transition: var(--transition-control);
+}
+.ds-reason__next:hover { text-decoration: underline; }
+.ds-reason--menu { display: block; margin: 0; font: var(--type-caption); color: var(--ink-3); }
+
+/* ---------- spinner ---------- */
+.ds-spinner { width: var(--icon-md); height: var(--icon-md); flex: none; animation: ds-spin var(--spin-duration) linear infinite; }
+.ds-spinner--sm { width: var(--icon-sm); height: var(--icon-sm); }
+.ds-spinner--lg { width: var(--icon-xl); height: var(--icon-xl); }
+@keyframes ds-spin { to { transform: rotate(360deg); } }

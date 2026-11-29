@@ -47,9 +47,11 @@ fn unsupported_timeline_edit_requires_snapshot_fallback() {
 fn limit_validation_is_closed_and_bounded() {
     assert_eq!(bounded_limit(None).unwrap(), DEFAULT_SYNC_LIMIT);
     assert_eq!(bounded_limit(Some(MAX_SYNC_LIMIT)).unwrap(), MAX_SYNC_LIMIT);
+    let error = bounded_limit(Some(0)).unwrap_err();
+    assert_eq!(error.code, error_codes::INVALID_ARGS);
     assert_eq!(
-        bounded_limit(Some(0)).unwrap_err().code,
-        error_codes::INVALID_ARGS
+        error.suggested_action.as_deref(),
+        Some("Pass a limit from 1 through 512, then request the page again.")
     );
     assert_eq!(
         bounded_limit(Some(MAX_SYNC_LIMIT + 1)).unwrap_err().code,

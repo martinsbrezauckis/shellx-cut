@@ -15,6 +15,14 @@ Each verb's `ui_exposure` value uses one of these supported categories:
 | `internal` | The capability is an implementation detail, not an advertised human or agent feature. | Public references do not present it as available functionality. |
 | `rig_only` | The capability exists only for a deterministic verification rig or fixture. | Public references do not represent it as product availability. |
 
+The agent-only `comment.list` reads comments already shown in the Comments panel.
+`media.index_status` reads legacy visual-search index data; Find moment shows
+coverage using `media.intelligence_status`. `library.use` records explicit use
+telemetry; adding an item to the project already updates that count. These
+verbs remain callable and do not represent separate editor controls.
+`screen_record.autoedit` is also agent-only as a standalone call; the recording
+workflow requests its plan through `screen_record.stop`.
+
 ## Observable product expectations
 
 - A callable supported capability has a machine-readable `schema/verbs.json`
@@ -22,7 +30,11 @@ Each verb's `ui_exposure` value uses one of these supported categories:
 - A visible human capability has a clear editor route and exposes truthful
   state through `ui.open` and `ui.state` when those surfaces apply. Use
   `ui.screenshot` for visual inspection when a screenshot is the relevant
-  observable result.
+  observable result. Its notes identify the picture route and any fallback:
+  on Windows and Linux the desktop app can use its painted view, while other cases use the page.
+  If the window is minimized or hidden, restore it and call `ui.screenshot`
+  again, or use `render.frame` for the composed frame; `ui.state.window_visible`
+  reports the selected window’s visibility.
 - Optional capabilities and installables communicate the user outcome,
   readiness/degraded state, one primary next action, and concise requirements;
   implementation details belong in Advanced details.
@@ -53,7 +65,7 @@ turned into editable takes on demand via Zoom -> Make editable
 goes back and the original video stays.
 
 A separate camera track is on by default for new polished recordings. Select the
-Camera track clip for the Inspector Camera section: corner and centre presets,
+Camera track clip for the Inspector Camera section: corner and center presets,
 size, Circle / Rounded / Rectangle, ring, and Back to as recorded. Move it on the
 preview; split at both ends and delete a piece to hide it for a stretch. Camera
 edits and reset support Undo. Before recording, turn off Edit the camera later (own

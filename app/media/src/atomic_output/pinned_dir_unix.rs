@@ -30,7 +30,10 @@ fn to_cstring(s: &OsStr) -> Result<CString, CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "path component contains an interior NUL byte",
-            "Unix paths cannot contain NUL",
+            "this folder path contains a character that file names cannot contain",
+        )
+        .with_suggested_action(
+            "Choose another export folder with a normal name, then retry export.",
         )
     })
 }
@@ -41,8 +44,9 @@ fn validate_single_component(name: &OsStr) -> Result<CString, CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "expected a single safe directory entry name",
-            name.to_string_lossy().into_owned(),
-        ));
+            "the name is empty, contains a slash, or names the current or parent folder",
+        )
+        .with_suggested_action("Use a single export filename without a slash, '.' or '..'."));
     }
     to_cstring(name)
 }
@@ -53,8 +57,9 @@ fn dir_identity_from_stat(stat: &libc::stat) -> Result<DirIdentity, CutError> {
         return Err(CutError::new(
             error_codes::IO,
             "output directory is not a local plain directory",
-            "expected a directory",
-        ));
+            "the opened output path is a file or other non-folder entry",
+        )
+        .with_suggested_action("choose an existing local folder in Export > Choose folder"));
     }
     Ok(DirIdentity {
         dev: stat.st_dev as u64,
@@ -167,8 +172,8 @@ fn open_component_nofollow(
                 "output directory is not a local plain directory: {}",
                 sofar.display()
             ),
-            "expected a directory",
-        ));
+            "one part of the output path is a file, not a folder",
+        ).with_suggested_action("choose an existing local folder in Export > Choose folder; a file cannot hold the export"));
     }
     Err(output_folder_error(sofar, &err))
 }
@@ -245,7 +250,7 @@ fn harden_owned_project_dir_fd(
                 path.display()
             ),
             "export publication requires a stable directory protected from external writes",
-        ));
+        ).with_suggested_action("Make this project's export folder writable only by your account or trusted users, then retry export."));
     }
     Ok(hardened)
 }
@@ -265,7 +270,7 @@ impl UnixPinnedDir {
                     normalized_path.display()
                 ),
                 "export destination must not be writable by everyone without the sticky bit",
-            ));
+            ).with_suggested_action("choose an export folder whose access is limited to trusted users, then retry export"));
         }
         Ok(pinned)
     }
@@ -279,8 +284,8 @@ impl UnixPinnedDir {
                     "export directory identity changed while exporting: {}",
                     normalized_path.display()
                 ),
-                "refusing publication into a replaced directory handle",
-            ));
+                "the open export folder no longer has its original identity",
+            ).with_suggested_action("choose the intended export folder again and restart the export after the folder stops changing"));
         }
         let (current, _) = walk_no_follow(normalized_path)?;
         if current.identity != self.identity || current.chain != self.chain {
@@ -290,8 +295,8 @@ impl UnixPinnedDir {
                     "export directory parent was moved or replaced while exporting: {}",
                     normalized_path.display()
                 ),
-                "export publication refuses a parent directory that changed mid-export",
-            ));
+                "a parent of the export folder changed while rendering",
+            ).with_suggested_action("choose the intended export folder again after its parent folder stops moving, then restart export"));
         }
         Ok(())
     }

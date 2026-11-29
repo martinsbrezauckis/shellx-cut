@@ -1,7 +1,14 @@
-import { Availability, availabilitySentence } from '../../lib/availability'
+import { useState } from 'react'
+import { Availability, AvailabilityGroup, availabilitySentence, useControl } from '../../lib/availability'
+import { openPermissionSettings } from '../../lib/tauri'
+import type { GreyConditions } from '../../lib/availability'
+import { Button, Segmented, Switch } from '../../ds/controls'
+import { Select, Slider } from '../../ds/inputs'
+import { Loading, Notice } from '../../ds/feedback'
 import { recordingNotice } from './recordingUiModel'
+import { configLockConditions, liveLockConditions, type RecordLock } from './recordLock'
 import {
-  cameraPositionLabel, STUDIO_POSITIONS,
+  cameraPositionLabel, STUDIO_POSITION_GRID,
   type StudioCameraPosition, type StudioCameraShape, type StudioCameraState,
 } from './studioTypes'
 
@@ -28,17 +35,27 @@ export interface CameraCapability {
 }
 
 interface CameraControlProps {
+  /** Why the settings cannot change now (from the page, `recordLockOf`). Without it `disabled` and `liveAdjustDisabled` keep today's one flag. */
+  lock?: RecordLock | null
+  /** `checking` while the first look for cameras runs, `failed` when it failed; without it the camera list is taken as read. */
+  cameraRead?: 'checking' | 'read' | 'failed'
+  /** Pause and resume is on for the next recording: it takes the camera away. */
+  pauseOn?: boolean
+  onRefreshSources?: () => void
+  onStopRecording?: () => void
+  onChoosePolished?: () => void
+  onTurnOffPause?: () => void
   cameraSeparate?: boolean
   onCameraSeparate?: (separate: boolean) => void
   capability: CameraCapability
   enabled: boolean
   deviceId: string | null
-  disabled: boolean
-  rawCapture: boolean
+  disabled?: boolean
+  rawCapture?: boolean
   onEnabled: (enabled: boolean) => void
   onDevice: (deviceId: string) => void
   layout: StudioCameraState
-  liveAdjustDisabled: boolean
+  liveAdjustDisabled?: boolean
   onPosition: (position: StudioCameraPosition) => void
   onShape: (shape: StudioCameraShape) => void
   onSize: (size: number) => void
@@ -65,151 +82,238 @@ export function cameraSelectionError(
   return recordingNotice(selected.detail || `${selected.label} is not ready for recording.`, 'The camera is unavailable. Check its connection and system permissions.')
 }
 
-/** A single guard and explanation for the visible controls and context menu. */
-export function cameraLayoutUnavailableReason(
-  capability: CameraCapability,
-  enabled: boolean,
-  deviceId: string | null,
-  rawCapture: boolean,
-  liveAdjustDisabled: boolean,
-): string | null {
-  if (rawCapture) return 'Switch to Auto-edit to adjust camera layout.'
-  if (liveAdjustDisabled) return 'Wait for the current capture operation to finish.'
-  if (!capability.supported) return recordingNotice(capability.detail || 'Camera layout is unavailable in this build.', 'Camera layout is unavailable with this setup.')
-  if (capability.devices.length === 0) return recordingNotice(capability.detail || 'No camera source is available.', 'No camera is available. Connect a camera and refresh the sources.')
-  if (!enabled) return 'Turn on Camera to adjust its layout.'
-  const selected = capability.devices.find((device) => device.id === deviceId)
-  if (!selected) return 'Choose an available camera source to adjust its layout.'
-  if (selected.state !== 'ready' && selected.state !== 'permission_required') {
-    return recordingNotice(selected.detail || `${selected.label} is not ready for camera layout.`, 'The camera is unavailable. Check its connection and system permissions.')
-  }
-  return null
+const POSITION_GLYPH: Record<StudioCameraPosition, string> = { top_left: '↖', top_right: '↗', bottom_right: '↘', bottom_left: '↙' }
+const SHAPES = [['circle', 'Circle'], ['rounded_rect', 'Rounded rectangle']] as const
+
+interface BodyProps {
+  onStopRecording?: () => void
+  config: GreyConditions
+  live: GreyConditions
+  capability: CameraCapability
+  enabled: boolean
+  deviceId: string | null
+  cameraSeparate: boolean
+  layout: StudioCameraState
+  onEnabled: (enabled: boolean) => void
+  onCameraSeparate?: (separate: boolean) => void
+  onDevice: (deviceId: string) => void
+  onPosition: (position: StudioCameraPosition) => void
+  onShape: (shape: StudioCameraShape) => void
+  onSize: (size: number) => void
+  onReset: () => void
 }
 
-export function CameraControl({
-  cameraSeparate = true,
-  onCameraSeparate,
-  capability,
-  enabled,
-  deviceId,
-  disabled,
-  rawCapture,
-  onEnabled,
-  onDevice,
-  layout,
-  liveAdjustDisabled,
-  onPosition,
-  onShape,
-  onSize,
-  onReset,
-}: CameraControlProps) {
+/** Drawn only when the tab shows its controls, so a replaced tab holds no answer in the registry. */
+function CameraBody({ onStopRecording, config, live, capability, enabled, deviceId, cameraSeparate, layout, onEnabled, onCameraSeparate, onDevice, onPosition, onShape, onSize, onReset }: BodyProps) {
   const selected = capability.devices.find((device) => device.id === deviceId)
-  const canEnable = capability.supported && capability.devices.length > 0 && !rawCapture
   const state = selected?.state ?? (capability.devices.length ? 'missing' : 'unavailable')
-  const layoutReason = cameraLayoutUnavailableReason(capability, enabled, deviceId, rawCapture, liveAdjustDisabled)
-  const layoutDisabled = Boolean(layoutReason)
-
   return (
-    <Availability rule="record.camera" replacement={<p className="rec-settings-tabs__note" role="status">{availabilitySentence('record.camera')} {recordingNotice(capability.detail)}</p>}>
     <div
       className="rec-studio-controls__camera"
       data-cut-studio-camera-status={state}
       data-cut-studio-camera-available={capability.supported ? 'true' : 'false'}
       data-cut-rec-camera-enabled={enabled ? 'true' : 'false'}
     >
-      <label className="rec-studio-controls__camera-toggle">
-        <span>
-          <strong>Camera</strong>
-          <small>{rawCapture ? 'Available in Auto-edit mode' : 'Include a camera take'}</small>
-        </span>
-        <input
-          type="checkbox"
-          data-cut-rec-camera-toggle
-          data-cut-action="record-camera-toggle"
-          checked={enabled && !rawCapture}
-          disabled={disabled || rawCapture || (!enabled && !canEnable)}
-          onChange={(event) => onEnabled(event.target.checked)}
-        />
-      </label>
-
-      <label className="rec-studio-controls__camera-toggle">
-        <span>
-          <strong>Edit the camera later (own track)</strong>
-          <small>{cameraSeparate
-            ? 'The camera gets its own Camera track in Edit; you can move, resize, cut or hide it.'
-            : 'The camera is drawn into the video as recorded.'}</small>
-          {!enabled && <small id="rec-camera-separate-reason">Turn on Camera to edit it later.</small>}
-        </span>
-        <input type="checkbox" data-cut-action="rec-camera-separate" data-cut-rec-camera-separate checked={cameraSeparate}
-          disabled={disabled || rawCapture || !enabled || !canEnable}
-          aria-describedby={!enabled ? 'rec-camera-separate-reason' : undefined}
-          onChange={(event) => onCameraSeparate?.(event.target.checked)} />
-      </label>
-
-      {!canEnable ? (
-        <div className="rec-camera-layout" data-cut-rec-camera-layout data-cut-rec-camera-layout-disabled="true">
-          <p className="rec-camera-layout__reason" id="rec-camera-layout-reason" role="status"
-            data-cut-rec-camera-layout-reason data-cut-studio-camera-unavailable="">{layoutReason}</p>
-        </div>
-      ) : <>
-      <label className="rec-studio-controls__group">
-          <span className="rec-studio-controls__label">Camera source</span>
-          <select
-            className="rec__select rec-studio-controls__select"
-            data-cut-rec-camera-device
-            value={deviceId ?? ''}
-            disabled={disabled || rawCapture || !capability.supported || capability.devices.length === 0 || !enabled}
-            onChange={(event) => onDevice(event.target.value)}
-          >
-            {capability.devices.length === 0
-              ? <option value="">No camera available</option>
-              : !selected && <option value="">Choose camera</option>}
-            {capability.devices.map((device) => (
-              <option key={device.id} value={device.id}>{device.label}</option>
-            ))}
-          </select>
-          <small data-cut-rec-camera-state={state}>{recordingNotice(selected?.detail ?? (capability.devices.length ? 'Choose an available camera source.' : capability.detail), 'The camera is unavailable. Check its connection and system permissions.')}</small>
-      </label>
-
-      <div className="rec-camera-layout" data-cut-rec-camera-layout data-cut-rec-camera-layout-disabled={layoutDisabled ? 'true' : 'false'}>
-        {layoutReason && <p className="rec-camera-layout__reason" id="rec-camera-layout-reason" role="status" data-cut-rec-camera-layout-reason data-cut-studio-camera-unavailable={!canEnable ? '' : undefined}>{layoutReason}</p>}
-        <span className="rec-studio-controls__label">Camera position</span>
-        <div className="rec-camera-layout__corners" role="group" aria-label="Camera position" aria-describedby={layoutReason ? 'rec-camera-layout-reason' : undefined}>
-          {STUDIO_POSITIONS.map((position) => (
-            <button
-              key={position}
-              type="button"
-              data-cut-rec-camera-position={position}
-              aria-pressed={layout.position === position}
-              disabled={layoutDisabled}
-              title={layoutReason ?? `Move camera to ${cameraPositionLabel(position).toLowerCase()}`}
-              onClick={() => onPosition(position)}
-            >{({ top_left: '↖', top_right: '↗', bottom_right: '↘', bottom_left: '↙' })[position]} {cameraPositionLabel(position)}</button>
-          ))}
-        </div>
-        <button type="button" className="rec-camera-layout__reset" data-cut-action="record-camera-layout-reset"
-          disabled={layoutDisabled} title={layoutReason ?? 'Restore this scene’s camera layout'} onClick={onReset}>Reset camera layout</button>
-        <span className="rec-studio-controls__label">Camera shape</span>
-        <div className="rec-camera-layout__shapes" role="group" aria-label="Camera shape" aria-describedby={layoutReason ? 'rec-camera-layout-reason' : undefined}>
-          {(['circle', 'rounded_rect'] as const).map((shape) => (
-            <button key={shape} type="button" data-cut-rec-camera-shape={shape}
-              aria-pressed={layout.shape === shape} disabled={layoutDisabled}
-              title={layoutReason ?? `Set camera shape to ${shape === 'circle' ? 'circle' : 'rounded rectangle'}`}
-              onClick={() => onShape(shape)}>{shape === 'circle' ? 'Circle' : 'Rounded rectangle'}</button>
-          ))}
-        </div>
-        <label className="rec-camera-layout__size">
-          <span className="rec-studio-controls__label">Camera size <output data-cut-rec-camera-size-value>{Math.round(layout.size * 100)}%</output></span>
-          <input data-cut-rec-camera-size type="range" min="12" max="50" step="1"
-            value={Math.round(layout.size * 100)} disabled={layoutDisabled}
-            title={layoutReason ?? `Camera size ${Math.round(layout.size * 100)}%`}
-            aria-describedby={layoutReason ? 'rec-camera-layout-reason' : undefined}
-            onChange={(event) => onSize(Number(event.target.value) / 100)} />
-        </label>
-      </div>
-      </>}
-
+      <AvailabilityGroup id="record-camera-config" blocked="grey" conditions={config} onNext={onStopRecording} linePlace="end">
+        <CameraSwitch config={config} enabled={enabled} onEnabled={onEnabled} />
+        {enabled && <CameraOptions config={config} capability={capability} deviceId={deviceId} cameraSeparate={cameraSeparate} state={state} onCameraSeparate={onCameraSeparate} onDevice={onDevice} />}
+      </AvailabilityGroup>
+      {enabled && (
+        <AvailabilityGroup id="record-camera-layout" blocked="grey" conditions={live} linePlace="end">
+          <CameraLayout live={live} layout={layout} onPosition={onPosition} onShape={onShape} onSize={onSize} onReset={onReset} />
+        </AvailabilityGroup>
+      )}
     </div>
+  )
+}
+
+/** The camera switch: its answer is read inside its group, so a greyed group greys it. */
+function CameraSwitch({ config, enabled, onEnabled }: { config: GreyConditions; enabled: boolean; onEnabled: (enabled: boolean) => void }) {
+  const toggle = useControl('record-camera-toggle', config)
+  return (
+    <Switch
+      label="Camera"
+      hint="Include a camera take"
+      data-cut-rec-camera-toggle
+      data-cut-action="record-camera-toggle"
+      checked={enabled}
+      availability={toggle}
+      onChange={(event) => onEnabled(event.target.checked)}
+    />
+  )
+}
+
+/** "Edit later" and the source list: drawn only while the camera is on. */
+function CameraOptions({ config, capability, deviceId, cameraSeparate, state, onCameraSeparate, onDevice }: {
+  config: GreyConditions
+  capability: CameraCapability
+  deviceId: string | null
+  cameraSeparate: boolean
+  state: string
+  onCameraSeparate?: (separate: boolean) => void
+  onDevice: (deviceId: string) => void
+}) {
+  const selected = capability.devices.find((device) => device.id === deviceId)
+  const separate = useControl('rec-camera-separate', config)
+  const device = useControl('rec-camera-device', config)
+  const [privacyLine, setPrivacyLine] = useState<string | null>(null)
+  // A missing camera permission: the step that opens the system's privacy page, at the sentence that names it.
+  const permissionMissing = selected?.state === 'permission_denied' || selected?.state === 'permission_required'
+  const openPrivacy = async () => {
+    const reply = await openPermissionSettings('camera')
+    setPrivacyLine(reply.status === 'opened'
+      ? 'The privacy settings are open. Allow ShellX Cut to use the camera, then check again.'
+      : `${reply.cause} ${reply.suggested_action}`)
+  }
+  return (
+    <>
+      <Switch
+        label="Edit the camera later (own track)"
+        hint={cameraSeparate
+          ? 'The camera gets its own Camera track in Edit; you can move, resize, cut or hide it.'
+          : 'The camera is drawn into the video as recorded.'}
+        data-cut-action="rec-camera-separate"
+        data-cut-rec-camera-separate
+        checked={cameraSeparate}
+        availability={separate}
+        onChange={(event) => onCameraSeparate?.(event.target.checked)}
+      />
+      <div className="rec-studio-controls__group">
+        <Select
+          label="Camera source"
+          size="sm"
+          placeholder="Choose camera"
+          value={selected ? deviceId : ''}
+          options={capability.devices.map((item) => ({ value: item.id, label: item.label }))}
+          availability={device}
+          data-cut-action="rec-camera-device"
+          data-cut-rec-camera-device
+          onChange={(value) => onDevice(value)}
+        />
+        <small data-cut-rec-camera-state={state}>{recordingNotice(selected?.detail ?? 'Choose an available camera source.', 'The camera is unavailable. Check its connection and system permissions.')}</small>
+        {permissionMissing && (
+          <>
+            <Button size="sm" data-cut-action="record-camera-privacy-settings" data-cut-rec-permission-settings="camera" onClick={() => void openPrivacy()}>Open privacy settings</Button>
+            {privacyLine && <small role="status" data-cut-rec-permission-settings-result="camera">{privacyLine}</small>}
+          </>
+        )}
+      </div>
+    </>
+  )
+}
+
+/** Where the camera sits and how big: drawn only while the camera is on. */
+function CameraLayout({ live, layout, onPosition, onShape, onSize, onReset }: {
+  live: GreyConditions
+  layout: StudioCameraState
+  onPosition: (position: StudioCameraPosition) => void
+  onShape: (shape: StudioCameraShape) => void
+  onSize: (size: number) => void
+  onReset: () => void
+}) {
+  const position = useControl('record-camera-position', live)
+  const shape = useControl('record-camera-shape', live)
+  const size = useControl('rec-camera-size', live)
+  const reset = useControl('record-camera-layout-reset', live)
+  const sizePercent = Math.round(layout.size * 100)
+  return (
+    <div className="rec-camera-layout" data-cut-rec-camera-layout data-cut-rec-camera-layout-disabled={position.state !== 'ready' ? 'true' : 'false'}>
+      <span className="rec-studio-controls__label">Camera position</span>
+      <Segmented
+        label="Camera position"
+        mode="toggle"
+        variant="wrap"
+        size="sm"
+        className="rec-camera-layout__corners"
+        value={layout.position}
+        onChange={(value) => onPosition(value as StudioCameraPosition)}
+        options={STUDIO_POSITION_GRID.map((corner) => ({
+          value: corner,
+          label: `${POSITION_GLYPH[corner]} ${cameraPositionLabel(corner)}`,
+          tooltip: `Move camera to ${cameraPositionLabel(corner).toLowerCase()}`,
+          availability: position,
+          props: { 'data-cut-action': 'record-camera-position', 'data-cut-rec-camera-position': corner },
+        }))}
+      />
+      <Button
+        size="sm"
+        className="rec-camera-layout__reset"
+        data-cut-action="record-camera-layout-reset"
+        tooltip="Restore this scene’s camera layout"
+        availability={reset}
+        onClick={onReset}
+      >Reset camera layout</Button>
+      <span className="rec-studio-controls__label">Camera shape</span>
+      <Segmented
+        label="Camera shape"
+        mode="toggle"
+        variant="wrap"
+        size="sm"
+        value={layout.shape}
+        onChange={(value) => onShape(value as StudioCameraShape)}
+        options={SHAPES.map(([value, label]) => ({
+          value,
+          label,
+          tooltip: `Set camera shape to ${value === 'circle' ? 'circle' : 'rounded rectangle'}`,
+          availability: shape,
+          props: { 'data-cut-action': 'record-camera-shape', 'data-cut-rec-camera-shape': value },
+        }))}
+      />
+      <div className="rec-camera-layout__size">
+        <span className="rec-studio-controls__label">Camera size <output data-cut-rec-camera-size-value>{sizePercent}%</output></span>
+        <Slider
+          aria-label="Camera size"
+          data-cut-action="rec-camera-size"
+          data-cut-rec-camera-size
+          min={12}
+          max={50}
+          step={1}
+          value={sizePercent}
+          availability={size}
+          formatValue={(value) => `${value}%`}
+          onChange={(value) => onSize(value / 100)}
+        />
+      </div>
+    </div>
+  )
+}
+
+export function CameraControl({
+  lock, cameraRead = 'read', pauseOn = false, onRefreshSources, onStopRecording, onChoosePolished, onTurnOffPause,
+  cameraSeparate = true,
+  onCameraSeparate,
+  capability,
+  enabled,
+  deviceId,
+  disabled = false,
+  rawCapture = false,
+  onEnabled,
+  onDevice,
+  layout,
+  liveAdjustDisabled = false,
+  onPosition,
+  onShape,
+  onSize,
+  onReset,
+}: CameraControlProps) {
+  const noCamera = cameraRead !== 'checking' && (!capability.supported || capability.devices.length === 0)
+  return (
+    <Availability rule="record.camera" replacement={<Notice tone="neutral" className="rec-settings-tabs__note">{availabilitySentence('record.camera')}</Notice>}>
+    {cameraRead === 'checking' ? <Loading label="Looking for cameras" /> : (
+    <AvailabilityGroup id="record-camera-none" blocked="replace" conditions={{ 'record.camera-none': noCamera }} onNext={onRefreshSources}>
+    {/* Raw mode and Pause and resume: the page's own group replaces this tab first; this one only keeps the tab honest on its own. */}
+    <AvailabilityGroup id="record-camera-mode" blocked="replace" conditions={{ 'record.pause-on': pauseOn, 'record.raw-mode': rawCapture }} onNext={pauseOn ? onTurnOffPause : onChoosePolished}>
+      <CameraBody
+        config={configLockConditions(lock, disabled)}
+        live={liveLockConditions(lock, liveAdjustDisabled)}
+        onStopRecording={lock === 'recording' ? onStopRecording : undefined}
+        capability={capability} enabled={enabled} deviceId={deviceId} cameraSeparate={cameraSeparate} layout={layout}
+        onEnabled={onEnabled} onCameraSeparate={onCameraSeparate} onDevice={onDevice}
+        onPosition={onPosition} onShape={onShape} onSize={onSize} onReset={onReset}
+      />
+    </AvailabilityGroup>
+    </AvailabilityGroup>
+    )}
     </Availability>
   )
 }

@@ -84,3 +84,15 @@ export function errorText(
   if (!action) return reason
   return dedupeSentences([reason, formatSentence(action)])
 }
+
+/** An engine refusal as one line for a person: its message, then its next step
+ *  (CutError.suggested_action) after " · ". Without a next step: the message alone.
+ *  Both parts are the engine's own words; the code is never part of this line. */
+export function messageWithNextStep(
+  error: { message?: string | null; suggested_action?: string | null } | null | undefined,
+  fallback: string,
+): string {
+  const message = error?.message?.trim() || fallback
+  const action = error?.suggested_action?.trim()
+  return action ? `${message} · ${action}` : message
+}

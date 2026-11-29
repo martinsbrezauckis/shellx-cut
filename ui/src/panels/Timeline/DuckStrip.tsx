@@ -9,7 +9,7 @@ const DuckStrip = memo(function DuckStrip({ w, zoom }: { w: GainWindow; zoom: nu
   const wing = msToPx(w.attack_ms, zoom)
   const left = msToPx(w.range_ms[0], zoom) - wing
   const total = plateauW + 2 * wing
-  const dim = 'rgba(5,5,5,.55)'
+  const dim = 'var(--tl-duck-dim)'
   return (
     <div
       className="tl-duck"
@@ -17,7 +17,7 @@ const DuckStrip = memo(function DuckStrip({ w, zoom }: { w: GainWindow; zoom: nu
       style={{
         left,
         width: total,
-        background: `linear-gradient(90deg, rgba(5,5,5,0) 0px, ${dim} ${wing}px, ${dim} ${wing + plateauW}px, rgba(5,5,5,0) ${total}px)`,
+        background: `linear-gradient(90deg, transparent 0px, ${dim} ${wing}px, ${dim} ${wing + plateauW}px, transparent ${total}px)`,
       }}
     >
       {plateauW >= 40 && <span className="tl-duck-label">{w.db.toFixed(0)} dB</span>}

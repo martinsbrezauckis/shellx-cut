@@ -109,3 +109,12 @@ fn replay_view_refuses_an_externally_changed_journal() {
     let page_error = log.page_after(None, 1, 1024).unwrap_err();
     assert_eq!(page_error.code, crate::error::codes::CONFLICT);
 }
+
+#[test]
+fn reused_history_id_explains_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = OpLog::open(&dir.path().join("ops.jsonl")).unwrap();
+    log.append(&op("project.create")).unwrap();
+    let error = log.append(&op("project.create")).unwrap_err();
+    assert_eq!(error.suggested_action.as_deref(), Some("Reopen the project and retry the change; if the problem persists, report this message."));
+}

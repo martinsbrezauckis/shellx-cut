@@ -80,8 +80,11 @@ fn start_private_selected(
     {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "private Windows pause capture has an unsupported stream selection",
-            "the private pause pilot can own only exact screen video plus sealed microphone/system audio",
+            "the requested recording sources cannot be paused together",
+            "the selection contains sources other than screen, microphone, or system audio",
+        )
+        .with_suggested_action(
+            "Select the screen and optional microphone or system audio, then try again.",
         ));
     }
     let admission = windows_pause_private_admission::admit(
@@ -101,8 +104,11 @@ fn start_private_selected(
     .map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "private Windows pause capture requires exact selected streams",
-            "the private pause pilot cannot seal every requested recording stream",
+            "the requested recording sources cannot be paused together",
+            "the selected sources cannot all be saved for a paused recording",
+        )
+        .with_suggested_action(
+            "Select the screen and optional microphone or system audio, then try again.",
         )
     })?;
     let backend_project_dir = project_dir.clone();

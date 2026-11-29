@@ -92,6 +92,15 @@ export const STUDIO_POSITIONS: StudioCameraPosition[] = [
   'bottom_left',
 ]
 
+/** The four corners as the panel draws them, in SCREEN order: top row left to right, then bottom row left to right
+ * (a 2 x 2 grid). STUDIO_POSITIONS above is the order the keyboard cycles through (clockwise). */
+export const STUDIO_POSITION_GRID: StudioCameraPosition[] = [
+  'top_left',
+  'top_right',
+  'bottom_left',
+  'bottom_right',
+]
+
 export function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.min(1, Math.max(0, value))
@@ -111,10 +120,6 @@ export function cameraPositionLabel(position: StudioCameraPosition): string {
   }
 }
 
-export function backgroundLabel(background: StudioBackground): string {
-  return studioBackgroundPreset(background).label
-}
-
 export function placementForPosition(position: StudioCameraPosition, size: number): { x: number; y: number } {
   const margin = 0.04
   const normalizedWidth = clampCameraSize(size) * (9 / 16)
@@ -126,15 +131,6 @@ export function placementForPosition(position: StudioCameraPosition, size: numbe
     case 'bottom_right': return { x: right, y: bottom }
     case 'bottom_left': return { x: margin, y: bottom }
   }
-}
-
-export function closestPosition(x: number, y: number): StudioCameraPosition {
-  const horizontal = x < 0.5 ? 'left' : 'right'
-  const vertical = y < 0.5 ? 'top' : 'bottom'
-  if (vertical === 'top' && horizontal === 'left') return 'top_left'
-  if (vertical === 'top' && horizontal === 'right') return 'top_right'
-  if (vertical === 'bottom' && horizontal === 'left') return 'bottom_left'
-  return 'bottom_right'
 }
 
 export function defaultStudioState(): StudioState {

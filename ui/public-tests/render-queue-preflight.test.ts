@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { PregateReport } from '../src/lib/client'
 import { register } from 'node:module'
 register('./lib/css-module-loader.mjs', import.meta.url)
-const { default: PreflightWarning } = await import('../src/topbar/PreflightWarning')
+const { PreflightWarningContent: PreflightWarning } = await import('../src/topbar/PreflightWarning')
 const { resourceRisks, runVideoPreflightAction, withResourceRisks } = await import('../src/topbar/videoPreflight')
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -40,7 +40,7 @@ const blockedHtml = renderToStaticMarkup(React.createElement(PreflightWarning, {
 assert.match(blockedHtml, /data-cut-pregate-blocked="false"/)
 assert.doesNotMatch(blockedHtml, /data-cut-pregate-continue="true" disabled=""/, 'quality predictions allow explicit override')
 assert.match(blockedHtml, /Queue anyway/)
-assert.match(blockedHtml, /Review before export/)
+assert.match(readFileSync(new URL('../src/topbar/PreflightWarning.tsx', import.meta.url), 'utf8'), /title="Review before export"/, 'the dialog is titled Review before export (the title belongs to the shared Dialog)')
 assert.match(blockedHtml, /screen recording/)
 assert.match(blockedHtml, /0s-29.2s/)
 assert.doesNotMatch(blockedHtml, /13066ms frozen of source|pregate FAIL|<code>/, 'Details uses plain check wording and the timeline range')

@@ -30,6 +30,9 @@ fn normalize_lexical_abs(dir: &Path) -> Result<PathBuf, CutError> {
             error_codes::INVALID_ARGS,
             format!("output directory contains '..': {}", dir.display()),
             "parent-directory traversal is refused when pinning an export directory",
+        )
+        .with_suggested_action(
+            "choose the export folder directly in Export > Choose folder, without '..' in its path",
         ));
     }
     let abs = if dir.as_os_str().is_empty() {

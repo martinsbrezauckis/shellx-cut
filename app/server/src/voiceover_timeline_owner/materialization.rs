@@ -21,7 +21,10 @@ pub(super) fn sealed_materialization<C: VoiceoverCaptureControl>(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover take is not sealed yet",
-            "wait for native microphone finalization before importing the WAV",
+            "the microphone recording has not finished saving",
+        )
+        .with_suggested_action(
+            "Continue voiceover.tick with the active owner claim until its phase is placed or failed.",
         ));
     };
     match outcome {
@@ -37,8 +40,11 @@ pub(super) fn sealed_materialization<C: VoiceoverCaptureControl>(
         }),
         other => Err(CutError::new(
             error_codes::CONFLICT,
-            "voiceover produced no placeable WAV",
-            format!("terminal outcome: {other:?}"),
+            "Voiceover produced no audio to place",
+            format!("the recording ended with outcome {other:?}"),
+        )
+        .with_suggested_action(
+            "Check the microphone and record a new take if audio is still needed.",
         )),
     }
 }

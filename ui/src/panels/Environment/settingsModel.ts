@@ -54,7 +54,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategory[] = [
   {
     id: 'editing',
     label: 'Editing',
-    description: 'Keyboard shortcuts and editor behaviour.',
+    description: 'Keyboard shortcuts and editor behavior.',
     keywords: ['keyboard', 'shortcut', 'keymap', 'remap', 'timeline'],
   },
   {
@@ -155,17 +155,25 @@ const TOOLCHAIN_CARD_HINTS: Record<string, { missing: string; degraded: string }
   },
 }
 
-function safePersonHint(card: DoctorCard): string {
+/** The card's own hint when it is plain words a person can read; null when it holds agent instructions or verb names. */
+export function personSafeHint(card: DoctorCard): string | null {
   const hint = card.hint?.trim()
   if (
     hint
     && !hint.includes('system.')
+    && !hint.includes('verify.')
     && !hint.includes('{')
     && !hint.includes('Settings ->')
     && !isAgentInstruction(hint)
   ) {
     return hint
   }
+  return null
+}
+
+function safePersonHint(card: DoctorCard): string {
+  const hint = personSafeHint(card)
+  if (hint) return hint
   return `${cardLabel(card).title} needs attention. Open Settings to check it.`
 }
 

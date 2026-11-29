@@ -5,8 +5,17 @@ export interface ManualFeatureTarget {
   surface?: UiSurfaceId
   openSelector?: string
   selector?: string
+  /** A visible prerequisite when the exact control is absent. */
+  fallbackSelector?: string
+  fallbackGuidance?: 'requirement' | 'description'
+  fallbackHint?: string
+  fallbackWhileLoading?: string
   precision: 'exact' | 'surface'
   unavailable?: string
+  /** Select the first clip of the open project before revealing: the control is greyed or absent without a selection. */
+  selectDemoClip?: boolean
+  /** A passive opener (a menu button) pressed only when the target is not visible yet: the control sits in an overflow menu. */
+  overflowOpenSelector?: string
 }
 
 /**
@@ -29,6 +38,21 @@ function exact(
     ...(surface ? { surface } : {}),
     ...(openSelector ? { openSelector } : {}),
   }
+}
+
+/** The entry's control is greyed or absent until a clip is selected, as for a person: the Manual selects the demo clip first. */
+function withClip(target: ManualFeatureTarget): ManualFeatureTarget {
+  return { ...target, selectDemoClip: true }
+}
+
+/** At the Manual's width the timeline toolbar moves its last controls into the More menu: open it when the control is not in the bar. */
+function inToolbarMore(target: ManualFeatureTarget): ManualFeatureTarget {
+  return { ...target, overflowOpenSelector: '[data-cut-action="timeline-more"]' }
+}
+
+/** Point to a real prerequisite when the exact control is absent in this state. */
+function withFallback(target: ManualFeatureTarget, fallbackSelector: string, fallbackGuidance?: 'requirement' | 'description', fallbackHint?: string, fallbackWhileLoading?: string): ManualFeatureTarget {
+  return { ...target, fallbackSelector, fallbackGuidance, fallbackHint, fallbackWhileLoading }
 }
 
 /** A documented workflow or contextual menu has a truthful nearest surface, not one exact control. */
@@ -77,17 +101,17 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.gpu', '[data-cut-gpu-toggle]'),
 
   exact('cut.header.title.add', '[data-cut-title-apply]', 'title'),
-  exact('cut.header.title.templates', '[data-cut-title-template]', 'title'),
+  withFallback(exact('cut.header.title.templates', '[data-cut-title-template]', 'title'), '[data-cut-title-mode="animated"]', undefined, 'Choose Animated'),
   exact('cut.header.title.lower_third', '[data-cut-title-preset]', 'title'),
   exact('cut.header.shape.rectangle', '[data-cut-shape-kind-opt="rect"]', 'shape'),
   exact('cut.header.shape.circle', '[data-cut-shape-kind-opt="ellipse"]', 'shape'),
   exact('cut.header.shape.arrow', '[data-cut-shape-kind-opt="arrow"]', 'shape'),
-  exact('cut.header.region_mask.face', '[data-cut-mask-preset="face"]', 'mask'),
-  exact('cut.header.region_mask.rectangle', '[data-cut-mask-preset="rectangle"]', 'mask'),
-  exact('cut.header.region_mask.plate', '[data-cut-mask-preset="plate"]', 'mask'),
-  exact('cut.header.region_mask.duration', '[data-cut-mask-duration-mode="timed"]', 'mask'),
-  exact('cut.header.region_mask.custom', '[data-cut-mask-preset="custom"]', 'mask'),
-  exact('cut.header.region_mask.apply', '[data-cut-mask-apply]', 'mask'),
+  withClip(exact('cut.header.region_mask.face', '[data-cut-mask-preset="face"]', 'mask')),
+  withClip(exact('cut.header.region_mask.rectangle', '[data-cut-mask-preset="rectangle"]', 'mask')),
+  withClip(exact('cut.header.region_mask.plate', '[data-cut-mask-preset="plate"]', 'mask')),
+  withClip(exact('cut.header.region_mask.duration', '[data-cut-mask-duration-mode="timed"]', 'mask')),
+  withClip(exact('cut.header.region_mask.custom', '[data-cut-mask-preset="custom"]', 'mask')),
+  withClip(exact('cut.header.region_mask.apply', '[data-cut-mask-apply]', 'mask')),
   exact('cut.header.music.add', '[data-cut-musicbed-apply]', 'music'),
   exact('cut.header.music.duck', '[data-cut-musicbed-duck]', 'music'),
   exact('cut.header.mixer.gain', '[data-cut-mixer-fader]', 'audio'),
@@ -95,22 +119,22 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.mixer.mute_solo', '[data-cut-mixer-mute], [data-cut-mixer-solo]', 'audio'),
   exact('cut.header.mixer.eq', '[data-cut-inspector-eq]', 'properties'),
   exact('cut.header.mixer.cleanup', '[data-cut-inspector-cleanup]', 'properties'),
-  exact('cut.header.repurpose.highlights', '[data-cut-clips-list]', 'clips'),
-  exact('cut.header.repurpose.vertical', '[data-cut-clips-platform="9:16"]', 'clips'),
-  exact('cut.header.repurpose.variants', '[data-cut-clips-platforms]', 'clips'),
+  withFallback(exact('cut.header.repurpose.highlights', '[data-cut-clips-list]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
+  withFallback(exact('cut.header.repurpose.vertical', '[data-cut-clips-platform="9:16"]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
+  withFallback(exact('cut.header.repurpose.variants', '[data-cut-clips-platforms]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
   exact('cut.header.autopilot.plan', '[data-cut-autopilot-run]', 'autopilot'),
-  exact('cut.header.autopilot.apply', '[data-cut-autopilot-apply]', 'autopilot'),
+  withFallback(exact('cut.header.autopilot.apply', '[data-cut-autopilot-apply]', 'autopilot'), '[data-cut-autopilot-run]', 'requirement'),
   exact('cut.header.recipes.browse', '[data-cut-recipes-list]', 'recipes'),
-  exact('cut.header.recipes.edit_for_clarity', '[data-cut-recipe="edit-for-clarity"]', 'recipes'),
-  exact('cut.header.recipes.describe', '[data-cut-recipe]', 'recipes'),
-  exact('cut.header.recipes.run', '[data-cut-recipe-run]', 'recipes'),
-  exact('cut.header.recipes.phone_cleanup', '[data-cut-recipe="phone-clip-cleanup"]', 'recipes'),
-  exact('cut.header.recipes.social_bundle', '[data-cut-recipe="social-short-bundle"]', 'recipes'),
-  exact('cut.header.recipes.privacy_mask', '[data-cut-recipe="area-privacy-mask"]', 'recipes'),
-  exact('cut.header.recipes.captions', '[data-cut-recipe="add-captions"]', 'recipes'),
-  exact('cut.header.recipes.youtube_export', '[data-cut-recipe="youtube-export"]', 'recipes'),
-  exact('cut.header.recipes.tiktok_export', '[data-cut-recipe="tiktok-export"]', 'recipes'),
-  exact('cut.header.assemble.prompt', '[data-cut-assemble-prompt]', 'assemble'),
+  withFallback(exact('cut.header.recipes.edit_for_clarity', '[data-cut-recipe="edit-for-clarity"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.describe', '[data-cut-recipe]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.run', '[data-cut-recipe-run]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.phone_cleanup', '[data-cut-recipe="phone-clip-cleanup"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.social_bundle', '[data-cut-recipe="social-short-bundle"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.privacy_mask', '[data-cut-recipe="area-privacy-mask"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.captions', '[data-cut-recipe="add-captions"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.youtube_export', '[data-cut-recipe="youtube-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.recipes.tiktok_export', '[data-cut-recipe="tiktok-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
+  withFallback(exact('cut.header.assemble.prompt', '[data-cut-assemble-prompt]', 'assemble'), '[data-cut-assemble-mode-opt="repurpose"]', 'description'),
   exact('cut.header.assemble.sources', '[data-cut-assemble-asset]', 'assemble'),
   exact('cut.header.assemble.draft', '[data-cut-assemble-run]', 'assemble'),
   // Storyboard planning is the Generate > Storyboard surface; the header
@@ -124,10 +148,12 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.comments.resolve', '[data-cut-action="comment-done"]', 'comments'),
 
   // Render and export. Only the two menu toggles are passive bridge openers.
-  exact('cut.top.render', '[data-cut-render-menu]', undefined, '[data-cut-render-opts]'),
-  exact('cut.top.export', '[data-cut-export-menu]', undefined, '[data-cut-export-btn]'),
+  exact('cut.top.render', '[data-cut-render-opts]', undefined, '[data-cut-render-opts]'),
+  exact('cut.top.export', '[data-cut-export-btn]', undefined, '[data-cut-export-btn]'),
   exact('cut.top.projects.open', '[data-cut-project-open]', 'projects'),
   exact('cut.top.projects.create', '[data-cut-projects-create]', 'projects'),
+  // The copy dialog opens from a project's menu, which exists only for a listed project: the Projects panel is its truthful place.
+  surface('cut.top.projects.portable_copy', 'projects'),
   exact('cut.top.library.saved', '[data-cut-library-grid]', 'library'),
   exact('cut.top.library.add', '[data-cut-library-toproject]', 'library'),
   exact('cut.top.render.preview', '[data-cut-render-preset]', undefined, '[data-cut-render-opts]'),
@@ -148,7 +174,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.left.transcript', '[data-cut-left-tab="transcript"][aria-selected="true"]', 'transcript'),
   exact('cut.left.assets', '[data-cut-left-tab="assets"][aria-selected="true"]', 'assets'),
   exact('cut.left.asset_filters', '[data-cut-asset-filters]', 'assets'),
-  exact('cut.left.asset_needs_action', '[data-cut-asset-attention-filter]', 'assets'),
+  exact('cut.left.asset_needs_action', '[data-cut-asset-attention-filter]', 'assets', '[data-cut-asset-filter-choice]'),
   exact('cut.left.media_health', '[data-cut-media-health]', 'assets'),
   exact('cut.left.proxies', '[data-cut-proxy-toggle]', 'assets'),
   exact('cut.left.import', '[data-cut-import-cta]', 'assets'),
@@ -182,17 +208,17 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.timeline.trim', '[data-cut-tool="trim"]', 'timeline'),
   exact('cut.timeline.snap', '[data-cut-tool="snap"]', 'timeline'),
   exact('cut.timeline.ripple', '[data-cut-tool="ripple-del"]', 'timeline'),
-  exact('cut.timeline.lift', '[data-cut-tool="lift-del"]', 'timeline'),
-  exact('cut.timeline.speed', '[data-cut-speed-control]', 'timeline'),
+  withClip(inToolbarMore(exact('cut.timeline.lift', '[data-cut-tool="lift-del"]', 'timeline'))),
+  withClip(inToolbarMore(exact('cut.timeline.speed', '[data-cut-speed-control], [data-cut-action="timeline-speed"]', 'timeline'))),
   exact('cut.timeline.sync', '[data-cut-action="sync-by-audio"]', 'timeline'),
   exact('cut.timeline.multicam', '[data-cut-action="multicam-switch"]', 'timeline'),
   exact('cut.timeline.beat', '[data-cut-action="cut-to-beat"]', 'timeline'),
-  exact('cut.timeline.cleanup_tools', '[data-cut-timeline-automation-trigger]', 'timeline'),
+  inToolbarMore(exact('cut.timeline.cleanup_tools', '[data-cut-timeline-automation-trigger], [data-cut-action="timeline-automate"]', 'timeline')),
   exact('cut.timeline.trim_dead_air', '[data-cut-tool="trim_edges"]', 'timeline'),
   exact('cut.timeline.split_scenes', '[data-cut-tool="split_scenes"]', 'timeline'),
   exact('cut.timeline.mark_scenes', '[data-cut-tool="mark_scenes"]', 'timeline'),
-  exact('cut.timeline.grade', '[data-cut-action="open-grade"]', 'timeline'),
-  exact('cut.timeline.ask_agent', '[data-cut-action="timeline-ask-agent"]', 'timeline'),
+  withClip(inToolbarMore(exact('cut.timeline.grade', '[data-cut-action="open-grade"]', 'timeline'))),
+  inToolbarMore(exact('cut.timeline.ask_agent', '[data-cut-action="timeline-ask-agent"]', 'timeline')),
   exact('cut.timeline.track_controls', '[data-cut-track-header]', 'timeline'),
   exact('cut.timeline.track_visibility', '[data-cut-visibility-track]', 'timeline'),
   exact('cut.timeline.track_lock', '[data-cut-lock-track]', 'timeline'),
@@ -204,7 +230,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.timeline.track_pan', '[data-cut-pan-track]', 'timeline'),
   exact('cut.timeline.voiceover', '[data-cut-voiceover-control]', 'timeline'),
   surface('cut.timeline.base_overlay', 'timeline'),
-  exact('cut.timeline.save_assets', '[data-cut-action="save-range"]', 'timeline'),
+  withClip(inToolbarMore(exact('cut.timeline.save_assets', '[data-cut-action="save-range"]', 'timeline'))),
 
   // Context menus are selection- and pointer-position-specific. Reveal their
   // owning surface without fabricating an always-open menu.
@@ -241,7 +267,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.record.pause_resume', '[data-cut-rec-settings-tab="timing"]', 'record'),
   exact('cut.record.camera_enable', '[data-cut-rec-camera-toggle]', 'record'),
   exact('cut.record.camera_visible', '[data-cut-rec-camera-layout-preview]', 'record'),
-  exact('cut.record.camera_position', '[data-cut-rec-camera-layout]', 'record'),
+  withFallback(exact('cut.record.camera_position', '[data-cut-rec-camera-layout]', 'record', '[data-cut-rec-camera-toggle]'), '[data-cut-rec-settings-tab="camera"]', 'requirement'),
   exact('cut.record.camera_size', '[data-cut-rec-camera-size]', 'record'),
   exact('cut.record.camera_shape', '[data-cut-rec-camera-shape]', 'record'),
   exact('cut.record.background', '[data-cut-studio-background-select]', 'record'),

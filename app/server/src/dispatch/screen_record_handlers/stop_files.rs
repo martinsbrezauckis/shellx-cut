@@ -9,6 +9,9 @@ use serde_json::Value;
 const MAX_CAPTURE_MARKER_BYTES: u64 = 1024 * 1024;
 
 pub(super) fn capture_marker_duration(marker: &Path) -> Result<Option<u64>, CutError> {
+    #[cfg(windows)]
+    cut_core::store::plain_file_state_detailed(marker)
+        .map_err(|error| capture_file_error(marker, "inspect capture marker", error))?;
     match std::fs::symlink_metadata(marker) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(capture_file_error(marker, "inspect capture marker", error)),
@@ -23,8 +26,8 @@ pub(super) fn capture_marker_duration(marker: &Path) -> Result<Option<u64>, CutE
                 return Err(CutError::new(
                     error_codes::IO,
                     format!("could not read capture marker {}", marker.display()),
-                    "the capture marker must be a local regular file",
-                ));
+                    "the recording marker is linked or is not a regular file",
+                ).with_suggested_action("Keep the recording folder and call screen_record.pending to check for a recoverable take."));
             }
             let bytes = match cut_core::store::read_bounded_cache(marker, MAX_CAPTURE_MARKER_BYTES)
             {
@@ -33,15 +36,17 @@ pub(super) fn capture_marker_duration(marker: &Path) -> Result<Option<u64>, CutE
                     return Err(CutError::new(
                         error_codes::IO,
                         format!("could not read capture marker {}", marker.display()),
-                        "the capture marker is larger than 1 MiB, so it is not the engine's",
-                    ))
+                        "the capture marker is larger than 1 MiB, so it is not the recorder's",
+                    )
+                    .with_suggested_action("call screen_record.pending and recover the take if listed; otherwise re-record it"))
                 }
                 cut_core::store::BoundedCacheRead::Unavailable => {
                     return Err(CutError::new(
                         error_codes::IO,
                         format!("could not read capture marker {}", marker.display()),
                         "the capture marker must be a local regular file",
-                    ))
+                    )
+                    .with_suggested_action("Another program may be using the capture marker. Wait a moment and try again; if it still cannot be read, keep the recording folder and call screen_record.pending."))
                 }
             };
             let marker: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -81,8 +86,8 @@ pub(super) fn local_regular_file_nonempty(path: &Path, stage: &str) -> Result<bo
                 "could not {stage}: {} is not a local regular file",
                 path.display()
             ),
-            "capture files must remain inside the local capture directory",
-        ));
+            "the named recording file is linked or is not a regular file",
+        ).with_suggested_action("Keep the recording folder and call screen_record.pending to check for a recoverable take."));
     }
     Ok(metadata.len() > 0)
 }
@@ -91,13 +96,50 @@ fn capture_file_error(path: &Path, stage: &str, error: std::io::Error) -> CutErr
     CutError::new(
         error_codes::IO,
         format!("could not {stage} at {}: {error}", path.display()),
-        "capture files must remain inside the local capture directory",
+        format!("the recording file could not be accessed: {error}"),
     )
+    .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, check access and call screen_record.pending to check for a recoverable take.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn hold_without_sharing(path: &std::path::Path) -> std::process::Child {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"$f = [IO.File]::Open($env:CUT_TEST_LOCK, 'Open', 'Read', 'None'); [Console]::Out.WriteLine('READY'); [System.Threading.Thread]::Sleep(50); $f.Dispose()"#])
+            .env("CUT_TEST_LOCK", path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "READY");
+        child
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_marker_is_read_fifty_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".capture.json");
+        std::fs::write(&path, br#"{"duration_ms":5000}"#).unwrap();
+        let mut wrong = 0;
+        for _ in 0..50 {
+            let mut holder = hold_without_sharing(&path);
+            if !matches!(capture_marker_duration(&path), Ok(Some(5000))) {
+                wrong += 1;
+            }
+            assert!(holder.wait().unwrap().success());
+        }
+        println!("marker wrong={wrong}/50");
+        assert_eq!(wrong, 0);
+    }
 
     #[test]
     fn an_oversized_capture_marker_is_refused_unread() {

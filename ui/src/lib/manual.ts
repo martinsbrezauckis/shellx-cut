@@ -15,8 +15,3 @@ export function openCutManual(featureId?: string): void {
     detail: featureId ? { feature: featureId } : undefined,
   }))
 }
-
-/** Use only for an explicit user choice to leave Cut for online documentation. */
-export function openExternalCutManual(featureId?: string): void {
-  window.open(externalCutManualFeatureUrl(featureId), '_blank', 'noopener,noreferrer')
-}

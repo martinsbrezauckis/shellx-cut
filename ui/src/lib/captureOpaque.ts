@@ -33,7 +33,10 @@ function trapsFixedPosition(cs: CSSStyleDeclaration): boolean {
  * contains the complete candidate box. */
 function opaqueBox(el: Element, rect: DOMRect, view: Window, deadlineAt: number): CSSStyleDeclaration | null {
   const style = view.getComputedStyle(el)
-  if (!opaqueColor(style.backgroundColor) || style.backgroundClip !== 'border-box') return null
+  // Multiple background layers produce a comma-separated clip value; a menu
+  // with scrolling shadows still has an opaque background when every layer
+  // uses the full border box.
+  if (!opaqueColor(style.backgroundColor) || !style.backgroundClip.split(',').every(clip => clip.trim() === 'border-box')) return null
   let escapedToFixed = style.position === 'fixed'
   for (let ancestor: Element | null = el; ancestor; ancestor = ancestor.parentElement) {
     if (performance.now() >= deadlineAt) return null

@@ -14,6 +14,7 @@ import { MANUAL_READ_ONLY_VERBS } from '../../manual/readOnlyVerbs.generated'
 import { handleCacheLifecycleMock } from './cacheLifecycleMock'
 import { createCameraMock } from './cameraMock'
 import { createMockRecordingLifecycle } from './recordingMockLifecycle'
+import { MANUAL_DEMO_CAMERA, manualDemoAgentDiscovery, manualDemoClipCandidates } from './manualDemoMock'
 
 function mockParams(): URLSearchParams {
   return new URLSearchParams(typeof location !== 'undefined' ? location.search : '')
@@ -295,7 +296,7 @@ let mockMuteRanges: Array<[number, number]> = []
 let mockDiarized = false
 let mockDubbed = false
 const mockJobs = new Map<string, unknown>()
-const recordingMock = createMockRecordingLifecycle({ startMode: MOCK_RECORD_START_MODE, jobs: mockJobs })
+const recordingMock = createMockRecordingLifecycle({ startMode: MOCK_RECORD_START_MODE, jobs: mockJobs, camera: MOCK_EMBEDDED_MANUAL_READ_ONLY ? MANUAL_DEMO_CAMERA : undefined })
 const nextOpId = () => `op_${String(++opSeq).padStart(6, '0')}`
 
 function op(partial: Omit<OpRecord, 'op_id' | 'ts' | 'status'> & { ts?: string }): OpRecord {
@@ -464,6 +465,17 @@ class FakeWS {
 
   send(data: string): void {
     FakeWS.sent.push(data)
+    // The engine answers a ui_hello with ui_registered, and the page treats its events socket as open only after that
+    // answer (lib/events.ts closes the socket after 2 s without it). Without this reply the Manual's embedded editor
+    // stays "disconnected" and never loads its demo project, so the Manual answers it. Other pages on the mock keep the
+    // unconnected editor (no project): browser tests of the empty states rely on it, and a test that needs the
+    // connection pushes `ui_registered` itself through window.__cutMock.
+    try {
+      const frame = JSON.parse(data) as { type?: unknown }
+      if (frame.type === 'ui_hello' && MOCK_EMBEDDED_MANUAL_READ_ONLY) this.push({ type: 'ui_registered', desktop: false })
+    } catch {
+      // A frame that is not JSON is only recorded.
+    }
   }
 
   close(): void {
@@ -524,6 +536,7 @@ function handleVerb(name: string, args: Record<string, unknown>): unknown {
       },
     }
   }
+  if (MOCK_EMBEDDED_MANUAL_READ_ONLY && name === 'clip.candidates') return { ok: true, result: manualDemoClipCandidates() }
   const cacheLifecycle = handleCacheLifecycleMock(name, args)
   if (cacheLifecycle) return cacheLifecycle
   const camera = cameraMock(name, args)
@@ -1238,6 +1251,9 @@ function handleVerb(name: string, args: Record<string, unknown>): unknown {
       }
     }
     case 'project.revert': {
+      // The engine records a restore as ONE history step (store.rs `revert`, effect detail `history_step`): one Undo gives
+      // back the timeline from before it, Redo restores again. This mock keeps no history (project.undo / project.redo answer
+      // an empty result) and changes no timeline for a revert; it only appends the record, as the engine does.
       const o = op({
         actor: human,
         verb: name,
@@ -1277,6 +1293,9 @@ function install(): void {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     if (isManualDemoImageRoute(url)) {
       return MOCK_EMBEDDED_MANUAL_READ_ONLY ? manualDemoImageResponse() : mockMediaImageResponse()
+    }
+    if (MOCK_EMBEDDED_MANUAL_READ_ONLY && new URL(url, location.origin).pathname === '/api/agent') {
+      return new Response(JSON.stringify(manualDemoAgentDiscovery()), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     const m = /\/api\/verb\/([a-z_.]+)/.exec(url)
     if (!m) return realFetch(input, init)

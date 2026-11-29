@@ -5,12 +5,15 @@
 // "Check again" re-scans without restarting the app; "Choose ffmpeg…" saves a
 // build the person already has (system.set_ffmpeg validates it and its ffprobe).
 
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
 import { useState } from 'react'
 import { callVerb } from '../../lib/client'
 import { writeClipboardText } from '../../lib/clipboard'
 import type { FfmpegDownloadOffer, FfmpegSetupGuide as Guide } from '../../lib/doctor'
 import { pickFfmpeg } from '../../lib/tauri'
+import { Hint } from '../../components/Hint'
 
 /** What the Download button fetches, shown before the person chooses it: the
  *  publisher, version, size, licence and source (the engine's consent text),
@@ -43,7 +46,9 @@ export default function FfmpegSetupGuide({
   const chooser = useAvailability('shell.desktop')
   const [copied, setCopied] = useState<number | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const [linkCopied, setLinkCopied] = useState(false)
   const [busy, setBusy] = useState(false)
+  const checkAgain = useControl('ffmpeg-setup-check', { 'operation.running': busy })
 
   const onCopy = async (index: number, command: string) => {
     try {
@@ -56,6 +61,17 @@ export default function FfmpegSetupGuide({
     }
   }
 
+  const onCopyLink = async (url: string) => {
+    try {
+      await copy(url)
+      setLinkCopied(true)
+      setNote(null)
+    } catch {
+      setLinkCopied(false)
+      setNote('Could not copy. Select the address and copy it by hand.')
+    }
+  }
+
   const onChoose = async () => {
     if (chooser.state === 'absent') { setNote(availabilitySentence('shell.desktop')); return }
     const path = await pick()
@@ -65,7 +81,7 @@ export default function FfmpegSetupGuide({
     const r = await callVerb('system.set_ffmpeg', { path })
     setBusy(false)
     if (!r.ok) {
-      setNote([r.error?.message, r.error?.suggested_action].filter(Boolean).join('. ') || 'Could not use that ffmpeg.')
+      setNote([r.error?.message, r.error?.suggested_action].filter(Boolean).join('. ') || 'That file could not be used. Choose a different ffmpeg.')
       return
     }
     onChanged()
@@ -82,49 +98,52 @@ export default function FfmpegSetupGuide({
       {guide.commands.map((c, i) => (
         <div className="env-ffsetup-command" key={c.command} data-cut-ffmpeg-setup-command={i + 1}>
           <span className="env-ffsetup-command-label">{c.label}</span>
-          <code className="env-ffsetup-code" title={c.command}>{c.command}</code>
-          <button
-            type="button"
-            className="env-btn env-btn--sm"
+          <Hint as="code" describe={false} className="env-ffsetup-code" tip={c.command}>{c.command}</Hint>
+          <Button
+            size="sm"
             data-cut-ffmpeg-setup-copy={i + 1}
             onClick={() => void onCopy(i, c.command)}
           >
             {copied === i ? 'Copied' : 'Copy'}
-          </button>
+          </Button>
         </div>
       ))}
       {guide.help_url && (
         <p className="env-ffsetup-help" data-cut-ffmpeg-setup-help>
           More about this step: <span className="env-ffsetup-url">{guide.help_url}</span>
+          {' '}
+          <Button size="sm" variant="quiet" data-cut-ffmpeg-setup-copy-link onClick={() => void onCopyLink(guide.help_url!)}>
+            {linkCopied ? 'Copied' : 'Copy link'}
+          </Button>
         </p>
       )}
       <div className="env-ffsetup-actions">
-        <button
-          type="button"
-          className="env-btn env-btn--primary env-btn--sm"
+        <Button
+          variant="primary"
+          size="sm"
           data-cut-ffmpeg-setup-check
+          data-cut-action="ffmpeg-setup-check"
+          availability={checkAgain}
+          tooltip="Look for video processing again; no restart needed"
           onClick={onChanged}
-          disabled={busy}
-          title="Look for video processing again; no restart needed"
         >
           Check again
-        </button>
+        </Button>
         <Availability rule="shell.desktop">
-        <button
-          type="button"
-          className="env-btn env-btn--sm"
-          data-cut-action="settings-video-tool-choose"
-          data-cut-ffmpeg-setup-choose
-          onClick={() => void onChoose()}
-          disabled={busy}
-          title="Use an ffmpeg that is already on this computer"
-        >
-          Choose ffmpeg…
-        </button>
+          <Button
+            size="sm"
+            data-cut-action="settings-video-tool-choose"
+            data-cut-ffmpeg-setup-choose
+            busy={busy}
+            tooltip="Use an ffmpeg that is already on this computer"
+            onClick={() => void onChoose()}
+          >
+            Choose ffmpeg…
+          </Button>
         </Availability>
       </div>
       <p className="env-ffsetup-custom" data-cut-ffmpeg-setup-custom>{guide.custom_build}</p>
-      {note && <div className="env-card-err" data-cut-ffmpeg-setup-note>{note}</div>}
+      {note && <Notice tone="error" live="assertive" data-cut-ffmpeg-setup-note>{note}</Notice>}
     </div>
   )
 }

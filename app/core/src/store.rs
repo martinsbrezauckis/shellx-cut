@@ -48,6 +48,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod atomic_camera_placement;
 mod atomic_media_insert;
 mod atomic_media_insert_replay;
 mod atomic_media_insert_request;
@@ -59,6 +60,8 @@ mod commit_state;
 mod format_fit_tests;
 mod group;
 mod history;
+mod history_navigation;
+mod insert_replay;
 mod legacy_keyframes;
 use crate::recording::apply_saved as replay_recording;
 use legacy_keyframes::apply_saved_edit_verb_pinned as replay_edit;
@@ -72,15 +75,19 @@ mod output_roots;
 mod output_roots_tests;
 mod overwrite;
 mod portable;
+mod recording_landing;
 mod relink;
+mod sequences;
 mod snapshots;
 #[cfg(test)]
 mod speed_ramp_replay_tests;
-
 pub use atomic_media_insert::AtomicMediaInsertResult;
 pub use atomic_media_insert_request::{AtomicMediaInsert, AtomicMediaInsertTrack};
 pub use cache_io::{
-    open_plain_file, plain_file_state, read_bounded_cache, replace_project_file, PlainFileState,
+    open_plain_file, plain_file_state, plain_file_state_detailed, plain_file_state_with_budget,
+    read_bounded_cache, read_bounded_cache_detailed, read_bounded_cache_retry,
+    read_bounded_cache_retry_with_budget, read_bounded_cache_with_budget, replace_project_file,
+    with_plain_file_retry_budget, PlainFileState,
 };
 pub use group::{AtomicGroupPreview, AtomicGroupRejectStatus};
 use name_policy::{validate_logged_project_name, validate_project_name};
@@ -88,7 +95,11 @@ pub use open_health::{ProjectCacheHealth, ProjectOpenHealth, ProjectSnapshotHeal
 use output_roots::validate_internal_output_roots;
 pub use output_roots::{validate_job_output_roots, validate_request_receipt_output_root};
 pub use portable::PORTABLE_SNAPSHOT_SCHEMA;
-pub use relink::{current_relink_receipt, is_exact_sha256, RelinkGroupChange, RelinkGroupCommit};
+pub use recording_landing::{CameraStaging, RecordingLanding};
+pub use relink::{
+    current_relink_receipt, is_exact_sha256, is_usable_asset_hash, RelinkGroupChange,
+    RelinkGroupCommit,
+};
 
 // project.json and history snapshots are disposable replay caches. A bounded
 // read protects open from a planted or growing cache while allowing large
@@ -154,7 +165,28 @@ impl ProjectStore {
     /// effect, so it remains available after close/reopen without a parallel
     /// receipt cache.
     pub fn current_relink_receipt(&self) -> Result<Option<Value>, CutError> {
-        relink::current_relink_receipt(&self.log.read_all()?)
+        let Some(mut receipt) = relink::current_relink_receipt(&self.log.read_all()?)? else {
+            return Ok(None);
+        };
+        // This receipt is current only while the relink is the latest operation.
+        // Reconstruct the disclosure from that same live revision without changing
+        // the durable operation or its replay format.
+        let assets: Vec<String> = receipt["assets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["asset"].as_str().map(str::to_owned))
+            .collect();
+        let ids: Vec<&str> = assets.iter().map(String::as_str).collect();
+        receipt["content_changed"] = json!(false);
+        receipt["locked_tracks_affected"] = json!(crate::asset_references::locked_tracks_affected(
+            &self.project,
+            &ids
+        ));
+        receipt["locked_tracks_affected_more"] = json!(
+            crate::asset_references::locked_tracks_affected_more(&self.project, &ids)
+        );
+        Ok(Some(receipt))
     }
 }
 
@@ -197,8 +229,9 @@ fn validate_asset_id(id: &str) -> Result<(), CutError> {
     Err(CutError::new(
         codes::INVALID_ARGS,
         format!("invalid asset id '{id}'"),
-        "asset IDs must be single ASCII alphanumeric, underscore or hyphen filename components of at most 128 bytes",
-    ))
+        "the id is empty, too long, or contains a character unsafe for an asset name",
+    )
+    .with_suggested_action("pass media.import an asset id of at most 128 ASCII letters, digits, underscores, or hyphens, starting with a letter or digit"))
 }
 
 fn validate_replayed_asset_ids(project: &Project) -> Result<(), CutError> {
@@ -223,7 +256,16 @@ fn imported_asset_ids(op: &OpRecord) -> Vec<String> {
             .find_map(|e| e.detail.get("asset_id")?.as_str().map(str::to_string))
             .into_iter()
             .collect(),
-        "edit.insert" => atomic_media_insert::asset_id(op).into_iter().collect(),
+        "edit.insert" => atomic_media_insert::asset_id(op)
+            .into_iter()
+            .chain(
+                atomic_camera_placement::camera_assets(op)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_keys(),
+            )
+            .collect(),
         "import.otio" | "motion.apply_import" | "motion.link.refresh" => op
             .effects
             .iter()
@@ -247,6 +289,9 @@ fn motion_import_detail(op: &OpRecord) -> Result<&serde_json::Map<String, Value>
 }
 
 fn motion_assets_from_record(op: &OpRecord) -> Result<Option<BTreeMap<String, Asset>>, CutError> {
+    if let Some(assets) = atomic_camera_placement::camera_assets(op)? {
+        return Ok(Some(assets));
+    }
     if let Some(assets) = atomic_media_insert::asset_map(op)? {
         return Ok(Some(assets));
     }
@@ -332,8 +377,9 @@ fn op_sequence_assignments(ops: &[OpRecord]) -> Result<Vec<String>, CutError> {
                         CutError::new(
                             codes::INVALID_ARGS,
                             "sequence-create op is missing its recorded sequence id",
-                            format!("op '{}' cannot be assigned to a sequence", op.op_id),
+                            format!("saved op '{}' has no sequence id in its effects", op.op_id),
                         )
+                        .with_suggested_action("keep this project unchanged and contact support with the project and op id")
                     })?
                     .to_string();
             }
@@ -346,8 +392,9 @@ fn op_sequence_assignments(ops: &[OpRecord]) -> Result<Vec<String>, CutError> {
                         CutError::new(
                             codes::INVALID_ARGS,
                             "sequence-switch op is missing id",
-                            format!("op '{}' cannot be assigned to a sequence", op.op_id),
+                            format!("saved op '{}' has no sequence id in its arguments", op.op_id),
                         )
+                        .with_suggested_action("keep this project unchanged and contact support with the project and op id")
                     })?
                     .to_string();
             }
@@ -413,8 +460,8 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::CONFLICT,
                 format!("project dir already exists: {}", dir.display()),
-                "use project.open to open it, or pick another name",
-            ));
+                "a project folder already occupies that name",
+            ).with_suggested_action("If that folder is an existing Cut project, open it with project.open; otherwise choose another name for project.create."));
         }
         let cleanup_dir = dir.clone();
         let result = (|| -> Result<Self, CutError> {
@@ -479,7 +526,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::NOT_FOUND,
                 format!("no project dir at {}", dir.display()),
-                "pass the .cutproj directory path",
+                "the given path is not a project folder",
+            )
+            .with_suggested_action(
+                "pass the path to an existing .cutproj folder to project.open",
             ));
         }
         // Open is not create: a folder with neither journal nor project state is
@@ -595,7 +645,7 @@ impl ProjectStore {
         let tmp = self
             .dir
             .join(format!("project.json.tmp.{}.{}", std::process::id(), nonce));
-        let result = (|| -> Result<(), CutError> {
+        let result = (|| -> std::io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -612,7 +662,7 @@ impl ProjectStore {
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
-        result
+        result.map_err(|e| CutError::file_operation("save the project file", &dst, e))
     }
 
     fn save_project(&self, project: &Project) -> Result<(), CutError> {
@@ -668,8 +718,9 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("unknown edit.restore mode '{}'", a.mode),
-                    "mode must be \"tip\" (default) or \"rebase\"",
-                ));
+                    "this mode is outside the supported restore choices",
+                )
+                .with_suggested_action("set edit.restore mode to tip or rebase"));
             }
             let journal = self.log.replay_view()?;
             let all = journal.records();
@@ -677,7 +728,10 @@ impl ProjectStore {
                 CutError::new(
                     codes::NOT_FOUND,
                     format!("no op '{}' in the log", a.op_id),
-                    "op ids come from project.ops",
+                    "the op id is absent from this project's log",
+                )
+                .with_suggested_action(
+                    "get a current op id from project.ops and pass it to edit.restore",
                 )
             })?;
             let assignments = op_sequence_assignments(all)?;
@@ -887,204 +941,6 @@ impl ProjectStore {
         Ok((cp, rec))
     }
 
-    fn validate_sequence_name(
-        &self,
-        name: &str,
-        except_id: Option<&str>,
-    ) -> Result<String, CutError> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 80 {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                "sequence name must contain 1 to 80 characters",
-                "use a short descriptive name such as Main edit or Social cut",
-            ));
-        }
-        let conflicts_with_implicit_main = self.project.sequences.is_empty()
-            && except_id != Some(DEFAULT_SEQUENCE_ID)
-            && name.eq_ignore_ascii_case("Main");
-        if conflicts_with_implicit_main
-            || self.project.sequences.iter().any(|sequence| {
-                Some(sequence.id.as_str()) != except_id && sequence.name.eq_ignore_ascii_case(name)
-            })
-        {
-            return Err(CutError::new(
-                codes::CONFLICT,
-                format!("a sequence named '{name}' already exists"),
-                "choose a unique sequence name",
-            ));
-        }
-        Ok(name.to_string())
-    }
-
-    /// Create and activate an empty sequence or a duplicate of the active one.
-    /// The full allocated snapshot rides in the effect for deterministic replay.
-    pub fn sequence_create(
-        &mut self,
-        name: &str,
-        duplicate_active: bool,
-        actor: Actor,
-        rationale: Option<String>,
-    ) -> Result<(Sequence, OpRecord), CutError> {
-        let name = self.validate_sequence_name(name, None)?;
-        let historical_max = {
-            let journal = self.log.replay_view()?;
-            journal
-                .records()
-                .iter()
-                .filter(|op| op.verb == "project.sequence_create")
-                .filter_map(|op| {
-                    op.effects
-                        .iter()
-                        .find_map(|effect| effect.detail.get("sequence"))
-                        .and_then(|sequence| sequence.get("id"))
-                        .and_then(Value::as_str)
-                        .and_then(|id| id.strip_prefix("seq"))
-                        .and_then(|id| id.parse::<u64>().ok())
-                })
-                .max()
-                .unwrap_or(1)
-        };
-        let id = format!("seq{}", historical_max + 1);
-        let mut next = self.project.clone();
-        let sequence = next.create_sequence_snapshot(id, name, duplicate_active);
-        let rec = OpRecord {
-            op_id: self.log.next_id()?,
-            ts: OpRecord::now_ts(),
-            actor,
-            verb: "project.sequence_create".into(),
-            args: json!({
-                "name": sequence.name,
-                "from": if duplicate_active { "active" } else { "empty" },
-            }),
-            rationale,
-            effects: vec![edit::fx(None, json!({"sequence": sequence}))],
-            inverse: None,
-            status: OpStatus::Applied,
-        };
-        self.commit_staged(next, &rec)?;
-        let sequence = self
-            .project
-            .sequences
-            .iter()
-            .find(|candidate| candidate.id == self.project.active_sequence)
-            .cloned()
-            .expect("created sequence is active");
-        Ok((sequence, rec))
-    }
-
-    pub fn sequence_switch(
-        &mut self,
-        id: &str,
-        actor: Actor,
-        rationale: Option<String>,
-    ) -> Result<OpRecord, CutError> {
-        if id == self.project.active_sequence {
-            return Err(CutError::new(
-                codes::GUARDRAIL,
-                format!("sequence '{id}' is already active"),
-                "choose a different sequence",
-            ));
-        }
-        let mut next = self.project.clone();
-        if !next.switch_sequence(id) {
-            return Err(CutError::new(
-                codes::NOT_FOUND,
-                format!("sequence '{id}' does not exist"),
-                "call project.sequence_list to inspect sequence ids",
-            ));
-        }
-        let rec = OpRecord {
-            op_id: self.log.next_id()?,
-            ts: OpRecord::now_ts(),
-            actor,
-            verb: "project.sequence_switch".into(),
-            args: json!({"id": id}),
-            rationale,
-            effects: vec![edit::fx(None, json!({"active_sequence": id}))],
-            inverse: None,
-            status: OpStatus::Applied,
-        };
-        self.commit_staged(next, &rec)?;
-        Ok(rec)
-    }
-
-    pub fn sequence_rename(
-        &mut self,
-        id: &str,
-        name: &str,
-        actor: Actor,
-        rationale: Option<String>,
-    ) -> Result<OpRecord, CutError> {
-        let name = self.validate_sequence_name(name, Some(id))?;
-        let mut next = self.project.clone();
-        next.ensure_sequence_bank();
-        let sequence = next
-            .sequences
-            .iter_mut()
-            .find(|sequence| sequence.id == id)
-            .ok_or_else(|| {
-                CutError::new(
-                    codes::NOT_FOUND,
-                    format!("sequence '{id}' does not exist"),
-                    "call project.sequence_list to inspect sequence ids",
-                )
-            })?;
-        sequence.name = name.clone();
-        let rec = OpRecord {
-            op_id: self.log.next_id()?,
-            ts: OpRecord::now_ts(),
-            actor,
-            verb: "project.sequence_rename".into(),
-            args: json!({"id": id, "name": name}),
-            rationale,
-            effects: vec![edit::fx(None, json!({"sequence_id": id, "name": name}))],
-            inverse: None,
-            status: OpStatus::Applied,
-        };
-        self.commit_staged(next, &rec)?;
-        Ok(rec)
-    }
-
-    pub fn sequence_delete(
-        &mut self,
-        id: &str,
-        actor: Actor,
-        rationale: Option<String>,
-    ) -> Result<OpRecord, CutError> {
-        if id == self.project.active_sequence {
-            return Err(CutError::new(
-                codes::GUARDRAIL,
-                "the active sequence cannot be deleted",
-                "switch to another sequence first",
-            ));
-        }
-        let mut next = self.project.clone();
-        next.ensure_sequence_bank();
-        let before = next.sequences.len();
-        next.sequences.retain(|sequence| sequence.id != id);
-        if next.sequences.len() == before {
-            return Err(CutError::new(
-                codes::NOT_FOUND,
-                format!("sequence '{id}' does not exist"),
-                "call project.sequence_list to inspect sequence ids",
-            ));
-        }
-        let rec = OpRecord {
-            op_id: self.log.next_id()?,
-            ts: OpRecord::now_ts(),
-            actor,
-            verb: "project.sequence_delete".into(),
-            args: json!({"id": id}),
-            rationale,
-            effects: vec![edit::fx(None, json!({"deleted_sequence": id}))],
-            inverse: None,
-            status: OpStatus::Applied,
-        };
-        self.commit_staged(next, &rec)?;
-        Ok(rec)
-    }
-
     /// Rename the project's DISPLAY NAME (label). It IS an op (the append-only operation-log contract): the
     /// name is set by the project.create op, so `rebuild_from_log` would reset a
     /// plain field mutation back to the create-op name — logging the rename makes
@@ -1156,8 +1012,9 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     "fps out of range",
-                    "fps must be in (0, 240]",
-                ));
+                    "fps is non-finite, zero, negative, or above 240",
+                )
+                .with_suggested_action("set project.format fps above 0 and at most 240"));
             }
             next.settings.fps = f;
         }
@@ -1235,7 +1092,12 @@ impl ProjectStore {
         let brand = brand
             .map(BrandKit::normalized)
             .transpose()
-            .map_err(|cause| CutError::new(codes::INVALID_ARGS, "invalid brand kit", cause))?;
+            .map_err(|cause| {
+                CutError::new(codes::INVALID_ARGS, "invalid brand kit", cause)
+                    .with_suggested_action(
+                        "correct the named brand field and call project.brand again",
+                    )
+            })?;
         let mut next = self.project.clone();
         next.brand = brand.clone();
         let snapshot = json!({ "brand": brand });
@@ -1387,7 +1249,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::NOT_FOUND,
                 format!("no smart bin '{name}'"),
-                "list bins via media.bin_list".to_string(),
+                "this smart bin name is absent from the project",
+            )
+            .with_suggested_action(
+                "call media.bin_list and pass an existing name to media.bin_delete",
             ));
         }
         let rec = OpRecord {
@@ -1460,7 +1325,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::CONFLICT,
                 format!("asset '{id}' already exists"),
-                "asset ids must be unique; omit asset_id for auto-allocation",
+                "another asset already uses this id in the project",
+            )
+            .with_suggested_action(
+                "retry media.import with the source path so the project assigns a new asset id",
             ));
         }
         next.assets.insert(id.clone(), asset.clone());
@@ -1513,15 +1381,16 @@ impl ProjectStore {
                     CutError::new(
                         codes::INVALID_ARGS,
                         "too many assets in interchange import",
-                        format!("asset count {count} exceeds the supported id range"),
+                        format!("asset count {count} cannot fit in the supported id range"),
                     )
+                    .with_suggested_action("split the interchange into smaller files before calling import.otio")
                 })?;
                 let number = start.checked_add(offset).ok_or_else(|| {
                     CutError::new(
                         codes::INVALID_ARGS,
                         "interchange asset id range overflowed",
                         format!("starting id a{start}, count {count}"),
-                    )
+                    ).with_suggested_action("import fewer assets in this batch; if this project's asset ids are exhausted, start a new project")
                 })?;
                 Ok(format!("a{number}"))
             })
@@ -1567,7 +1436,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion import idempotency key is invalid",
-                "expected the lowercase SHA-256 of the exact attested import plan",
+                "the import plan identity is not a full lowercase SHA-256 hash",
+            )
+            .with_suggested_action(
+                "review the unchanged Motion import plan and run motion.map_import again",
             ));
         }
         if assets.is_empty() || assets.len() != insert_args.len() {
@@ -1579,7 +1451,8 @@ impl ProjectStore {
                     assets.len(),
                     insert_args.len()
                 ),
-            ));
+            )
+            .with_suggested_action("review the Motion source package and run motion.map_import again to rebuild a matching import plan"));
         }
         if motion_link_templates
             .as_ref()
@@ -1588,7 +1461,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion link provenance does not align with imported media",
-                "motion link templates must match the verified asset count",
+                "the number of link records differs from the number of imported assets",
+            )
+            .with_suggested_action(
+                "run motion.map_import again for this source package to rebuild its links",
             ));
         }
         let journal = self.log.replay_view()?;
@@ -1616,9 +1492,9 @@ impl ProjectStore {
                     .ok_or_else(|| replay_corrupt(op, "Motion clip ids are missing"))?,
             )?;
             let clips_are_live = clip_ids.iter().all(|clip_id| {
-                self.project
-                    .all_sequence_tracks()
-                    .flat_map(|track| track.clips.iter())
+                crate::asset_references::tracks(&self.project)
+                    .into_iter()
+                    .flat_map(|(track, _)| track.clips.iter())
                     .any(|clip| clip.id() == Some(clip_id.as_str()))
             });
             let assets_are_live = asset_ids
@@ -1655,7 +1531,10 @@ impl ProjectStore {
             CutError::new(
                 codes::CONFLICT,
                 "Motion import has no project baseline",
-                "the project log must contain project.create before applying a plan",
+                "this project has no saved creation record for the import to build on",
+            )
+            .with_suggested_action(
+                "create a new project, then run motion.map_import for the Motion package",
             )
         })?;
         let checkpoint_number = self
@@ -1695,8 +1574,8 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::CONFLICT,
                     format!("asset '{asset_id}' already exists"),
-                    "Motion import asset ids must be allocated from the current project log",
-                ));
+                    "the chosen asset id already belongs to an import in this project",
+                ).with_suggested_action("refresh project.state and run motion.map_import again from the current project"));
             }
             staged_assets.insert(asset_id, asset);
         }
@@ -1709,8 +1588,9 @@ impl ProjectStore {
                 CutError::new(
                     codes::INVALID_ARGS,
                     "Motion insert operation is not an object",
-                    raw_args.to_string(),
+                    "the saved insert arguments are not an object",
                 )
+                .with_suggested_action("run motion.map_import again from the source package to rebuild the import plan")
             })?;
             args.insert("asset".into(), json!(asset_id));
             args.entry("ripple").or_insert(Value::Bool(false));
@@ -1727,8 +1607,9 @@ impl ProjectStore {
                     CutError::new(
                         codes::CONFLICT,
                         "Motion insert produced no clip identity",
-                        format!("asset '{asset_id}' could not be bound to a timeline clip"),
+                        format!("the insert for asset '{asset_id}' did not return a clip id"),
                     )
+                    .with_suggested_action("keep this project unchanged and retry motion.map_import from the source package; if it fails again, contact support")
                 })?
                 .to_string();
             clip_ids.push(clip_id);
@@ -1744,7 +1625,10 @@ impl ProjectStore {
                     CutError::new(
                         codes::INVALID_ARGS,
                         "Motion link provenance must be an object",
-                        "received a non-object Motion link template",
+                        "the saved Motion link record is not an object",
+                    )
+                    .with_suggested_action(
+                        "run motion.map_import again from the source package to rebuild its links",
                     )
                 })?;
                 link.insert("clipId".into(), json!(clip_id));
@@ -1804,7 +1688,10 @@ impl ProjectStore {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("linked Motion clip '{clip_id}' is not on the timeline"),
-                "use project.state to select a live linked clip",
+                "the linked clip is absent from the current timeline",
+            )
+            .with_suggested_action(
+                "call project.state and pass a current linked clip id to motion.link.refresh",
             )
         })?;
         if !matches!(
@@ -1816,28 +1703,35 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("linked Motion target '{clip_id}' is not a media clip"),
-                "only rendered-media Motion links can be refreshed",
+                "the linked clip has no rendered media source to refresh",
+            )
+            .with_suggested_action(
+                "choose a rendered media clip linked to Motion for motion.link.refresh",
             ));
         }
         let link = motion_link.as_object_mut().ok_or_else(|| {
             CutError::new(
                 codes::INVALID_ARGS,
                 "Motion refresh link is not an object",
-                "the connector must provide shellx-cut/motion-link@1 provenance",
-            )
+                "the saved Motion link has no usable source details",
+            ).with_suggested_action("run motion.map_import again for the source package to restore its link before motion.link.refresh")
         })?;
         if link.get("schema").and_then(Value::as_str) != Some("shellx-cut/motion-link@1") {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion refresh link schema is unsupported",
-                "expected shellx-cut/motion-link@1",
-            ));
+                "the saved Motion link uses an unsupported version",
+            )
+            .with_suggested_action("run motion.map_import for the source package to create a current link before motion.link.refresh"));
         }
         if link.get("clipId").and_then(Value::as_str) != Some(clip_id) {
             return Err(CutError::new(
                 codes::CONFLICT,
                 "Motion refresh link targets another clip",
-                "the durable link clipId must match the requested live clip",
+                "the saved Motion link points to a different clip id",
+            )
+            .with_suggested_action(
+                "get the linked clip id from project.state and pass it to motion.link.refresh",
             ));
         }
 
@@ -1851,8 +1745,8 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::CONFLICT,
                 format!("asset '{asset_id}' already exists"),
-                "Motion refresh asset ids must be allocated from the current project log",
-            ));
+                "the chosen asset id already belongs to another project import",
+            ).with_suggested_action("refresh project.state and run motion.link.refresh again for the current linked clip"));
         }
         let step = InverseOp {
             verb: "edit.replace".into(),
@@ -1912,14 +1806,20 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion source-update verb is unsupported",
-                verb,
+                format!("'{verb}' is not a supported Motion source update"),
+            )
+            .with_suggested_action(
+                "use motion.link.relink or a supported motion.link.tracking verb",
             ));
         }
         if self.project.find_clip(clip_id).is_none() {
             return Err(CutError::new(
                 codes::NOT_FOUND,
                 format!("linked Motion clip '{clip_id}' is not on the timeline"),
-                "use project.state to select a live linked clip",
+                "the linked clip is absent from the current timeline",
+            )
+            .with_suggested_action(
+                "call project.state and pass a current linked clip id to the Motion source update",
             ));
         }
         if motion_link.get("schema").and_then(Value::as_str) != Some("shellx-cut/motion-link@1")
@@ -1928,7 +1828,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion relink provenance is invalid",
-                "schema and stable clipId must match the existing link",
+                "the new Motion link has a different version or clip id from the saved link",
+            )
+            .with_suggested_action(
+                "use motion.link.relink with the current linked clip id from project.state",
             ));
         }
         let op = OpRecord {
@@ -1968,7 +1871,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion editable import idempotency key is invalid",
-                "expected the lowercase SHA-256 of the exact import plan",
+                "the editable import plan identity is not a full lowercase SHA-256 hash",
+            )
+            .with_suggested_action(
+                "review the unchanged Motion import plan and run motion.map_import again",
             ));
         }
         if package_id.trim().is_empty() || motion_id.trim().is_empty() || group_id.trim().is_empty()
@@ -1976,8 +1882,9 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "Motion editable import identity is incomplete",
-                "package_id, motion_id, and group_id must be non-empty",
-            ));
+                "the import plan is missing a package, Motion object, or group id",
+            )
+            .with_suggested_action("run motion.map_import again from the source package to rebuild the editable import plan"));
         }
         self.apply_lowered(
             "motion.apply_import",
@@ -2020,15 +1927,16 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "OTIO import contains no tracks",
-                "preflight must produce at least one video or audio track",
-            ));
+                "the reviewed OTIO file has no video or audio track to import",
+            )
+            .with_suggested_action("choose an OTIO file with a video or audio track and call import.otio with mode:preview"));
         }
         if source_hash.trim().is_empty() {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "OTIO import source hash is empty",
-                "bind the import to the exact preflighted file bytes",
-            ));
+                "the reviewed OTIO file has no source identity",
+            ).with_suggested_action("call import.otio with mode:preview for this file, then replace using its source_hash as expected_hash"));
         }
         let mut next = self.project.clone();
         for (id, asset) in &assets {
@@ -2036,8 +1944,9 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::CONFLICT,
                     format!("asset '{id}' already exists"),
-                    "interchange asset ids must be allocated from the current project log",
-                ));
+                    "the planned import id is already used by this project",
+                )
+                .with_suggested_action("call import.otio with mode:preview again, then retry replace with its current source_hash as expected_hash"));
             }
             next.assets.insert(id.clone(), asset.clone());
         }
@@ -2048,6 +1957,7 @@ impl ProjectStore {
             "nests": [],
             "transcript_ignores": [],
         });
+        crate::locked_track::guard(&self.project, "edit._set_timeline", &timeline)?;
         edit::apply_set_timeline(&mut next, &timeline)?;
         for track in &next.tracks {
             for clip in &track.clips {
@@ -2060,7 +1970,8 @@ impl ProjectStore {
                                 "clip '{}' on track '{}' references '{}'",
                                 media.id, track.id, media.asset
                             ),
-                        ));
+                        )
+                        .with_suggested_action("call import.otio with mode:preview and check that the referenced media files are available before replacing the timeline"));
                     }
                 }
             }
@@ -2100,9 +2011,8 @@ impl ProjectStore {
     /// rebuild_from_log would resurrect the asset — the exact failure mode the
     /// import path warns about.) Non-timeline metadata op: `inverse:None` and
     /// excluded from the undo stack (OpRecord::mutates_timeline), like
-    /// media.import — re-import to restore. The caller MUST have verified no
-    /// timeline clip still references the asset (the server refuses otherwise);
-    /// this fn does not re-check, it only drops the record + commits. Returns the
+    /// media.import — re-import to restore. Refuses while any live clip references
+    /// the asset, including clips inside nested sequences. Returns the
     /// removed Asset (so the caller can unlink its derived proxy/filmstrip/etc.)
     /// and the OpRecord.
     pub fn record_remove_asset(
@@ -2111,12 +2021,16 @@ impl ProjectStore {
         actor: Actor,
         rationale: Option<String>,
     ) -> Result<(Asset, OpRecord), CutError> {
+        crate::asset_references::require_unused(&self.project, asset_id)?;
         let mut next = self.project.clone();
         let removed = next.assets.remove(asset_id).ok_or_else(|| {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no asset '{asset_id}'"),
-                "list assets via project.state".to_string(),
+                "the asset id is absent from this project",
+            )
+            .with_suggested_action(
+                "get a current asset id from project.state and pass it to media.remove",
             )
         })?;
         let rec = OpRecord {
@@ -2159,7 +2073,10 @@ impl ProjectStore {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no asset '{asset_id}'"),
-                "list assets via project.state".to_string(),
+                "the asset id is absent from this project",
+            )
+            .with_suggested_action(
+                "get a current asset id from project.state and pass it to media.relink",
             )
         })?;
         let old_path = asset.path.clone();
@@ -2261,8 +2178,9 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "review feedback must contain between 1 and 500 comments",
-                format!("got {} comments", notes.len()),
-            ));
+                format!("the feedback file contains {} comments", notes.len()),
+            )
+            .with_suggested_action("ask the reviewer for a feedback file with 1 to 500 comments, then call comment.import with its path"));
         }
         if source.source_op_id.trim().is_empty()
             || source.render_id.trim().is_empty()
@@ -2271,8 +2189,9 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "review feedback provenance is incomplete",
-                "source_op_id, render_id, and render_hash are required",
-            ));
+                "the feedback file lacks a reviewed edit, render id, or render hash",
+            )
+            .with_suggested_action("ask the reviewer to export feedback from the review package again, then call comment.import with the new file"));
         }
 
         let mut next_id = self
@@ -2291,22 +2210,25 @@ impl ProjectStore {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     "review comment text must be between 1 and 2000 characters",
-                    format!("got {} characters", text.chars().count()),
-                ));
+                    format!("the comment has {} text characters", text.chars().count()),
+                )
+                .with_suggested_action("ask the reviewer to keep each comment text between 1 and 2000 characters, then import the corrected feedback file"));
             }
             if author.is_empty() || author.chars().count() > 80 {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     "review comment author must be between 1 and 80 characters",
-                    format!("got {} characters", author.chars().count()),
-                ));
+                    format!("the author name has {} characters", author.chars().count()),
+                )
+                .with_suggested_action("ask the reviewer to set an author name of 1 to 80 characters, then import the corrected feedback file"));
             }
             if note.end_ms.is_some_and(|end_ms| end_ms <= note.at_ms) {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     "review comment end_ms must be greater than at_ms",
-                    format!("got at_ms={} end_ms={:?}", note.at_ms, note.end_ms),
-                ));
+                    format!("the comment ends at or before its start at {}ms", note.at_ms),
+                )
+                .with_suggested_action("ask the reviewer to move the comment end after its start, then import the corrected feedback file"));
             }
             next_id += 1;
             comments.push(crate::types::Comment {
@@ -2355,7 +2277,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("unknown comment status '{status}'"),
-                "status must be \"open\", \"addressed\", or \"dismissed\"",
+                "this status is outside the comment lifecycle",
+            )
+            .with_suggested_action(
+                "pass status as open, addressed, or dismissed to comment.resolve",
             ));
         }
         let mut next = self.project.clone();
@@ -2368,7 +2293,10 @@ impl ProjectStore {
                     CutError::new(
                         codes::NOT_FOUND,
                         format!("no comment '{comment_id}'"),
-                        "comment ids come from comment.list",
+                        "this comment id is absent from the project",
+                    )
+                    .with_suggested_action(
+                        "call comment.list and pass an existing comment_id to comment.resolve",
                     )
                 })?;
             c.status = status.to_string();
@@ -2411,7 +2339,10 @@ impl ProjectStore {
                     CutError::new(
                         codes::NOT_FOUND,
                         format!("no comment '{comment_id}'"),
-                        "comment ids come from comment.list",
+                        "this comment id is absent from the project",
+                    )
+                    .with_suggested_action(
+                        "call comment.list and pass an existing comment_id to comment.draft",
                     )
                 })?;
             c.draft = Some(draft);
@@ -2449,7 +2380,32 @@ impl ProjectStore {
     /// for the reached state and replay; only the op SHAPE (1 vs N) changed.
     /// `comment.apply` still rolls back a partial apply in one `project.revert`.
     /// Returns the appended op's id (a Vec for caller/event-publish symmetry).
+    ///
+    /// A revert asked for by a person or an agent is ONE NEW HISTORY STEP
+    /// (`history_step` in its effect): the redo side is cut as by any new edit,
+    /// the record is pushed and the cursor is on it, so one `project.undo`
+    /// gives back exactly the state before the restore and `project.redo`
+    /// restores again. Every target that resolved before still resolves; only
+    /// the history bookkeeping changed. Internal rollbacks use
+    /// [`Self::rollback_to`] instead.
     pub fn revert(&mut self, to: &str, actor: Actor) -> Result<Vec<String>, CutError> {
+        self.restore_point(to, actor, true)
+    }
+
+    /// Roll a failed operation back to the checkpoint it took first. This is
+    /// not a history step: the history is left as if the failed operation
+    /// never happened (its edits leave the Undo and Redo sides, the cursor is
+    /// on the last step before the checkpoint).
+    pub fn rollback_to(&mut self, to: &str, actor: Actor) -> Result<Vec<String>, CutError> {
+        self.restore_point(to, actor, false)
+    }
+
+    fn restore_point(
+        &mut self,
+        to: &str,
+        actor: Actor,
+        history_step: bool,
+    ) -> Result<Vec<String>, CutError> {
         // Resolve a checkpoint/op ref to a concrete op id; the timeline is then
         // the log replayed up to AND INCLUDING that op (a checkpoint op doesn't
         // mutate the timeline, so this is the state at the checkpoint). The
@@ -2457,37 +2413,74 @@ impl ProjectStore {
         let target = crate::diff::resolve_ref(&self.project, &to.to_string())?;
         let mut extra = serde_json::Map::new();
         extra.insert("reverted_to".into(), json!(target));
-        let target_cursor = self.undo_history.iter().position(|id| id == &target);
-        if let Some(cursor) = target_cursor {
+        let (removed_assets, rollback_cursor) = {
+            let journal = self.log.replay_view()?;
+            let all = journal.records();
+            let removed = motion_assets_for_checkpoint(all, to)?;
+            // A rollback lands on the last history step at or before the
+            // target, and drops the steps the failed operation pushed after it.
+            let cursor = if history_step {
+                None
+            } else {
+                let at_or_before: std::collections::HashSet<&str> = all
+                    .iter()
+                    .take_while(|op| op.op_id != target)
+                    .map(|op| op.op_id.as_str())
+                    .chain(std::iter::once(target.as_str()))
+                    .collect();
+                Some(
+                    self.undo_history
+                        .iter()
+                        .rposition(|id| at_or_before.contains(id.as_str()))
+                        .unwrap_or(0),
+                )
+            };
+            (removed, cursor)
+        };
+        if history_step {
+            extra.insert(history::RESTORE_STEP.into(), json!(true));
+        } else if let Some(cursor) = rollback_cursor {
+            extra.insert(history::ROLLBACK.into(), json!(true));
             extra.insert("cursor".into(), json!(cursor));
         }
-        let removed_assets = {
-            let journal = self.log.replay_view()?;
-            motion_assets_for_checkpoint(journal.records(), to)?
-        };
         if let Some(assets) = removed_assets {
+            if history_step {
+                // Kept on the record so an Undo of this restore can put the
+                // removed assets back for the timeline it restores.
+                let values: BTreeMap<String, Asset> = assets
+                    .keys()
+                    .filter_map(|id| {
+                        self.project
+                            .assets
+                            .get(id)
+                            .map(|asset| (id.clone(), asset.clone()))
+                    })
+                    .collect();
+                extra.insert("removed_asset_values".into(), serde_json::to_value(values)?);
+            }
             extra.insert(
                 "removed_assets".into(),
                 serde_json::to_value(assets.keys().collect::<Vec<_>>())?,
             );
         }
+        let rationale = if history_step {
+            "Restored an earlier point"
+        } else {
+            "Rolled back a failed change"
+        };
         let rec = self.set_timeline_as_of(
             &target,
             "project.revert",
             json!({ "to": to }),
-            Some(format!("revert to {to}")),
+            Some(rationale.into()),
             actor,
             extra,
         )?;
-        // Cursor-sync nicety (documented boundary): a rail revert is the
-        // "deliberate jump" tool, separate from the Ctrl+Z cursor. If its
-        // target op IS in the linear history, move the cursor onto it so a
-        // following Ctrl+Z / redo stays coherent when the rail and keyboard are
-        // mixed. If the target is not a history element (e.g. a checkpoint op),
-        // the cursor is left as-is — revert is not a history edit, so it never
-        // pushes either way.
-        if let Some(p) = target_cursor {
-            self.undo_pos = p;
+        // A history-step restore was pushed by the commit like any new edit.
+        if let Some(cursor) = rollback_cursor {
+            self.undo_history.truncate(cursor + 1);
+            self.undo_pos = cursor;
+            self.tip_group = None;
         }
         Ok(vec![rec.op_id])
     }
@@ -2515,7 +2508,10 @@ impl ProjectStore {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("op '{at_op}' not found in the log"),
-                "checkpoints resolve to their at_op; that op must exist",
+                "the saved target edit is absent from the project log",
+            )
+            .with_suggested_action(
+                "keep the project unchanged and contact support with the project and missing op id",
             )
         })?;
         let assignments = op_sequence_assignments(all)?;
@@ -2544,22 +2540,18 @@ impl ProjectStore {
         if let Some(removed) = extra.get("removed_assets") {
             let ids: Vec<String> = serde_json::from_value(removed.clone())?;
             if let Some((asset_id, clip_id)) = ids.iter().find_map(|asset_id| {
-                next.all_sequence_tracks()
-                    .flat_map(|track| track.clips.iter())
-                    .find_map(|clip| match clip {
-                        Clip::Media(media) if media.asset == *asset_id => {
-                            Some((asset_id.clone(), media.id.clone()))
-                        }
-                        _ => None,
-                    })
+                crate::asset_references::references(&next, asset_id)
+                    .into_iter()
+                    .next()
+                    .map(|reference| (asset_id.clone(), reference.clip.id.clone()))
             }) {
                 return Err(CutError::new(
                     codes::GUARDRAIL,
-                    format!("cannot remove Motion asset '{asset_id}' while clip '{clip_id}' uses it"),
-                    "another sequence still references media owned by this Motion plan",
+                    format!("cannot remove Motion asset '{}' while clip '{}' uses it", crate::error::refusal_value(&asset_id, 80), crate::error::refusal_value(&clip_id, 80)),
+                    "a clip in a sequence or nested sequence still uses this media",
                 )
                 .with_suggested_action(
-                    "remove or replace dependent clips in the other sequence before undoing/reverting the Motion plan",
+                    "Remove or replace dependent clips in the sequence or nested sequence, then undo or revert again.",
                 ));
             }
             for id in ids {
@@ -2618,98 +2610,6 @@ impl ProjectStore {
         self.undo_pos + 1 < self.undo_history.len()
     }
 
-    /// Step the linear history cursor back one edit and set the timeline to that
-    /// older state. Fixes the oscillation bug: undoing twice lands on a
-    /// strictly OLDER state — never the redo — because the cursor moves, the tip
-    /// does not. Appends one `project.undo` nav op (itself not a history edit).
-    /// Refuses with a clean guardrail at the baseline (nothing to undo).
-    pub fn undo(&mut self, actor: Actor) -> Result<OpRecord, CutError> {
-        if self.undo_pos == 0 {
-            return Err(CutError::new(
-                codes::GUARDRAIL,
-                "nothing to undo — already at the start of the edit history",
-                "make an edit first; use redo to step forward through undone edits",
-            ));
-        }
-        let leaving = self.undo_history[self.undo_pos].clone();
-        let (removed_assets, removed_checkpoint) = {
-            let journal = self.log.replay_view()?;
-            let all = journal.records();
-            (
-                motion_assets_for_op(all, &leaving)?,
-                motion_checkpoint_for_op(all, &leaving)?,
-            )
-        };
-        let target_pos = self.undo_pos - 1;
-        let target = self.undo_history[target_pos].clone();
-        let mut extra = serde_json::Map::new();
-        extra.insert("to_op".into(), json!(target));
-        extra.insert("cursor".into(), json!(target_pos));
-        if let Some(assets) = removed_assets {
-            extra.insert(
-                "removed_assets".into(),
-                serde_json::to_value(assets.keys().collect::<Vec<_>>())?,
-            );
-        }
-        if let Some(checkpoint) = removed_checkpoint {
-            extra.insert("removed_checkpoints".into(), json!([checkpoint.id]));
-        }
-        let result = self.set_timeline_as_of(
-            &target,
-            "project.undo",
-            json!({ "to_op": target }),
-            Some("undo".into()),
-            actor,
-            extra,
-        )?;
-        self.undo_pos = target_pos;
-        self.tip_group = None;
-        Ok(result)
-    }
-
-    /// Step the linear history cursor FORWARD one edit (re-applying an undone
-    /// edit) and set the timeline to that state. Appends one `project.redo`
-    /// nav op. Refuses with a clean guardrail at the tip (nothing to redo).
-    pub fn redo(&mut self, actor: Actor) -> Result<OpRecord, CutError> {
-        if self.undo_pos + 1 >= self.undo_history.len() {
-            return Err(CutError::new(
-                codes::GUARDRAIL,
-                "nothing to redo — already at the latest edit",
-                "redo only steps forward through edits you have undone",
-            ));
-        }
-        let target_pos = self.undo_pos + 1;
-        let target = self.undo_history[target_pos].clone();
-        let (restored_assets, restored_checkpoint) = {
-            let journal = self.log.replay_view()?;
-            let all = journal.records();
-            (
-                motion_assets_for_op(all, &target)?,
-                motion_checkpoint_for_op(all, &target)?,
-            )
-        };
-        let mut extra = serde_json::Map::new();
-        extra.insert("to_op".into(), json!(target));
-        extra.insert("cursor".into(), json!(target_pos));
-        if let Some(assets) = restored_assets {
-            extra.insert("restored_assets".into(), serde_json::to_value(assets)?);
-        }
-        if let Some(checkpoint) = restored_checkpoint {
-            extra.insert("restored_checkpoints".into(), json!([checkpoint]));
-        }
-        let result = self.set_timeline_as_of(
-            &target,
-            "project.redo",
-            json!({ "to_op": target }),
-            Some("redo".into()),
-            actor,
-            extra,
-        )?;
-        self.undo_pos = target_pos;
-        self.tip_group = None;
-        Ok(result)
-    }
-
     /// Selective non-tip undo ("op rebase"): reproduce the timeline AS IF the
     /// op `target_op_id` never happened, WITHOUT discarding the ops after it
     /// APPENDS a new `edit.restore{mode:"rebase"}`
@@ -2751,8 +2651,9 @@ impl ProjectStore {
                 CutError::new(
                     codes::NOT_FOUND,
                     format!("no op '{target_op_id}' in the log"),
-                    "op ids come from project.ops",
+                    "the op id is absent from this project's log",
                 )
+                .with_suggested_action("get a current timeline op id from project.ops and pass it to edit.restore with mode:rebase")
             })?;
         let assignments = op_sequence_assignments(all)?;
         let target_sequence = &assignments[pos];
@@ -2943,6 +2844,7 @@ pub fn apply_edit_verb(
     verb: &str,
     args: &Value,
 ) -> Result<Vec<OpEffect>, CutError> {
+    crate::locked_track::guard(project, verb, args)?;
     apply_edit_verb_pinned(project, verb, args, None)
 }
 
@@ -3256,8 +3158,9 @@ pub fn apply_edit_verb_pinned(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         "edit.gain needs exactly one of `clip` or `track`",
-                        "both or neither were given",
-                    ))
+                        "the request names both a clip and a track, or names neither",
+                    )
+                    .with_suggested_action("pass exactly one of clip or track to edit.gain"))
                 }
             };
             edit::gain(project, target, a.db)
@@ -3545,7 +3448,10 @@ pub fn apply_edit_verb_pinned(
                     return Err(crate::error::CutError::new(
                         crate::error::codes::INVALID_ARGS,
                         format!("edit.grade_window remove_index cannot be combined with '{key}'"),
-                        "pass only clip + remove_index (and optional rationale) to remove one window",
+                        "removing a window and changing its settings are separate actions",
+                    )
+                    .with_suggested_action(
+                        "pass only clip and remove_index to edit.grade_window to remove one window",
                     ));
                 }
             }
@@ -3556,8 +3462,8 @@ pub fn apply_edit_verb_pinned(
                     crate::error::CutError::new(
                         crate::error::codes::INVALID_ARGS,
                         "edit.grade_window needs a shape (rect|ellipse|polygon) unless enabled:false",
-                        "pass shape + points + grade params, or enabled:false to clear all windows",
-                    )
+                        "an enabled grade window has no shape",
+                    ).with_suggested_action("pass shape and points to edit.grade_window, or enabled:false to clear the windows")
                 })?;
                 Some(crate::types::WindowShape {
                     shape,
@@ -3599,11 +3505,9 @@ pub fn apply_edit_verb_pinned(
                     CutError::new(
                         codes::INVALID_ARGS,
                         format!("unknown color space '{s}'"),
-                        format!(
-                            "supported input spaces: {}",
-                            crate::types::ColorSpace::SUPPORTED
-                        ),
+                        "the input color space is outside the supported set",
                     )
+                    .with_suggested_action(format!("set edit.color_space input to {}", crate::types::ColorSpace::SUPPORTED))
                 })?),
             };
             edit::set_color_space(project, &a.clip, space)
@@ -3797,8 +3701,8 @@ pub fn apply_edit_verb_pinned(
                     crate::error::CutError::new(
                         crate::error::codes::INVALID_ARGS,
                         "edit.add_mask needs a shape (rect|ellipse|polygon) unless enabled:false",
-                        "pass shape + points, or enabled:false to clear",
-                    )
+                        "an enabled mask has no shape",
+                    ).with_suggested_action("pass shape and points to edit.add_mask, or enabled:false to clear the mask")
                 })?;
                 Some(crate::types::ClipMask {
                     shape,
@@ -3866,8 +3770,8 @@ pub fn apply_edit_verb_pinned(
                     crate::error::CutError::new(
                         crate::error::codes::INVALID_ARGS,
                         "edit.redact needs a shape (rect|ellipse|polygon) unless enabled:false",
-                        "pass shape + points (+ optional range_ms), or enabled:false to clear",
-                    )
+                        "an enabled redaction has no shape",
+                    ).with_suggested_action("pass shape and points to edit.redact, or enabled:false to clear the redaction")
                 })?;
                 // A motion track follows the region; v1 procedural geq supports
                 // rect/ellipse only (polygon-follow is a follow-up). Need ≥2 points.
@@ -3876,15 +3780,15 @@ pub fn apply_edit_verb_pinned(
                         return Err(crate::error::CutError::new(
                             crate::error::codes::INVALID_ARGS,
                             "tracked redaction supports rect/ellipse only (polygon-follow is a follow-up)",
-                            "use a rect or ellipse shape with track, or drop track for a static polygon",
-                        ));
+                            "a polygon cannot follow motion in this editor",
+                        ).with_suggested_action("use a rectangle or ellipse with track in edit.redact, or omit track for a static polygon"));
                     }
                     if tr.len() < 2 {
                         return Err(crate::error::CutError::new(
                             crate::error::codes::INVALID_ARGS,
-                            "a redaction track needs ≥2 points (the region centre over time)",
-                            "feed edit.track's `points` (cx,cy,t_ms)",
-                        ));
+                            "a redaction track needs ≥2 points (the region center over time)",
+                            "this moving redaction has fewer than two positions",
+                        ).with_suggested_action("pass at least two points from edit.track to edit.redact track, each with cx, cy, and t_ms"));
                     }
                 }
                 let effect = match a.mode.as_deref() {
@@ -3895,8 +3799,9 @@ pub fn apply_edit_verb_pinned(
                         return Err(crate::error::CutError::new(
                             crate::error::codes::INVALID_ARGS,
                             format!("unknown redact mode '{other}'"),
-                            "mode: blur | pixelate | box",
-                        ))
+                            "the redaction mode is outside the supported set",
+                        )
+                        .with_suggested_action("set edit.redact mode to blur, pixelate, or box"))
                     }
                 };
                 // FAIL-SAFE: an unset blur/pixelate strength over-redacts (heavy) so an
@@ -3920,9 +3825,9 @@ pub fn apply_edit_verb_pinned(
                         if tr.len() < 2 {
                             return Err(crate::error::CutError::new(
                                 crate::error::codes::INVALID_ARGS,
-                                "a tracked redaction box needs ≥2 track points (the centre over time)",
-                                "feed edit.track's `points` (cx,cy,t_ms) per box",
-                            ));
+                                "a tracked redaction box needs ≥2 track points (the center over time)",
+                                "this moving redaction box has fewer than two positions",
+                            ).with_suggested_action("pass at least two points from edit.track in each moving edit.redact box, with cx, cy, and t_ms"));
                         }
                     }
                 }
@@ -3935,8 +3840,8 @@ pub fn apply_edit_verb_pinned(
                     return Err(crate::error::CutError::new(
                         crate::error::codes::INVALID_ARGS,
                         "tracked multi-region redaction supports rect/ellipse only (polygon-follow is a follow-up)",
-                        "use rect/ellipse for every region when any region is tracked",
-                    ));
+                        "motion tracking cannot include a polygon region",
+                    ).with_suggested_action("use rectangles or ellipses for all regions when any region is tracked in edit.redact"));
                 }
                 let regions: Vec<crate::types::MaskRegion> = a
                     .boxes
@@ -4014,11 +3919,9 @@ pub fn apply_edit_verb_pinned(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         format!("unknown transition '{t}'"),
-                        format!(
-                            "transition must be one of: {}",
-                            crate::types::TRANSITIONS.join(", ")
-                        ),
-                    ));
+                        "the transition name is outside the supported set",
+                    )
+                    .with_suggested_action(format!("set edit.crossfade transition to one of: {}", crate::types::TRANSITIONS.join(", "))));
                 }
             }
             edit::crossfade(
@@ -4129,8 +4032,9 @@ pub fn apply_edit_verb_pinned(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         "edit.fade needs exactly one of `clip` or `track`",
-                        "both or neither were given",
-                    ))
+                        "the request names both a clip and a track, or names neither",
+                    )
+                    .with_suggested_action("pass exactly one of clip or track to edit.fade"))
                 }
             };
             edit::fade(project, target, a.in_ms, a.out_ms, a.kind)
@@ -4189,8 +4093,9 @@ pub fn apply_edit_verb_pinned(
         other => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{other}' is not a core edit verb"),
-            "apply_edit_verb handles edit.* only; project/media verbs have their own paths",
-        )),
+            "the requested operation is absent from the core edit handler",
+        )
+        .with_suggested_action("use a documented edit verb; if this came from a saved project, keep it unchanged and contact support")),
     }
 }
 
@@ -4685,6 +4590,12 @@ pub fn apply_record(
             Ok(())
         }
         "media.relink_apply" => relink::replay_group(project, op),
+        "edit.insert" if recording_landing::has_detail(op) => {
+            recording_landing::replay(project, op)
+        }
+        "edit.insert" if atomic_camera_placement::has_camera_detail(op) => {
+            atomic_camera_placement::replay_camera(project, op)
+        }
         "edit.insert" if atomic_media_insert::has_detail(op) => {
             atomic_media_insert::replay(project, op)
         }
@@ -4841,7 +4752,7 @@ pub fn apply_record(
             // independent (rebase id-stability; in the no-skip case the pinned
             // id equals the positional one, so this is byte-identical).
             let mut pinned = crate::rebase::PinnedIds::from_effects(&op.effects);
-            replay_edit(project, v, &op.args, Some(&mut pinned))?;
+            insert_replay::apply(project, op, v, &op.args, &mut pinned)?;
             Ok(())
         }
         _ => {
@@ -4858,7 +4769,7 @@ pub fn apply_record(
                 // turn (the multi-allocation case the marker queue exists for).
                 let mut pinned = crate::rebase::PinnedIds::from_effects(&op.effects);
                 for s in steps {
-                    replay_edit(project, &s.verb, &s.args, Some(&mut pinned))?;
+                    insert_replay::apply(project, op, &s.verb, &s.args, &mut pinned)?;
                 }
                 return Ok(());
             }
@@ -4911,6 +4822,7 @@ pub fn proxy_pointer_in_project(value: &str) -> bool {
 /// pointer), persisted to `receipts/<id>.probe.json` at enrichment time precisely
 /// so it is recoverable here too.
 fn reconcile_derived_assets(project: &mut Project, dir: &Path) {
+    let mut read_budget = std::time::Duration::from_millis(1550);
     let present = |rel: String| -> Option<String> {
         if dir.join(&rel).is_file() {
             Some(rel)
@@ -4932,9 +4844,10 @@ fn reconcile_derived_assets(project: &mut Project, dir: &Path) {
             asset.perception = present(format!("receipts/{id}.perception.json"));
         }
         if asset.probe.is_none() {
-            if let BoundedCacheRead::Bytes(bytes) = read_bounded_cache(
+            if let BoundedCacheRead::Bytes(bytes) = read_bounded_cache_with_budget(
                 &dir.join(format!("receipts/{id}.probe.json")),
                 MAX_PROBE_CACHE_BYTES,
+                &mut read_budget,
             ) {
                 if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                     asset.probe = Some(value);
@@ -5036,11 +4949,12 @@ pub fn hash_file(path: &Path) -> Result<String, CutError> {
     // 256 MB full-hash ceiling / 8 MB sample window — tuned so normal editing
     // files stay exact and only genuinely large raw footage is sampled.
     hash_file_impl(path, 256 * 1024 * 1024, 8 * 1024 * 1024)
+        .map_err(|error| CutError::file_operation("read the media file", path, error))
 }
 
 /// Inner hashing with explicit thresholds, so a test can drive the sampled
 /// branch on small fixtures (a real >256 MB fixture would be absurd in CI).
-fn hash_file_impl(path: &Path, full_limit: u64, sample: u64) -> Result<String, CutError> {
+fn hash_file_impl(path: &Path, full_limit: u64, sample: u64) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
@@ -5518,6 +5432,20 @@ mod undo_redo_tests {
         let reopened = ProjectStore::open(&store.dir).unwrap();
         assert!(reopened.project.assets.is_empty());
         assert!(reopened.project.track("v1").unwrap().clips.is_empty());
+
+        // The restore is one history step: Undo gives back the import with
+        // its asset, Redo takes both off again, and replay agrees.
+        store.undo(actor()).unwrap();
+        assert_eq!(store.project.assets.len(), 1);
+        assert_eq!(store.project.track("v1").unwrap().clips.len(), 1);
+        let reopened = ProjectStore::open(&store.dir).unwrap();
+        assert_eq!(reopened.project.assets.len(), 1);
+        assert_eq!(reopened.project.track("v1").unwrap().clips.len(), 1);
+        store.redo(actor()).unwrap();
+        assert!(store.project.assets.is_empty());
+        assert!(store.project.track("v1").unwrap().clips.is_empty());
+        let reopened = ProjectStore::open(&store.dir).unwrap();
+        assert!(reopened.project.assets.is_empty());
     }
 
     #[test]

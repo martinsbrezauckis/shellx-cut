@@ -26,9 +26,12 @@ fn bounded_limit(limit: Option<usize>) -> Result<usize, CutError> {
     } else {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "sync page limit is outside the supported range",
-            format!("limit must be an integer from 1 through {MAX_SYNC_LIMIT}"),
-        ))
+            "Project history page size is outside the supported range",
+            format!("the requested limit is {limit}"),
+        )
+        .with_suggested_action(format!(
+            "Pass a limit from 1 through {MAX_SYNC_LIMIT}, then request the page again."
+        )))
     }
 }
 
@@ -38,7 +41,10 @@ pub(super) async fn project_ops(state: &AppState, args: Value) -> Result<VerbRes
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project.ops accepts either since or cursor, not both",
-            "since is the compatibility checkpoint/ref cursor; cursor is a raw op id returned by a prior page",
+            "both since and cursor were supplied in one request",
+        )
+        .with_suggested_action(
+            "Pass either since or cursor to project.ops, then request the page again.",
         ));
     }
     let limit = bounded_limit(args.limit)?;

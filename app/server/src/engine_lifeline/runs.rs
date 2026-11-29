@@ -66,30 +66,33 @@ pub(crate) fn stop_dead_runs() -> usize {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return 0;
     };
-    let mut stopped = 0;
-    for entry in entries.flatten().take(256) {
-        let path = entry.path();
-        let named = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("run-") && name.ends_with(".json"));
-        if !named
-            || cut_core::store::plain_file_state(&path) != cut_core::store::PlainFileState::Plain
-        {
-            continue;
+    cut_core::store::with_plain_file_retry_budget(std::time::Duration::from_millis(1550), || {
+        let mut stopped = 0;
+        for entry in entries.flatten().take(256) {
+            let path = entry.path();
+            let named = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("run-") && name.ends_with(".json"));
+            if !named
+                || cut_core::store::plain_file_state(&path)
+                    != cut_core::store::PlainFileState::Plain
+            {
+                continue;
+            }
+            let Some(run) = std::fs::read(&path)
+                .ok()
+                .filter(|bytes| bytes.len() <= 4096)
+                .and_then(|bytes| serde_json::from_slice::<Run>(&bytes).ok())
+                .filter(|run| run.schema == SCHEMA && super::valid_mark(&run.mark))
+            else {
+                continue;
+            };
+            if owner_gone(&run) {
+                stopped += super::stop_marked(&run.mark);
+                let _ = std::fs::remove_file(&path);
+            }
         }
-        let Some(run) = std::fs::read(&path)
-            .ok()
-            .filter(|bytes| bytes.len() <= 4096)
-            .and_then(|bytes| serde_json::from_slice::<Run>(&bytes).ok())
-            .filter(|run| run.schema == SCHEMA && super::valid_mark(&run.mark))
-        else {
-            continue;
-        };
-        if owner_gone(&run) {
-            stopped += super::stop_marked(&run.mark);
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-    stopped
+        stopped
+    })
 }

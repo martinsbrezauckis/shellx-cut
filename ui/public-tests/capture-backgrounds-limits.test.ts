@@ -91,9 +91,10 @@ const repair = (els: BackgroundElement[], f: ReturnType<typeof factory>, o: Para
 {
   const f = factory(() => 'stall')
   const urls = Array.from({ length: 5 }, (_, i) => `${ORIGIN}/filmstrip/s${i}.jpg`)
-  const started = Date.now()
+  // performance.now() is monotonic: a wall-clock step during the run once produced a negative duration here.
+  const started = performance.now()
   const report = await repair(urls.map((u) => element(u)), f, { budgetMs: 150, imageTimeoutMs: 60_000 })
-  const took = Date.now() - started
+  const took = Math.round(performance.now() - started)
   assert.ok(took >= 140 && took < 1500, `the budget must end the run (took ${took} ms)`)
   assert.equal(f.made.length, 1, 'nothing new starts after the first stalled load')
   const img = f.made[0] as unknown as FakeImage

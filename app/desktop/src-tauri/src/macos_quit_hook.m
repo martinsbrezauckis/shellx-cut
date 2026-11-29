@@ -13,6 +13,12 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <stdio.h>
+#include <stdbool.h>
+
+bool sxc_window_is_occluded(void *window) {
+    NSWindow *native = (__bridge NSWindow *)window;
+    return (native.occlusionState & NSWindowOcclusionStateVisible) == 0;
+}
 
 typedef int (*sxc_quit_callback)(void);
 

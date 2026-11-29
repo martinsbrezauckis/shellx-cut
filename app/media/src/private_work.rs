@@ -61,6 +61,9 @@ pub fn session_dir() -> Result<PathBuf, CutError> {
             ),
             e.to_string(),
         )
+        .with_suggested_action(
+            "Check access and free space in the reported folder, then try again.",
+        )
     })?;
     sweep_crashed(&root, CRASH_AGE);
     let dir = tempfile::Builder::new()

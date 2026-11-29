@@ -61,7 +61,7 @@ pub fn export_staging_root() -> Result<PathBuf, CutError> {
             error_codes::IO,
             format!("could not create Cut data directory {}", data.display()),
             e.to_string(),
-        )
+        ).with_suggested_action("Restore write access to the ShellX Cut data folder, or relaunch Cut with SHELLX_CUT_HOME set to a private writable folder, then retry export.")
     })?;
     let root = data.join(STAGE_DIR_NAME);
     match fs::symlink_metadata(&root) {
@@ -73,8 +73,8 @@ pub fn export_staging_root() -> Result<PathBuf, CutError> {
                         "export staging root is not a plain directory: {}",
                         root.display()
                     ),
-                    "refusing symlinked or non-directory export staging root",
-                ));
+                    "the staging path is a link or not a folder",
+                ).with_suggested_action("Relaunch Cut with SHELLX_CUT_HOME set to a fresh private local folder, then retry export."));
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&root) {
@@ -85,7 +85,7 @@ pub fn export_staging_root() -> Result<PathBuf, CutError> {
                     error_codes::IO,
                     format!("could not create export staging folder {}", root.display()),
                     err.to_string(),
-                ));
+                ).with_suggested_action("restore write access to the ShellX Cut data folder, then retry export so its private staging folder can be created"));
             }
         },
         Err(e) => return Err(e.into()),
@@ -109,7 +109,7 @@ fn harden_private_dir(dir: &Path) -> Result<std::os::fd::OwnedFd, CutError> {
             error_codes::IO,
             format!("staging folder is not a plain directory: {}", dir.display()),
             "expected an unlinked local directory",
-        ));
+        ).with_suggested_action("choose a private local ShellX Cut data folder without a link or junction for export staging"));
     }
     let euid = unsafe { libc::geteuid() };
     if meta.uid() != euid {
@@ -119,8 +119,8 @@ fn harden_private_dir(dir: &Path) -> Result<std::os::fd::OwnedFd, CutError> {
                 "staging folder {} is not owned by the current user",
                 dir.display()
             ),
-            format!("uid {} != euid {}", meta.uid(), euid),
-        ));
+            "the staging folder belongs to a different account",
+        ).with_suggested_action("use a ShellX Cut data folder owned by the account running the editor, then retry export"));
     }
     if meta.mode() & 0o777 != 0o700
         && unsafe { libc::fchmod(file.as_raw_fd(), 0o700 as libc::mode_t) } != 0
@@ -132,8 +132,8 @@ fn harden_private_dir(dir: &Path) -> Result<std::os::fd::OwnedFd, CutError> {
         return Err(CutError::new(
             error_codes::IO,
             format!("could not lock down staging folder {}", dir.display()),
-            "staging directory must remain owner-only (0700)",
-        ));
+            "other accounts can still access the private staging folder",
+        ).with_suggested_action("choose a private local ShellX Cut data folder that your account can keep owner-only, then retry export"));
     }
     Ok(file.into())
 }
@@ -237,6 +237,9 @@ impl PrivateStageDir {
                 error_codes::INVALID_ARGS,
                 format!("invalid staging filename: {leaf_name}"),
                 "staging leaf must be a single safe filename",
+            )
+            .with_suggested_action(
+                "choose an export filename without slashes, backslashes, NUL, '.' or '..'",
             ));
         }
         let staged = self.path.join(leaf_name);

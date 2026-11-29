@@ -1,6 +1,6 @@
 // app/useSourceNavigationController.ts — app-shell owner of source reveals.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   sourceNavigationEvent,
   sourceNavigationRequest,
@@ -20,9 +20,12 @@ export interface SourceNavigationState {
  */
 export function useSourceNavigationController(
   setLayout: RequestLayout,
-): SourceNavigationState | null {
+): { navigation: SourceNavigationState | null; clearProjectNavigation: () => void } {
   const [navigation, setNavigation] = useState<SourceNavigationState | null>(null)
   const sequence = useRef(0)
+  const clearProjectNavigation = useCallback(() => {
+    setNavigation((current) => current?.destination === 'project' ? null : current)
+  }, [])
 
   useEffect(() => {
     const onReveal = (event: Event) => {
@@ -39,5 +42,5 @@ export function useSourceNavigationController(
     return () => document.removeEventListener(sourceNavigationEvent, onReveal)
   }, [setLayout])
 
-  return navigation
+  return { navigation, clearProjectNavigation }
 }

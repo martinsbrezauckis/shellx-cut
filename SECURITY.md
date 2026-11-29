@@ -1,7 +1,7 @@
 # Security policy
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
-This policy covers the v0.6.122 source and the latest published v0.6.122 release.
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
+This policy covers the v0.6.200 source and the latest published v0.6.200 release.
 
 ## Supported versions
 

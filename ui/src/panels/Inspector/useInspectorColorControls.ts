@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type ClipGrade, type ClipGradeWindow, type ColorSpace, type Project } from '../../lib/client'
+import { failureText } from './inspectorFeedback'
 import {
+  COLOR_SPACES,
   GRADE_STACK_LAYERS,
   WINDOW_LOOKS,
   WINDOW_REGIONS,
@@ -25,6 +27,10 @@ interface InspectorColorControlsArgs {
 
 export function useInspectorColorControls({ project, sel }: InspectorColorControlsArgs) {
   const [colorBusy, setColorBusy] = useState(false)
+  // Which of this hook's calls is running: the button that started it shows its own busy state.
+  const [colorWork, setColorWork] = useState<'' | 'space' | 'input' | 'save' | 'apply' | 'layer' | 'window'>('')
+  const colorEditPending = useRef(false)
+  const colorEditRefused = useRef(false)
   const [colorNote, setColorNote] = useState<string | null>(null)
   const [presets, setPresets] = useState<{ name: string }[]>([])
   const [selPreset, setSelPreset] = useState('')
@@ -33,21 +39,23 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
   const [winRegion, setWinRegion] = useState('center')
   const [winLook, setWinLook] = useState('brighten')
 
+  const WAIT_COLOR = 'Wait for the current color edit to finish.'
+
   const clearColorNoteSoon = () => {
     setTimeout(() => setColorNote(null), 5000)
   }
 
   const setProjectSpace = async (field: 'working' | 'output', value: ColorSpace) => {
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('space')
     setColorNote(null)
     const base = field === 'working' ? { working: value } : { output: value }
     const r = await callVerb('project.color', { ...base, rationale: `inspector: ${field} space -> ${value}` })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
-      setColorNote(`${field === 'working' ? 'Working' : 'Output'} space -> ${value}`)
+      setColorNote(`${field === 'working' ? 'Working' : 'Output'} color space set to ${COLOR_SPACES.find((c) => c.value === value)?.label ?? value}.`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not set color space')
+      setColorNote(failureText(r, 'The color space could not be changed. Try again.'))
     }
     clearColorNoteSoon()
   }
@@ -56,20 +64,20 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
     if (!sel) return
     const input = value ? colorSpaceFromInput(value) : null
     if (value && !input) {
-      setColorNote('Unknown input color space')
+      setColorNote('The input color space could not be changed. Try again.')
       clearColorNoteSoon()
       return
     }
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('input')
     setColorNote(null)
     const args = input ? { clip: sel.clip.id, input } : { clip: sel.clip.id }
     const r = await callVerb('edit.color_space', { ...args, rationale: `inspector: input space -> ${value || 'clear'}` })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
-      setColorNote(value ? `Input space -> ${value}` : 'Input space tag cleared')
+      setColorNote(value ? `Input color space set to ${COLOR_SPACES.find((c) => c.value === value)?.label ?? value}.` : 'Input color space cleared.')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not set input space')
+      setColorNote(failureText(r, 'The input color space could not be changed. Try again.'))
     }
     clearColorNoteSoon()
   }
@@ -82,7 +90,7 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
       setPresets(ps)
       setSelPreset((cur) => (cur && ps.some((p) => p.name === cur) ? cur : ps[0]?.name ?? ''))
     } catch {
-      if (!signal?.aborted) setColorNote('Could not load saved looks')
+      if (!signal?.aborted) setColorNote('The saved looks could not be loaded. Try again.')
     }
   }, [])
 
@@ -95,75 +103,95 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
   const saveLook = async () => {
     if (!sel || colorBusy) return
     const name = saveName.trim() || `look ${presets.length + 1}`
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('save')
     setColorNote(null)
     const r = await callVerb('grade.save', { clip: sel.clip.id, name, rationale: `inspector: save look "${name}"` })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
       setSaveName('')
       setSelPreset(name)
-      setColorNote(`Saved look "${name}"`)
+      setColorNote(`Saved the look "${name}".`)
       await reloadPresets()
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not save look')
+      setColorNote(failureText(r, 'The look could not be saved. Try again.'))
     }
     clearColorNoteSoon()
   }
 
   const applyLook = async () => {
     if (!sel || !selPreset || colorBusy) return
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('apply')
     setColorNote(null)
     const r = await callVerb('grade.apply', { clip: sel.clip.id, name: selPreset, rationale: `inspector: apply look "${selPreset}"` })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
-      setColorNote(`Applied "${selPreset}"`)
+      setColorNote(`Applied the look "${selPreset}".`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not apply look')
+      setColorNote(failureText(r, 'The look could not be applied. Try again.'))
     }
     clearColorNoteSoon()
   }
 
-  const stackBase = (): (ClipGrade | Partial<ClipGrade>)[] => {
-    if (!sel) return []
-    const st = sel.clip.grade_stack ?? []
-    if (st.length) return st
-    return sel.clip.grade ? [sel.clip.grade] : []
+  // The rendered selection can lag a successful write. Read the authoritative
+  // clip and bind the replacement to that snapshot's revision.
+  const freshColorClip = async (clipId: string) => {
+    const result = await callVerb('project.state', {})
+    if (!result.ok || !result.result?.project_revision) throw new Error('The clip could not be refreshed. Try again.')
+    const current = result.result
+    if (project?.project_identity && JSON.stringify(project.project_identity) !== JSON.stringify(current.project_identity)) {
+      throw new Error('The project changed. Select the clip and try again.')
+    }
+    for (const track of current.tracks ?? []) {
+      const clip = track.clips?.find((item) => 'id' in item && item.id === clipId)
+      if (clip && 'asset' in clip) return { clip, revision: current.project_revision }
+    }
+    throw new Error('The clip is no longer available. Select it and try again.')
   }
 
-  const addStackLayer = async () => {
-    if (!sel || colorBusy) return
+  const stackBase = (clip: InspectorColorSelection['clip']): (ClipGrade | Partial<ClipGrade>)[] => {
+    const st = clip.grade_stack ?? []
+    return st.length ? st : clip.grade ? [clip.grade] : []
+  }
+
+  const editStack = async (kind: 'add' | 'remove', idx?: number) => {
+    if (!sel) return
+    if (colorBusy || colorEditPending.current) {
+      colorEditRefused.current = true
+      setColorNote(WAIT_COLOR)
+      return
+    }
+    const selected = sel.clip
     const preset = GRADE_STACK_LAYERS.find((l) => l.key === stackLayer) ?? GRADE_STACK_LAYERS[0]
-    const grades = [...stackBase(), preset.grade].map(toGradeLayer)
-    setColorBusy(true)
+    colorEditPending.current = true
+    colorEditRefused.current = false
+    setColorBusy(true); setColorWork('layer')
     setColorNote(null)
-    const r = await callVerb('edit.grade_stack', { clip: sel.clip.id, grades, rationale: `inspector: add grade layer (${preset.label})` })
-    setColorBusy(false)
-    if (r.ok) {
-      setColorNote(`Added grade layer "${preset.label}" (${grades.length} total)`)
+    try {
+      const { clip, revision } = await freshColorClip(selected.id)
+      const base = stackBase(clip)
+      if (kind === 'remove' && (idx === undefined || idx < 0 || idx >= base.length || JSON.stringify(stackBase(selected).map(toGradeLayer)) !== JSON.stringify(base.map(toGradeLayer)))) {
+        throw new Error('The layers changed. Wait for the list to refresh, then try again.')
+      }
+      const grades = (kind === 'add' ? [...base, preset.grade] : base.filter((_, i) => i !== idx)).map(toGradeLayer)
+      const r = await callVerb('edit.grade_stack', {
+        clip: selected.id, grades, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
+        rationale: kind === 'add' ? `inspector: add grade layer (${preset.label})` : `inspector: remove grade layer ${idx! + 1}`,
+      })
+      if (!r.ok) throw new Error(failureText(r, 'The grade layers could not be changed. Try again.'))
+      if (!colorEditRefused.current) setColorNote(kind === 'add' ? `Added a grade layer (${grades.length} total).` : grades.length ? `Removed a grade layer (${grades.length} left).` : 'Removed the last grade layer.')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
-    } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not add grade layer')
+    } catch (error) {
+      setColorNote(error instanceof Error ? error.message : 'The grade layers could not be changed. Try again.')
+    } finally {
+      colorEditPending.current = false
+      setColorBusy(false); setColorWork('')
+      clearColorNoteSoon()
     }
-    clearColorNoteSoon()
   }
 
-  const removeStackLayer = async (idx: number) => {
-    if (!sel || colorBusy) return
-    const grades = stackBase().filter((_, i) => i !== idx).map(toGradeLayer)
-    setColorBusy(true)
-    setColorNote(null)
-    const r = await callVerb('edit.grade_stack', { clip: sel.clip.id, grades, rationale: `inspector: remove grade layer ${idx + 1}` })
-    setColorBusy(false)
-    if (r.ok) {
-      setColorNote(grades.length ? `Removed layer (${grades.length} left)` : 'Cleared grade stack')
-      document.dispatchEvent(new CustomEvent('cut:show-composed'))
-    } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not remove grade layer')
-    }
-    clearColorNoteSoon()
-  }
+  const addStackLayer = () => editStack('add')
+  const removeStackLayer = (idx: number) => editStack('remove', idx)
 
   const clipWindows: ClipGradeWindow[] = sel?.clip.grade_windows ?? []
 
@@ -171,7 +199,7 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
     if (!sel || colorBusy) return
     const region = WINDOW_REGIONS.find((r) => r.key === winRegion) ?? WINDOW_REGIONS[0]
     const look = WINDOW_LOOKS.find((l) => l.key === winLook) ?? WINDOW_LOOKS[0]
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('window')
     setColorNote(null)
     const r = await callVerb('edit.grade_window', {
       clip: sel.clip.id,
@@ -181,53 +209,67 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
       ...toGradeLayer(look.grade),
       rationale: `inspector: power window ${region.label} / ${look.label}`,
     })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
-      setColorNote(`Added "${region.label}" window (${look.label})`)
+      setColorNote(`Added a ${region.label.toLowerCase()} power window (${look.label}).`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not add window')
+      setColorNote(failureText(r, 'The power window could not be added. Try again.'))
     }
     clearColorNoteSoon()
   }
 
   const removeWindow = async (idx: number) => {
-    if (!sel || colorBusy) return
-    const remaining = clipWindows.filter((_, i) => i !== idx)
-    setColorBusy(true)
-    setColorNote(null)
-    const r = await callVerb('edit.grade_window', {
-      clip: sel.clip.id,
-      remove_index: idx,
-      rationale: `inspector: remove power window ${idx + 1}`,
-    })
-    setColorBusy(false)
-    if (r.ok) {
-      setColorNote(remaining.length ? `Removed window (${remaining.length} left)` : 'Cleared windows')
-      document.dispatchEvent(new CustomEvent('cut:show-composed'))
-    } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not remove window')
+    if (!sel) return
+    if (colorBusy || colorEditPending.current) {
+      colorEditRefused.current = true
+      setColorNote(WAIT_COLOR)
+      return
     }
-    clearColorNoteSoon()
+    colorEditPending.current = true
+    colorEditRefused.current = false
+    setColorBusy(true); setColorWork('window')
+    setColorNote(null)
+    try {
+      const { clip, revision } = await freshColorClip(sel.clip.id)
+      const windows = clip.grade_windows ?? []
+      if (idx < 0 || idx >= windows.length || JSON.stringify(clipWindows) !== JSON.stringify(windows)) {
+        throw new Error('The windows changed. Wait for the list to refresh, then try again.')
+      }
+      const r = await callVerb('edit.grade_window', {
+        clip: sel.clip.id, remove_index: idx, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
+        rationale: `inspector: remove power window ${idx + 1}`,
+      })
+      if (!r.ok) throw new Error(failureText(r, 'The power window could not be removed. Try again.'))
+      if (!colorEditRefused.current) setColorNote(windows.length > 1 ? `Removed a power window (${windows.length - 1} left).` : 'Removed the last power window.')
+      document.dispatchEvent(new CustomEvent('cut:show-composed'))
+    } catch (error) {
+      setColorNote(error instanceof Error ? error.message : 'The power window could not be removed. Try again.')
+    } finally {
+      colorEditPending.current = false
+      setColorBusy(false); setColorWork('')
+      clearColorNoteSoon()
+    }
   }
 
   const clearWindows = async () => {
     if (!sel || colorBusy) return
-    setColorBusy(true)
+    setColorBusy(true); setColorWork('window')
     setColorNote(null)
     const r = await callVerb('edit.grade_window', { clip: sel.clip.id, enabled: false, rationale: 'inspector: clear all power windows' })
-    setColorBusy(false)
+    setColorBusy(false); setColorWork('')
     if (r.ok) {
-      setColorNote('Cleared all windows')
+      setColorNote('Cleared all power windows.')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setColorNote(r.error?.message ?? r.error?.code ?? 'could not clear windows')
+      setColorNote(failureText(r, 'The power windows could not be cleared. Try again.'))
     }
     clearColorNoteSoon()
   }
 
   return {
     colorBusy,
+    colorWork,
     colorNote,
     presets,
     selPreset,

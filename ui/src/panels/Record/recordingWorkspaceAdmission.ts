@@ -1,3 +1,5 @@
+import { greyRuleFor } from '../../lib/availability/greyRules'
+
 /**
  * App-shell admission for leaving Recording Studio. This represents only the
  * whether the mounted Record controls may safely unmount. Capture ownership
@@ -30,19 +32,20 @@ export const RECORDING_WORKSPACE_ADMISSION_IDLE: RecordingWorkspaceAdmission = {
  */
 export const RECORDING_EXIT_REASON_MAX_CHARS = 52
 
-const EXIT_REASONS: Record<Exclude<RecordingWorkspaceAdmissionPhase, 'idle'>, string> = {
-  countdown: 'Cancel the countdown before returning to Edit.',
-  starting: 'Starting the recording. Stay on the Record page.',
-  recording: 'Stop the recording before returning to Edit.',
-  finalizing: 'Finishing the recording. Stay on the Record page.',
-  recovery: 'Check this recording before returning to Edit.',
+/** The five exit sentences are the shared rules (the top bar draws the same ones). */
+const EXIT_RULES: Record<Exclude<RecordingWorkspaceAdmissionPhase, 'idle'>, string> = {
+  countdown: 'record.exit-countdown',
+  starting: 'record.exit-starting',
+  recording: 'record.exit-recording',
+  finalizing: 'record.exit-finalizing',
+  recovery: 'record.exit-recovery',
 }
 
 export function recordingWorkspaceAdmission(
   phase: RecordingWorkspaceAdmissionPhase,
 ): RecordingWorkspaceAdmission {
   if (phase === 'idle') return RECORDING_WORKSPACE_ADMISSION_IDLE
-  return { phase, blocked: true, reason: EXIT_REASONS[phase] }
+  return { phase, blocked: true, reason: greyRuleFor(EXIT_RULES[phase]).sentence }
 }
 
 export function recordingWorkspaceExitBlocked(admission: RecordingWorkspaceAdmission): boolean {

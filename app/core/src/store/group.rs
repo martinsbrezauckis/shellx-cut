@@ -95,9 +95,10 @@ impl ProjectStore {
             .ok_or_else(|| {
                 CutError::new(
                     codes::CONFLICT,
-                    "compound action disappeared from the project journal",
-                    "the reviewed first operation is no longer present in the durable log",
+                    "The reviewed edit is no longer in the project history",
+                    "the first entry of the reviewed edit is missing",
                 )
+                .with_suggested_action("Refresh the project history and review the edit again.")
             })?;
         // The exact pre-group prefix is the same deterministic replay source
         // used by a normal tip restore. It is one bounded source fact, not a
@@ -152,9 +153,10 @@ impl ProjectStore {
         let selected = all.iter().position(|op| op.op_id == op_id).ok_or_else(|| {
             CutError::new(
                 codes::NOT_FOUND,
-                format!("no op '{op_id}' in the log"),
-                "op ids come from project.ops",
+                format!("History entry '{op_id}' was not found"),
+                "the selected entry is absent from the project history",
             )
+            .with_suggested_action("Call project.ops and choose a current history entry to review.")
         })?;
         let group_id = all[selected]
             .group_id()

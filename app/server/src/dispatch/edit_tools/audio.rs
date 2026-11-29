@@ -78,7 +78,7 @@ pub(in crate::dispatch) async fn edit_eq(
 
 /// audio.cleanup_voice{clip?, track?, strength?, rationale?} — the one-shot
 /// talking-head / podcast VOICE CHAIN as a single auditable, one-step-revertible
-/// pass (the agent-first "make my voice publish-ready" button). Applies the
+/// pass (the agent-native "make my voice publish-ready" button). Applies the
 /// cleanup chain to the target audio clip(s):
 ///   edit.eq{preset:"voice"}  (low-cut rumble + de-mud + presence), THEN
 ///   edit.effect{[denoise, gate, compressor]}  (afftdn hiss/hum → agate room-tone-
@@ -97,7 +97,7 @@ pub(in crate::dispatch) async fn edit_eq(
 /// voice): records NO op of its own — it wraps the work in an auto-checkpoint and
 /// dispatches assets.search + assets.fetch + edit.insert as real, replay-safe ops.
 /// Stops on the first failing slot and hands back the checkpoint (never a silently
-/// half-assembled timeline). `source:"generate"` is reserved for assets.generate.
+/// half-assembled timeline). `source:"generate"` is refused: generate clips with assets.generate first.
 pub(in crate::dispatch) async fn assemble_broll(
     state: &AppState,
     args: Value,
@@ -125,23 +125,27 @@ pub(in crate::dispatch) async fn assemble_broll(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "assemble.broll needs at least one slot",
-            "slots: [{query, at_ms, duration_ms}]",
+            "the slot list is empty",
+        )
+        .with_suggested_action(
+            "Pass at least one slot with query, at_ms, and duration_ms to assemble.broll.",
         ));
     }
     let source = a.source.as_deref().unwrap_or("search");
     if source == "generate" {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "source:\"generate\" needs assets.generate, which is not built yet",
-            "use source:\"search\" (a provider) for now",
-        ));
+            "assemble.broll cannot generate a clip for a slot",
+            "assemble.broll only retrieves: it searches a provider and fetches the top hit; it has no generating step",
+        )
+        .with_suggested_action("run assets.generate for each clip you need (it queues a job; read the new asset from jobs.status), then place the asset with edit.insert; or use source:\"search\" to retrieve clips from a provider"));
     }
     if source != "search" {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown source '{source}'"),
-            "source is search | generate",
-        ));
+            "only search is supported as a source for this command",
+        ).with_suggested_action("Pass source:\"search\" to assemble.broll, or generate assets separately with assets.generate."));
     }
     let provider = a
         .provider
@@ -319,11 +323,16 @@ pub(in crate::dispatch) async fn assemble_broll(
         let Some(import_job) = import_job else {
             return Ok(fail(
                 "assets.fetch",
-                &VerbResult::err(CutError::new(
-                    error_codes::IO,
-                    "assets.fetch returned no import job",
-                    "the fetched asset cannot be placed until its import chain reports done",
-                )),
+                &VerbResult::err(
+                    CutError::new(
+                        error_codes::IO,
+                        format!("Media {asset_id} was fetched but its import could not be tracked"),
+                        "the fetched asset has no import job to confirm that it is ready",
+                    )
+                    .with_suggested_action(format!(
+                        "Report the missing import for media {asset_id} to support."
+                    )),
+                ),
             ));
         };
 
@@ -389,8 +398,8 @@ async fn wait_for_broll_import(state: &AppState, job_id: &str) -> Result<(), Cut
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no import job '{job_id}'"),
-                "assets.fetch returned a job that is no longer available for readiness confirmation",
-            ));
+                "the import job is no longer available for a readiness check",
+            ).with_suggested_action("Check jobs.status for the shown job id, then fetch the asset again if the job is missing."));
         };
         match job.state {
             crate::jobs::JobState::Done => return Ok(()),
@@ -399,8 +408,8 @@ async fn wait_for_broll_import(state: &AppState, job_id: &str) -> Result<(), Cut
                     CutError::new(
                         error_codes::JOB_FAILED,
                         "b-roll import failed",
-                        "the import chain reached failed without an error record",
-                    )
+                        "the asset import failed without a recorded reason",
+                    ).with_suggested_action("Fetch the asset again; if its import fails again, report the asset and job id.")
                 }));
             }
             crate::jobs::JobState::Queued | crate::jobs::JobState::Running => {
@@ -544,7 +553,10 @@ pub(in crate::dispatch) async fn audio_cleanup_voice(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown strength '{other}'"),
-                "strength is light|medium|strong (default medium)",
+                "the requested cleanup strength is unsupported",
+            )
+            .with_suggested_action(
+                "Pass light, medium, or strong as strength to audio.cleanup_voice.",
             ))
         }
     };
@@ -566,8 +578,8 @@ pub(in crate::dispatch) async fn audio_cleanup_voice(
                 return Err(CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no audio track '{tid}'"),
-                    "cleanup_voice targets AUDIO tracks; ids come from project.state",
-                ));
+                    "the named track is absent or is not an audio track",
+                ).with_suggested_action("Choose an audio track id from project.state and run audio.cleanup_voice again."));
             }
         }
         let mut v = Vec::new();
@@ -587,6 +599,7 @@ pub(in crate::dispatch) async fn audio_cleanup_voice(
                             continue;
                         }
                     }
+                    cut_core::locked_track::require_unlocked(t)?;
                     v.push(m.id.clone());
                 }
             }
@@ -599,15 +612,19 @@ pub(in crate::dispatch) async fn audio_cleanup_voice(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no audio clip '{cid}'"),
-                "clip must be a media clip on an audio track (a video file's audio is a \
-                 separate clip on its own audio track); ids come from project.state",
+                "the named clip is absent from the project's audio tracks",
+            )
+            .with_suggested_action(
+                "Choose an audio clip id from project.state and run audio.cleanup_voice again.",
             ));
         }
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "no audio clips to clean",
-            "import/place audio (or footage with audio) first; cleanup_voice cleans \
-             media clips on audio tracks",
+            "the timeline has no media clips on audio tracks to clean",
+        )
+        .with_suggested_action(
+            "Import and place audio on an audio track, then call audio.cleanup_voice again.",
         ));
     }
 
@@ -842,11 +859,23 @@ pub(in crate::dispatch) async fn edit_duck(
         attack_ms: Option<u64>,
     }
     let a: Args = parse_args(args.clone())?;
+    // Check the destination before reading speech reports or resolving windows.
+    // The committed core edit checks again while holding the project write lock.
+    {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        if let Some(track) = store.project.track(&a.music_track) {
+            cut_core::locked_track::require_unlocked(track)?;
+        }
+    }
     if a.music_track == a.against_track {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "music_track and against_track must differ",
-            "ducking a track against itself would mute all its own content",
+            "both fields name the same audio track",
+        )
+        .with_suggested_action(
+            "Choose a different speech track for against_track and run edit.duck again.",
         ));
     }
     if a.db >= 0.0 {
@@ -982,7 +1011,10 @@ pub(in crate::dispatch) async fn audio_add_music(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "duck must be an object, false, or omitted",
-                format!("got {other}"),
+                format!("duck has the unsupported value {other}"),
+            )
+            .with_suggested_action(
+                "Pass false or a settings object in duck, or omit duck for the default.",
             ))
         }
     };
@@ -991,8 +1023,9 @@ pub(in crate::dispatch) async fn audio_add_music(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("duck.db must be negative (got {db})"),
-                "ducking is a reduction, e.g. -15",
-            ));
+                "the requested reduction is zero or above",
+            )
+            .with_suggested_action("Pass a negative number such as -15 in duck.db."));
         }
     }
 
@@ -1016,8 +1049,8 @@ pub(in crate::dispatch) async fn audio_add_music(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}'", a.asset),
-                "import the music first: media.import{path}, then audio.add_music{asset}",
-            )
+                "the music asset id is absent from the open project",
+            ).with_suggested_action("Call media.import with the music file path, then pass its asset id to audio.add_music.")
         })?;
         let asset_dur = asset
             .probe
@@ -1031,7 +1064,10 @@ pub(in crate::dispatch) async fn audio_add_music(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("src_range_ms [{i}, {o}) is empty or inverted"),
-                    "range start must be < end",
+                    "src_range_ms ends at or before its start",
+                )
+                .with_suggested_action(
+                    "Pass src_range_ms with an end later than its start to audio.add_music.",
                 ))
             }
             None => {
@@ -1039,8 +1075,8 @@ pub(in crate::dispatch) async fn audio_add_music(
                     CutError::new(
                         error_codes::INVALID_ARGS,
                         format!("asset '{}' has no probed duration yet", a.asset),
-                        "wait for the import chain (jobs.status) or pass src_range_ms",
-                    )
+                        "the music asset has no checked duration yet",
+                    ).with_suggested_action("Wait for its import job in jobs.status, or pass a nonempty src_range_ms to audio.add_music.")
                 })?;
                 // fit_to_timeline: clamp the bed to the current timeline length so it
                 // sits UNDER the video instead of extending it. Only shortens (a bed
@@ -1066,15 +1102,15 @@ pub(in crate::dispatch) async fn audio_add_music(
                     CutError::new(
                         error_codes::NOT_FOUND,
                         format!("no track '{tid}'"),
-                        "pass an existing audio track id, or omit `track` to auto-create music1",
-                    )
+                        "the requested music track is absent from the project",
+                    ).with_suggested_action("Pass an audio track id from project.state, or omit track to let audio.add_music create music1.")
                 })?;
                 if t.kind != cut_core::TrackKind::Audio {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         format!("'{tid}' is not an audio track"),
-                        "a music bed lives on an audio track",
-                    ));
+                        "the named track is not an audio track",
+                    ).with_suggested_action("Choose an audio track id from project.state, or omit track to create a music track."));
                 }
                 (tid.clone(), false)
             }

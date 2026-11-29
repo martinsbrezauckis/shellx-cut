@@ -36,6 +36,8 @@ pub(super) async fn dispatch(
         }
         DispatchTarget::ScreenRecordTakeLink => Err(crate::screen_record::take_edit::bad(
             "take_link is internal to polish",
+            "this link is created only while a recording is polished",
+            "Call screen_record.polish to create the editable recording link.",
         ))
         .into(),
         DispatchTarget::ScreenRecordMakeEditable => {

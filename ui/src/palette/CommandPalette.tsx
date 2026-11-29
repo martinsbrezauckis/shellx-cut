@@ -1,6 +1,6 @@
 // CommandPalette.tsx — Cmd-K / Ctrl-K command palette.
 //
-// The agent-first discoverability surface: every editing tool one keystroke away,
+// The agent-native discoverability surface: every editing tool one keystroke away,
 // the win the native incumbents lack. Behaviour matches the contract:
 //   • INSTANT summon (no enter animation — Raycast's deliberate choice for a
 //     surface used dozens of times a day; the panel just appears).
@@ -10,12 +10,13 @@
 // Self-contained: owns its open state + the global ⌘K listener; actions fire
 // through Cut's existing `cut:*` event bus (see commands.ts), so it drives the real
 // tools. Mounted once near the other overlays in App.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../icons";
 import { isEditableTarget } from "../lib/dom";
-import { useBlockingOverlay } from "../components/overlay/useBlockingOverlay";
-import { COMMANDS, type Command } from "./commands";
-import "./palette.css";
+import { CommandPalette as PaletteFrame, type PaletteRow } from "../ds/overlays";
+import { useControl } from "../lib/availability";
+import type { RecordingWorkspaceAdmissionPhase } from "../panels/Record/recordingWorkspaceAdmission";
+import { COMMANDS, commandLeavesRecord, type Command } from "./commands";
 
 /**
  * Fuzzy score. -1 = no match (excluded); higher = better. Substring matches
@@ -59,14 +60,14 @@ function rank(q: string): Command[] {
     .map((x) => x.c);
 }
 
-export function CommandPalette() {
+export function CommandPalette({ recordExitPhase = "idle" }: {
+  /** The Record exit phase: while a capture must not be left, commands that would leave Record are greyed with its sentence. */
+  recordExitPhase?: RecordingWorkspaceAdmissionPhase;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const close = () => setOpen(false);
-  const overlay = useBlockingOverlay<HTMLDivElement>(close, open);
 
   // Global ⌘K / Ctrl-K toggles the palette from anywhere (its own listener — the
   // app's main keydown handler bails on meta/ctrl, so this doesn't collide).
@@ -82,105 +83,70 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Reset + focus the moment it opens (instant — no animation frame delay beyond
-  // the one needed for the input to mount).
+  // Start clean every time it opens.
   useEffect(() => {
     if (open) {
       setQuery("");
       setActive(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
   const results = useMemo(() => rank(query), [query]);
+  // While a capture must not be left, the commands that would leave Record are greyed with the Record exit sentence
+  // of the phase (the common rules, one per phase). The agent reads it as the control `command` in ui.state.
+  const exitAnswer = useControl('command', {
+    'record.exit-countdown': open && recordExitPhase === 'countdown',
+    'record.exit-starting': open && recordExitPhase === 'starting',
+    'record.exit-recording': open && recordExitPhase === 'recording',
+    'record.exit-finalizing': open && recordExitPhase === 'finalizing',
+    'record.exit-recovery': open && recordExitPhase === 'recovery',
+  });
 
   // Keep the active index in range as results shrink.
   useEffect(() => {
     setActive((a) => Math.min(a, Math.max(0, results.length - 1)));
   }, [results.length]);
 
-  // Keep the active row scrolled into view during keyboard nav.
-  useEffect(() => {
-    if (!open) return;
-    listRef.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
-  }, [active, open]);
-
   if (!open) return null;
 
-  const runAt = (i: number) => {
-    const c = results[i];
-    if (c) { close(); c.run(); }
-  };
-
-  const onInputKey = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.min(a + 1, results.length - 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
-    else if (e.key === "Enter") { e.preventDefault(); runAt(active); }
+  const run = (row: PaletteRow) => {
+    const command = results.find((c) => c.id === row.id);
+    if (command) { close(); command.run(); }
   };
 
   return (
-    <div className="cmdk-scrim" onMouseDown={overlay.onScrimMouseDown}>
-      <div
-        ref={overlay.dialogRef}
-        className="cmdk"
-        data-cut-command-palette
-        data-cut-blocking-overlay
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="cmdk-input-row">
-          <Icon name="search" size={16} className="cmdk-search-icon" />
-          <input
-            ref={inputRef}
-            className="cmdk-input"
-            data-cut-command-search
-            placeholder="Search commands…"
-            value={query}
-            spellCheck={false}
-            onChange={(e) => { setQuery(e.target.value); setActive(0); }}
-            onKeyDown={onInputKey}
-          />
-          <kbd className="cmdk-kbd cmdk-esc">esc</kbd>
-        </div>
-
-        <div className="cmdk-list" ref={listRef}>
-          {results.length === 0 && (
-            <div className="cmdk-empty">No commands match “{query}”.</div>
-          )}
-          {results.map((c, i) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`cmdk-row${i === active ? " is-active" : ""}`}
-              data-cut-command={c.id}
-              data-cut-command-manual={c.manualId ?? undefined}
-              title={c.description ?? c.label}
-              onMouseMove={() => setActive(i)}
-              onClick={() => runAt(i)}
-            >
-              <Icon name={c.icon} size={16} className="cmdk-row-icon" />
-              <span className="cmdk-row-main">
-                <span className="cmdk-row-label">{c.label}</span>
-                {c.description && <span className="cmdk-row-desc">{c.description}</span>}
-              </span>
-              <span className="cmdk-row-meta">
-                {c.hint && <kbd className="cmdk-kbd cmdk-row-hint">{c.hint}</kbd>}
-                <span className="cmdk-row-group">{c.group}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="cmdk-foot">
-          <span className="cmdk-foot-keys"><kbd className="cmdk-kbd">↑</kbd><kbd className="cmdk-kbd">↓</kbd> navigate</span>
-          <span className="cmdk-foot-keys"><kbd className="cmdk-kbd">↵</kbd> run</span>
-          <span className="cmdk-foot-brand">ShellX Cut · ⌘K</span>
-        </div>
-      </div>
-    </div>
+    <PaletteFrame
+      data-cut-command-palette=""
+      query={query}
+      onQueryChange={(next) => { setQuery(next); setActive(0); }}
+      rows={results.map((c) => ({
+        id: c.id,
+        label: c.label,
+        description: c.description,
+        icon: <Icon name={c.icon} size={16} />,
+        hint: c.hint,
+        group: c.group,
+        title: c.description ?? c.label,
+        availability: exitAnswer.state !== "ready" && commandLeavesRecord(c) ? exitAnswer : undefined,
+        "data-cut-action": "command",
+        "data-cut-command": c.id,
+        "data-cut-command-manual": c.manualId ?? undefined,
+      }))}
+      onRun={run}
+      activeIndex={active}
+      onActiveIndexChange={setActive}
+      onClose={close}
+      placeholder="Search commands…"
+      closeKey="esc"
+      inputProps={{ "data-cut-command-search": "", spellCheck: false }}
+      empty={`No commands match “${query}”.`}
+      footer={(
+        <>
+          <span><kbd className="ds-kbd">↑</kbd> <kbd className="ds-kbd">↓</kbd> navigate</span>
+          <span><kbd className="ds-kbd">↵</kbd> run</span>
+          <span>ShellX Cut · ⌘K</span>
+        </>
+      )}
+    />
   );
 }

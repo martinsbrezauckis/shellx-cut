@@ -7,6 +7,7 @@ import test from 'node:test'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
+import { chooseOption, selectValue } from './lib/dsSelect.mjs'
 
 const doctor = {
   ready: true, start_allowed: true, cards: [],
@@ -140,7 +141,7 @@ test('an incomplete Window choice stays selected and refuses F9 after Edit hando
   assert.equal(starts.length, 0)
   await page.locator('[data-test-record]').click()
   await page.locator('[data-cut-rec-source-kind="window"]').waitFor()
-  assert.equal(await page.locator('[data-cut-rec-source="window"]').inputValue(), '')
+  assert.equal(await selectValue(page, '[data-cut-rec-source="window"]'), '')
   assert.deepEqual(errors, [])
 })
 
@@ -259,7 +260,7 @@ for (const initialState of ['recording', 'paused']) {
   })
 }
 
-test('an ordinary external take displays its exact engine pause reason on an unsupported platform', async t => {
+test('an ordinary take without Pause and resume draws no Pause control and leaves Stop usable', async t => {
   const reason = 'Pause and resume are unavailable on this platform. Stop remains available to finalize an ordinary recording.'
   const unsupported = { ...doctor, pause: { supported: false, detail: 'Setup capability differs from this take.', incompatible: [] } }
   const { page, starts, errors } = await fixture(t, null, unsupported, false, name => {
@@ -270,12 +271,10 @@ test('an ordinary external take displays its exact engine pause reason on an uns
       capture_id: 'capture-ordinary', ready: true, terminal: false, pause: { enabled: false, state: 'unavailable', reason },
     } }
   })
-  const unavailable = page.locator('[data-cut-rec-live-pause-unavailable]')
-  await page.waitForFunction(text => document.querySelector('[data-cut-rec-live-pause-unavailable]')?.textContent.includes(text), reason, { timeout: 5000 })
-  assert.equal(await unavailable.locator('small').textContent(), reason)
+  await page.locator('[data-cut-action="record-stop"]').waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await page.locator('[data-cut-rec-live-pause-unavailable]').count(), 0, 'Pause was not switched on for this take: it is not drawn')
   assert.equal(await page.locator('[data-cut-action="record-pause-resume"]').count(), 0)
   assert.equal(await page.locator('[data-cut-action="record-stop"]').isEnabled(), true)
-  if (process.env.CUT_PAUSE_SHOT_DIR) await unavailable.screenshot({ path: `${process.env.CUT_PAUSE_SHOT_DIR}/unsupported-reason.png` })
   assert.equal(starts.length, 0)
   assert.deepEqual(errors, [])
 })
@@ -311,12 +310,14 @@ for (const separate of [true, false]) {
     const { page, pendingPolishes } = await fixture(t, preset, linuxCamera([cameraDevice('cam', 'ready')]), true)
     await page.setViewportSize({ width: 1600, height: 1100 })
     const toggle = page.locator('[data-cut-rec-camera-separate]')
+    const cameraSwitch = page.locator('[data-cut-rec-camera-toggle]')
+    // The edit-later switch is drawn only while the camera is on (a camera that is off shows its own switch alone).
+    if (!(await cameraSwitch.isChecked())) await cameraSwitch.check()
     await toggle.waitFor()
     assert.equal(await toggle.isChecked(), separate)
-    await page.locator('[data-cut-rec-camera-toggle]').uncheck()
-    assert.equal(await toggle.isDisabled(), true)
-    await page.getByText('Turn on Camera to edit it later.', { exact: true }).waitFor()
-    await page.locator('[data-cut-rec-camera-toggle]').check()
+    await cameraSwitch.uncheck()
+    assert.equal(await toggle.count(), 0)
+    await cameraSwitch.check()
     assert.equal(await toggle.isEnabled(), true)
     if (process.env.CUT_CAMERA_SHOT_DIR && separate) {
       for (const theme of ['dark', 'light']) {
@@ -351,9 +352,9 @@ const cameraDevice = (id, state = 'permission_required') => ({ id, label: `Camer
 
 test('Linux Doctor can support camera with zero devices while screen-only Start omits camera_id', async t => {
   const { page, starts, errors } = await fixture(t, null, linuxCamera([]))
-  await page.locator('[data-cut-studio-camera-available="true"]').waitFor()
-  await page.locator('[data-cut-studio-camera-unavailable]').waitFor()
-  assert.equal(await page.locator('[data-cut-rec-camera-toggle]').isDisabled(), true)
+  // No camera listed: the tab is one sentence with its step; no switch is drawn.
+  await page.locator('[data-cut-availability-group="record-camera-none"]').first().waitFor()
+  assert.equal(await page.locator('[data-cut-rec-camera-toggle]').count(), 0)
   await page.locator('[data-cut-action="record-start"]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
   assert.equal(starts.length, 1)
@@ -366,7 +367,7 @@ test('Linux camera selection sends the current exact ID and refuses busy, denied
   const newId = 'linux-camera-current'
   const { page, starts, errors, setDoctor } = await fixture(t, null, linuxCamera([cameraDevice(oldId)]))
   await page.locator('[data-cut-rec-camera-toggle]').check()
-  assert.equal(await page.locator('[data-cut-rec-camera-device]').inputValue(), oldId)
+  assert.equal(await selectValue(page, '[data-cut-rec-camera-device]'), oldId)
   for (const state of ['busy', 'permission_denied']) {
     setDoctor(linuxCamera([cameraDevice(oldId, state)]))
     await page.locator('[data-cut-action="record-source-refresh"]').click()
@@ -377,9 +378,9 @@ test('Linux camera selection sends the current exact ID and refuses busy, denied
   setDoctor(linuxCamera([cameraDevice(newId)]))
   await page.locator('[data-cut-action="record-source-refresh"]').click()
   await page.locator('[data-cut-studio-camera-status="missing"]').waitFor()
-  assert.equal(await page.locator('[data-cut-rec-camera-device]').inputValue(), '')
+  assert.equal(await selectValue(page, '[data-cut-rec-camera-device]'), '')
   assert.equal(await page.locator('[data-cut-action="record-start"]').isDisabled(), true)
-  await page.locator('[data-cut-rec-camera-device]').selectOption(newId)
+  await chooseOption(page, '[data-cut-rec-camera-device]', newId)
   await page.locator('[data-cut-action="record-start"]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
   assert.equal(starts.length, 1)
@@ -457,7 +458,7 @@ test('an early Stop says nothing was recorded and how to record, with no recover
   const text = await shown.textContent()
   assert.equal(
     text,
-    'Nothing was recorded: Stop came before the first screen frame was captured. Start the recording again and wait until the timer is running before you stop.',
+    'Nothing was recorded: no screen was shared or the recording stopped before its first picture. Start the recording again and wait until the timer is running before you stop.',
   )
   assert.doesNotMatch(text, /Recovery|recover/i, 'there is nothing to recover')
   assert.deepEqual(errors, [])

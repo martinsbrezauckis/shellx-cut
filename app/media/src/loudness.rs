@@ -71,15 +71,21 @@ pub fn measure(path: &Path) -> Result<Loudness, CutError> {
     let json = extract_last_json(&stderr).ok_or_else(|| {
         CutError::new(
             error_codes::FFMPEG,
-            "loudnorm produced no JSON measurement",
-            stderr.trim().to_string(),
+            "The audio loudness could not be measured",
+            format!("no measurement was returned: {}", stderr.trim()),
+        )
+        .with_suggested_action(
+            "Check that the file has readable audio, then try measuring loudness again.",
         )
     })?;
     let v: serde_json::Value = serde_json::from_str(&json).map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
-            "loudnorm JSON did not parse",
+            "The audio loudness result could not be read",
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Try measuring loudness again; if the problem persists, report this message.",
         )
     })?;
     loudness_from_value(&v)

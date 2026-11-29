@@ -52,8 +52,8 @@ assert.equal(describeUpdateStatus(snapshot() as never).text, "You're on the late
 assert.equal(describeUpdateStatus(available).text, 'ShellX Cut 0.7.0 is available.', 'available names the version')
 assert.deepEqual(
   describeUpdateStatus(snapshot({ status: 'error', error: 'update check failed: dns' }) as never),
-  { tone: 'error', text: 'Update check failed: update check failed: dns' },
-  'a failed check surfaces the exact failure text',
+  { tone: 'error', text: 'The update could not be checked for an unknown reason.' },
+  'a failed check never exposes untrusted text',
 )
 assert.equal(
   describeUpdateStatus(snapshot({ status: 'unsupported', supported: false }) as never).text,

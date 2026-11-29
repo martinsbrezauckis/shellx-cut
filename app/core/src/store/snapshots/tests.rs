@@ -184,7 +184,11 @@ fn linked_snapshot_cache_is_neither_read_pruned_nor_written() {
     std::os::unix::fs::symlink(&outside, snapshot_dir(&store.dir)).unwrap();
 
     let journal = store.log.replay_view().unwrap();
-    assert!(write(&store.dir, &journal, &store.project).is_err());
+    let error = write(&store.dir, &journal, &store.project).unwrap_err();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Restore a regular local folder at the reported path, then reopen the project.")
+    );
     drop(journal);
     let reopened = ProjectStore::open(&store.dir).unwrap();
     assert_eq!(reopened.project.markers.len(), 1);

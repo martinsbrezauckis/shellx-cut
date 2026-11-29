@@ -46,7 +46,9 @@ const component = readFileSync(
   'utf8',
 )
 assert.match(component, /data-cut-rec-audio-meters/, 'the meter component keeps a stable inspection selector')
-assert.match(component, /role="meter"/, 'the compact status is accessible when mounted by the Record owner')
+assert.match(component, /<Meter[\s\S]*level=\{meter\.levelDbfs \?\? -Infinity\}/, 'the level goes to the shared Meter in dBFS (its role="meter" is the accessible status)')
+assert.equal(live.levelDbfs, -12, 'the presentation keeps the RMS reading in dBFS for the shared Meter')
+assert.equal(stale.levelDbfs, null, 'a stale reading has no level')
 
 const guard = new RecordingAudioMeterPollGuard()
 const first = guard.begin('capture-one')

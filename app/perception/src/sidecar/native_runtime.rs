@@ -156,8 +156,8 @@ fn native_runtime_error(reason: String) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
         format!("prepared native runtime rejected: {reason}"),
-        "repair or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT before using Python tools",
-    )
+        "the prepared Python runtime setting points to an unusable installation",
+    ).with_suggested_action("repair the selected prepared runtime or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT, then retry captions")
 }
 
 fn native_bundled_sidecar_script() -> Result<PathBuf, CutError> {
@@ -166,9 +166,10 @@ fn native_bundled_sidecar_script() -> Result<PathBuf, CutError> {
         .ok_or_else(|| {
             CutError::new(
                 error_codes::SIDECAR,
-                "prepared native runtime requires bundled instruments.py",
-                "the installed application payload is missing its sidecar script",
+                "The installed analysis tools are incomplete",
+                "the installed application is missing its analysis script",
             )
+            .with_suggested_action("Reinstall ShellX Cut, then try the analysis again.")
         })
 }
 

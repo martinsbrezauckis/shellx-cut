@@ -20,12 +20,15 @@ pub(crate) fn validate_camera_timeline(plan: &EditPlan) -> Result<(), CutError> 
         .as_ref()
         .is_some_and(|webcam| webcam.timeline.len() > MAX_CAMERA_TIMELINE_KEYS)
     {
-        return Err(crate::screen_record::take_edit::bad(
-            "camera timeline has too many changes (limit: 50000)",
-        ));
+        return Err(crate::screen_record::take_edit::bad("camera timeline has too many changes (limit: 50000)", "the camera timeline exceeds the recording event limit", "Remove some camera changes, or keep the camera drawn into the video without an editable camera track."));
     }
-    plan.validate()
-        .map_err(|error| crate::screen_record::take_edit::bad(&error.to_string()))
+    plan.validate().map_err(|error| {
+        crate::screen_record::take_edit::bad(
+            &error.to_string(),
+            "the recording camera plan did not pass its checks",
+            "Restore a valid camera plan, or keep using the existing video as-is.",
+        )
+    })
 }
 
 #[cfg(test)]
@@ -171,9 +174,13 @@ pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook
         return Ok(None);
     };
     validate_camera_timeline(plan)?;
-    let (w, h) = plan
-        .checked_output_size()
-        .map_err(|e| crate::screen_record::take_edit::bad(&e.to_string()))?;
+    let (w, h) = plan.checked_output_size().map_err(|e| {
+        crate::screen_record::take_edit::bad(
+            &e.to_string(),
+            "the recording camera plan did not pass its checks",
+            "Restore a valid camera plan, or keep using the existing video as-is.",
+        )
+    })?;
     let placement = webcam.placement_at(offset, w, h);
     let diameter = (placement.size * h as f64).round().max(2.0);
     let x = (placement.x * w as f64).clamp(0.0, (w as f64 - diameter).max(0.0)) / w as f64;
@@ -387,12 +394,10 @@ pub(crate) fn screen_plan(
     let path = cache.join(format!("plan-{:x}.json", Sha256::digest(&bytes)));
     if crate::screen_record::cache_output::cache_hit(&path)? {
         let mut file = cut_core::store::open_plain_file(&path).map_err(|_| {
-            crate::screen_record::take_edit::bad("screen plan cache is not a plain file")
+            crate::screen_record::take_edit::bad("screen plan cache is not a plain file", "another file type occupies the screen plan cache path", "Reopen the project and call screen_record.camera_reset again; if it still fails, contact support and keep the project files.")
         })?;
         if file.metadata()?.len() != bytes.len() as u64 {
-            return Err(crate::screen_record::take_edit::bad(
-                "screen plan cache length differs",
-            ));
+            return Err(crate::screen_record::take_edit::bad("screen plan cache length differs", "the cached screen plan does not have the expected length", "Reopen the project and call screen_record.camera_reset again; if it still fails, contact support and keep the project files."));
         }
         let mut equal = true;
         let mut found = [0u8; 8192];
@@ -402,9 +407,7 @@ pub(crate) fn screen_plan(
         }
         // Catch a concurrent append after the length check without reading it.
         if file.read(&mut found[..1])? != 0 || !equal {
-            return Err(crate::screen_record::take_edit::bad(
-                "screen plan cache identity differs",
-            ));
+            return Err(crate::screen_record::take_edit::bad("screen plan cache identity differs", "the cached screen plan differs from the recording plan", "Reopen the project and call screen_record.camera_reset again; if it still fails, contact support and keep the project files."));
         }
     } else {
         crate::screen_record::cache_output::write(&path, &bytes)?;
@@ -419,7 +422,7 @@ pub(crate) async fn reset(
 ) -> Result<VerbResult, CutError> {
     let clip = args["clip"]
         .as_str()
-        .ok_or_else(|| crate::screen_record::take_edit::bad("camera clip is required"))?;
+        .ok_or_else(|| crate::screen_record::take_edit::bad("camera clip is required", "the clip argument is missing", "Pass the camera clip id in clip to screen_record.camera_reset; use project.state to find it."))?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
     // Enrich refusals only; the core remains the authority on valid camera slices.

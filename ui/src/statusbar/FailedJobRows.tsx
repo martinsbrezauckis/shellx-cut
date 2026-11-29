@@ -4,12 +4,17 @@
 // stays listed after the row is dismissed. Work a kill or power cut stopped
 // (`jobs.interrupted`) uses the same row with its full text.
 
+import { Icon } from '../icons'
+import { Button, IconButton } from '../ds/controls/index'
 import type { FailedJobNotices } from '../lib/failedJobNotices'
 import { interruptedKey } from '../lib/interruptedJobNotices'
 import { usePublishedUiNotices, type UiNotice } from '../lib/uiNotices'
+import { Hint } from '../components/Hint'
 
 export interface FailedJobRowsProps {
   failed: FailedJobNotices
+  /** How many notes the bar has room for whole (at least one); the rest are counted in "+N more failed", which is always shown. */
+  maxRows?: number
   onDismiss: (jobId: string) => void
   onOpenDetails: () => void
 }
@@ -20,55 +25,63 @@ export function failedJobUiNotices(failed: FailedJobNotices): UiNotice[] {
   return failed.hidden > 0 ? [...rows, { kind: 'failed_jobs_more', count: failed.hidden }] : rows
 }
 
-export function FailedJobRows({ failed, onDismiss, onOpenDetails }: FailedJobRowsProps) {
+/** The newest notes that fit stay; the others join the count of failures already past the limit. */
+export function fitFailedRows(failed: FailedJobNotices, maxRows: number): FailedJobNotices {
+  const room = Math.max(1, maxRows)
+  if (failed.shown.length <= room) return failed
+  return { shown: failed.shown.slice(failed.shown.length - room), hidden: failed.hidden + failed.shown.length - room }
+}
+
+export function FailedJobRows({ failed: all, maxRows = 3, onDismiss, onOpenDetails }: FailedJobRowsProps) {
+  const failed = fitFailedRows(all, maxRows)
   usePublishedUiNotices('failed-jobs', failedJobUiNotices(failed))
   return (
     <>
       {failed.shown.map((job) => (
-        <span
+        <Hint
           key={job.job_id}
           className="sb-job sb-job--failed"
           role="status"
           data-cut-job-failed-row={job.job_id}
           data-cut-job-failed-kind={job.kind}
-          title={`${job.title}. ${job.text}`}
+          tip={`${job.title}. ${job.text}`}
         >
           <span className="sb-job-dot sb-job-dot--failed" />
           <span className="sb-job-failed-title" data-cut-job-failed-title>{job.title}</span>
           <span className="sb-job-failed-text" data-cut-job-failed-text>{job.text}</span>
           {/* An interrupted job's row holds its whole text; Health lists project jobs only. */}
-          {interruptedKey(job.job_id) === null ? <button
-            type="button"
-            className="sb-job-retry"
+          {interruptedKey(job.job_id) === null ? <Button
+            variant="quiet"
+            size="sm"
             data-cut-job-failed-details={job.job_id}
-            title={`Read the full message for ${job.title.toLowerCase()}`}
+            tooltip={`${job.title}. ${job.text}`}
             aria-label={`Read the full message for ${job.title.toLowerCase()}`}
             onClick={onOpenDetails}
           >
             Details
-          </button> : null}
-          <button
-            type="button"
-            className="sb-job-cancel"
+          </Button> : null}
+          <IconButton
+            size="xs"
+            icon={<Icon name="close" size={14} />}
+            label={`Dismiss: ${job.title.toLowerCase()}`}
+            // A row without Details has no other way to the whole text by keyboard: its dismiss button's tooltip carries it.
+            {...(interruptedKey(job.job_id) === null ? {} : { tooltip: `${job.title}. ${job.text}` })}
             data-cut-job-failed-dismiss={job.job_id}
-            title={`Dismiss: ${job.title.toLowerCase()}`}
-            aria-label={`Dismiss: ${job.title.toLowerCase()}`}
             onClick={() => onDismiss(job.job_id)}
-          >
-            ×
-          </button>
-        </span>
+          />
+        </Hint>
       ))}
       {failed.hidden > 0 ? (
-        <button
-          type="button"
+        <Button
+          variant="quiet"
+          size="sm"
           className="sb-job-failed-more"
           data-cut-job-failed-more={failed.hidden}
-          title="Open the list of failed jobs"
+          tooltip="Open the list of failed jobs"
           onClick={onOpenDetails}
         >
           +{failed.hidden} more failed
-        </button>
+        </Button>
       ) : null}
     </>
   )

@@ -10,12 +10,12 @@
 // RECEIPT PHILOSOPHY: the user sees a CLEAN result — a tidy list of
 // "9:16 ✓ · 1:1 ✓" files with open links. The per-platform receipt verdict is a
 // single pass/fail badge; the full receipt stays in the Inspect rail (not dumped
-// here). Honest labelling: the candidate ranking says scoring:"heuristic".
+// here). Honest labeling: the candidate ranking says scoring:"heuristic".
 //
 // Callers: App.tsx (mounted when activeDrawer === 'clips'). Deps: lib/client,
-// ../drawer.css, ./clips.css.
+// the shared Drawer (ds/overlays), ./clips.css.
 
-import { noTranscriptKind, noTranscriptSentence, type NoTranscriptKind } from '../../lib/noTranscript'
+import { noTranscriptKind, type NoTranscriptKind } from '../../lib/noTranscript'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   callVerb,
@@ -24,14 +24,24 @@ import {
   type ClipCandidatesResult,
   type BundleResult,
   type BundlePlatform,
+  type Project,
 } from '../../lib/client'
 import { Icon } from '../../icons'
 import ClipThumb from './ClipThumb'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { Button, Chip } from '../../ds/controls'
+import { Card } from '../../ds/containers'
+import { Drawer } from '../../ds/overlays'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { stepFor } from '../drawers/StartState'
+import '../drawers/drawers.css'
 import './clips.css'
+import { Hint } from '../../components/Hint'
 
 export interface ClipsDrawerProps {
+  /** The open project. Unknown (not passed) keeps the drawer usable; null means none is open. */
+  project?: Project | null
   onClose: () => void
 }
 
@@ -55,8 +65,7 @@ function scoreClass(score: number): string {
   return 'clip-score--cool'
 }
 
-export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
+export default function ClipsDrawer({ project, onClose }: ClipsDrawerProps) {
   const [loading, setLoading] = useState(true)
   const [result, setResult] = useState<ClipCandidatesResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -80,7 +89,7 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
     const missing = noTranscriptKind(r.error)
     if (r.ok && r.result) setResult(r.result)
     else if (missing) { setResult(null); setNoTranscript(missing) }
-    else setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'clip.candidates failed'}`)
+    else setErr(humanFailureMessage(r.error, 'The best moments could not be found. Try again.'))
     if (!missing) setNoTranscript(null)
     setLoading(false)
   }, [])
@@ -90,7 +99,6 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
 
   const togglePlatform = (p: string) => {
     if (platforms.has(p) && platforms.size === 1) {
-      setErr('Choose at least one platform.')
       return
     }
     setErr(null)
@@ -107,10 +115,7 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
     async (c: ClipCandidate) => {
       if (bundling !== null) return
       const sel = PLATFORMS.filter((p) => platforms.has(p))
-      if (sel.length === 0) {
-        setErr('Choose at least one platform.')
-        return
-      }
+      if (sel.length === 0) return
       setBundling(c.at_ms)
       setErr(null)
       const r = await callVerb('render.bundle', {
@@ -119,7 +124,7 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
         rationale: 'user: social bundle from Clips',
       })
       if (!r.ok || !r.result) {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'render.bundle failed'}`)
+        setErr(humanFailureMessage(r.error, 'The bundle could not be made. Try again.'))
         setBundling(null)
         return
       }
@@ -136,7 +141,7 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
             return
           }
           if (st === 'failed') {
-            setErr(`bundle failed: ${j.result.error?.message ?? 'render error'}`)
+            setErr(humanFailureMessage(j.result.error, 'The bundle could not be made. Try again.'))
             setBundling(null)
             return
           }
@@ -150,115 +155,133 @@ export default function ClipsDrawer({ onClose }: ClipsDrawerProps) {
 
   const candidates = result?.candidates ?? []
   const selectedPlatforms = PLATFORMS.filter((p) => platforms.has(p))
+  const startConditions = {
+    'project.none': project === null,
+    'captions.not-installed': noTranscript === 'captions_missing',
+    'transcript.none': noTranscript === 'not_transcribed',
+  }
+  const nothing = !loading && candidates.length === 0
 
   return (
-    <div className="cd-scrim" data-cut-clips-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer cd-drawer--wide"
-        data-cut-clips
-        data-cut-clips-open="true"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Repurpose into shorts"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Repurpose into shorts</h2>
-            <p className="cd-sub">
-              Pick a strong moment, choose the shapes you need, and create a validated set of shareable videos.
-            </p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-clips-close onClick={onClose}>
-            Close
-          </button>
-        </header>
+    <Drawer
+      size="lg"
+      title="Repurpose into shorts"
+      description="Pick a strong moment, choose the shapes you need, and create a validated set of shareable videos."
+      onClose={onClose}
+      closeProps={{ 'data-cut-clips-close': '' }}
+      scrimProps={{ 'data-cut-clips-scrim': '' }}
+      data-cut-clips
+      data-cut-clips-open="true"
+    >
+      <div className="dr-body">
+        {loading && <Loading label="Finding the best moments" data-cut-clips-loading />}
 
-        <div className="cd-body">
-          {/* Platform selector — applies to every bundle. */}
-          <div className="clips-platforms" data-cut-clips-platforms>
-            <span className="cd-field-label">Output formats:</span>
-            {PLATFORMS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                className={`clips-chip ${platforms.has(p) ? 'clips-chip--on' : ''}`}
-                data-cut-clips-platform={p}
-                data-cut-on={platforms.has(p)}
-                aria-pressed={platforms.has(p)}
-                aria-label={`${PLATFORM_LABELS[p]} video, ${p}`}
-                title={`${PLATFORM_LABELS[p]} video (${p})`}
-                onClick={() => togglePlatform(p)}
-              >
-                {p} {PLATFORM_LABELS[p]}
-              </button>
-            ))}
+        <AvailabilityGroup
+          id="clips-start" conditions={startConditions} blocked="replace"
+          renderEmpty={(answer, line) => {
+            const step = stepFor(answer)
+            return (
+              <div data-cut-clips-empty>
+                <EmptyState
+                  form="rail" variant="no-content" answer={answer} group={line.group} id={line.id}
+                  action={step ? <Button variant="cut" data-cut-action="clips-start-step" onClick={step.run}>{step.label}</Button> : undefined}
+                />
+              </div>
+            )
+          }}
+        >
+        {err && !loading ? (
+          <EmptyState
+            form="rail" variant="error" text={err} data-cut-clips-error
+            action={<Button variant="secondary" data-cut-action="clips-retry" onClick={() => void load()}>Try again</Button>}
+          />
+        ) : nothing ? (
+          <div data-cut-clips-empty>
+            <EmptyState form="rail" variant="no-content" text="No strong moments found in this video." detail={result?.note} />
           </div>
-
-          {loading && <div className="cd-empty" data-cut-clips-loading role="status" aria-live="polite">Finding the best moments…</div>}
-          {err && <div className="cd-err" data-cut-clips-error role="alert">{err}</div>}
-          {!loading && !err && candidates.length === 0 && (
-            <div className="cd-empty" data-cut-clips-empty>
-              {noTranscript ? noTranscriptSentence(noTranscript) : 'No candidates yet — import a video and let it transcribe, then reopen.'}
-              {result?.note && <div className="cd-note">{result.note}</div>}
+        ) : (
+          <>
+            {err && <Notice tone="error" live="assertive" data-cut-clips-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-clips-error-dismiss': '' }}>{err}</Notice>}
+            <div className="clips-platforms" data-cut-clips-platforms>
+              <span className="dr-field__label">Output formats</span>
+              {PLATFORMS.map((p) => (
+                <FormatChip key={p} format={p} on={platforms.has(p)} last={platforms.has(p) && platforms.size === 1} onToggle={() => togglePlatform(p)} />
+              ))}
             </div>
+            {candidates.length > 0 && (
+              <p className="dr-note">Suggestions use opening strength and pacing as guides. Review each reason and choose what fits.</p>
+            )}
+            <div className="clips-list" data-cut-clips-list>
+              {candidates.map((c) => (
+                <CandidateCard
+                  key={c.at_ms} c={c} done={bundleOf[c.at_ms]} isBundling={bundling === c.at_ms} anyBundling={bundling !== null}
+                  label={`Make bundle → ${selectedPlatforms.join(' · ')}`} onMake={() => void makeBundle(c)}
+                />
+              ))}
+            </div>
+          </>
+        )}
+        </AvailabilityGroup>
+      </div>
+    </Drawer>
+  )
+}
+
+function FormatChip({ format, on, last, onToggle }: { format: (typeof PLATFORMS)[number]; on: boolean; last: boolean; onToggle: () => void }) {
+  const answer = useControl('clips-platform', { 'drawers.last-format': last })
+  return (
+    <Chip
+      variant="filter"
+      pressed={on}
+      availability={answer}
+      data-cut-clips-platform={format}
+      data-cut-action="clips-platform"
+      data-cut-on={on}
+      aria-label={`${PLATFORM_LABELS[format]} video, ${format}`}
+      onClick={onToggle}
+    >
+      {format} {PLATFORM_LABELS[format]}
+    </Chip>
+  )
+}
+
+function CandidateCard({ c, done, isBundling, anyBundling, label, onMake }: {
+  c: ClipCandidate
+  done: BundleResult | undefined
+  isBundling: boolean
+  anyBundling: boolean
+  label: string
+  onMake: () => void
+}) {
+  const answer = useControl('clip-make', { 'operation.running': anyBundling && !isBundling })
+  return (
+    <Card
+      variant="standard"
+      className="clip-card"
+      data-cut-clip-card={c.at_ms}
+      title={
+        <span className="clip-row1">
+          <span className={`clip-score ${scoreClass(c.score)}`} data-cut-clip-score>{Math.round(c.score * 100)}</span>
+          <span className="clip-dur" data-cut-clip-dur>{fmtDur(c.dur_ms)}</span>
+          <span className="clip-subscores">hook {Math.round(c.hook_score * 100)} · retention {Math.round(c.retention_score * 100)}</span>
+        </span>
+      }
+    >
+      <div className="clip-body">
+        <ClipThumb atMs={c.at_ms} />
+        <div className="clip-meta">
+          <p className="clip-excerpt" data-cut-clip-excerpt>{c.transcript_excerpt}</p>
+          <p className="clip-why" data-cut-clip-why>{c.reason}</p>
+          {!done ? (
+            <Button className="clip-make" data-cut-clip-make={c.at_ms} data-cut-action="clip-make" availability={answer} busy={isBundling} onClick={onMake}>
+              {isBundling ? 'Rendering pack…' : label}
+            </Button>
+          ) : (
+            <BundleResultView result={done} />
           )}
-
-          {candidates.length > 0 && (
-            <p className="cd-note clips-ranking-note">
-              Suggestions use opening strength and pacing as guides. Review each reason and choose what fits.
-            </p>
-          )}
-
-          <div className="clips-list" data-cut-clips-list>
-            {candidates.map((c) => {
-              const done = bundleOf[c.at_ms]
-              const isBundling = bundling === c.at_ms
-              return (
-                <div className="clip-card" data-cut-clip-card={c.at_ms} key={c.at_ms}>
-                  <ClipThumb atMs={c.at_ms} />
-                  <div className="clip-meta">
-                    <div className="clip-row1">
-                      <span className={`clip-score ${scoreClass(c.score)}`} data-cut-clip-score>
-                        {Math.round(c.score * 100)}
-                      </span>
-                      <span className="clip-dur" data-cut-clip-dur>{fmtDur(c.dur_ms)}</span>
-                      <span className="clip-subscores">
-                        hook {Math.round(c.hook_score * 100)} · retention {Math.round(c.retention_score * 100)}
-                      </span>
-                    </div>
-                    <p className="clip-excerpt" data-cut-clip-excerpt>{c.transcript_excerpt}</p>
-                    <p className="clip-why" data-cut-clip-why>{c.reason}</p>
-
-                    {!done ? (
-                      <button
-                        className="cd-btn cd-btn--primary clip-make"
-                        data-cut-clip-make={c.at_ms}
-                        disabled={platforms.size === 0 || isBundling || bundling !== null}
-                        aria-busy={isBundling}
-                        onClick={() => void makeBundle(c)}
-                      >
-                        {isBundling
-                          ? 'Rendering pack…'
-                          : platforms.size === 0
-                            ? 'Choose a format'
-                            : `Make bundle → ${selectedPlatforms.join(' · ')}`}
-                      </button>
-                    ) : (
-                      <BundleResultView result={done} />
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
         </div>
-      </aside>
-    </div>
+      </div>
+    </Card>
   )
 }
 
@@ -285,13 +308,13 @@ function BundleResultView({ result }: { result: BundleResult }) {
       {result.platforms.map((p: BundlePlatform) => (
         <div className="clip-bundle-row" data-cut-bundle-platform={p.aspect} key={p.aspect}>
           <span className="clip-bundle-aspect">{p.aspect}</span>
-          <span
+          <Hint
             className={`clip-bundle-pass ${p.pass ? 'clip-bundle-pass--ok' : 'clip-bundle-pass--fail'}`}
             data-cut-bundle-pass={String(p.pass)}
-            title={p.receipt_id ? `receipt ${p.receipt_id} — open Inspect for detail` : 'unverified'}
+            tip={p.receipt_id ? `receipt ${p.receipt_id} — open Inspect for detail` : 'unverified'}
           >
             {p.pass === null ? 'unverified' : p.pass ? <Icon name="check" size={14} tone="success" label="passed" /> : <Icon name="warning" size={14} tone="warn" label="check failed" />}
-          </span>
+          </Hint>
           <span className="clip-bundle-files">
             {bundleFileUrl(p.path) && (
               <a href={bundleFileUrl(p.path)!} target="_blank" rel="noreferrer" data-cut-bundle-file="mp4">mp4</a>
@@ -311,7 +334,7 @@ function BundleResultView({ result }: { result: BundleResult }) {
             manifest.json
           </a>
         ) : <span>manifest unavailable</span>}
-        {result.manifest_hash && <span title={result.manifest_hash}>hashed manifest</span>}
+        {result.manifest_hash && <Hint tip={result.manifest_hash}>hashed manifest</Hint>}
       </div>
       {result.issues?.length > 0 && (
         <ul className="clip-bundle-issues" data-cut-bundle-issues>

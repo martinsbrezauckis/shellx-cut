@@ -1,6 +1,6 @@
 // commands.ts — the command registry behind the Cmd-K palette.
 //
-// ShellX Cut exposes verbs across 34 domains; the palette is the agent-first
+// ShellX Cut exposes verbs across 34 domains; the palette is the agent-native
 // discoverability surface that makes them reachable by keyboard, the thing the
 // native incumbents (Resolve/FCP) lack. v1 covers the high-value SURFACE launchers
 // (every editing drawer + the review surfaces) routed through Cut's existing
@@ -11,7 +11,8 @@
 // handles (or a new `cut:open-drawer` we add one handler for). To add a command:
 // one entry here — never wire a new key handler per command.
 import type { IconName } from "../icons";
-import { openUiSurface, type UiSurfaceId } from "../app/uiSurfaceRegistry";
+import { openUiSurface, uiSurface, type UiSurfaceId } from "../app/uiSurfaceRegistry";
+import { leavesRecord } from "../app/uiCommandGate";
 
 export interface Command {
   /** Stable id (for keys + recents). */
@@ -44,8 +45,23 @@ export interface Command {
   run: () => void;
 }
 
+/** A command's run function remembers which surface it opens, so the palette can tell which commands
+ *  would leave Record (they are greyed with the Record exit sentence while a capture must not be left). */
+const SURFACE_OF = new WeakMap<object, UiSurfaceId>();
+function withSurface(run: () => void, id: UiSurfaceId): () => void {
+  SURFACE_OF.set(run, id);
+  return run;
+}
+
+/** Whether running this command would leave the Record workspace. A command that opens no surface
+ *  (the manual, import) is not decided here: the app's refusal route answers if it is refused. */
+export function commandLeavesRecord(command: Command): boolean {
+  const id = SURFACE_OF.get(command.run);
+  return id !== undefined && leavesRecord(uiSurface(id)?.action);
+}
+
 /** Open through the same stable surface id used by ui.open and ui.state. */
-const surface = (id: UiSurfaceId) => () => openUiSurface(id);
+const surface = (id: UiSurfaceId) => withSurface(() => openUiSurface(id), id);
 const drawer = (name: string) => surface(
   (name === "grade" ? "color" : name === "mixer" ? "audio" : name) as UiSurfaceId,
 );
@@ -70,9 +86,13 @@ const localHighlight = (spec?: Command["highlight"], delayMs = 180) => {
   }, delayMs);
 };
 
-const openAndHighlight = (open: () => void, spec?: Command["highlight"], delayMs?: number) => () => {
-  open();
-  localHighlight(spec, delayMs);
+const openAndHighlight = (open: () => void, spec?: Command["highlight"], delayMs?: number) => {
+  const run = () => {
+    open();
+    localHighlight(spec, delayMs);
+  };
+  const id = SURFACE_OF.get(open);
+  return id ? withSurface(run, id) : run;
 };
 
 /**

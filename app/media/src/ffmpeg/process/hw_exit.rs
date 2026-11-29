@@ -27,11 +27,16 @@ pub(super) fn hardware_failure_error(status: ExitStatus, stderr: &[u8]) -> Optio
         .chars()
         .skip(text.chars().count().saturating_sub(TAIL_CHARS))
         .collect();
-    Some(CutError::new(
-        error_codes::FFMPEG,
-        format!("ffmpeg exited with {status}"),
-        format!("{own}\n...\n{tail}"),
-    ))
+    Some(
+        CutError::new(
+            error_codes::FFMPEG,
+            format!("ffmpeg exited with {status}"),
+            format!("{own}\n...\n{tail}"),
+        )
+        .with_suggested_action(
+            "Try exporting with software encoding or free graphics memory and try again.",
+        ),
+    )
 }
 
 #[cfg(unix)]
@@ -83,6 +88,10 @@ mod tests {
                 .starts_with("[h264_nvenc @ 0x5d1] OpenEncodeSessionEx failed"),
             "{}",
             err.cause
+        );
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Try exporting with software encoding or free graphics memory and try again.")
         );
         assert_eq!(
             classify_runtime_failure(&err.cause),

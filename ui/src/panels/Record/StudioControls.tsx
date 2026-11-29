@@ -9,7 +9,12 @@ import {
 import type { ReactNode } from 'react'
 import { CameraControl, type CameraCapability } from './CameraControl'
 import { RecordingSettingsTabs, type RecordingSettingsSection } from './RecordingSettingsTabs'
-import { Availability } from '../../lib/availability'
+import { Availability, useControl } from '../../lib/availability'
+import { Select } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { liveLockConditions } from './recordLock'
+import type { CameraRead } from './recordingSettingsProps'
+import type { RecordLock } from './recordLock'
 import './cameraControl.css'
 import './recordingSettingsTabs.css'
 
@@ -26,6 +31,18 @@ interface StudioControlsProps {
   configurationDisabled: boolean
   liveAdjustDisabled: boolean
   rawCapture: boolean
+  /** Why the settings cannot change now (one value for the page); forwarded to the settings pages once they take it. */
+  lock?: RecordLock | null
+  /** What the capture check knows about cameras: still checking, read, or failed. */
+  cameraRead?: CameraRead
+  /** Pause and resume is switched on for the next take. */
+  pauseOn?: boolean
+  /** The next steps a reason line may offer; absent: the sentence shows without the step. */
+  onRefreshSources?: () => void
+  onTurnOffPause?: () => void
+  onChoosePolished?: () => void
+  onStopRecording?: () => void
+  onCancelCountdown?: () => void
   onCameraEnabled: (enabled: boolean) => void
   onCameraDevice: (deviceId: string) => void
   onCameraPosition: (position: StudioCameraPosition) => void
@@ -46,6 +63,13 @@ export function StudioControls({
   cameraDeviceId,
   configurationDisabled,
   liveAdjustDisabled,
+  lock,
+  cameraRead,
+  pauseOn,
+  onRefreshSources,
+  onTurnOffPause,
+  onChoosePolished,
+  onStopRecording,
   rawCapture,
   onCameraEnabled,
   onCameraDevice,
@@ -54,6 +78,7 @@ export function StudioControls({
   onCameraSize,
   onCameraReset,
 }: StudioControlsProps) {
+  const backgroundAnswer = useControl('studio-background-select', liveLockConditions(lock, lock === undefined && liveAdjustDisabled))
   const pages: Record<RecordingSettingsSection, ReactNode> = {
     camera: (
       <CameraControl
@@ -63,6 +88,13 @@ export function StudioControls({
         enabled={studio.camera.enabled}
         deviceId={cameraDeviceId}
         disabled={configurationDisabled}
+        lock={lock}
+        cameraRead={cameraRead}
+        pauseOn={pauseOn}
+        onRefreshSources={onRefreshSources}
+        onStopRecording={onStopRecording}
+        onChoosePolished={onChoosePolished}
+        onTurnOffPause={onTurnOffPause}
         rawCapture={rawCapture}
         onEnabled={onCameraEnabled}
         onDevice={onCameraDevice}
@@ -75,23 +107,24 @@ export function StudioControls({
       />
     ),
     background: (
-      <label className="rec-studio-controls__group" data-cut-studio-background={studio.background} data-cut-studio-preset={studio.background}>
-        <span className="rec-studio-controls__label">Behind the recording</span>
-        <select
-          className="rec__select rec-studio-controls__select"
+      <div className="rec-studio-controls__group" data-cut-studio-background={studio.background} data-cut-studio-preset={studio.background}>
+        <span className="rec-studio-controls__label" id="rec-background-label">Behind the recording</span>
+        <Select
+          className="rec-studio-controls__select"
+          data-cut-action="studio-background-select"
           data-cut-studio-background-select
+          aria-labelledby="rec-background-label"
           value={studio.background}
-          disabled={liveAdjustDisabled}
-          onChange={(event) => onBackground(event.target.value as StudioBackground)}
-        >
-          {STUDIO_BACKGROUND_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-        </select>
+          availability={backgroundAnswer}
+          options={STUDIO_BACKGROUND_PRESETS.map((preset) => ({ value: preset.id, label: preset.label }))}
+          onChange={(value) => onBackground(value as StudioBackground)}
+        />
         <small data-cut-studio-background-description>{studioBackgroundPreset(studio.background).description}</small>
-      </label>
+      </div>
     ),
     timer: (
       <>
-        <p className="rec-settings-tabs__note">The on-video timer appears in the finished video. It does not stop capture<Availability rule="record.pause"> or control capture Pause</Availability>.</p>
+        <Notice tone="neutral" live="off" className="rec-settings-tabs__note">The on-video timer appears in the finished video. It does not stop capture<Availability rule="record.pause"> or control capture Pause</Availability>.</Notice>
         {videoTimerControl}
       </>
     ),
@@ -106,7 +139,7 @@ export function StudioControls({
           <h2>3 · Recording settings</h2>
         </div>
       </div>
-      <p className="rec-settings-tabs__note">Choose a setting. Its controls appear below.</p>
+      <Notice tone="neutral" live="off" className="rec-settings-tabs__note">Choose a setting. Its controls appear below.</Notice>
       <RecordingSettingsTabs pages={pages} />
     </aside>
   )

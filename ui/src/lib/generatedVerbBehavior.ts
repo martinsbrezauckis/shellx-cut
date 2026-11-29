@@ -752,7 +752,7 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "idempotency": "request_key",
     "replayability": "replayable",
     "async_job": "none",
-    "ui_exposure": "human",
+    "ui_exposure": "agent_only",
     "agent_chat": "deny",
     "risk": "reversible",
     "facets": []
@@ -896,7 +896,7 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "idempotency": "not_applicable",
     "replayability": "not_applicable",
     "async_job": "none",
-    "ui_exposure": "human",
+    "ui_exposure": "agent_only",
     "agent_chat": "deny",
     "risk": "none",
     "facets": []
@@ -1238,7 +1238,7 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "idempotency": "natural",
     "replayability": "not_applicable",
     "async_job": "none",
-    "ui_exposure": "human",
+    "ui_exposure": "agent_only",
     "agent_chat": "deny",
     "risk": "none",
     "facets": []
@@ -4594,7 +4594,7 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "idempotency": "none",
     "replayability": "not_applicable",
     "async_job": "none",
-    "ui_exposure": "human",
+    "ui_exposure": "agent_only",
     "agent_chat": "deny",
     "risk": "external",
     "facets": []
@@ -4865,6 +4865,60 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "replayability": "not_replayable",
     "async_job": "none",
     "ui_exposure": "agent_only",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
+  "ui.theme": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": false,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "ui_theme",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "human",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
+  "ui.keymap": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": false,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "ui_keymap",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "human",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
+  "ui.update": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": true,
+      "process": false,
+      "network": true,
+      "ui": true
+    },
+    "dispatch": "ui_update",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "human",
     "agent_chat": "deny",
     "risk": "reversible",
     "facets": []

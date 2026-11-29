@@ -1,10 +1,13 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import type { KeyboardEvent } from 'react'
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
 import type { LibItem } from '../../lib/client'
 import { LibraryActions } from './LibraryActions'
 import { LibraryPoster } from './LibraryPoster'
 import { LibraryTags } from './LibraryTags'
-import { shortDur } from './model'
+import { shortDur, type LibraryWorking } from './model'
+import { Hint } from '../../components/Hint'
 
 type ItemAction = (item: LibItem) => void | Promise<void>
 type SaveTagsAction = (item: LibItem, draft: string) => void | Promise<void>
@@ -16,7 +19,7 @@ export interface LibraryRowProps {
   selected: boolean
   failedPoster: boolean
   hasProject: boolean
-  busy: string | null
+  working: LibraryWorking | null
   folders: string[]
   tagDraft: string
   activeTagFilter: string | null
@@ -47,7 +50,7 @@ export function LibraryRow({
   selected,
   failedPoster,
   hasProject,
-  busy,
+  working,
   folders,
   tagDraft,
   activeTagFilter,
@@ -72,7 +75,7 @@ export function LibraryRow({
   onToggleTagFilter,
 }: LibraryRowProps) {
   return (
-    <div
+    <Hint as="div"
       className={`lb-row ${selected ? 'is-selected' : ''}`}
       data-cut-library-card={item.id}
       data-cut-library-type={item.type}
@@ -93,30 +96,33 @@ export function LibraryRow({
       }}
       onContextMenu={(event) => { event.preventDefault(); onOpenMenu(event.clientX, event.clientY, item.id) }}
       onDragStart={(event) => event.preventDefault()}
-      title={item.media_ok === false ? undefined : 'Use Insert at playhead or Add to project'}
+      tip={item.media_ok === false ? undefined : 'Use Insert at playhead or Add to project'}
     >
-      <button
+      <IconButton
+        size="sm"
+        variant="secondary"
         className={`lb-select lb-select--row ${selected ? 'lb-select--on' : ''}`}
         data-cut-library-select={item.id}
-        title={selected ? 'Deselect' : 'Select (shift-click for a range)'}
-        aria-label={selected ? 'Deselect' : 'Select'}
-        aria-pressed={selected}
+        label={`Select ${item.name}`}
+        tooltip="Select (shift-click for a range)"
+        pressed={selected}
+        icon={selected ? <Icon name="check" size={14} /> : <span className="lb-select-empty" aria-hidden="true" />}
         onClick={(event) => onToggleSelect(item.id, event.shiftKey)}
-      >
-        {selected ? <Icon name="check" size={14} label="Selected" /> : <span className="lb-select-empty" aria-hidden="true" />}
-      </button>
+      />
       <div className={`lb-row-thumb lb-thumb--${item.type}`}>
-        <LibraryPoster item={item} failed={failedPoster} onFail={onPosterFail} />
+        <LibraryPoster item={item} failed={failedPoster} onFail={onPosterFail} size="sm" />
       </div>
-      <button
+      <IconButton
+        size="xs"
         className={`lb-fav lb-fav--row ${item.favorite ? 'lb-fav--on' : ''}`}
         data-cut-library-fav={item.id}
-        title={item.favorite ? 'Unpin' : 'Pin to top'}
+        label="Pin to top"
+        tooltip={item.favorite ? 'Unpin' : 'Pin to top'}
+        pressed={!!item.favorite}
+        icon={<Icon name="favorite" size={14} />}
         onClick={() => { void onToggleFavorite(item) }}
-      >
-        <Icon name="favorite" size={14} label={item.favorite ? 'Unpin' : 'Pin'} />
-      </button>
-      <div className="lb-row-name" data-cut-library-name title={item.src_path ?? item.name}>
+      />
+      <Hint as="div" className="lb-row-name" data-cut-library-name tip={item.src_path ? displayMediaPath(item.src_path) : item.name}>
         <span>{item.name}</span>
         {item.media_ok === false && (
           <span className="lb-missing-badge" data-cut-library-missing>
@@ -124,7 +130,7 @@ export function LibraryRow({
           </span>
         )}
         {inProject && <span className="lb-project-badge lb-project-badge--row" data-cut-library-in-project>In this project</span>}
-      </div>
+      </Hint>
       <div className="lb-row-meta">
         <span>{item.type}</span>
         {shortDur(item.probe?.duration_ms) ? <span> · {shortDur(item.probe?.duration_ms)}</span> : null}
@@ -149,7 +155,7 @@ export function LibraryRow({
           <LibraryActions
             item={item}
             hasProject={hasProject}
-            busy={busy}
+            working={working}
             folders={folders}
             onAddToProject={onAddToProject}
             onInsertAtPlayhead={onInsertAtPlayhead}
@@ -173,6 +179,6 @@ export function LibraryRow({
         onCancelEdit={onCancelTagEditor}
         onToggleTagFilter={onToggleTagFilter}
       />
-    </div>
+    </Hint>
   )
 }

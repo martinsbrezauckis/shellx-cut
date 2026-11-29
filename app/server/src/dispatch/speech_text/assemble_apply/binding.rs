@@ -122,16 +122,18 @@ pub(super) fn ensure_transcript_matches(
     Err(CutError::new(
         error_codes::CONFLICT,
         "the reviewed Assemble plan's transcript changed",
-        "review the plan again before applying the current transcript",
-    ))
+        "the transcript words differ from those used to review this plan",
+    )
+    .with_suggested_action("Review a new Assemble plan for the current transcript, then apply it."))
 }
 fn plan_context_for_store(store: &ProjectStore) -> Result<PlanContext, CutError> {
     let project_revision = store.log.current_revision()?.ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "open project has no durable revision",
-            "save or reopen the project before planning an Assemble edit",
+            "Save the project before planning",
+            "this project has no saved change to anchor the plan",
         )
+        .with_suggested_action("Save or reopen the project, then review the Assemble plan again.")
     })?;
     Ok(PlanContext {
         project_identity: path_free_project_identity(store)?,
@@ -145,8 +147,8 @@ fn ensure_plan_context(store: &ProjectStore, context: &PlanContext) -> Result<()
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the reviewed Assemble plan belongs to a different project",
-            "open the planned project or review a new plan for this project",
-        ));
+            "the open project differs from the one used to review this plan",
+        ).with_suggested_action("Open the planned project, or review a new Assemble plan for the current project before applying."));
     }
     if current.project_revision != context.project_revision {
         return Err(CutError::new(
@@ -155,7 +157,10 @@ fn ensure_plan_context(store: &ProjectStore, context: &PlanContext) -> Result<()
                 "the reviewed Assemble plan is stale (planned {}, current {})",
                 context.project_revision, current.project_revision
             ),
-            "review the plan again after the timeline changed",
+            "the project changed after this plan was reviewed",
+        )
+        .with_suggested_action(
+            "Review a new Assemble plan against the current timeline, then apply it.",
         ));
     }
     Ok(())
@@ -165,8 +170,11 @@ pub(super) fn ensure_binding(store: &ProjectStore, binding: &PlanBinding) -> Res
     if binding.schema != PLAN_BINDING_SCHEMA {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "Assemble apply needs a valid plan binding",
-            "review the plan again, then submit its unmodified plan_binding",
+            "The reviewed Assemble plan is invalid",
+            "the supplied plan binding has an unsupported format",
+        )
+        .with_suggested_action(
+            "Review a new Assemble plan and pass its unchanged plan_binding when applying.",
         ));
     }
     ensure_plan_context(
@@ -195,7 +203,10 @@ pub(super) fn ensure_plan_matches(
     Err(CutError::new(
         error_codes::CONFLICT,
         "the apply request does not match the reviewed Assemble plan",
-        "resend the unchanged planned request and its returned plan_binding",
+        "the source, range, or edit settings differ from the reviewed plan",
+    )
+    .with_suggested_action(
+        "Pass the reviewed request and its unchanged plan_binding, or review a new plan.",
     ))
 }
 
@@ -204,15 +215,18 @@ pub(super) fn require_apply_request(actor: &Actor, binding: &PlanBinding) -> Res
         CutError::new(
             error_codes::INVALID_ARGS,
             "applying an Assemble plan requires request_id and expected_revision",
-            "submit the returned plan_binding.project_revision with a unique request_id",
+            "the apply request is missing its retry id or planned project revision",
+        )
+        .with_suggested_action(
+            "Pass the planned project revision as expected_revision and a new request_id.",
         )
     })?;
     if request.expected_revision.as_deref() != Some(binding.project_revision.as_str()) {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the apply request revision does not match the reviewed Assemble plan",
-            "use the returned plan_binding.project_revision as expected_revision",
-        ));
+            "expected_revision does not match the reviewed project revision",
+        ).with_suggested_action("Pass the returned plan_binding.project_revision as expected_revision with a new request_id."));
     }
     Ok(())
 }

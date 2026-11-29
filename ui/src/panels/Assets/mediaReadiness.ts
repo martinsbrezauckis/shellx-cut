@@ -83,7 +83,8 @@ export interface MediaHealthSummary {
   filmstripMissing: number
   needsAction: number
   firstOffline: string | null
-  level: 'missing' | 'source' | 'ready'
+  /** The tone of the health line's dot, which always agrees with its title: missing = red, source = amber (a large clip may stutter), ready = green, empty = neutral. */
+  level: 'missing' | 'source' | 'ready' | 'empty'
   title: string
   hint: string
   analysis: 'ready' | 'partial' | 'incomplete' | 'unavailable' | 'unknown' | 'not-needed'
@@ -290,7 +291,7 @@ export function summarizeMediaReadiness(
   const usedOffline = offlineRows.filter((asset) => asset.used > 0).length
   const needsAction = assets.filter((asset) => assetReadiness(asset).needsAction).length
   const available = total - offlineRows.length
-  // A title has no speech or picture to analyse: it is not counted as waiting for analysis.
+  // A title has no speech or picture to analyze: it is not counted as waiting for analysis.
   const analysisRows = assets.filter((asset) => (asset.probe.kind ?? 'video') !== 'image' && assetMediaKind(asset) !== 'title' && !asset.offline)
   const speechReady = analysisRows.filter((asset) => !!asset.transcript).length
   const perceptionReady = analysisRows.filter((asset) => !!asset.perception).length
@@ -304,21 +305,21 @@ export function summarizeMediaReadiness(
       return { state: 'not-needed', value: 'Not needed', detail: `No available audio or video needs ${name}.` }
     }
     if (ready === eligible) {
-      return { state: 'ready', value: `${ready}/${eligible}`, detail: `${name} is ready for every available audio and video asset.` }
+      return { state: 'ready', value: `${ready}/${eligible}`, detail: `${name} is ready for every available audio and video file.` }
     }
     if (ready > 0) {
-      return { state: 'partial', value: `${ready}/${eligible}`, detail: `${name} exists for some available assets.` }
+      return { state: 'partial', value: `${ready}/${eligible}`, detail: `${name} is done for some available files.` }
     }
     if (capability === 'unavailable') {
-      return { state: 'unavailable', value: 'Unavailable', detail: `${name} tools are not available on this machine.` }
+      return { state: 'unavailable', value: 'Not installed', detail: `${name} is not installed on this computer.` }
     }
     if (capability === 'unknown') {
-      return { state: 'unknown', value: 'Unverified', detail: `${name} capability has not been verified.` }
+      return { state: 'unknown', value: 'Not checked', detail: `${name} has not been checked yet.` }
     }
-    return { state: 'pending', value: 'Not analyzed', detail: `${name} tools are ready, but no receipt exists yet.` }
+    return { state: 'pending', value: 'Not done yet', detail: `${name} is ready, but nothing has been done yet.` }
   }
-  const speech = analysisDimension(speechReady, capabilities.speech, 'Speech analysis')
-  const perception = analysisDimension(perceptionReady, capabilities.perception, 'Perception analysis')
+  const speech = analysisDimension(speechReady, capabilities.speech, 'Speech')
+  const perception = analysisDimension(perceptionReady, capabilities.perception, 'Captions and transcription')
   const analysisStates = [speech.state, perception.state]
   const analysis = analysisRows.length === 0
     ? 'not-needed'
@@ -331,24 +332,26 @@ export function summarizeMediaReadiness(
           : analysisStates.some((state) => state === 'pending')
             ? 'incomplete'
             : 'unknown'
-  const analysisLabel = analysis === 'not-needed' ? 'no analysis needed' : `analysis ${analysis}`
-  const level = offlineRows.length > 0 ? 'missing' : heavySourceRows.length > 0 ? 'source' : sourceOnlyRows.length > 0 ? 'source' : 'ready'
+  // Amber only when something needs attention. A video that simply plays from its original file needs nothing: that is "ready".
+  const level = total === 0 ? 'empty' : offlineRows.length > 0 ? 'missing' : heavySourceRows.length > 0 ? 'source' : 'ready'
   const title =
     total === 0
       ? 'No media imported'
       : offlineRows.length > 0
         ? `${available === 0 ? 'Editing blocked' : 'Editing limited'} · ${offlineRows.length} source${s(offlineRows.length)} missing`
-        : `Editing ready · ${analysisLabel}`
+        : heavySourceRows.length > 0
+          ? `Editing works · ${heavySourceRows.length} large clip${s(heavySourceRows.length)} may stutter`
+          : 'Editing ready'
   const hint =
     total === 0
       ? 'Import media to begin editing.'
       : offlineRows.length > 0
         ? 'Relink missing files before preview or export.'
         : heavySourceRows.length > 0
-          ? `Editing works, but ${heavySourceRows.length} large clip${s(heavySourceRows.length)} may preview more smoothly with a proxy.`
+          ? 'Turn on proxies for future imports, or re-import large clips with proxies if playback lags.'
           : sourceOnlyRows.length > 0
-            ? 'Editing uses the original files; analysis readiness is reported separately.'
-            : 'Source, editing, and analysis readiness are reported separately below.'
+            ? 'Editing uses the original files.'
+            : 'Details are below.'
 
   const proxyState: MediaHealthDimension = availableVideos.length === 0
     ? { state: 'not-needed', value: 'Not needed', detail: 'No video assets need editing proxies.' }
@@ -358,12 +361,12 @@ export function summarizeMediaReadiness(
         ? { state: 'partial', value: `${proxyReadyRows.length}/${availableVideos.length}`, detail: 'Some available videos use source playback.' }
         : { state: 'source-fallback', value: 'Source', detail: 'Videos remain editable from their original files.' }
   const services: MediaHealthDimension = capabilities.optionalServicesTotal === 0
-    ? { state: 'unknown', value: 'Not reported', detail: 'Optional service cards are not available in the current doctor report.' }
+    ? { state: 'unknown', value: 'Not reported', detail: 'Optional tools have not been reported yet.' }
     : capabilities.optionalServicesReady === capabilities.optionalServicesTotal
-      ? { state: 'ready', value: `${capabilities.optionalServicesReady}/${capabilities.optionalServicesTotal}`, detail: 'All optional media services are reachable.' }
+      ? { state: 'ready', value: `${capabilities.optionalServicesReady}/${capabilities.optionalServicesTotal}`, detail: 'All optional tools are ready.' }
       : capabilities.optionalServicesReady > 0
-        ? { state: 'partial', value: `${capabilities.optionalServicesReady}/${capabilities.optionalServicesTotal}`, detail: 'Some optional media services are reachable.' }
-        : { state: 'unavailable', value: `0/${capabilities.optionalServicesTotal}`, detail: 'Optional media services are not reachable; core editing is unaffected.' }
+        ? { state: 'partial', value: `${capabilities.optionalServicesReady}/${capabilities.optionalServicesTotal}`, detail: 'Some optional tools are ready.' }
+        : { state: 'unavailable', value: `0/${capabilities.optionalServicesTotal}`, detail: 'Optional tools are not ready; editing is unaffected.' }
 
   return {
     total,

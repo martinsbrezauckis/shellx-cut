@@ -63,20 +63,10 @@ impl PauseStreamCoordinator {
         self.request_boundary_at(StreamBoundaryKind::Pause, at)
     }
 
-    /// Request a pause boundary using the local monotonic clock.
-    pub fn request_pause(&mut self) -> BoundaryRequestResult {
-        self.request_pause_at(Instant::now())
-    }
-
     /// Request a resume boundary. Timestamp issuance remains disabled until all
     /// selected streams explicitly report readiness for its generation.
     pub fn request_resume_at(&mut self, at: Instant) -> BoundaryRequestResult {
         self.request_boundary_at(StreamBoundaryKind::Resume, at)
-    }
-
-    /// Request a resume boundary using the local monotonic clock.
-    pub fn request_resume(&mut self) -> BoundaryRequestResult {
-        self.request_resume_at(Instant::now())
     }
 
     /// Apply one stream acknowledgement at a caller-supplied monotonic instant.

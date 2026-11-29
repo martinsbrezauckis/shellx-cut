@@ -31,7 +31,7 @@ pub(super) fn recover(
         ) {
             return Err(io_error(
                 "recovered sealed voiceover has a non-placeable terminal result",
-            ));
+             "Keep the project and recording intact, then report the take request id and failure details."));
         }
         verify_sealed(root, take_id, artifact)?;
         return Ok(VoiceoverRecoveredTake::CommitEligible(artifact.clone()));
@@ -88,7 +88,7 @@ fn verify_sealed(
 ) -> Result<(), CutError> {
     let path = root
         .capture_file(take_id, WAV_LEAF)
-        .map_err(|_| io_error("derive the recovered voiceover WAV leaf"))?;
+        .map_err(|_| io_error("derive the recovered voiceover WAV leaf", "Keep the project and recording intact, then report the take request id and failure details."))?;
     verify_artifact(&path, artifact)
 }
 
@@ -96,7 +96,7 @@ fn verify_artifact(path: &Path, expected: &VoiceoverSealedArtifact) -> Result<()
     let mut file = open_artifact_nofollow(path)?;
     let metadata = file
         .metadata()
-        .map_err(|_| io_error("inspect a recovered voiceover artifact"))?;
+        .map_err(|_| io_error("inspect a recovered voiceover artifact", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))?;
     if !metadata.file_type().is_file()
         || metadata.file_type().is_symlink()
         || is_reparse(&metadata)
@@ -104,14 +104,14 @@ fn verify_artifact(path: &Path, expected: &VoiceoverSealedArtifact) -> Result<()
     {
         return Err(io_error(
             "recovered voiceover artifact is not its sealed local file",
-        ));
+         "Keep the project and recording intact, then report the take request id and failure details."));
     }
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|_| io_error("hash a recovered voiceover artifact"))?;
+            .map_err(|_| io_error("hash a recovered voiceover artifact", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))?;
         if read == 0 {
             break;
         }
@@ -119,7 +119,7 @@ fn verify_artifact(path: &Path, expected: &VoiceoverSealedArtifact) -> Result<()
     }
     (format!("{:x}", digest.finalize()) == expected.sha256)
         .then_some(())
-        .ok_or_else(|| io_error("recovered voiceover artifact hash does not match the journal"))
+        .ok_or_else(|| io_error("recovered voiceover artifact hash does not match the journal", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))
 }
 
 fn open_artifact_nofollow(path: &Path) -> Result<fs::File, CutError> {
@@ -139,7 +139,7 @@ fn open_artifact_nofollow(path: &Path) -> Result<fs::File, CutError> {
     }
     options
         .open(path)
-        .map_err(|_| io_error("open a recovered voiceover artifact without following links"))
+        .map_err(|_| io_error("open a recovered voiceover artifact without following links", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))
 }
 
 /// Only a name-surrogate reparse point (symbolic link, junction) names another
@@ -152,15 +152,33 @@ fn is_reparse(metadata: &fs::Metadata) -> bool {
 pub(super) fn reject_existing_wav(path: &Path) -> Result<(), CutError> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err(io_error("private voiceover WAV leaf already exists")),
-        Err(_) => Err(io_error("inspect private voiceover WAV leaf")),
+        Ok(_) => Err(io_error("private voiceover WAV leaf already exists", "Keep the project and recording intact, then report the take request id and failure details.")),
+        Err(_) => Err(io_error("inspect private voiceover WAV leaf", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues.")),
     }
 }
 
-pub(super) fn io_error(detail: impl Into<String>) -> CutError {
+pub(super) fn io_error(detail: impl Into<String>, action: &str) -> CutError {
+    let detail = detail.into();
+    tracing::warn!(detail = %detail, "voiceover recovery detail");
     CutError::new(
         error_codes::IO,
-        "voiceover private lifecycle I/O failed",
-        detail.into(),
+        "The recording could not be recovered",
+        "Cut could not complete the recording recovery",
     )
+    .with_suggested_action(action)
+}
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[test]
+    fn recording_recovery_failure_is_plain() {
+        let error = super::io_error("internal example", "Keep the recording.");
+        assert_eq!(error.message, "The recording could not be recovered");
+        assert_eq!(error.cause, "Cut could not complete the recording recovery");
+        assert!(!error.message.contains("lifecycle"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Keep the recording.")
+        );
+    }
 }

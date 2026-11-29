@@ -90,7 +90,7 @@ fn load(dir: &Path) -> Vec<Origin> {
 }
 fn save(dir: &Path, origins: &[Origin]) -> Result<(), CutError> {
     let path = registry(dir)
-        .ok_or_else(|| take_edit::bad("recording-render ownership storage is unavailable"))?;
+        .ok_or_else(|| take_edit::bad("recording-render ownership storage is unavailable", "the app cannot find its local record of recording renders", "Keep the earlier render; check the app data folder, then retry screen_record.take_refresh."))?;
     std::fs::create_dir_all(path.parent().expect("registry parent"))?;
     crate::output_paths::write_output_atomic(&path, &serde_json::to_vec(origins)?)
 }
@@ -145,13 +145,11 @@ fn remember_take(
 ) -> Result<(), CutError> {
     let identity = render_files::access(path, None, false)?;
     let project = project_identity(dir)
-        .ok_or_else(|| take_edit::bad("the project's creation record cannot be read"))?;
+        .ok_or_else(|| take_edit::bad("the project's creation record cannot be read", "the project history does not contain a readable creation record", "Keep the earlier render and reopen the project; review old videos in Settings > Old recording renders."))?;
     let mut origins = load(dir);
     origins.retain(|o| !same_lexical(&o.path, path));
     if origins.len() >= 20_000 {
-        return Err(take_edit::bad(
-            "recording-render ownership list is full; review old renders in Settings",
-        ));
+        return Err(take_edit::bad("recording-render ownership list is full; review old renders in Settings", "the local render list has reached its 20000-entry limit", "Open Settings > Old recording renders and remove confirmed old videos, then update the recording again."));
     }
     origins.push(Origin {
         take: take_id.to_owned(),
@@ -393,6 +391,9 @@ pub(super) fn retire(
 /// asset id (clip, track, sequence, compound, take, marker, adjustment, ...).
 /// Deliberately wide: any string equal to the id counts, so doubt keeps the asset.
 fn asset_named_elsewhere(project: &Project, asset_id: &str) -> bool {
+    if !cut_core::asset_references::references(project, asset_id).is_empty() {
+        return true;
+    }
     fn names(value: &Value, id: &str) -> bool {
         match value {
             Value::String(s) => s == id,
@@ -560,7 +561,7 @@ pub(crate) async fn handle(
         return Ok(cut_core::VerbResult::ok(preview));
     }
     if args["confirm"] != true || args["plan_id"] != preview["plan_id"] {
-        return Err(take_edit::bad("old recording render list changed; preview again before removing").with_suggested_action("Call screen_record.render_cache_preview, review the listed files, then confirm its plan_id."));
+        return Err(take_edit::bad("old recording render list changed; preview again before removing", "the current list no longer matches the confirmed preview", "Call screen_record.render_cache_preview, review the listed files, then confirm its plan_id."));
     }
     let results: Vec<_> = targets
         .iter()

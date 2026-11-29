@@ -515,12 +515,6 @@ fn ffmpeg_source(stem: &str, resolved: &str, runnable: bool) -> CardSource {
 
 /// Build the ffmpeg + ffprobe cards from the toolpath resolver + a bounded
 /// `-version` probe. ESSENTIAL: a missing ffmpeg is what surfaces the wizard.
-#[allow(dead_code)]
-fn ffmpeg_cards() -> Vec<Card> {
-    let pool = fast_scan::FfmpegScanPool::new(cut_media::toolpath::ffmpeg_candidates(), true);
-    ffmpeg_cards_with_pool(&pool)
-}
-
 fn ffmpeg_cards_with_pool(pool: &fast_scan::FfmpegScanPool) -> Vec<Card> {
     std::thread::scope(|scope| {
         let ffmpeg = scope.spawn(|| ffmpeg_card_with_selection_pool(pool));
@@ -873,11 +867,6 @@ fn missing_perception_card(
 ///   light deps can still work; word-level transcription cannot).
 /// - full-stt: onnx-asr or whisperX imports — the full AI tier (transcription,
 ///   filler/silence-by-words, captions) is available.
-#[allow(dead_code)]
-fn perception_card() -> Card {
-    perception_card_with_pool(&fast_scan::PythonScanPool::default())
-}
-
 fn perception_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
     let stt_setting = cut_perception::read_stt_setting();
     let native_context = match cut_perception::native_runtime_context() {
@@ -1385,6 +1374,15 @@ fn admitted_chat_auth_state(
         ),
         _ => ("unknown", "no auth probe for this agent.".into()),
     }
+}
+
+/// Check only the selected command's non-interactive status; never inspect a
+/// provider's authentication files as a fallback for generation.
+pub(crate) fn generation_auth_state(
+    agent: &str,
+    provider: &crate::gen::ProviderChildCommand,
+) -> &'static str {
+    admitted_chat_auth_state(agent, provider).0
 }
 
 /// The chat-agent state block for a judge card's `details`, or `Value::Null` for a
@@ -1919,12 +1917,6 @@ fn gpu_encode_status(any_hw: bool) -> CardStatus {
 ///   • the default is already best → no hint.
 /// render.final `hardware:auto` uses what the resolved binary detects; this card
 /// is also how the user/agent learns a better binary is one env-var away.
-#[allow(dead_code)]
-fn gpu_encode_card() -> Card {
-    let pool = fast_scan::FfmpegScanPool::new(cut_media::toolpath::ffmpeg_candidates(), true);
-    gpu_encode_card_with_pool(&pool, false).0
-}
-
 fn gpu_encode_card_with_pool(
     pool: &fast_scan::FfmpegScanPool,
     defer_slow: bool,
@@ -2213,12 +2205,10 @@ fn human_bytes(n: u64) -> String {
 /// downloads the model (one click), or `system.setup_matte{path}` points at an
 /// rvm `.onnx` the user already has. OPTIONAL — core editing + render work
 /// without it.
-#[allow(dead_code)]
-fn matte_card() -> Card {
-    matte_card_with_pool(&fast_scan::PythonScanPool::default())
-}
-
-fn matte_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
+fn matte_card_with_pool(
+    py_pool: &fast_scan::PythonScanPool,
+    candidate: Option<&std::path::Path>,
+) -> Card {
     let native_context = match cut_perception::native_runtime_context() {
         Ok(context) => context,
         Err(error) => return prepared_matte_card_failure(&error.message),
@@ -2248,11 +2238,13 @@ fn matte_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
     let ort_ok = mods.get("onnxruntime").copied().unwrap_or(false);
     let numpy_ok = mods.get("numpy").copied().unwrap_or(false);
     let pillow_ok = mods.get("PIL").copied().unwrap_or(false);
-    let model = crate::matte::read_model_setting()
+    let model = candidate
+        .map(std::path::PathBuf::from)
+        .or_else(crate::matte::read_model_setting)
         .or_else(|| crate::matte::appdata_matte_dir().map(|d| d.join("rvm.onnx")));
     let model_present = model.as_ref().map(|p| p.exists()).unwrap_or(false);
     let deps_ok = ort_ok && numpy_ok && pillow_ok;
-    let ready = deps_ok && crate::matte::runtime().is_some();
+    let ready = deps_ok && crate::matte::runtime_with_model(candidate).is_some();
     let (status, hint) = if ready {
         (CardStatus::Ok, None)
     } else if !model_present {
@@ -2292,11 +2284,6 @@ fn matte_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
             "unlocks": "AI background removal/replace (edit.matte) — no green screen",
         }),
     }
-}
-
-#[allow(dead_code)]
-fn prepared_matte_card(runtime: &crate::matte::native_runtime::PreparedRvmRuntime) -> Card {
-    prepared_matte_card_with_pool(runtime, &fast_scan::PythonScanPool::default())
 }
 
 fn prepared_matte_card_with_pool(
@@ -2368,16 +2355,25 @@ fn prepared_matte_card_failure(reason: &str) -> Card {
 }
 
 pub fn scan(addr: Option<String>) -> DoctorReport {
-    scan_inner(addr, false).0
+    scan_inner(addr, false, None).0
 }
 
 pub(crate) fn scan_fast(addr: Option<String>) -> (DoctorReport, Option<fast_scan::DeferredWork>) {
-    scan_inner(addr, true)
+    scan_inner(addr, true, None)
+}
+
+pub(crate) fn scan_with_matte_candidate(
+    addr: Option<String>,
+    path: &std::path::Path,
+    premium: bool,
+) -> DoctorReport {
+    scan_inner(addr, false, Some((path, premium))).0
 }
 
 fn scan_inner(
     addr: Option<String>,
     defer_slow: bool,
+    candidate: Option<(&std::path::Path, bool)>,
 ) -> (DoctorReport, Option<fast_scan::DeferredWork>) {
     // Notice an ffmpeg installed or chosen since the last scan, so "Check
     // again" picks it up (and re-probes its hardware encoders) without a restart.
@@ -2411,8 +2407,22 @@ fn scan_inner(
         let ffmpeg = scope.spawn(|| ffmpeg_cards_with_pool(&ffmpeg_pool));
         let gpu = scope.spawn(|| gpu_encode_card_with_pool(&ffmpeg_pool, defer_slow));
         let perception = scope.spawn(|| perception_card_with_pool(&python_pool));
-        let matte = scope.spawn(|| matte_card_with_pool(&python_pool));
-        let matte_premium = scope.spawn(|| premium_matte::scan_matte_premium(defer_slow));
+        let matte = scope.spawn(|| {
+            matte_card_with_pool(
+                &python_pool,
+                candidate
+                    .filter(|(_, premium)| !premium)
+                    .map(|(path, _)| path),
+            )
+        });
+        let matte_premium = scope.spawn(|| {
+            premium_matte::scan_matte_premium(
+                defer_slow,
+                candidate
+                    .filter(|(_, premium)| *premium)
+                    .map(|(path, _)| path),
+            )
+        });
         let dub = scope.spawn(service_cards::dub_card);
         let diarize = scope.spawn(service_cards::diarize_card);
         let judges = scope.spawn(|| judge_cards_with_pool(&python_pool));

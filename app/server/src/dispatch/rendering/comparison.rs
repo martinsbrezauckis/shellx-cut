@@ -206,6 +206,7 @@ pub(crate) async fn render_compare(
     }
     checked_preview_height(height.max(2), 16, 9)?;
 
+    let generation = state.frame_generation();
     let snapshots = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
@@ -250,6 +251,7 @@ pub(crate) async fn render_compare(
         height,
         true,
         FrameResourceClass::Preview,
+        generation,
     )
     .await?;
     let (after, after_fast) = scrub_frame_bytes_from_snapshot(
@@ -262,13 +264,17 @@ pub(crate) async fn render_compare(
         height,
         true,
         FrameResourceClass::Preview,
+        generation,
     )
     .await?;
     if before_fast || after_fast {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "comparison could not produce exact composed frames",
-            "the renderer attempted a proxy-only frame despite compose:true",
+            "Comparison could not produce full-quality frames",
+            "a preview frame was returned when a full-quality frame was requested",
+        )
+        .with_suggested_action(
+            "Try the comparison again; if it still fails, report the affected project and time.",
         ));
     }
 

@@ -56,7 +56,11 @@ fn failed_recorder_stage_leaves_previous_output_and_cleans_private_stage() {
     write(&plan, b"previous plan").unwrap();
     let stage = StagedOutput::new(&plan).unwrap();
     let owned = stage.path().parent().unwrap().to_owned();
-    assert!(stage.publish().is_err());
+    let error = stage.publish().unwrap_err();
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("Try the recording edit again"));
     assert!(!owned.exists());
     assert_eq!(std::fs::read(&plan).unwrap(), b"previous plan");
 }

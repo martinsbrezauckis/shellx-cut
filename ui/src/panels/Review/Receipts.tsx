@@ -24,6 +24,11 @@ import ReceiptRerunControl from './ReceiptRerunControl'
 import { encodeLine } from './encodeLine'
 import { isNotApplicable, notApplicable } from '../../lib/checkApplicability'
 import { unmeasuredReason } from '../../statusbar/receiptSummary'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { EmptyState } from '../../ds/feedback'
+import { checkLabel, senseLabel } from './reviewText'
+import { Hint } from '../../components/Hint'
 
 /** Map a render's output path to its download URL. Delegates to the shared
  *  cross-platform mapper (lib/clientUrls), like panels/Clips.
@@ -44,7 +49,8 @@ export interface ReceiptsProps {
 
 export default function Receipts({ receipts, onSeek }: ReceiptsProps) {
   if (receipts.length === 0) {
-    return <div className="rr__empty">No render history yet — render the timeline to see its file and checks here.</div>
+    // D30: no render yet. Sentence only (no Export route exists yet).
+    return <EmptyState form="rail" variant="no-content" text="No renders yet. Choose Export in the top bar to make one." data-cut-receipts-empty="" />
   }
   // Newest first — prop order is oldest-first (receipt_ready appends).
   const newestFirst = [...receipts].reverse()
@@ -182,6 +188,9 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
   const profileEntry = (receipt.checks ?? []).find((c) => c.name === 'footage_profile')
   const encode = encodeLine(receipt)
   const notMeasured = receipt.export_checks ? null : unmeasuredReason(gatingChecks(receipt))
+  const downloadUrl = exportUrl(receipt.output_path)
+  // D32: a render without a video file keeps its Download in place, greyed with its reason.
+  const download = useControl('receipt-download', { 'review.no-output-file': !downloadUrl })
 
   return (
     <div className={`rr-rc rr-rc--${v.kind}`} data-cut-receipt={receipt.render_id}>
@@ -211,17 +220,25 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
         {receipt.output_hash?.replace(/^sha256:/, '').slice(0, 10)}
         {/* The rendered VIDEO is the deliverable — give it a one-click download.
             render.final writes exports/<id>.mp4, served (fenced) on /api/export/*. */}
-        {exportUrl(receipt.output_path) && (
-          <a
-            className="rr-rc__download"
-            href={exportUrl(receipt.output_path)!}
-            download
-            data-cut-receipt-download={receipt.render_id}
-            title="download the rendered video (.mp4)"
-          >
-            ⤓ Download video
-          </a>
-        )}
+        {' '}
+        <Button
+          variant="link"
+          size="sm"
+          data-cut-action="receipt-download"
+          data-cut-receipt-download={receipt.render_id}
+          availability={download}
+          tooltip="Download the rendered video (.mp4)"
+          onClick={() => {
+            if (!downloadUrl) return
+            // the file is served by the engine (fenced to the export folders); a temporary link starts the save
+            const link = document.createElement('a')
+            link.href = downloadUrl
+            link.download = ''
+            link.click()
+          }}
+        >
+          Download video
+        </Button>
       </div>
       {encode && (
         <div className="rr-rc__encode" data-cut-receipt-encode={receipt.render_id}>
@@ -277,9 +294,9 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
           const seeks = isOpen ? collectSeeks(c.evidence) : []
           return (
             <div key={c.name} className={`rr-check rr-check--${state}`} data-cut-check={c.name} data-cut-check-state={state}>
-              <button className="rr-check__row" data-cut-receipt-check-toggle={c.name} title={na ? `Not applicable: ${na.reason}` : undefined} onClick={() => setExpanded(isOpen ? null : c.name)}>
+              <Hint as="button" className="rr-check__row" data-cut-receipt-check-toggle={c.name} tip={na ? `Not applicable: ${na.reason}` : undefined} onClick={() => setExpanded(isOpen ? null : c.name)}>
                 <span className={`rr-dot rr-dot--${state}`} />
-                <span className="rr-check__name">{c.name}</span>
+                <span className="rr-check__name" data-cut-check-name={c.name}>{checkLabel(c.name)}</span>
                 {/* a waived row always shows what was actually measured */}
                 {waiver && (
                   <span className={`rr-check__measured rr-check__measured--${waiver.measured_pass ? 'pass' : 'fail'}`}>
@@ -288,7 +305,7 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
                 )}
                 {metric && <span className="rr-check__metric">{metric}</span>}
                 <span className={`rr-check__state rr-check__state--${state}`}>{state === 'na' ? 'N/A' : state.toUpperCase()}</span>
-              </button>
+              </Hint>
               {isOpen && (
                 <div className="rr-check__evidence" data-cut-evidence={c.name}>
                   {na && (
@@ -312,7 +329,6 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
                           className="rr-seek"
                           data={{ 'data-cut-seek': String(s.ms) }}
                           onActivate={onSeek}
-                          title={`seek ${s.label}`}
                         >
                           {s.label} @ {fmtTc(s.ms)}
                         </TemporalPoint>
@@ -353,14 +369,14 @@ function ProfileRow({ entry }: { entry: CheckResult }) {
   const reasons = Array.isArray(reasonsValue) ? reasonsValue.filter((r): r is string => typeof r === 'string') : []
   const proposes = proposedProfile && proposedProfile !== activeProfile ? proposedProfile : null
   return (
-    <div
+    <Hint as="div"
       className="rr-rc__profile"
       data-cut-profile={activeProfile ?? 'unknown'}
-      title={reasons?.length ? `auto-detect:\n${reasons.join('\n')}` : undefined}
+      tip={reasons?.length ? ['Auto-detect:', ...reasons].join('\n') : undefined}
     >
       Content type for quality checks: {profileLabel(activeProfile)} ({selection ?? '—'})
       {proposes && <span className="rr-rc__profile-proposal"> · Auto-detect proposes {profileLabel(proposes)}</span>}
-    </div>
+    </Hint>
   )
 }
 
@@ -374,17 +390,22 @@ function ProfileRow({ entry }: { entry: CheckResult }) {
 function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefined; onSeek: (atMs: number) => void }) {
   const [open, setOpen] = useState(false)
   if (!judge || judge.status === 'not_run') {
+    // D42: no completed review: one sentence and the step (the review is asked for on the Quality checks tab).
     return (
-      <div className="rr-rc__judge rr-rc__judge--stub" data-cut-judge="not_run">
-        JUDGE: NOT RUN
-        {judge?.not_run_reason ? ` — ${judge.not_run_reason}` : ''}
-      </div>
+      <EmptyState
+        form="lane"
+        variant="no-content"
+        className="rr-rc__judge rr-rc__judge--stub"
+        data-cut-judge="not_run"
+        text={judge?.not_run_reason ? `No visual review yet: ${judge.not_run_reason}` : 'No visual review yet.'}
+        action={<Button variant="secondary" size="sm" data-cut-action="review-open-qc" onClick={() => document.dispatchEvent(new CustomEvent('cut:open-review-tab', { detail: 'qc' }))}>Open Quality checks</Button>}
+      />
     )
   }
   if (judge.status === 'error') {
     return (
       <div className="rr-rc__judge rr-rc__judge--error" data-cut-judge="error">
-        JUDGE: ERROR — {String(judge.reason ?? judge.not_run_reason ?? 'adapter failed')}
+        The visual review failed: {String(judge.reason ?? judge.not_run_reason ?? 'the reviewer could not finish')}
       </div>
     )
   }
@@ -393,7 +414,7 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
     // completed without a review payload — defensive; still never pass-like.
     return (
       <div className="rr-rc__judge rr-rc__judge--stub" data-cut-judge="empty">
-        JUDGE: NO REVIEW ATTACHED
+        This render has no visual review attached.
       </div>
     )
   }
@@ -406,7 +427,7 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
   const costLine = [
     b?.model ?? b?.name,
     typeof b?.frames_sent === 'number' ? `${b.frames_sent} frames` : null,
-    b ? (b.listened ? 'watched+listened' : 'vision-only') : null,
+    b ? senseLabel(b.listened) : null,
     typeof cli?.accounting_cost_usd === 'number' ? `$${cli.accounting_cost_usd.toFixed(2)}` : null,
     typeof cli?.duration_ms === 'number' ? fmtDur(cli.duration_ms) : null,
   ]
@@ -415,12 +436,12 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
 
   return (
     <div className="rr-judge" data-cut-judge={verdict}>
-      <button className="rr-judge__head" data-cut-receipt-judge-toggle onClick={() => setOpen((o) => !o)} title="Open the visual quality review">
+      <button className="rr-judge__head" data-cut-receipt-judge-toggle onClick={() => setOpen((o) => !o)}>
         <span className={`rr-judge__badge rr-judge__badge--${vKind}`}>
-          JUDGE: {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
+          Visual review: {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
         </span>
         {typeof review.confidence === 'number' && (
-          <span className="rr-judge__conf">{review.confidence.toFixed(2)} conf</span>
+          <span className="rr-judge__conf">{review.confidence.toFixed(2)} confidence</span>
         )}
         {issues.length > 0 && <span className="rr-judge__count">{issues.length} issue{issues.length > 1 ? 's' : ''}</span>}
         <span className="rr-judge__chev"><Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} /></span>

@@ -35,15 +35,6 @@ export function fmtElapsed(totalSec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-export function outputFileLabel(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) || 'Chosen file'
-}
-
-export function failureReason(error: unknown): string {
-  if (error instanceof TypeError) return 'server unreachable'
-  return error instanceof Error && error.message ? error.message : 'server unreachable'
-}
-
 /** These variants have no distinct error code: Doctor exposes only a card id,
  * status and free-text detail. Translate the producer's instruction, not a loose
  * keyword such as "permission" (which could give advice for the wrong device).
@@ -82,6 +73,7 @@ const RECORDING_INSTRUCTIONS: readonly (readonly [RegExp, string])[] = [
     '$1'],
   [/choose one source from the current screen_record\.doctor result/g, 'Choose one current source from the source picker.'],
   [/choose a display from screen_record\.doctor instead of a window/g, 'Choose a display in the source picker instead of a window.'],
+  [/Refresh the Recorder camera list and pass a listed camera id to screen_record\.start\./g, 'Refresh the camera list and choose a listed camera.'],
 ]
 
 /** Engine diagnostics are not editing instructions. Keep plain instructions; never show code or implementation details. */

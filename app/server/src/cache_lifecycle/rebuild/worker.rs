@@ -93,7 +93,7 @@ async fn execute_rebuild_inner(
             abandon_generated_outputs(project_dir, plan)?;
             return Err(RebuildWorkerError::Failed(cache_error(
                 format!("cache rebuild refused a changed source for {}", plan.asset.asset_id),
-                "the source identity no longer matches the imported asset; relink the asset before rebuilding its cache",
+                "the source identity no longer matches the imported asset; relink the asset before rebuilding its cache", crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )));
         }
 
@@ -134,6 +134,7 @@ async fn execute_rebuild_inner(
                     plan.asset.asset_id
                 ),
                 "the source changed during rebuilding, so no derived cache was published",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )));
         }
         for (kind, action) in &plan.outputs {
@@ -240,6 +241,7 @@ async fn rebuild_output(
                 cache_error(
                     "cache rebuild cannot derive a filmstrip",
                     "the video asset has no positive recorded duration",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?;
             state
@@ -278,6 +280,7 @@ async fn rebuild_output(
             return Err(RebuildWorkerError::Failed(cache_error(
                 "cache rebuild target is not supported",
                 "only video proxies and video/image base filmstrips are rebuildable",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )));
         }
     }
@@ -307,12 +310,14 @@ async fn apply_backfill(
         cache_error(
             "cache rebuild cannot publish metadata",
             "the project closed before rebuilt cache metadata could be saved",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if store.dir != project_dir {
         return Err(RebuildWorkerError::Failed(cache_error(
             "cache rebuild cannot publish metadata",
             "a different project became active before rebuilt cache metadata could be saved",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )));
     }
     // A decode check extends the probe; it stays verified only if it was.
@@ -325,12 +330,13 @@ async fn apply_backfill(
             cache_error(
                 "cache rebuild cannot publish metadata",
                 "the asset was removed before rebuilt cache metadata could be saved",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
     if !asset_matches_snapshot(asset, &plan.asset) {
         return Err(RebuildWorkerError::Failed(cache_error(
             "cache rebuild cannot publish metadata",
-            "the asset source metadata changed while rebuilding; no stale cache reference was saved",
+            "the asset source metadata changed while rebuilding; no stale cache reference was saved", crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )));
     }
     for (kind, _) in &plan.outputs {
@@ -346,6 +352,7 @@ async fn apply_backfill(
             return Err(cache_error(
                 "cache rebuild cannot publish metadata",
                 "the output has no matching engine-origin record",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
             .into());
         }

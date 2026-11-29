@@ -360,3 +360,26 @@ async fn measured_many_pictures_find_the_damaged_fixture_in_bounded_passes() {
     .unwrap();
     assert_eq!(starts.load(Ordering::SeqCst) - before, 0);
 }
+
+#[tokio::test]
+async fn media_check_counts_a_clip_only_once_when_source_is_also_its_background() {
+    let root = tempfile::tempdir().unwrap();
+    let state = project_with_pictures(root.path(), 1).await;
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        store.project.tracks[0].clips.push(cut_core::Clip::Media(
+            serde_json::from_value(json!({
+                "id":"clip", "asset":"picture-000", "src_in_ms":0, "src_out_ms":1000,
+                "matte":{"mode":"replace", "bg":{"type":"asset", "asset":"picture-000"}}
+            }))
+            .unwrap(),
+        ));
+    }
+    let report = media_check_with(&state, json!({}), |_, _, _| async { Ok(Some(true)) })
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(report["assets"][0]["referenced"], 1);
+}

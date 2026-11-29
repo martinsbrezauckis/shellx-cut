@@ -2,8 +2,13 @@
 
 use super::*;
 
-fn invalid(url: &str, message: &str) -> CutError {
-    CutError::new(error_codes::INVALID_ARGS, message, url.to_string())
+fn invalid(url: &str, message: &str, cause: &str, action: &str) -> CutError {
+    CutError::new(
+        error_codes::INVALID_ARGS,
+        message,
+        format!("{cause}: '{url}'"),
+    )
+    .with_suggested_action(action)
 }
 
 pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
@@ -20,20 +25,38 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
             return Err(invalid(
                 url,
                 "OTIO media URI has an incomplete percent escape",
+                "the media path ends with an unfinished percent escape",
+                "Correct the media path in the imported timeline, then import it again.",
             ));
         }
         let high = (bytes[index + 1] as char).to_digit(16);
         let low = (bytes[index + 2] as char).to_digit(16);
         let (Some(high), Some(low)) = (high, low) else {
-            return Err(invalid(url, "OTIO media URI has an invalid percent escape"));
+            return Err(invalid(
+                url,
+                "OTIO media URI has an invalid percent escape",
+                "the media path contains a percent escape without two hexadecimal digits",
+                "Correct the encoded media path in the imported timeline, then import it again.",
+            ));
         };
         decoded.push((high * 16 + low) as u8);
         index += 3;
     }
-    let decoded = String::from_utf8(decoded)
-        .map_err(|_| invalid(url, "OTIO media URI is not valid UTF-8"))?;
+    let decoded = String::from_utf8(decoded).map_err(|_| {
+        invalid(
+            url,
+            "OTIO media URI is not valid UTF-8",
+            "the decoded media path contains bytes that are not valid text",
+            "Replace the media path with a local text path, then import the timeline again.",
+        )
+    })?;
     if decoded.contains('\0') {
-        return Err(invalid(url, "OTIO media URI contains NUL"));
+        return Err(invalid(
+            url,
+            "OTIO media URI contains NUL",
+            "the decoded media path contains a NUL character",
+            "Remove the NUL character from the media path, then import the timeline again.",
+        ));
     }
     let mut local = if decoded
         .get(..7)
@@ -48,7 +71,12 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
         } else if rest.starts_with('/') {
             rest.to_string()
         } else {
-            return Err(invalid(url, "OTIO media URI has a remote file authority"));
+            return Err(invalid(
+                url,
+                "OTIO media URI has a remote file authority",
+                "the file reference names a remote host instead of a local file",
+                "Copy the media to a local folder and point the imported timeline to that file.",
+            ));
         }
     } else {
         decoded
@@ -73,12 +101,16 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
             return Err(invalid(
                 url,
                 "OTIO media reference uses a network or device path",
+                "the media path names a network share or device location",
+                "Copy the media to a local folder and point the imported timeline to that file.",
             ));
         }
     } else if slash.starts_with("//") || slash.starts_with("/??/") {
         return Err(invalid(
             url,
             "OTIO media reference uses a network or device path",
+            "the media path names a network share or device location",
+            "Copy the media to a local folder and point the imported timeline to that file.",
         ));
     }
 
@@ -88,6 +120,8 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
         return Err(invalid(
             url,
             "OTIO media reference uses an unsupported URI scheme",
+            "the media reference uses a link type other than a local file path",
+            "Replace the media reference with a local file path, then import the timeline again.",
         ));
     }
     if let Some((scheme, _)) = local.split_once(':') {
@@ -103,6 +137,8 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
             return Err(invalid(
                 url,
                 "OTIO media reference uses an unsupported URI scheme",
+                "the media reference uses a link type other than a local file path",
+                "Replace the media reference with a local file path, then import the timeline again.",
             ));
         }
     }
@@ -129,6 +165,8 @@ pub(super) fn media_path(url: &str) -> Result<PathBuf, CutError> {
             return Err(invalid(
                 url,
                 "OTIO media reference uses a Windows device alias",
+                "a media path component matches a reserved Windows device name",
+                "Rename the media file or folder to avoid the reserved name, then import the timeline again.",
             ));
         }
     }

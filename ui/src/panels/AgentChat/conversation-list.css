@@ -21,8 +21,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--ink-3);
@@ -30,11 +30,11 @@
 
 .chat-convos__count {
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-3);
   color: var(--ink-2);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
 }
 
 .chat-convos__new {
@@ -43,12 +43,12 @@
   gap: 4px;
   height: 22px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--hairline-2);
   background: var(--surface);
   color: var(--ink);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
   cursor: pointer;
 }
 
@@ -57,13 +57,9 @@
   color: var(--cut);
 }
 
-.chat-convos__new:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
 
 .chat-convos__empty {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--ink-3);
   padding: 2px 0;
 }
@@ -82,13 +78,13 @@
   align-items: stretch;
   gap: 4px;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface);
   color: var(--ink);
   text-align: left;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease;
+  transition: var(--transition-control);
 }
 
 .chat-convos__item:hover {
@@ -116,8 +112,8 @@
 }
 
 .chat-convos__item-title {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -136,9 +132,9 @@
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
 }
 
@@ -159,14 +155,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--err);
   line-height: 1.3;
 }
 
 .chat-convos__note {
   padding: 4px 6px 2px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--ink-3);
   line-height: 1.3;
 }
@@ -177,25 +173,25 @@
   gap: 5px;
   margin: 0 10px 4px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--hairline-2);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
 }
 
 .chat__unreadable-card {
   margin: 10px;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--err);
   background: var(--surface-2);
   color: var(--ink);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .chat__unreadable-card p {
@@ -205,7 +201,7 @@
 }
 
 .chat__spin {
-  animation: chat-convos-spin 900ms linear infinite;
+  animation: chat-convos-spin var(--spin-duration) linear infinite;
 }
 
 @keyframes chat-convos-spin {
@@ -215,10 +211,4 @@
   to {
     transform: rotate(360deg);
   }
-}
-
-[data-theme='light'] .chat-convos__badge--agent {
-  background: rgba(15, 23, 42, 0.06);
-  border-color: rgba(15, 23, 42, 0.16);
-  color: #1e293b;
 }

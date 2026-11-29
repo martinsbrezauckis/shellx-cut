@@ -1,10 +1,10 @@
 # ShellX Cut local-machine trust threat model
 
-<!-- shellx-cut-release-truth: published; version=0.6.122; published=0.6.122 -->
+<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
 
 ## Executive summary
 
-This v0.6.122 published contract covers the current source and the local
+This v0.6.200 published contract covers the current source and the local
 Debug API, WebSocket endpoint, and `cutd mcp` proxy. ShellX Cut supports **one personal workstation /
 one trusted interactive environment**. Its unauthenticated loopback listener is
 a whole-machine trust boundary, not same-user or per-process isolation. Under
@@ -101,6 +101,26 @@ uses with their own projects; it will be revisited if Cut gains project
 sharing, templates from others, or agents exchanging projects. Open projects
 only from people you trust.
 
+Since 0.6.200 the features that copy a project's media out of where it lies (a
+portable copy, a copy of a project asset into the Library, and a project asset
+handed to picture generation as a reference) take a file only when it lies
+inside the project's own folder or still matches the record made when it was
+added. For a file outside the project's folder whose record holds a SHA-256
+hash of the whole file, Cut compares the whole file with that record. Ordinary
+imports and relinks of files larger than 256 MiB record a hash of only the
+file's size, beginning and end; imports backed by verified full-file evidence
+can instead record a hash of the whole file. A file outside the project folder
+with a size-and-ends record must also have been added or relinked on this
+computer. Otherwise they refuse and ask for a relink. This check is not
+complete: a file inside the project's folder is copied without it, and a
+record of size, beginning and end does not notice a change in the middle of
+the file. When someone adds a file to the Library by path, Cut looks for assets
+in the open project whose recorded source is the same file, whether named by
+that path or another name; if it finds any, it applies this rule to every
+matching record. A path with no such match is treated as a file named directly
+by the person or agent and is not compared with a project record.
+If the recorded source path no longer exists, a surviving hard link cannot be matched through that record. If no other record matches, a direct Library path is treated as unmatched. On Windows, a file-index collision can instead make distinct files appear to match and cause an add to be refused. Playback and renders are not restricted in this way.
+
 What Cut does enforce for any project, trusted or not: renders, exports and
 other outputs are refused, with a reason, when their target is outside every
 authorized export folder (the project's `exports/`, or an output folder the
@@ -160,7 +180,7 @@ the export folder is followed only when the current user owns it (Linux and
 macOS; on Windows any link or junction left in the path is refused); a link
 owned by another user, or an export folder that is itself a link, is refused. When Cut's data folder is on another drive, the file is copied into
 a new temporary name next to the target, written to disk, and renamed into
-place. A failed or cancelled export leaves nothing in the export folder and its
+place. A failed or canceled export leaves nothing in the export folder and its
 staging folder is removed. On Linux and macOS a chosen export folder that
 everyone on the computer can write to is still refused unless its sticky bit is
 set; a group-writable folder is accepted.

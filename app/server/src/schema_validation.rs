@@ -57,7 +57,51 @@ impl CompiledVerbSchemas {
         }) else {
             return Ok(());
         };
-        Err(validation_error(&spec.name, &error))
+        let mut result = validation_error(&spec.name, &error);
+        if spec.name == "ui.theme"
+            && !matches!(
+                args.get("theme").and_then(Value::as_str),
+                Some("dark" | "light")
+            )
+        {
+            if matches!(
+                error.kind(),
+                ValidationErrorKind::AdditionalProperties { .. }
+            ) {
+                let action = result
+                    .suggested_action
+                    .as_deref()
+                    .unwrap_or("Correct the request");
+                result.suggested_action = Some(format!("{action}; set theme to dark or light"));
+            } else {
+                result.message = "Choose a dark or light appearance.".into();
+                result.cause = "The theme is missing or is not dark or light.".into();
+                result.suggested_action = Some(
+                    "set theme to dark or light; GET /api/verbs shows the exact input schema"
+                        .into(),
+                );
+            }
+        }
+        if spec.name == "ui.update"
+            && matches!(
+                args.get("operation").and_then(Value::as_str),
+                Some("install" | "download" | "restart" | "apply" | "set_check_on_launch")
+            )
+        {
+            let preference =
+                args.get("operation").and_then(Value::as_str) == Some("set_check_on_launch");
+            result.cause = if preference {
+                "An assistant cannot change whether the app checks for updates.".into()
+            } else {
+                "Installing an update needs the person.".into()
+            };
+            result.suggested_action = Some(if preference {
+                "Ask the person to change Settings > Storage & privacy > Check for app updates automatically.".into()
+            } else {
+                "Ask the person to press Install & restart in About.".into()
+            });
+        }
+        Err(result)
     }
 }
 

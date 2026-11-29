@@ -124,22 +124,29 @@ where
         CutError::new(
             error_codes::INVALID_ARGS,
             "invalid cache rebuild request",
-            "send no asset_ids to backfill every eligible asset, or a bounded unique asset_ids list",
+            "asset_ids is not a valid list of asset ids",
         )
+        .with_suggested_action("Pass no asset_ids to rebuild every eligible asset, or pass a list of distinct ids from project.state to project.cache_rebuild.")
     })?;
     if args.asset_ids.len() > CACHE_REBUILD_ASSET_LIMIT {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "cache rebuild request exceeds the bounded asset limit",
-            format!("request at most {CACHE_REBUILD_ASSET_LIMIT} asset ids"),
-        ));
+            format!("asset_ids contains more than {CACHE_REBUILD_ASSET_LIMIT} entries"),
+        )
+        .with_suggested_action(format!(
+            "Pass at most {CACHE_REBUILD_ASSET_LIMIT} ids in asset_ids to project.cache_rebuild."
+        )));
     }
     let requested = args.asset_ids.iter().cloned().collect::<BTreeSet<_>>();
     if requested.len() != args.asset_ids.len() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "cache rebuild asset ids must be unique",
-            "remove duplicate asset ids before scheduling a deterministic rebuild",
+            "asset_ids contains the same id more than once",
+        )
+        .with_suggested_action(
+            "Remove duplicate entries from asset_ids, then call project.cache_rebuild again.",
         ));
     }
 
@@ -301,9 +308,9 @@ where
     if output_count > CACHE_REBUILD_OUTPUT_LIMIT {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "cache rebuild would exceed its bounded output inventory",
-            format!("schedule at most {CACHE_REBUILD_OUTPUT_LIMIT} rebuild outputs at once"),
-        ));
+            "too many editing previews to rebuild at once",
+            format!("the request needs {output_count} outputs, above the limit of {CACHE_REBUILD_OUTPUT_LIMIT}"),
+        ).with_suggested_action("Pass a smaller selection of asset_ids to project.cache_rebuild, then rebuild the remaining assets separately."));
     }
     let estimate = RebuildEstimate::from_plans(&plans).public();
     if args.estimate_only {

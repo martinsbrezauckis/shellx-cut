@@ -190,7 +190,7 @@ def extract_wav16k(media: str, out_wav: str) -> None:
         )
     if not os.path.isfile(out_wav) or os.path.getsize(out_wav) <= 44:  # 44 = WAV hdr
         raise AssetRefusal(
-            "this asset has no audio that can be read; speaker labelling needs "
+            "this asset has no audio that can be read; speaker labeling needs "
             "an asset with speech.",
             EXIT_NO_USABLE_AUDIO,
         )

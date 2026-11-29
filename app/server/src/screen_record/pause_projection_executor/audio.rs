@@ -4,7 +4,6 @@
 //! separate siblings of `source.mp4`. This module preserves that contract: it
 //! joins only exact sidecar-verified per-run leaves, writes `mic.wav` and/or
 //! `system.wav` without replacement, and keeps system first-packet timing.
-
 use crate::screen_record::windows_pause_input_sidecar::VerifiedInputAudio;
 use cut_core::{error_codes, CutError};
 use record_recovery::{
@@ -15,19 +14,20 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-
 mod contract;
 pub(super) use contract::ProjectionAudioContract;
 use contract::ProjectionAudioLeaf;
-
 const MICROPHONE_FILE: &str = "mic.wav";
 const SYSTEM_FILE: &str = "system.wav";
-
+const RESTORE_AUDIO: &str = "Keep the recording folder and restore its original audio from a matching backup, or report this message to support.";
+const REPORT: &str =
+    "Keep the recording folder and report this message to support before trying recovery again.";
+const CHECK_ACCESS: &str =
+    "Check access and free space in the recording folder, then try recovery again.";
 pub(super) struct PreparedPauseProjectionAudio {
     tracks: Vec<PreparedTrack>,
     contract: ProjectionAudioContract,
 }
-
 struct PreparedTrack {
     leaf: ProjectionAudioLeaf,
     stage: PrivateStaging,
@@ -44,7 +44,7 @@ impl PreparedPauseProjectionAudio {
         let sources = crate::screen_record::windows_pause_input_sidecar::verified_audio_sources(
             root, capture_id, journal,
         )
-        .map_err(invalid)?;
+        .map_err(|error| refusal(error, RESTORE_AUDIO))?;
         let declared_audio = journal.intent().requested_streams.iter().any(|stream| {
             matches!(
                 stream,
@@ -52,8 +52,9 @@ impl PreparedPauseProjectionAudio {
             )
         });
         if declared_audio && sources.is_empty() {
-            return Err(invalid(
-                "selected private audio has no exact sidecar-verified WAV sources",
+            return Err(refusal(
+                "the requested recording audio has no verified WAV files",
+                RESTORE_AUDIO,
             ));
         }
         let mut tracks = Vec::new();
@@ -70,7 +71,12 @@ impl PreparedPauseProjectionAudio {
                 continue;
             }
             let stage = PrivateStaging::create(capture_dir, "pause-projection-audio", file_name)
-                .map_err(|error| invalid(format!("reserve private {file_name} stage: {error}")))?;
+                .map_err(|error| {
+                    refusal(
+                        format!("{file_name} could not be prepared: {error}"),
+                        CHECK_ACCESS,
+                    )
+                })?;
             stage_track(capture_dir, stage.path(), stream, &sources)?;
             let leaf = ProjectionAudioLeaf::from_local(file_name, stage.path())?;
             let first_packet_offset_ms = (stream == RecordingStream::SystemAudio)
@@ -78,7 +84,12 @@ impl PreparedPauseProjectionAudio {
                     sources[0]
                         .logical_start_ms()
                         .checked_add(sources[0].native_ready_offset_ms())
-                        .ok_or_else(|| invalid("private system-audio packet offset overflowed"))
+                        .ok_or_else(|| {
+                            refusal(
+                                "the system audio start time exceeds the supported range",
+                                REPORT,
+                            )
+                        })
                 })
                 .transpose()?;
             tracks.push(PreparedTrack {
@@ -142,40 +153,48 @@ fn stage_track(
             sources[0]
                 .logical_start_ms()
                 .checked_add(sources[0].native_ready_offset_ms())
-                .ok_or_else(|| invalid("private system-audio packet offset overflowed"))
+                .ok_or_else(|| {
+                    refusal(
+                        "the system audio start time exceeds the supported range",
+                        REPORT,
+                    )
+                })
         })
         .transpose()?;
     let mut writer: Option<hound::WavWriter<std::io::BufWriter<File>>> = None;
     let mut output_spec: Option<hound::WavSpec> = None;
     let mut written_samples = 0_u64;
     for source in &sources {
-        let mut reader = hound::WavReader::new(open_local(&capture_dir.join(source.artifact()))?)
-            .map_err(|_| {
-            invalid("selected private WAV is malformed while staging projection")
-        })?;
+        let mut reader =
+            hound::WavReader::new(open_local(&capture_dir.join(source.artifact()))?)
+                .map_err(|_| refusal("a recording audio file is damaged", RESTORE_AUDIO))?;
         let spec = reader.spec();
         if spec.sample_format != hound::SampleFormat::Int
             || spec.bits_per_sample != 16
             || spec.sample_rate == 0
             || spec.channels == 0
         {
-            return Err(invalid(
-                "selected private WAV has a format the compact audio projection cannot preserve",
+            return Err(refusal(
+                "the recording audio uses a format that cannot be joined",
+                RESTORE_AUDIO,
             ));
         }
         if reader.duration() == 0
             || duration_ms(&reader)? != source.media_duration_ms()
             || output_spec.is_some_and(|existing| existing != spec)
         {
-            return Err(invalid(
-                "selected private WAV facts or format differ from the sealed audio contract",
+            return Err(refusal(
+                "the recording audio duration or format differs from its saved information",
+                RESTORE_AUDIO,
             ));
         }
         if writer.is_none() {
-            writer = Some(
-                hound::WavWriter::create(output, spec)
-                    .map_err(|_| invalid("create private compact audio projection"))?,
-            );
+            writer = Some(hound::WavWriter::create(output, spec).map_err(|_| {
+                refusal(
+                    "the recording audio file could not be created",
+                    CHECK_ACCESS,
+                )
+            })?);
             output_spec = Some(spec);
         }
         let start_ms = if let Some(first_packet_at) = system_first_packet_at {
@@ -183,7 +202,7 @@ fn stage_track(
                 .logical_start_ms()
                 .checked_add(source.native_ready_offset_ms())
                 .and_then(|at| at.checked_sub(first_packet_at))
-                .ok_or_else(|| invalid("private system-audio logical placement underflowed"))?
+                .ok_or_else(|| refusal("the system audio start time is inconsistent", REPORT))?
         } else {
             source.logical_start_ms()
         };
@@ -191,42 +210,45 @@ fn stage_track(
             .checked_mul(u64::from(spec.sample_rate))
             .and_then(|frames| frames.checked_div(1_000))
             .and_then(|frames| frames.checked_mul(u64::from(spec.channels)))
-            .ok_or_else(|| invalid("private audio logical sample offset overflowed"))?;
+            .ok_or_else(|| refusal("the audio start time exceeds the supported range", REPORT))?;
         if written_samples > desired_samples {
-            return Err(invalid(
-                "selected private WAVs overlap after their sealed logical placement",
-            ));
+            return Err(refusal("the recorded audio parts overlap in time", REPORT));
         }
         let writer = writer.as_mut().expect("writer initialized above");
         for _ in written_samples..desired_samples {
             writer
                 .write_sample(0_i16)
-                .map_err(|_| invalid("pad private compact audio projection"))?;
+                .map_err(|_| refusal("the recording audio could not be saved", CHECK_ACCESS))?;
         }
         written_samples = desired_samples;
         for sample in reader.samples::<i16>() {
             writer
-                .write_sample(sample.map_err(|_| invalid("decode selected private WAV"))?)
-                .map_err(|_| invalid("write private compact audio projection"))?;
-            written_samples = written_samples
-                .checked_add(1)
-                .ok_or_else(|| invalid("private audio sample count overflowed"))?;
+                .write_sample(
+                    sample.map_err(|_| {
+                        refusal("the recording audio could not be read", RESTORE_AUDIO)
+                    })?,
+                )
+                .map_err(|_| refusal("the recording audio could not be saved", CHECK_ACCESS))?;
+            written_samples = written_samples.checked_add(1).ok_or_else(|| {
+                refusal("the recording audio exceeds the supported length", REPORT)
+            })?;
         }
         let mut file = reader.into_inner();
         verify_reopened_source(&mut file, source)?;
     }
     writer
-        .ok_or_else(|| invalid("private audio staging had no selected WAV sources"))?
+        .ok_or_else(|| refusal("no recording audio files were selected", REPORT))?
         .finalize()
-        .map_err(|_| invalid("finalize private compact audio projection"))?;
+        .map_err(|_| refusal("the recording audio could not be finished", CHECK_ACCESS))?;
     Ok(())
 }
 
 fn verify_reopened_source(file: &mut File, source: &VerifiedInputAudio) -> Result<(), CutError> {
     let metadata = file.metadata().map_err(audio_error)?;
     if metadata.len() != source.bytes() {
-        return Err(invalid(
-            "selected private WAV byte count changed while staging",
+        return Err(refusal(
+            "the recording audio file changed size while it was being prepared",
+            RESTORE_AUDIO,
         ));
     }
     file.seek(SeekFrom::Start(0)).map_err(audio_error)?;
@@ -241,7 +263,12 @@ fn verify_reopened_source(file: &mut File, source: &VerifiedInputAudio) -> Resul
     }
     (format!("{:x}", digest.finalize()) == source.sha256())
         .then_some(())
-        .ok_or_else(|| invalid("selected private WAV hash changed while staging"))
+        .ok_or_else(|| {
+            refusal(
+                "the recording audio file changed while it was being prepared",
+                RESTORE_AUDIO,
+            )
+        })
 }
 
 fn duration_ms<R: Read>(reader: &hound::WavReader<R>) -> Result<u64, CutError> {
@@ -249,13 +276,14 @@ fn duration_ms<R: Read>(reader: &hound::WavReader<R>) -> Result<u64, CutError> {
         .checked_mul(1_000)
         .and_then(|frames| frames.checked_div(u64::from(reader.spec().sample_rate)))
         .filter(|duration| *duration > 0)
-        .ok_or_else(|| invalid("selected private WAV has no usable duration"))
+        .ok_or_else(|| refusal("the recording audio has no usable duration", RESTORE_AUDIO))
 }
 
 fn open_local(path: &Path) -> Result<File, CutError> {
-    if !is_plain_regular_file(path).map_err(|error| invalid(error.to_string()))? {
-        return Err(invalid(
-            "selected private WAV is missing or linked during staging",
+    if !is_plain_regular_file(path).map_err(|error| refusal(error.to_string(), CHECK_ACCESS))? {
+        return Err(refusal(
+            "the recording audio file is missing, linked, or not a regular file",
+            RESTORE_AUDIO,
         ));
     }
     let mut options = OpenOptions::new();
@@ -276,7 +304,12 @@ fn open_local(path: &Path) -> Result<File, CutError> {
         metadata.is_file() && !is_reparse(&metadata)
     }
     .then_some(file)
-    .ok_or_else(|| invalid("opened selected private WAV is not regular"))
+    .ok_or_else(|| {
+        refusal(
+            "the opened recording audio is not a regular file",
+            RESTORE_AUDIO,
+        )
+    })
 }
 
 /// Only a name-surrogate reparse point (symbolic link, junction) names another
@@ -294,15 +327,22 @@ fn read_nofollow(path: &Path) -> Result<Vec<u8>, CutError> {
 }
 
 fn audio_error(error: std::io::Error) -> CutError {
-    invalid(format!("private pause audio I/O failed: {error}"))
+    refusal(
+        format!("the recording audio could not be accessed: {error}"),
+        CHECK_ACCESS,
+    )
 }
 
 fn invalid(detail: impl Into<String>) -> CutError {
+    refusal(detail, REPORT)
+}
+fn refusal(detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
-        "cannot project selected private pause audio",
+        "the paused recording audio could not be prepared",
         detail.into(),
     )
+    .with_suggested_action(action)
 }
 
 #[cfg(test)]

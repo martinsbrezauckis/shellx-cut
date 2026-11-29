@@ -20,14 +20,19 @@ fn embed_text(query: &str) -> Result<(Vec<f32>, crate::vissearch::Runtime), CutE
     command.arg(format!("--embed-text={query}"));
     let output = run_bounded_foreground_command(&mut command, "media intelligence text encoder")?;
     if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .last()
+            .filter(|line| !line.trim().is_empty())
+            .unwrap_or("the picture search helper stopped without an explanation")
+            .to_string();
         return Err(CutError::new(
             error_codes::SIDECAR,
-            "visual query encoder failed",
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .last()
-                .unwrap_or("")
-                .to_string(),
+            "picture search could not read the search text",
+            detail,
+        )
+        .with_suggested_action(
+            "Check Captions and transcription in Environment, then search the pictures again.",
         ));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -39,9 +44,10 @@ fn embed_text(query: &str) -> Result<(Vec<f32>, crate::vissearch::Runtime), CutE
     let value: Value = serde_json::from_str(line).map_err(|error| {
         CutError::new(
             error_codes::SIDECAR,
-            "visual query encoder returned invalid JSON",
+            "picture search returned an unreadable result",
             error.to_string(),
         )
+        .with_suggested_action("Report the picture search failure with the error shown.")
     })?;
     let vector = value
         .get("v")
@@ -56,9 +62,10 @@ fn embed_text(query: &str) -> Result<(Vec<f32>, crate::vissearch::Runtime), CutE
         .ok_or_else(|| {
             CutError::new(
                 error_codes::SIDECAR,
-                "visual query encoder returned no vector",
-                "expected a non-empty v array",
+                "picture search returned no usable result",
+                "the picture search result contained no search values",
             )
+            .with_suggested_action("Report that picture search returned no usable result.")
         })?;
     Ok((vector, runtime))
 }
@@ -96,9 +103,13 @@ pub(super) fn visual_candidates(
         for hit in crate::vissearch::search(&visual, &vector, limit, 2_000).map_err(|error| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "visual evidence search failed",
+                "picture search failed for this media file",
                 error,
             )
+            .with_suggested_action(format!(
+                "Rebuild picture search for media '{}', then try the search again.",
+                binding.asset_id
+            ))
         })? {
             let provenance = binding.visual_sha256.as_deref().unwrap_or("");
             let excerpt = format!("Visual match for “{}”", query.trim());

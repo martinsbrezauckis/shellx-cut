@@ -1,0 +1,13 @@
+/* base.css — element resets and base rules (moved from the old theme.css without change: the document
+   reset, scrollbars and kbd). Values are tokens. The icon tone colours (`.cut-ic`) stay at the END of app/shell.css, where
+   they were: moving them ahead of the shell rules would change the cascade order. */
+
+*,*::before,*::after { box-sizing: border-box; }
+html,body,#root { margin:0; padding:0; height:100%; background:var(--bg);
+  color:var(--ink); font:var(--type-body);
+  letter-spacing:-0.005em; -webkit-font-smoothing:antialiased; overflow:hidden; }
+::-webkit-scrollbar { width:10px; height:10px; }
+::-webkit-scrollbar-thumb { background:var(--hairline-2); border-radius:var(--radius-pill); }
+::-webkit-scrollbar-track { background:transparent; }
+kbd { font:var(--fs-xs) var(--mono); background:var(--surface-2);
+  border:1px solid var(--hairline-2); border-radius:var(--radius-xs); padding:1px var(--space-1_5); color:var(--ink-2); }

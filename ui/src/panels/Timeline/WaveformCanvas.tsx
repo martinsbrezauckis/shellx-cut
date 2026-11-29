@@ -1,5 +1,22 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { getWaveform, type Waveform } from '../../lib/client'
+
+// The theme changes the two waveform colours; one observer for every canvas tells them to redraw.
+const themeListeners = new Set<() => void>()
+let themeVersion = 0
+let themeObserver: MutationObserver | null = null
+function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener)
+  if (!themeObserver && typeof MutationObserver !== 'undefined') {
+    themeObserver = new MutationObserver(() => { themeVersion += 1; themeListeners.forEach((l) => l()) })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  }
+  return () => {
+    themeListeners.delete(listener)
+    if (themeListeners.size === 0) { themeObserver?.disconnect(); themeObserver = null }
+  }
+}
+const themeSnapshot = () => themeVersion
 
 interface WaveformCanvasProps {
   /** Asset id to fetch peaks for (audio clips always carry one). */
@@ -30,6 +47,7 @@ const WaveformCanvas = memo(function WaveformCanvas({
 }: WaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [wave, setWave] = useState<Waveform | null>(null)
+  const theme = useSyncExternalStore(subscribeTheme, themeSnapshot, themeSnapshot)
 
   useEffect(() => {
     let live = true
@@ -68,7 +86,10 @@ const WaveformCanvas = memo(function WaveformCanvas({
     ctx.scale(dpr, dpr)
     const mid = hCss / 2
     const amp = Math.max(1, mid - 2)
-    ctx.fillStyle = selected ? 'rgba(96,165,250,0.55)' : 'rgba(74,222,128,0.4)'
+    // Colours come from the theme tokens at draw time (selection accent, audio strip colour).
+    const css = getComputedStyle(canvas)
+    ctx.globalAlpha = selected ? 0.55 : 0.4
+    ctx.fillStyle = css.getPropertyValue(selected ? '--cut' : '--clip-strip-audio').trim() || css.color
 
     ctx.beginPath()
     for (let x = 0; x < wCss; x++) {
@@ -98,7 +119,7 @@ const WaveformCanvas = memo(function WaveformCanvas({
     ctx.closePath()
     ctx.fill()
     ctx.restore()
-  }, [wave, width, height, srcInMs, srcOutMs, selected])
+  }, [wave, width, height, srcInMs, srcOutMs, selected, theme])
 
   return (
     <canvas

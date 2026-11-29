@@ -158,8 +158,11 @@ pub(crate) fn resolve_camera_artifact(
         .ok_or_else(|| {
             CutError::new(
                 cut_core::error_codes::INVALID_ARGS,
-                "capture directory has no valid capture identity",
-                "camera artifact validation requires a named capture directory",
+                "the recording folder has no valid name",
+                "the recording folder name is missing or cannot be read",
+            )
+            .with_suggested_action(
+                "Keep the recording folder and report its location to support before trying again.",
             )
         })?;
     if artifact.capture_id != expected_capture_id {
@@ -234,6 +237,7 @@ pub(crate) fn camera_artifact_for_capture(
             ),
             error.to_string(),
         )
+        .with_suggested_action("Check access to the named recording file, then try again.")
     })?;
     let mut bytes = Vec::new();
     file.take(MAX_CAPTURE_PROJECT_JSON_BYTES + 1)
@@ -247,12 +251,16 @@ pub(crate) fn camera_artifact_for_capture(
                 ),
                 error.to_string(),
             )
+            .with_suggested_action("Check access to the named recording file, then try again.")
         })?;
     if bytes.len() as u64 > MAX_CAPTURE_PROJECT_JSON_BYTES {
         return Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
-            "capture project metadata is too large",
-            "camera artifact metadata must fit within the bounded RecordingProject contract",
+            "the recording information file is too large",
+            "the recording information exceeds the allowed size",
+        )
+        .with_suggested_action(
+            "Keep the recording folder and report its location to support before trying again.",
         ));
     }
     let project: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
@@ -261,6 +269,7 @@ pub(crate) fn camera_artifact_for_capture(
             "capture project metadata is not valid JSON",
             error.to_string(),
         )
+        .with_suggested_action("Restore the recording information file from a known good copy, or keep the folder and ask support for help.")
     })?;
     let Some(raw) = project.get("camera_artifact").cloned() else {
         return Ok(None);
@@ -271,6 +280,7 @@ pub(crate) fn camera_artifact_for_capture(
             "capture project metadata camera_artifact is invalid",
             error.to_string(),
         )
+        .with_suggested_action("Restore the recording information file from a known good copy, or keep the folder and ask support for help.")
     })?;
     resolve_camera_artifact(capture_dir, artifact).map(Some)
 }

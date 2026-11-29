@@ -32,9 +32,12 @@ export interface SourceTimelineOccurrence {
  * generic playhead helper below, this carries a concise refusal reason so a
  * visible Match Frame control can stay honest when its exact mapping is not
  * available. */
+export type SourceFrameMatchCode =
+  | 'no-project' | 'bad-target' | 'playhead-off' | 'speed-ramp' | 'unregistered' | 'no-range'
+  | 'not-video' | 'not-video-source' | 'none-at-playhead' | 'ambiguous'
 export type SourceFrameMatch =
   | { source: SourceAt; clipId: string; trackId: string }
-  | { source: null; reason: string }
+  | { source: null; reason: string; code: SourceFrameMatchCode }
 
 function sourceWindowForItem(item: SourceLaidItem, freezeAtMs?: number | null): TimelineSourceWindow | null {
   if (item.srcInMs === undefined || item.srcOutMs === undefined) return null
@@ -154,15 +157,15 @@ export function sourceFrameMatchForLayout(
   target: { clipId?: string; trackId?: string },
   layoutTrack: LayoutTrack,
 ): SourceFrameMatch {
-  if (!project) return { source: null, reason: 'Open a project first' }
-  if (!Number.isFinite(timelineMs)) return { source: null, reason: 'Move the playhead to a video frame' }
-  if (!target.clipId && !target.trackId) return { source: null, reason: 'Choose a video clip or track first' }
+  if (!project) return { source: null, reason: 'Open a project first', code: 'no-project' }
+  if (!Number.isFinite(timelineMs)) return { source: null, reason: 'Move the playhead to a video frame', code: 'bad-target' }
+  if (!target.clipId && !target.trackId) return { source: null, reason: 'Choose a video clip or track first', code: 'bad-target' }
 
   const track = target.trackId
     ? project.tracks.find((candidate) => candidate.id === target.trackId) ?? null
     : null
-  if (target.trackId && !track) return { source: null, reason: 'That video track is no longer available' }
-  if (track && track.kind !== 'video') return { source: null, reason: 'Match Frame needs a video track' }
+  if (target.trackId && !track) return { source: null, reason: 'That video track is no longer available', code: 'bad-target' }
+  if (track && track.kind !== 'video') return { source: null, reason: 'Match Frame needs a video track', code: 'not-video' }
 
   const candidates = track ? [track] : project.tracks
   // A track header names a lane, not one of its clips. During a crossfade (or
@@ -181,6 +184,7 @@ export function sourceFrameMatchForLayout(
       return {
         source: null,
         reason: 'More than one video clip covers this playhead; select one clip to match its exact frame',
+        code: 'ambiguous',
       }
     }
   }
@@ -190,24 +194,24 @@ export function sourceFrameMatchForLayout(
       if (target.clipId && item.id !== target.clipId) continue
       if (item.kind !== 'video' || !item.asset || item.srcInMs === undefined || item.srcOutMs === undefined) continue
       if (timelineMs < item.startMs || timelineMs >= item.startMs + item.durMs) {
-        if (target.clipId) return { source: null, reason: 'Move the playhead onto this video clip' }
+        if (target.clipId) return { source: null, reason: 'Move the playhead onto this video clip', code: 'playhead-off' }
         continue
       }
       const asset = project.assets?.[item.asset]
-      if (project.assets && !asset) return { source: null, reason: 'This source is no longer available' }
+      if (project.assets && !asset) return { source: null, reason: 'This source is no longer available', code: 'unregistered' }
       const probeKind = asset?.probe && typeof asset.probe === 'object' && 'kind' in asset.probe
         ? (asset.probe as { kind?: unknown }).kind
         : undefined
       if (probeKind && probeKind !== 'video') {
-        return { source: null, reason: 'Match Frame needs a video source' }
+        return { source: null, reason: 'Match Frame needs a video source', code: 'not-video-source' }
       }
       const raw = candidate.clips.find((clip) => 'id' in clip && clip.id === item.id)
-      if (!raw || !('asset' in raw)) return { source: null, reason: 'This clip no longer has a source' }
+      if (!raw || !('asset' in raw)) return { source: null, reason: 'This clip no longer has a source', code: 'unregistered' }
       if ((raw as { speed_ramp?: unknown }).speed_ramp != null) {
-        return { source: null, reason: 'Speed ramps cannot match an exact source frame' }
+        return { source: null, reason: 'Speed ramps cannot match an exact source frame', code: 'speed-ramp' }
       }
       const window = sourceWindowForItem(item, raw.freeze?.at_ms)
-      if (!window) return { source: null, reason: 'This clip has no source range' }
+      if (!window) return { source: null, reason: 'This clip has no source range', code: 'no-range' }
       return {
         source: { asset: item.asset, srcMs: sourceMsAtTimelinePosition(window, timelineMs) },
         clipId: item.id,
@@ -216,5 +220,5 @@ export function sourceFrameMatchForLayout(
     }
   }
 
-  return { source: null, reason: target.clipId ? 'This clip is not on a video track' : 'No video clip covers this playhead' }
+  return { source: null, reason: target.clipId ? 'This clip is not on a video track' : 'No video clip covers this playhead', code: target.clipId ? 'not-video' : 'none-at-playhead' }
 }

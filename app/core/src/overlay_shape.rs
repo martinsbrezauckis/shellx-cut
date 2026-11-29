@@ -39,7 +39,8 @@ impl ClipTransform {
                 .find(|t| t.kind == crate::TrackKind::Video && !t.clips.is_empty())
                 .is_some_and(|t| t.id == track_id)
         {
-            return Err(CutError::new(error_codes::INVALID_ARGS, "shape applies only to overlay video clips", "add a video track above the base canvas and place the bubble there; rect transforms still work on the base"));
+            return Err(CutError::new(error_codes::INVALID_ARGS, "shape applies only to overlay video clips", "this clip is on the base video track")
+                .with_suggested_action("add a video track above the base and place the clip there, then set its shape with edit.transform"));
         }
         Ok(())
     }
@@ -52,7 +53,8 @@ impl ClipTransform {
                 error_codes::INVALID_ARGS,
                 "radius requires shape rounded and must be within [0, 0.5]",
                 "radius is a fraction of the square bubble width",
-            ));
+            )
+            .with_suggested_action("set shape to rounded and radius between 0 and 0.5 in edit.transform, or omit radius"));
         }
         if let Some(ring) = &self.ring {
             let colour = ring.colour.strip_prefix('#').unwrap_or("");
@@ -62,9 +64,11 @@ impl ClipTransform {
                 || !matches!(colour.len(), 6 | 8)
                 || !colour.bytes().all(|b| b.is_ascii_hexdigit())
             {
+                // The sentences say "color"; the field itself keeps its shipped name `colour`, so the action names it exactly.
                 return Err(CutError::new(error_codes::INVALID_ARGS,
-                    "ring requires circle or rounded, width in (0, 0.25], and colour #RRGGBB or #RRGGBBAA",
-                    "recorder look: width 0.02, colour #ffffffe6"));
+                    "ring requires circle or rounded, width in (0, 0.25], and color #RRGGBB or #RRGGBBAA",
+                    "the ring shape, width, or color is outside its allowed range")
+                .with_suggested_action("set shape to circle or rounded, ring.width above 0 and at most 0.25, and ring.colour (the field keeps this spelling) to #RRGGBB or #RRGGBBAA in edit.transform"));
             }
         }
         Ok(())

@@ -1,50 +1,33 @@
 /* Revision-bound A/B review. It covers only the monitor, keeping the editor
    timeline and rails visibly anchored while the user compares one frame. */
+/* Only the place: the look is the shared Button (quiet, sm) on a surface of its own over the picture. */
 .pv-compare-trigger {
   position: absolute;
-  z-index: 5;
-  bottom: 8px;
-  left: 8px;
-  display: inline-flex;
-  min-height: 36px;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button);
+  z-index: var(--z-playhead);
+  bottom: var(--space-2);
+  left: var(--space-2);
   background: color-mix(in srgb, var(--surface-2) 94%, transparent);
-  box-shadow: var(--shadow-dropdown);
-  color: var(--ink);
-  cursor: pointer;
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
+  box-shadow: var(--shadow-pop);
 }
-.pv-compare-trigger:hover,
-.pv-compare-trigger:focus-visible {
-  border-color: var(--cut);
-  background: var(--surface-3);
-  outline: none;
-}
-.pv-compare-trigger[aria-busy="true"] { color: var(--ink-2); cursor: wait; }
-.pv-compare-trigger:disabled { cursor: wait; }
 .pv-compare-notice {
   position: absolute;
-  z-index: 5;
+  z-index: var(--z-playhead);
   bottom: 50px;
   left: 8px;
   max-width: min(320px, calc(100% - 16px));
   margin: 0;
-  padding: 7px 9px;
+  padding: var(--space-2) var(--space-2);
   border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button);
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--surface-2) 96%, transparent);
-  box-shadow: var(--shadow-dropdown);
+  box-shadow: var(--shadow-pop);
   color: var(--ink-2);
-  font: 500 var(--fs-ui-xs) / 1.35 var(--sans);
+  font: var(--type-caption);
 }
 .pv-compare {
   position: absolute;
   inset: 0;
-  z-index: 8;
+  z-index: calc(var(--z-playhead) + 3);
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -56,39 +39,18 @@
   min-height: 48px;
   align-items: center;
   gap: var(--space-3);
-  padding: 7px 10px;
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--hairline-2);
   background: var(--surface-2);
 }
-.pv-compare__head > div { display: grid; min-width: 0; gap: 2px; }
-.pv-compare__head strong { color: var(--ink); font: 700 var(--fs-ui-sm) / 1.1 var(--sans); }
-.pv-compare__head > div span { color: var(--ink-3); font: var(--fs-ui-xs) / 1.1 var(--sans); }
+.pv-compare__head > div { display: grid; min-width: 0; gap: var(--space-0_5); }
+.pv-compare__head strong { color: var(--ink); font: var(--type-control-strong); }
+.pv-compare__head > div span { color: var(--ink-3); font: var(--type-caption); }
 .pv-compare__exact {
   margin-left: auto;
-  color: var(--cut-soft);
-  font: 600 var(--fs-mono-xs) / 1 var(--mono);
+  color: var(--cut-ink);
+  font: var(--type-mono-micro-strong);
   white-space: nowrap;
-}
-.pv-compare__close {
-  display: inline-flex;
-  min-width: 68px;
-  min-height: 36px;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 9px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button);
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-}
-.pv-compare__close:hover,
-.pv-compare__close:focus-visible {
-  border-color: var(--cut);
-  color: var(--ink);
-  outline: none;
 }
 .pv-compare__frames {
   display: grid;
@@ -104,19 +66,19 @@
   min-height: 0;
   margin: 0;
   flex-direction: column;
-  background: #000;
+  background: var(--media-well);
 }
 .pv-compare__frame + .pv-compare__frame { border-left: 1px solid var(--hairline-2); }
 .pv-compare__frame figcaption {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2);
   background: var(--surface-2);
 }
-.pv-compare__frame strong { color: var(--ink); font: 700 var(--fs-ui-xs) / 1 var(--sans); }
-.pv-compare__frame span { color: var(--ink-3); font: var(--fs-ui-xs) / 1 var(--sans); }
+.pv-compare__frame strong { color: var(--ink); font: var(--type-caption-strong); }
+.pv-compare__frame span { color: var(--ink-3); font: var(--type-caption); }
 .pv-compare__frame img {
   width: 100%;
   min-height: 0;

@@ -7,25 +7,35 @@
 //! (`ui_command` → `ui_command_result`) and screenshots
 //! (`screenshot_request` → `screenshot_result`).
 //!
-//! Design: oneshot per pending request; UnboundedSender per UI socket. The
-//! newest UI client wins for relayed commands (multiple tabs are legal —
-//! only one is the human's working surface; last-connected is the best
-//! guess and is observable via ui.state).
+//! Design: oneshot per pending request; UnboundedSender per UI socket.
+//! The verified desktop answers UI requests while registered; otherwise the
+//! newest browser answers. Update commands require the desktop.
 //!
 //! Dependencies: tokio sync, serde_json, cut-core (errors). Primary callers:
 //! dispatch.rs (ui.* verbs), http.rs (WS handler registers/unregisters).
 
+mod routing;
+mod state;
+
 use cut_core::{error_codes, CutError};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
+
+static DESKTOP_IDENTITY: OnceLock<Option<String>> = OnceLock::new();
+
+/// Consume the private launch channel before starting threads or tools.
+pub fn initialize_desktop_identity() {
+    let _ = DESKTOP_IDENTITY.set(crate::desktop_identity_pipe::read_identity());
+}
 
 /// How long a relayed UI request waits for the exact client response.
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 
 /// Shared bridge handle (Arc inside, cheap clone).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct UiBridge {
     inner: Arc<Mutex<Inner>>,
 }
@@ -35,6 +45,13 @@ struct Inner {
     /// client_id → outbound text-frame sender. Insertion order tracked via
     /// `order` so "newest client" is well-defined.
     clients: HashMap<u64, mpsc::UnboundedSender<String>>,
+    desktop_clients: std::collections::HashSet<u64>,
+    desktop_update: Option<(u64, Value)>,
+    desktop_state: Option<(u64, Value)>,
+    browser_state: Option<(u64, Value)>,
+    state_refusal_logged_at: [Option<std::time::Instant>; 2],
+    state_refusals_by_kind: [u64; 2],
+    desktop_identity: Option<String>,
     order: Vec<u64>,
     next_client: u64,
     /// request_id → waiting verb call, bound to the exact socket and response
@@ -48,25 +65,105 @@ struct PendingRequest {
     client_id: u64,
     response_type: &'static str,
     verb: Option<String>,
-    sender: oneshot::Sender<Value>,
+    sender: oneshot::Sender<Result<Value, CutError>>,
+    visibility_guarded: bool,
+}
+
+impl Default for UiBridge {
+    fn default() -> Self {
+        Self::with_desktop_identity(DESKTOP_IDENTITY.get().cloned().flatten())
+    }
 }
 
 impl UiBridge {
+    pub fn with_desktop_identity(identity: Option<String>) -> Self {
+        let identity = identity
+            .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                desktop_identity: identity,
+                ..Inner::default()
+            })),
+        }
+    }
+
+    pub(crate) fn is_desktop(&self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .expect("ui bridge lock")
+            .desktop_clients
+            .contains(&id)
+    }
+
     /// Register a WS connection as a UI client; returns its id (used to
     /// unregister on disconnect).
     pub fn register(&self, tx: mpsc::UnboundedSender<String>) -> u64 {
+        self.register_with_identity(tx, None)
+    }
+
+    pub fn register_with_identity(
+        &self,
+        tx: mpsc::UnboundedSender<String>,
+        identity: Option<&str>,
+    ) -> u64 {
         let mut g = self.inner.lock().expect("ui bridge lock");
+        let desktop =
+            g.desktop_identity
+                .as_deref()
+                .zip(identity)
+                .is_some_and(|(expected, supplied)| {
+                    expected.len() == supplied.len()
+                        && bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
+                });
         g.next_client += 1;
         let id = g.next_client;
         g.clients.insert(id, tx);
+        if desktop {
+            g.desktop_clients.insert(id);
+        }
         g.order.push(id);
         id
+    }
+
+    pub(crate) fn upgrade_desktop(&self, id: u64, identity: Option<&str>) -> bool {
+        let mut g = self.inner.lock().expect("ui bridge lock");
+        let valid =
+            g.desktop_identity
+                .as_deref()
+                .zip(identity)
+                .is_some_and(|(expected, supplied)| {
+                    expected.len() == supplied.len()
+                        && bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
+                });
+        if valid && g.clients.contains_key(&id) {
+            g.desktop_clients.insert(id);
+        }
+        g.desktop_clients.contains(&id)
     }
 
     /// Remove a disconnected client.
     pub fn unregister(&self, id: u64) {
         let mut g = self.inner.lock().expect("ui bridge lock");
         g.clients.remove(&id);
+        g.desktop_clients.remove(&id);
+        if g.desktop_state
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            g.desktop_state = None;
+        }
+        if g.browser_state
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            g.browser_state = None;
+        }
+        if g.desktop_update
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            g.desktop_update = None;
+        }
         g.order.retain(|x| *x != id);
         // Dropping the senders wakes every waiter immediately with a
         // disconnect error; do not leave commands hanging for the timeout.
@@ -78,7 +175,7 @@ impl UiBridge {
     }
 
     /// Request/response round-trip: stamps a request_id onto `msg`, sends it
-    /// to the newest UI client, awaits the correlated `resolve` (or times
+    /// to the selected UI client, awaits the correlated `resolve` (or times
     /// out with an actionable error).
     pub async fn request(&self, msg: Value) -> Result<Value, CutError> {
         self.request_with_timeout(msg, std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -93,7 +190,18 @@ impl UiBridge {
         let (tx, rx) = oneshot::channel();
         let (request_id, response_type, verb) = {
             let mut g = self.inner.lock().expect("ui bridge lock");
-            let client_id = *g.order.last().ok_or_else(no_ui_client)?;
+            let command = (msg.get("type").and_then(Value::as_str) == Some("ui_command"))
+                .then(|| msg.get("verb").and_then(Value::as_str))
+                .flatten();
+            let client_id = g
+                .selected_client(command == Some("ui.update"))
+                .ok_or_else(|| {
+                    if command == Some("ui.update") {
+                        no_desktop_client()
+                    } else {
+                        no_ui_client()
+                    }
+                })?;
             let sender = g.clients.get(&client_id).ok_or_else(no_ui_client)?.clone();
             let request_type = msg.get("type").and_then(Value::as_str).unwrap_or_default();
             let (response_type, verb) = match request_type {
@@ -106,10 +214,9 @@ impl UiBridge {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "unsupported UI bridge request",
-                        format!(
-                            "request type '{request_type}' has no correlated response contract"
-                        ),
-                    ));
+                        format!("request type '{request_type}' cannot receive a response"),
+                    )
+                    .with_suggested_action("Use a supported interface request and try again."));
                 }
             };
             g.next_request += 1;
@@ -122,6 +229,7 @@ impl UiBridge {
                     response_type,
                     verb: verb.clone(),
                     sender: tx,
+                    visibility_guarded: false,
                 },
             );
             // Select the newest client, register the pending request, and send
@@ -130,17 +238,39 @@ impl UiBridge {
             if sender.send(msg.to_string()).is_err() {
                 g.pending.remove(&rid);
                 g.clients.remove(&client_id);
+                g.desktop_clients.remove(&client_id);
+                if g.desktop_state
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == client_id)
+                {
+                    g.desktop_state = None;
+                }
+                if g.browser_state
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == client_id)
+                {
+                    g.browser_state = None;
+                }
+                if g.desktop_update
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == client_id)
+                {
+                    g.desktop_update = None;
+                }
                 g.order.retain(|known| *known != client_id);
                 return Err(no_ui_client());
             }
             (rid, response_type, verb)
         };
         match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(v)) => Ok(v),
+            Ok(Ok(v)) => v,
             Ok(Err(_)) => Err(CutError::new(
                 error_codes::NO_UI_CLIENT,
                 "UI client disconnected mid-request",
-                "the WS connection closed before answering",
+                "the interface disconnected before answering",
+            )
+            .with_suggested_action(
+                "Reconnect the Cut window and check the current state before retrying the request.",
             )),
             Err(_) => {
                 self.inner
@@ -165,32 +295,17 @@ impl UiBridge {
             }
         }
     }
+}
 
-    /// Resolve only when client id, request id, frame type and (for commands)
-    /// verb all match. Unknown/stale/spoofed replies are ignored and the real
-    /// waiter remains live.
-    pub fn resolve(&self, client_id: u64, value: Value) -> bool {
-        let Some(request_id) = value.get("request_id").and_then(Value::as_u64) else {
-            return false;
-        };
-        let response_type = value.get("type").and_then(Value::as_str);
-        let response_verb = value.get("verb").and_then(Value::as_str);
-        let mut g = self.inner.lock().expect("ui bridge lock");
-        let matches = g.pending.get(&request_id).is_some_and(|pending| {
-            pending.client_id == client_id
-                && response_type == Some(pending.response_type)
-                && pending.verb.as_deref() == response_verb
-        });
-        if !matches {
-            return false;
-        }
-        let pending = g
-            .pending
-            .remove(&request_id)
-            .expect("matched pending request");
-        let _ = pending.sender.send(value);
-        true
-    }
+fn no_desktop_client() -> CutError {
+    CutError::new(
+        error_codes::NO_UI_CLIENT,
+        "Update settings in the desktop app are not available yet.",
+        "No desktop window is registered.",
+    )
+    .with_suggested_action(
+        "Wait a moment and try again. The About page in the app works meanwhile.",
+    )
 }
 
 /// Shared actionable "no UI connected" error.
@@ -206,129 +321,4 @@ fn no_ui_client() -> CutError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// No client → actionable no_ui_client (the public contract-required error path).
-    #[tokio::test]
-    async fn request_without_client_errors() {
-        let b = UiBridge::default();
-        let e = b
-            .request(json!({"type":"screenshot_request"}))
-            .await
-            .unwrap_err();
-        assert_eq!(e.code, "no_ui_client");
-        let action = e
-            .suggested_action
-            .expect("no-ui recovery must remain actionable");
-        assert!(action.contains("system.doctor"));
-        assert!(!action.contains("127.0.0.1:6161"));
-    }
-
-    /// Round-trip: register → request → resolve via the stamped request_id.
-    #[tokio::test]
-    async fn request_resolves() {
-        let b = UiBridge::default();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let client_id = b.register(tx);
-        let b2 = b.clone();
-        let answerer = tokio::spawn(async move {
-            let raw = rx.recv().await.unwrap();
-            let msg: Value = serde_json::from_str(&raw).unwrap();
-            let rid = msg["request_id"].as_u64().unwrap();
-            assert!(b2.resolve(
-                client_id,
-                json!({"type":"screenshot_result","request_id":rid,"png_base64":"aGk="})
-            ));
-        });
-        let reply = b
-            .request(json!({"type":"screenshot_request"}))
-            .await
-            .unwrap();
-        assert_eq!(reply["png_base64"], "aGk=");
-        answerer.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn command_requires_exact_client_type_and_verb() {
-        let b = UiBridge::default();
-        let (old_tx, _old_rx) = mpsc::unbounded_channel();
-        let old_client = b.register(old_tx);
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let client = b.register(tx);
-        let b2 = b.clone();
-        let answerer = tokio::spawn(async move {
-            let raw = rx.recv().await.unwrap();
-            let msg: Value = serde_json::from_str(&raw).unwrap();
-            let rid = msg["request_id"].as_u64().unwrap();
-            assert!(!b2.resolve(
-                old_client,
-                json!({"type":"ui_command_result","request_id":rid,"verb":"ui.open","applied":true})
-            ));
-            assert!(!b2.resolve(
-                client,
-                json!({"type":"screenshot_result","request_id":rid,"verb":"ui.open","applied":true})
-            ));
-            assert!(!b2.resolve(
-                client,
-                json!({"type":"ui_command_result","request_id":rid,"verb":"ui.select","applied":true})
-            ));
-            assert!(b2.resolve(
-                client,
-                json!({"type":"ui_command_result","request_id":rid,"verb":"ui.open","applied":true})
-            ));
-        });
-        let reply = b
-            .request(json!({"type":"ui_command","verb":"ui.open","args":{"panel":"timeline"}}))
-            .await
-            .unwrap();
-        assert_eq!(reply["applied"], true);
-        answerer.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn disconnect_wakes_only_that_clients_pending_request() {
-        let b = UiBridge::default();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let client = b.register(tx);
-        let b2 = b.clone();
-        let disconnect = tokio::spawn(async move {
-            rx.recv().await.unwrap();
-            b2.unregister(client);
-        });
-        let error = b
-            .request(json!({"type":"ui_command","verb":"ui.open","args":{"panel":"timeline"}}))
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, error_codes::NO_UI_CLIENT);
-        disconnect.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn timeout_is_bounded_and_removes_pending_request() {
-        let b = UiBridge::default();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let client = b.register(tx);
-        let b2 = b.clone();
-        let observer = tokio::spawn(async move {
-            let raw = rx.recv().await.unwrap();
-            let msg: Value = serde_json::from_str(&raw).unwrap();
-            let rid = msg["request_id"].as_u64().unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-            assert!(!b2.resolve(
-                client,
-                json!({"type":"ui_command_result","request_id":rid,"verb":"ui.open","applied":true})
-            ));
-        });
-        let error = b
-            .request_with_timeout(
-                json!({"type":"ui_command","verb":"ui.open","args":{"panel":"timeline"}}),
-                std::time::Duration::from_millis(10),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, error_codes::JOB_FAILED);
-        observer.await.unwrap();
-    }
-}
+mod tests;

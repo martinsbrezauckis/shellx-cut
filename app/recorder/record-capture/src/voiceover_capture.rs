@@ -115,11 +115,6 @@ impl VoiceoverCaptureSession {
         self.recording_gate.arm().map(|_| ())
     }
 
-    /// Whether the one-way recording clock has been armed for this take.
-    pub fn recording_started(&self) -> bool {
-        self.recording_gate.origin().is_some()
-    }
-
     /// Stop normally. A returned `Finalizing` preserves the session ownership;
     /// call [`Self::status`] until it reports the sealed outcome.
     pub fn stop(&mut self) -> VoiceoverFinalize {
@@ -268,7 +263,7 @@ fn discard_regular_file(path: &Path) -> Result<()> {
         Err(error) => {
             return Err(RecordError::new(
                 error_codes::IO,
-                "inspect cancelled voiceover artifact",
+                "inspect canceled voiceover artifact",
                 error.to_string(),
             ))
         }
@@ -276,14 +271,14 @@ fn discard_regular_file(path: &Path) -> Result<()> {
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
         return Err(RecordError::new(
             error_codes::IO,
-            "cancelled voiceover artifact is unsafe to remove",
+            "canceled voiceover artifact is unsafe to remove",
             "the reserved artifact path is no longer a plain regular file",
         ));
     }
     std::fs::remove_file(path).map_err(|error| {
         RecordError::new(
             error_codes::IO,
-            "remove cancelled voiceover artifact",
+            "remove canceled voiceover artifact",
             error.to_string(),
         )
     })

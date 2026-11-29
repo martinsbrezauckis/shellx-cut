@@ -128,7 +128,7 @@
     {
       "name": "project.revert",
       "domain": "project",
-      "description": "Revert the timeline to a checkpoint or op id by APPENDING one atomic op with the materialized target timeline (the log is never rewritten). Optional if_tip is an atomic optimistic-concurrency guard: a stale history head returns conflict without mutating the project.",
+      "description": "Revert the timeline to a checkpoint or op id by APPENDING one atomic op with the materialized target timeline (the log is never rewritten). The restore is ONE new history step named \"Restored an earlier point\" (the target stays in its detail as reverted_to): like any new edit it clears the redo side, then one project.undo gives back exactly the timeline from immediately before the restore, and project.redo restores again. This holds for every target: an edit, a checkpoint (Autopilot's autopilot-start, a recipe's recipe-<name>-start, your own), a point inside a grouped step or on an abandoned line of edits, the baseline. Only the timeline is restored; assets stay, except the assets of a Motion import whose checkpoint is the target, which are removed and come back with Undo. Optional if_tip is an atomic optimistic-concurrency guard: a stale history head returns conflict without mutating the project.",
       "args": {
         "type": "object",
         "required": [
@@ -172,7 +172,7 @@
     {
       "name": "project.undo",
       "domain": "project",
-      "description": "Step the linear edit-history cursor back ONE edit and set the timeline to that older state — the Ctrl+Z primitive. Unlike edit.restore{tip} (which makes each restore the new tip, so a 2nd undo redid it), this moves a cursor: undoing twice lands on a strictly OLDER state, never the redo. APPENDS one project.undo nav op with its materialized timeline result; the cursor is reconstructed from journal navigation records on reopen, so redo remains available. Refuses with a guardrail at the baseline (nothing to undo). For a deliberate jump to a checkpoint/op use project.revert{to}; for selective non-tip undo use edit.restore{mode:rebase}.",
+      "description": "Step the linear edit-history cursor back ONE edit and set the timeline to that older state — the Ctrl+Z primitive. Unlike edit.restore{tip} (which makes each restore the new tip, so a 2nd undo redid it), this moves a cursor: undoing twice lands on a strictly OLDER state, never the redo. APPENDS one project.undo nav op with its materialized timeline result; the cursor is reconstructed from journal navigation records on reopen, so redo remains available. Refuses with a guardrail at the baseline (nothing to undo). For a deliberate jump to a checkpoint/op use project.revert{to} (itself one undoable step); for selective non-tip undo use edit.restore{mode:rebase}.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -201,7 +201,7 @@
     {
       "name": "project.redo",
       "domain": "project",
-      "description": "Step the linear edit-history cursor FORWARD one edit (re-applying an edit you undid) and set the timeline to that state — the Ctrl+Shift+Z / Ctrl+Y primitive, the counterpart of project.undo. APPENDS one project.redo nav op with its materialized timeline result. A fresh edit after an undo clears the redo branch (standard behavior). Navigation records reconstruct the cursor on reopen, preserving eligible redo. Refuses with a guardrail at the tip (nothing to redo).",
+      "description": "Step the linear edit-history cursor FORWARD one edit (re-applying an edit you undid) and set the timeline to that state — the Ctrl+Shift+Z / Ctrl+Y primitive, the counterpart of project.undo. APPENDS one project.redo nav op with its materialized timeline result. A fresh edit after an undo clears the redo branch (standard behavior), and so does a project.revert, which is itself one new history step. Navigation records reconstruct the cursor on reopen, preserving eligible redo. Refuses with a guardrail at the tip (nothing to redo).",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -278,10 +278,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always cancelled and listed in the result as cancelled_jobs." }
+          "cancel_running_jobs": { "type": "boolean", "description": "Set true to cancel the old project's running jobs that someone asked for and change the project anyway. Without it a change that would cancel such a job (any kind except the automatic import follow-ups import_chain, proxy and enrich, the open-time proxy_check and title_remake, and a cache_purge: renders, exports, reviews, generation, analysis asked for by verb, tool downloads) is refused with code jobs_running and nothing is changed; the automatic follow-ups are always canceled and listed in the result as cancelled_jobs." }
         }
       },
-      "result": "{closed: true, cancelled_jobs?:[{job_id,kind,progress,message?}]} — cancelled_jobs lists the running jobs the close cancelled; a running job someone asked for is only cancelled with cancel_running_jobs:true, otherwise error jobs_running lists them and the project stays open",
+      "result": "{closed: true, cancelled_jobs?:[{job_id,kind,progress,message?}]} — cancelled_jobs lists the running jobs the close canceled; a running job someone asked for is only canceled with cancel_running_jobs:true, otherwise error jobs_running lists them and the project stays open",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {

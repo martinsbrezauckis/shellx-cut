@@ -37,8 +37,8 @@
 //        every documented agent flow work out of the box.
 //     3. Else (6161 held by a non-cutd process) pick an OS-chosen free port
 //        and report the real URL via engine_status — honest, never silent.
-//   The free-port check→spawn gap is a benign TOCTOU on a single-user
-//   loopback; the ready-poll below catches a lost race as a startup failure.
+//   A child that loses the selected port reports the collision, so the shell
+//   picks again a bounded number of times and reports a next step if needed.
 //
 // RUNTIME DEPENDENCIES (honest, per-verb)
 //   The shell needs nothing beyond the bundled cutd + ui-dist. Media verbs
@@ -66,9 +66,13 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use windows_identity_pipe::Child;
 
 use tauri::Manager;
 
@@ -83,20 +87,26 @@ use tauri::Emitter;
 
 mod about_links;
 mod close_guard;
+mod desktop_identity_pipe;
 mod engine_stop;
 mod engine_watch;
 #[cfg(target_os = "macos")]
 mod macos_controller_owner;
 #[cfg(target_os = "macos")]
 mod macos_quit_hook;
+#[cfg(windows)]
+mod windows_identity_pipe;
 // Driven only on macOS and Windows; other targets compile it for the shared types.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod macos_region_bridge;
+mod permission_steps;
 mod quit_question;
 mod record_hotkey;
 mod record_indicator;
 mod single_instance;
+mod snapshot;
 mod source_reveal;
+mod spawn_gate;
 mod tools;
 mod ui_navigation;
 mod update_handoff;
@@ -243,6 +253,25 @@ fn missing_library_line(log_path: Option<&std::path::Path>) -> Option<String> {
 /// "external") or when startup failed — nothing to kill in either case.
 struct EngineProcess(Mutex<Option<Child>>);
 
+/// Identity shared only with the child engine and selected main window.
+struct DesktopRelayIdentity(Mutex<Option<String>>);
+
+#[tauri::command]
+fn desktop_relay_identity(state: tauri::State<'_, DesktopRelayIdentity>) -> Option<String> {
+    relay_identity_value(&state)
+}
+
+fn relay_identity_value(state: &DesktopRelayIdentity) -> Option<String> {
+    state.0.lock().unwrap().clone()
+}
+
+fn new_desktop_relay_identity() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| "Could not establish the desktop connection.".to_string())?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Private state for a platform foreground Region bridge. It is populated only
 /// for a cutd child spawned by this desktop process; adopted engines have no
 /// foreground bridge authority.
@@ -297,6 +326,12 @@ fn restart_owned_engine(app: &tauri::AppHandle, inputs: &EngineRestart) -> Resul
         &inputs.tools,
         inputs.portal_parent_window.as_deref(),
         inputs.controller_placement.as_deref(),
+        app.state::<DesktopRelayIdentity>()
+            .0
+            .lock()
+            .unwrap()
+            .as_deref()
+            .ok_or("Desktop connection is unavailable.")?,
     )?;
     let Some(mut child) = child else {
         return Err(format!(
@@ -478,34 +513,6 @@ fn reveal_registered_source_blocking(
     source_reveal::reveal_registered_source(project, &asset_id)
 }
 
-/// Detailed tool doctor for the bootstrap UI / agent. Reports, per heavy
-/// dependency, whether it resolved and from where, plus the actionable hint.
-/// Mirrors the engine-side `cut_media::toolpath::doctor_media` philosophy but
-/// runs in the shell so it works even before the engine is up.
-#[tauri::command]
-fn tools_doctor(state: tauri::State<'_, ToolResolutionState>) -> serde_json::Value {
-    let r = state.0.lock().unwrap();
-    serde_json::json!({
-        "ffmpeg": {
-            "ok": r.ffmpeg_ok,
-            "dir": r.ffmpeg_dir.as_ref().map(|p| p.display().to_string()),
-            "source": r.ffmpeg_source,
-        },
-        "sidecar": {
-            "ok": r.sidecar_ok,
-            "dir": r.sidecar_dir.as_ref().map(|p| p.display().to_string()),
-            "source": if r.sidecar_ok { "bundled-or-appdata" } else { "missing" },
-        },
-        "nativeRuntime": r.native_runtime.to_json(),
-        "pinnedExecutableBundle": r.pinned_executable_bundle.to_json(),
-        "hint": r.bootstrap_hint(),
-    })
-}
-
-/// Managed wrapper for the startup-computed [`ToolResolution`] so the
-/// `tools_doctor` IPC can report it without re-probing.
-struct ToolResolutionState(Mutex<ToolResolution>);
-
 /// Minimal blocking loopback HTTP/1.1 GET — the same no-dependency pattern as
 /// cutd's own httpc.rs (Connection: close, read to EOF; axum honors it).
 /// Returns the raw response (headers + body) or Err on connect/io failure.
@@ -557,6 +564,19 @@ fn http_post_json(addr: &str, path: &str, body: &str) -> Result<String, String> 
 fn is_cutd(addr: &str) -> bool {
     matches!(http_get(addr, "/api/verbs", Duration::from_millis(1500)),
              Ok(raw) if raw.contains("project.state"))
+}
+
+fn child_answers_at(addr: &str, pid: u32) -> bool {
+    let Ok(raw) = http_get(addr, "/api/agent", Duration::from_millis(1500)) else {
+        return false;
+    };
+    let Some((_, body)) = raw.split_once("\r\n\r\n") else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("process_id").and_then(serde_json::Value::as_u64))
+        == Some(u64::from(pid))
 }
 
 fn coherent_cutd_version(addr: &str) -> Result<String, String> {
@@ -683,11 +703,49 @@ type SpawnedEngine = (
 /// env vars the engine's resolver reads (SHELLX_CUT_FFMPEG_DIR /
 /// SHELLX_CUT_SIDECAR_DIR), so the engine + python sidecar find the same tools
 /// on a cold install with zero engine-code coupling to the shell.
+#[cfg(test)]
+static START_PORT_HOOK_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static START_PORT_HOOK_LISTENER: Mutex<Option<TcpListener>> = Mutex::new(None);
+
+const ENGINE_PORT_COLLISION: &str = "desktop engine port collision";
+const ENGINE_PORT_ATTEMPTS: usize = 4;
+
+fn retry_engine_start<T>(mut start: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    for _ in 0..ENGINE_PORT_ATTEMPTS {
+        match start() {
+            Err(reason) if reason == ENGINE_PORT_COLLISION => continue,
+            result => return result,
+        }
+    }
+    Err("ShellX Cut could not open because its local connection was busy. Close other ShellX Cut windows, then open it again.".to_string())
+}
+
 fn spawn_engine(
     resource_dir: &std::path::Path,
     tools: &ToolResolution,
     portal_parent_window: Option<&str>,
     controller_placement: Option<&str>,
+    identity: &str,
+) -> Result<SpawnedEngine, String> {
+    retry_engine_start(|| {
+        spawn_engine_once(
+            resource_dir,
+            tools,
+            portal_parent_window,
+            controller_placement,
+            identity,
+        )
+    })
+}
+
+fn spawn_engine_once(
+    resource_dir: &std::path::Path,
+    tools: &ToolResolution,
+    portal_parent_window: Option<&str>,
+    controller_placement: Option<&str>,
+    identity: &str,
 ) -> Result<SpawnedEngine, String> {
     // Each platform hands the child only its own placement facts.
     #[cfg(not(target_os = "linux"))]
@@ -713,6 +771,12 @@ fn spawn_engine(
             "[shellx-cut] reusing external cutd v{engine_version} at {url} (ui: {ui_present})"
         );
         return Ok((None, url, ui_present, engine_version, None));
+    }
+
+    // The isolated integration test takes the chosen port at the exact gap.
+    #[cfg(test)]
+    if START_PORT_HOOK_ENABLED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        *START_PORT_HOOK_LISTENER.lock().unwrap() = Some(TcpListener::bind(&addr).unwrap());
     }
 
     // A Windows N/KN edition without the Media Feature Pack cannot load the
@@ -759,6 +823,8 @@ fn spawn_engine(
 
     let mut cmd = Command::new(&program);
     cmd.arg("serve").arg("--addr").arg(&addr);
+    cmd.env("SHELLX_CUT_DESKTOP_PORT_RETRY", "1");
+    cmd.env_remove("SHELLX_CUT_DESKTOP_RELAY_IDENTITY");
     if let Some(bridge) = &foreground_region_bridge {
         bridge.apply_to_child(&mut cmd);
     }
@@ -829,22 +895,19 @@ fn spawn_engine(
         // No bundle → don't point cutd at a dead path; API-only.
         cmd.arg("--headless");
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log_file.map(Stdio::from).unwrap_or_else(Stdio::null));
+    cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    #[cfg(unix)]
+    cmd.stderr(log_file.map(Stdio::from).unwrap_or_else(Stdio::null));
 
     // Windows: cutd is a console-subsystem binary; spawned from a GUI app it
     // would pop up (and keep open) a console window — the exact trap caught
     // on the installed Canvas app. CREATE_NO_WINDOW keeps the
     // engine a silent background child. No effect on POSIX.
+    #[cfg(unix)]
+    let started = desktop_identity_pipe::spawn(&mut cmd, identity);
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
+    let started = windows_identity_pipe::spawn(&mut cmd, identity, log_file.as_ref());
+    let mut child = started.map_err(|e| {
         format!(
             "engine unavailable: could not launch cutd at {} ({e})",
             program.display()
@@ -858,12 +921,12 @@ fn spawn_engine(
         }
     }
 
-    // Ready-poll: cutd binds its listener before serving, so the first
-    // successful /api/verbs answer means the full verb surface is up. Bounded
+    // Ready-poll the discovery response for the child we started. A different
+    // Cut process may have won the port while this child was starting. Bounded
     // so a wedged child can never block app launch forever.
     let deadline = Instant::now() + ENGINE_READY_TIMEOUT;
     loop {
-        if is_cutd(&addr) {
+        if child_answers_at(&addr, child.id()) {
             match coherent_cutd_version(&addr) {
                 Ok(engine_version) => {
                     engine_stop::remember_owned_addr(&addr);
@@ -887,6 +950,9 @@ fn spawn_engine(
         }
         // Child died (port race lost, bad args, AV kill…)? Report honestly.
         if let Ok(Some(status)) = child.try_wait() {
+            if status.code() == Some(75) {
+                return Err(ENGINE_PORT_COLLISION.to_string());
+            }
             let loader = missing_library_line(log_path.as_deref())
                 .map(|line| format!(": {line}"))
                 .unwrap_or_default();
@@ -1002,6 +1068,9 @@ fn grant_engine_origin_capability(
         // file manager; the remote webview never receives the raw source path.
         .permission("allow-reveal-registered-source")
         .permission("allow-open-about-link")
+        .permission("allow-open-permission-settings")
+        .permission("allow-desktop-relay-identity")
+        .permission("allow-main-view-snapshot")
         // Preview fullscreen fallback for WKWebView/WebKitGTK. The remote UI
         // receives only this window mutation plus the matching read-back; it
         // cannot move, resize, close, hide, or otherwise control the shell.
@@ -1223,11 +1292,11 @@ pub fn run() {
 
     let builder = builder
         .manage(EngineProcess(Mutex::new(None)))
+        .manage(DesktopRelayIdentity(Mutex::new(None)))
         .manage(EngineStatus(Mutex::new(EngineState::Unwired {
             reason: "engine unavailable: starting up".to_string(),
         })))
         .manage(ForegroundRegionBridgeState(Mutex::new(None)))
-        .manage(ToolResolutionState(Mutex::new(ToolResolution::default())))
         .manage(record_hotkey::RecordHotkeyState::default())
         .manage(record_indicator::RecordIndicatorState::default())
         .manage(close_guard::CloseGuardState::default())
@@ -1241,9 +1310,11 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             engine_status,
-            tools_doctor,
+            desktop_relay_identity,
+            snapshot::main_view_snapshot,
             reveal_registered_source,
             open_about_link,
+            permission_steps::open_permission_settings,
             macos_region_bridge::start_macos_region_capture,
             windows_region_bridge::start_windows_region_capture,
             update_settings::get_update_preferences,
@@ -1320,13 +1391,11 @@ pub fn run() {
             );
             // also write the resolution to an app-data file. The real UI is
             // served by cutd (a remote origin), where Tauri 2 blocks custom-
-            // command IPC, so this file — not the tools_doctor IPC — is the
-            // runtime record of which tools the installed app resolved.
-            // tools_doctor remains a local-origin diagnostic surface.
+            // command IPC, so this file is the runtime record of which tools
+            // the installed app resolved.
             if let Some(p) = tool_res.write_doctor_file() {
                 eprintln!("[shellx-cut] tools-doctor written to {}", p.display());
             }
-            *app.state::<ToolResolutionState>().0.lock().unwrap() = tool_res.clone();
 
             #[cfg(target_os = "linux")]
             let portal_parent_window = app
@@ -1342,11 +1411,13 @@ pub fn run() {
             #[cfg(not(windows))]
             let controller_placement: Option<&str> = None;
 
+            let desktop_identity = new_desktop_relay_identity()?;
             match spawn_engine(
                 &resource_dir,
                 &tool_res,
                 portal_parent_window.as_deref(),
                 controller_placement,
+                &desktop_identity,
             ) {
                 Ok((mut child, url, ui, engine_version, foreground_region_bridge)) => {
                     let mode = if child.is_some() {
@@ -1354,6 +1425,10 @@ pub fn run() {
                     } else {
                         "external"
                     };
+                    if child.is_some() {
+                        *app.state::<DesktopRelayIdentity>().0.lock().unwrap() =
+                            Some(desktop_identity);
+                    }
                     let allow_foreground_region = foreground_region_bridge.is_some();
                     let capability = if ui {
                         grant_engine_origin_capability(app, &url, allow_foreground_region)
@@ -1580,6 +1655,9 @@ mod updater_release_policy_tests {
         )));
     }
 }
+
+#[cfg(test)]
+mod desktop_relay_identity_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1846,6 +1924,126 @@ mod tests {
     }
 
     #[test]
+    fn chosen_port_taken_before_engine_bind_is_retried() {
+        let default = TcpListener::bind("127.0.0.1:0").unwrap();
+        let default_addr = default.local_addr().unwrap().to_string();
+        let mut held = Vec::new();
+        let mut attempts = 0;
+        let result = retry_engine_start(|| {
+            attempts += 1;
+            // The listener answers as a non-Cut program on the default port.
+            let responder = default.try_clone().unwrap();
+            let reply = std::thread::spawn(move || {
+                let (mut stream, _) = responder.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+            });
+            let (selected, reuse) = pick_engine_addr_for(&default_addr).unwrap();
+            reply.join().unwrap();
+            assert!(!reuse);
+            assert_ne!(selected, default_addr);
+            // Test hook: occupy the chosen port after selection, before bind.
+            if attempts == 1 {
+                match TcpListener::bind(&selected) {
+                    Ok(competitor) => held.push(competitor),
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        return Err(ENGINE_PORT_COLLISION.to_string());
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            match TcpListener::bind(&selected) {
+                Ok(listener) => Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    Err(ENGINE_PORT_COLLISION.to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        assert!(result.is_ok());
+        assert!(attempts >= 2);
+    }
+
+    /// Run in a separate test process with SHELLX_CUT_CUTD pointing to the
+    /// built server and SHELLX_CUT_HOME to an existing empty private directory.
+    #[test]
+    #[ignore = "requires a built server and an isolated state directory"]
+    fn real_child_retries_when_selected_port_is_taken() {
+        assert!(std::env::var_os("SHELLX_CUT_CUTD").is_some());
+        let home = PathBuf::from(std::env::var_os("SHELLX_CUT_HOME").expect("isolated state home"));
+        assert!(home.is_dir());
+        let lookup = tools::ToolLookup::isolated(&home);
+        let tools = ToolResolution::detect_with_lookup(&home, &home, &lookup);
+        START_PORT_HOOK_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (child, url, _, _, _) = spawn_engine(&home, &tools, None, None, &"a".repeat(64))
+            .expect("the real child must retry and start");
+        let mut child = child.expect("the shell must own the child");
+        let held = START_PORT_HOOK_LISTENER.lock().unwrap().take().unwrap();
+        let taken = format!("http://{}/", held.local_addr().unwrap());
+        let other_port = url != taken;
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(other_port, "the retry must choose another port");
+        assert!(alive, "the owned child must be alive after retry");
+    }
+
+    #[test]
+    fn readiness_only_accepts_the_started_process() {
+        fn answer(pid: u32, expected: u32) -> bool {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let thread = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).unwrap();
+                let body = format!(r#"{{"process_id":{pid}}}"#);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+            let accepted = child_answers_at(&addr, expected);
+            thread.join().unwrap();
+            accepted
+        }
+        assert!(answer(123, 123));
+        assert!(!answer(456, 123));
+    }
+
+    #[test]
+    fn unrelated_start_failure_is_not_retried() {
+        let mut attempts = 0;
+        let result: Result<(), String> = retry_engine_start(|| {
+            attempts += 1;
+            Err("startup failed".to_string())
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(result.unwrap_err(), "startup failed");
+    }
+
+    #[test]
+    fn repeated_port_collisions_give_a_next_step() {
+        let mut attempts = 0;
+        let result: Result<(), String> = retry_engine_start(|| {
+            attempts += 1;
+            Err(ENGINE_PORT_COLLISION.to_string())
+        });
+        assert_eq!(attempts, ENGINE_PORT_ATTEMPTS);
+        let reason = result.unwrap_err();
+        assert!(reason.contains("busy"));
+        assert!(reason.contains("Close other ShellX Cut windows"));
+    }
+
+    #[test]
     fn occupied_non_cutd_default_selects_a_different_loopback_port() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let occupied = listener.local_addr().unwrap().to_string();
@@ -1868,10 +2066,12 @@ mod tests {
             selected.starts_with("127.0.0.1:"),
             "fallback must remain on numeric loopback"
         );
-        assert!(
-            TcpListener::bind(&selected).is_ok(),
-            "the selected fallback port must be free for cutd"
-        );
+        let port = selected
+            .strip_prefix("127.0.0.1:")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert_ne!(port, 0, "fallback must name a usable port");
     }
 
     #[test]

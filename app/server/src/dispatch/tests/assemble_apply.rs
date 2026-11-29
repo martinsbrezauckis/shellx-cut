@@ -100,6 +100,39 @@ fn repurpose_apply(plan: &Value, request_id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn assemble_shorts_names_supported_aspects_after_an_invalid_choice() {
+    let (_root, state) = assembled_state("shorts-aspect", 1080, 1920).await;
+    let result = dispatch(
+        &state,
+        "assemble.shorts",
+        json!({"asset": "a1", "aspect": "3:2"}),
+        test_actor(),
+    )
+    .await;
+    assert!(!result.ok);
+    let schema_error = result.error.unwrap();
+    assert_eq!(schema_error.code, error_codes::INVALID_ARGS);
+    assert!(schema_error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("9:16"));
+    let error = speech_text::assemble_shorts(
+        &state,
+        json!({"asset": "a1", "aspect": "3:2"}),
+        test_actor(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, error_codes::INVALID_ARGS);
+    assert!(error.cause.contains("outside the four supported shapes"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Pass 9:16, 1:1, 4:5, or 16:9 as aspect to assemble.shorts.")
+    );
+}
+
+#[tokio::test]
 async fn assemble_repurpose_apply_materializes_real_av_once_replays_and_undoes_once() {
     let (_root, state) = assembled_state("repurpose", 1920, 1080).await;
     let plan = plan_repurpose(&state).await;
@@ -369,7 +402,12 @@ async fn assemble_apply_refuses_stale_foreign_and_locked_plans_without_partial_e
     )
     .await;
     assert!(!changed_apply.ok);
-    assert_eq!(changed_apply.error.unwrap().code, error_codes::CONFLICT);
+    let changed_error = changed_apply.error.unwrap();
+    assert_eq!(changed_error.code, error_codes::CONFLICT);
+    assert_eq!(
+        changed_error.suggested_action.as_deref(),
+        Some("Review a new Assemble plan for the current transcript, then apply it.")
+    );
     let guard = transcript_state.project.read().await;
     let store = guard.as_ref().unwrap();
     assert_eq!(store.log.read_all().unwrap().len(), before);
@@ -472,6 +510,12 @@ async fn assemble_from_script_keeps_unmatched_lines_visible_and_refuses_all_unma
     let error = applied.error.as_ref().unwrap();
     assert_eq!(error.code, error_codes::INVALID_ARGS);
     assert!(error.message.contains("no matched transcript ranges"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some(
+            "Review a new Assemble plan with at least one matched transcript range, then apply it."
+        )
+    );
     let guard = state.project.read().await;
     let store = guard.as_ref().unwrap();
     assert_eq!(store.log.read_all().unwrap().len(), before);

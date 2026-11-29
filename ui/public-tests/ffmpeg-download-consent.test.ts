@@ -90,7 +90,7 @@ const render = (c: DoctorCard, os: string, arch: string) =>
       const current = { ...old, version, details: { setup: siliconGuide, version_advice: null } }
       assert.equal(hasFetchAction(current, os, 'x86_64'), false)
       const html = render(current, os, 'x86_64')
-      assert.match(html, /data-cut-env-statuschip="ok"[^>]*>Ready</)
+      assert.match(html, /data-cut-env-statuschip="ok"[^>]*>(?:<[^>]+>)*Ready</)
       assert.doesNotMatch(html, /Works, older than tested|data-cut-env-error|Needs setup/)
     }
   }
@@ -114,7 +114,7 @@ assert.equal(hasFetchAction(missing, 'macos', 'aarch64'), true)
 assert.equal(ffmpegDownloadOffer(missing)?.publisher, 'Martin Riedl')
 assert.equal(needsManualFfmpegSetup(missing), true, 'Homebrew stays available beside the download')
 const mac = render(missing, 'macos', 'aarch64')
-assert.match(mac, /data-cut-env-download="ffmpeg"[^>]*>Download</)
+assert.match(mac, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download</)
 assert.match(mac, /data-cut-ffmpeg-consent-text/)
 for (const needle of ['Martin Riedl', 'ffmpeg.martin-riedl.de', '9.0.2', '57 MB', 'GNU GPL version 3', 'https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz']) {
   assert.ok(mac.includes(needle), `consent shows ${needle}`)
@@ -145,7 +145,7 @@ for (const [os, system, size] of [['windows', 'Windows', '205'], ['linux', 'Linu
   }
   const guide: FfmpegSetupGuide = { ...siliconGuide, steps: [], commands: [], download: offer }
   const html = render(card('missing', guide), os, 'x86_64')
-  assert.match(html, /data-cut-env-download="ffmpeg"[^>]*>Download</, os)
+  assert.match(html, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download</, os)
   assert.ok(html.includes('FFmpeg-Builds'), `${os} names the publisher`)
   assert.ok(html.includes('GNU GPL version 3'), `${os} names the licence`)
   assert.doesNotMatch(html, /data-cut-ffmpeg-setup=/, `${os} has no other-ways block`)

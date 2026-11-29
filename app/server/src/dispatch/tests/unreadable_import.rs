@@ -313,3 +313,158 @@ async fn import_analysis_that_cannot_be_recorded_is_failed_before_work_starts() 
         assert!(assets[result["asset_id"].as_str().unwrap()].probe.is_some());
     }
 }
+
+#[tokio::test]
+async fn relinking_one_of_two_missing_assets_keeps_the_other_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    open_project(&state, root.path()).await;
+    let original = root.path().join("shared.mp4");
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x90:r=30",
+            "-t",
+            "0.5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-y"
+        ])
+        .arg(&original)
+        .status()
+        .unwrap()
+        .success());
+    let canonical_original = original
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let imported = dispatch(
+            &state,
+            "media.import",
+            json!({"path": original, "proxy": false}),
+            test_actor(),
+        )
+        .await;
+        assert!(imported.ok, "{:?}", imported.error);
+        let result = imported.result.unwrap();
+        let job = wait_job(&state, result["job_id"].as_str().unwrap(), 30).await;
+        assert_eq!(job.state, JobState::Done, "{job:?}");
+        ids.push(result["asset_id"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+    let moved = root.path().join("moved.mp4");
+    std::fs::rename(&original, &moved).unwrap();
+    let canonical_moved = moved.canonicalize().unwrap().to_string_lossy().into_owned();
+    let project_dir = state.project.read().await.as_ref().unwrap().dir.clone();
+    let reopened = dispatch(
+        &state,
+        "project.open",
+        json!({"path": project_dir}),
+        test_actor(),
+    )
+    .await;
+    assert!(reopened.ok, "{:?}", reopened.error);
+    async fn check(state: &AppState, ids: &[String], expected: [bool; 2]) {
+        let checked = dispatch(state, "media.check", json!({}), test_actor()).await;
+        assert!(checked.ok, "{:?}", checked.error);
+        let result = checked.result.unwrap();
+        assert_eq!(
+            result["offline_count"],
+            expected.iter().filter(|v| !**v).count()
+        );
+        let rows = result["assets"].as_array().unwrap();
+        for (id, exists) in ids.iter().zip(expected) {
+            let row = rows.iter().find(|row| row["asset"] == *id).unwrap();
+            assert_eq!(row["exists"], exists, "{row:?}");
+            assert_eq!(row["readable"], exists, "{row:?}");
+        }
+    }
+    check(&state, &ids, [false, false]).await;
+    let wrong = root.path().join("wrong.mp4");
+    std::fs::write(&wrong, text_bytes()).unwrap();
+    let refused = dispatch(
+        &state,
+        "media.relink",
+        json!({"asset":ids[0], "path":wrong}),
+        test_actor(),
+    )
+    .await;
+    assert!(!refused.ok);
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, "unreadable_media");
+    assert!(!error.cause.is_empty());
+    assert!(error.suggested_action.is_some());
+    check(&state, &ids, [false, false]).await;
+    let audio = root.path().join("wrong-kind.wav");
+    assert!(std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.5",
+            "-y"
+        ])
+        .arg(&audio)
+        .status()
+        .unwrap()
+        .success());
+    let wrong_kind = dispatch(
+        &state,
+        "media.relink",
+        json!({"asset": ids[0], "path": audio}),
+        test_actor(),
+    )
+    .await;
+    assert!(!wrong_kind.ok);
+    let error = wrong_kind.error.unwrap();
+    assert_eq!(error.code, "invalid_args");
+    assert!(error.message.contains("kind mismatch"));
+    assert!(!error.cause.is_empty());
+    assert!(error.suggested_action.is_some());
+    check(&state, &ids, [false, false]).await;
+    let mut events = state.events.subscribe();
+    let relinked = dispatch(
+        &state,
+        "media.relink",
+        json!({"asset":ids[0], "path":moved}),
+        test_actor(),
+    )
+    .await;
+    assert!(relinked.ok, "{:?}", relinked.error);
+    let reply = relinked.result.unwrap();
+    assert_eq!(reply["asset"], ids[0]);
+    assert_eq!(reply["old_path"], canonical_original);
+    let event = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            crate::events::Event::OpApplied { op } if op.verb == "media.relink" => Some(op),
+            _ => None,
+        })
+        .expect("relink publishes its operation");
+    assert_eq!(event.args["asset"], ids[0]);
+    assert_eq!(event.args["path"], canonical_moved);
+    check(&state, &ids, [true, false]).await;
+    let project = assets(&state).await;
+    assert_eq!(project[&ids[0]]["path"], canonical_moved);
+    assert_eq!(project[&ids[1]]["path"], canonical_original);
+    check(&state, &ids, [true, false]).await;
+    let last = dispatch(
+        &state,
+        "media.relink",
+        json!({"asset":ids[1], "path":moved}),
+        test_actor(),
+    )
+    .await;
+    assert!(last.ok, "{:?}", last.error);
+    check(&state, &ids, [true, true]).await;
+}

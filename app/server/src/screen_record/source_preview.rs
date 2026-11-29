@@ -56,15 +56,16 @@ impl PreviewOwner {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "source preview is unavailable while a recording owns capture devices",
-                "stop or finalize the active recording before starting a native preview",
-            ));
+                "an active recording is using the capture devices",
+            ).with_suggested_action("Call screen_record.stop for the active recording, then start the source preview again in Recorder."));
         }
         if region.is_some() && !matches!(&request.source, SourcePreviewSource::Monitor { .. }) {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "a region preview requires an exact selected display",
                 "window and portal previews cannot safely apply desktop coordinates",
-            ));
+            )
+            .with_suggested_action("Choose a display before selecting an area to preview."));
         }
         let commands = self.lifecycle.start(request).map_err(record_err)?;
         self.region = region;

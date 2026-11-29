@@ -13,13 +13,14 @@ const LABELS: Record<string, string> = {
   import_chain: 'Preparing media',
   screen_record_export: 'Exporting recording',
   enrich: 'Analyzing media',
-  diarize: 'Labelling speakers',
+  diarize: 'Labeling speakers',
   media_intelligence: 'Preparing search',
   recipe: 'Running recipe',
   autopilot: 'Running autopilot',
   bundle: 'Making social versions',
   asset_generate: 'Generating media',
   screen_record_copy_raw: 'Copying recording',
+  screen_record_take_refresh: 'Updating recording video',
   screen_record_stop: 'Saving recording',
   screen_record_polish: 'Polishing recording',
   recording_recovery: 'Preparing interrupted recording',
@@ -52,11 +53,12 @@ const TASK_NAMES: Record<string, string> = {
   judge: 'Output review',
   import_chain: 'Media import',
   media_intelligence: 'Search preparation',
-  diarize: 'Speaker labelling',
+  diarize: 'Speaker labeling',
   recipe: 'Recipe run',
   asset_generate: 'Generation',
   screen_record_export: 'Recording export',
   screen_record_copy_raw: 'Recording copy',
+  screen_record_take_refresh: 'Recording video update',
   screen_record_stop: 'Recording save',
   screen_record_polish: 'Recording polish',
   recording_recovery: 'Recording preparation',
@@ -69,6 +71,9 @@ const TASK_NAMES: Record<string, string> = {
   portable_package: 'Project copy',
   'verify-rerun': 'Output check',
 }
+
+/** Every job kind the status bar names (the test of the "finished with problems" sentences walks this list). */
+export const JOB_TASK_KINDS: readonly string[] = Object.keys(TASK_NAMES)
 
 export function jobTaskName(kind: string): string {
   if (kind === 'reframe' || kind === 'reframe-direct' || (kind.startsWith('reframe-') && kind !== 'reframe-qc')) return 'Reframe'

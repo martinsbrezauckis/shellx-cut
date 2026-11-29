@@ -15,22 +15,13 @@ fn screenshot_name(prefix: &str) -> String {
 // ui.* handlers — WS relay to the connected UI client (ui_bridge.rs)
 // ---------------------------------------------------------------------------
 
-/// ui.state{} — last state the UI client pushed; no_ui_client if never seen.
+/// ui.state{} — selected window's last push, or a plain waiting message.
 pub(super) async fn ui_state(state: &AppState) -> Result<VerbResult, CutError> {
-    let client_count = state.ui_bridge.client_count();
-    if client_count == 0 {
+    let snapshot = state.ui_bridge.selected_state();
+    if snapshot.get("ui_clients").is_none() {
         return Err(no_ui_client());
     }
-    match state.ui_state.read().await.clone() {
-        Some(mut s) => {
-            if let Some(object) = s.as_object_mut() {
-                object.insert("connected".into(), json!(true));
-                object.insert("ui_clients".into(), json!(client_count));
-            }
-            Ok(VerbResult::ok(s))
-        }
-        None => Err(no_ui_client()),
-    }
+    Ok(VerbResult::ok(snapshot))
 }
 
 /// Shared actionable "no UI connected" error (public verb contract ui.screenshot).
@@ -83,6 +74,17 @@ fn screenshot_capture_error(reply: &Value) -> CutError {
     )
 }
 
+fn relay_failure(window: Value, error: CutError) -> VerbResult {
+    VerbResult {
+        ok: false,
+        result: Some(json!({"window": window})),
+        op_ids: None,
+        warnings: None,
+        project_revision: None,
+        error: Some(error),
+    }
+}
+
 /// ui.screenshot{inline?} — ask the UI client to capture its own app root
 /// and relay the PNG back (UI contract: a verification PRIMITIVE).
 pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbResult, CutError> {
@@ -94,7 +96,7 @@ pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbR
     let a: Args = parse_args(args)?;
     let reply = state
         .ui_bridge
-        .request(json!({"type": "screenshot_request"}))
+        .request_visible(json!({"type": "screenshot_request"}))
         .await
         .map_err(|e| {
             if e.code == error_codes::NO_UI_CLIENT {
@@ -103,50 +105,63 @@ pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbR
                 e
             }
         })?;
-    let b64 = reply
-        .get("png_base64")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| screenshot_capture_error(&reply))?;
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|e| {
-            CutError::new(
+    let window = reply["window"].clone();
+    let outcome: Result<VerbResult, CutError> = async {
+        let b64 = reply
+            .get("png_base64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| screenshot_capture_error(&reply))?;
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| {
+                CutError::new(
                 error_codes::JOB_FAILED,
-                "UI sent invalid base64",
+                "The screenshot could not be read",
                 e.to_string(),
             )
-        })?;
-    // Persist next to the project (frames/) or tmp when nothing is open.
-    // Item 140 sweep: inside a project the folder is created only through
-    // plain folders and the file is replaced by name, never written in place.
-    let name = screenshot_name("ui");
-    let path = match project_paths(state).await {
-        Ok((dir, _r, _p)) => {
-            let frames =
-                crate::output_paths::ensure_plain_project_relative_dir(&dir, Path::new("frames"))?;
-            let path = frames.join(&name);
-            crate::output_paths::write_output_atomic(&path, &bytes)?;
-            path
+            .with_suggested_action(
+                "Try ui.screenshot again; if it still fails, report the problem with its details.",
+            )
+            })?;
+        // Persist next to the project (frames/) or tmp when nothing is open.
+        // Item 140 sweep: inside a project the folder is created only through
+        // plain folders and the file is replaced by name, never written in place.
+        let name = screenshot_name("ui");
+        let path = match project_paths(state).await {
+            Ok((dir, _r, _p)) => {
+                let frames = crate::output_paths::ensure_plain_project_relative_dir(
+                    &dir,
+                    Path::new("frames"),
+                )?;
+                let path = frames.join(&name);
+                crate::output_paths::write_output_atomic(&path, &bytes)?;
+                path
+            }
+            Err(_) => {
+                let dir = state.screenshot_temp_dir()?;
+                let path = dir.join(&name);
+                std::fs::write(&path, &bytes)?;
+                path
+            }
+        };
+        let mut result = json!({"path": path, "mime": "image/png", "window": reply["window"]});
+        if a.inline {
+            result["base64"] = json!(b64);
         }
-        Err(_) => {
-            let dir = state.screenshot_temp_dir()?;
-            let path = dir.join(&name);
-            std::fs::write(&path, &bytes)?;
-            path
+        // UI contract: panels the DOM-capture lib can't render (e.g. <video>) are
+        // composited client-side from live pixels and NOTED in the metadata —
+        // pass the client's notes through so the caller sees what was composited.
+        if let Some(notes) = reply.get("notes") {
+            result["notes"] = notes.clone();
         }
-    };
-    let mut result = json!({"path": path, "mime": "image/png"});
-    if a.inline {
-        result["base64"] = json!(b64);
+        Ok(VerbResult::ok(result))
     }
-    // UI contract: panels the DOM-capture lib can't render (e.g. <video>) are
-    // composited client-side from live pixels and NOTED in the metadata —
-    // pass the client's notes through so the caller sees what was composited.
-    if let Some(notes) = reply.get("notes") {
-        result["notes"] = notes.clone();
-    }
-    Ok(VerbResult::ok(result))
+    .await;
+    Ok(match outcome {
+        Ok(result) => result,
+        Err(error) => relay_failure(window, error),
+    })
 }
 
 /// debug.screenshot{monitor?, window?, inline?} — SERVER-SIDE screenshot of the actual
@@ -182,11 +197,29 @@ pub(super) async fn debug_screenshot(
         crate::screen_record::capture_screenshot_png(&path_c, monitor, window)
     })
     .await
-    .map_err(|e| CutError::new(error_codes::IO, "screenshot task panicked", e.to_string()))??;
+    .map_err(|e| {
+        CutError::new(
+            error_codes::IO,
+            "The screenshot failed unexpectedly",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Try debug.screenshot again; if it still fails, report the problem with its details.",
+        )
+    })??;
     let mut result = json!({"path": path, "width": w, "height": h, "mime": "image/png"});
     if a.inline {
-        let bytes = std::fs::read(&path)
-            .map_err(|e| CutError::new(error_codes::IO, "read screenshot png", e.to_string()))?;
+        let bytes = std::fs::read(&path).map_err(|e| {
+            CutError::new(
+                error_codes::IO,
+                "The screenshot could not be read",
+                e.to_string(),
+            )
+            .with_suggested_action(format!(
+                "Check access to {}, then try debug.screenshot again.",
+                path.display()
+            ))
+        })?;
         use base64::Engine;
         result["png_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
         result["bytes"] = json!(bytes.len());
@@ -202,7 +235,7 @@ fn bounded_ui_message(value: Option<&Value>, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// ui.open / ui.playhead / ui.select / ui.highlight — request the newest UI
+/// ui.open / ui.playhead / ui.select / ui.highlight — request the selected UI
 /// client, then return only after that exact socket reports committed,
 /// observable state. A rejection remains a universal `ok:false` envelope but
 /// carries the structured `applied:false` result for diagnosis.
@@ -213,43 +246,42 @@ pub(super) async fn ui_forward(
 ) -> Result<VerbResult, CutError> {
     let reply = state
         .ui_bridge
-        .request(json!({"type": "ui_command", "verb": verb, "args": args.clone()}))
+        .request_visible(json!({"type": "ui_command", "verb": verb, "args": args.clone()}))
         .await
         .map_err(|error| {
-            if error.code == error_codes::NO_UI_CLIENT {
+            if error.code == error_codes::NO_UI_CLIENT && verb != "ui.update" {
                 no_ui_client()
             } else {
                 error
             }
         })?;
-    let request_id = reply
-        .get("request_id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            CutError::new(
+    let request_id = match reply.get("request_id").and_then(Value::as_u64) {
+        Some(id) => id,
+        None => return Ok(relay_failure(reply["window"].clone(), CutError::new(
                 error_codes::JOB_FAILED,
-                "UI client returned a malformed command result",
-                "ui_command_result lacked a numeric request_id",
+                "The command returned an incomplete response",
+                "the response did not include a valid request id",
             )
-        })?;
-    let applied = reply
-        .get("applied")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| {
-            CutError::new(
+            .with_suggested_action("Try the command again; if it still fails, report the problem with the command name."))),
+    };
+    let applied = match reply.get("applied").and_then(Value::as_bool) {
+        Some(applied) => applied,
+        None => return Ok(relay_failure(reply["window"].clone(), CutError::new(
                 error_codes::JOB_FAILED,
-                "UI client returned a malformed command result",
-                "ui_command_result lacked applied:true|false",
+                "The command returned an incomplete response",
+                "the response did not say whether the command was applied",
             )
-        })?;
+            .with_suggested_action("Check the screen before retrying; if the problem continues, report it with the command name."))),
+    };
     let mut result = json!({
         "applied": applied,
         "verb": verb,
         "request_id": request_id,
         "requested": args,
         "state": reply.get("state").cloned().unwrap_or(Value::Null),
+        "window": reply["window"],
     });
-    for field in ["surface", "selector"] {
+    for field in ["surface", "selector", "changed", "keymap", "update"] {
         if let Some(value) = reply.get(field) {
             result[field] = value.clone();
         }
@@ -280,12 +312,13 @@ pub(super) async fn ui_forward(
         ui_error.and_then(|error| error.get("suggested_action")),
         "inspect ui.state and available_surface_ids, then retry a valid visible target",
     );
-    let error = CutError::new(
-        code,
-        message,
-        format!("the connected UI returned applied:false for {verb} request {request_id}"),
-    )
-    .with_suggested_action(suggested_action);
+    // The page may name the plain reason (a greyed control's sentence); without
+    // one the cause says where the refusal came from, as before.
+    let cause = bounded_ui_message(
+        ui_error.and_then(|error| error.get("cause")),
+        &format!("the connected UI returned applied:false for {verb} request {request_id}"),
+    );
+    let error = CutError::new(code, message, cause).with_suggested_action(suggested_action);
     result["error"] = serde_json::to_value(&error)?;
     Ok(VerbResult {
         ok: false,
@@ -376,7 +409,6 @@ pub(super) async fn system_fetch_tool(
     struct Args {
         tool: String,
         #[serde(default)]
-        #[allow(dead_code)] // recorded on the job below for the audit trail
         rationale: Option<String>,
         /// The person agreed to the download offer (publisher, licence, size).
         #[serde(default)]
@@ -385,7 +417,7 @@ pub(super) async fn system_fetch_tool(
     let a: Args = parse_args(args)?;
     // Windows: Microsoft's Visual C++ runtime (vc_runtime.rs owns it).
     if a.tool == crate::vc_runtime::TOOL_ID {
-        return fetch_vc_runtime(state);
+        return fetch_vc_runtime(state, a.rationale.as_deref());
     }
     // Fail fast on an unknown tool id (the registry is the allow-list; the verb
     // schema also enum-restricts it, but we never trust only the schema).
@@ -413,7 +445,9 @@ pub(super) async fn system_fetch_tool(
         return Err(crate::fetch::consent_required(offer.as_ref()));
     }
 
-    let job = state.jobs.create("fetch_tool");
+    let job = state
+        .jobs
+        .create_with_rationale("fetch_tool", a.rationale.as_deref());
     let job_id = job.job_id.clone();
     let tool = a.tool.clone();
     let st = state.clone();
@@ -447,8 +481,11 @@ pub(super) async fn system_fetch_tool(
                 // If the user reached Download because a previously chosen FFmpeg
                 // went missing, clear the stale override so the newly downloaded
                 // app-data build takes effect at the re-scan below.
+                let mut warnings: Vec<cut_core::VerbWarning> = Vec::new();
                 if crate::doctor::chosen_ffmpeg::missing_chosen_path().is_some() {
-                    let _ = cut_media::toolpath::write_override_setting(None);
+                    warnings.extend(stale_ffmpeg_choice_warning(
+                        cut_media::toolpath::write_override_setting(None),
+                    ));
                 }
                 // Re-scan so the doctor card flips missing→bundled-or-appdata and
                 // doctor_updated fires (the wizard updates live).
@@ -468,24 +505,42 @@ pub(super) async fn system_fetch_tool(
                         )
                     })
                     .unwrap_or(false);
-                st.jobs.finish(
-                    &jid,
-                    json!({
-                        "tool": install.tool,
-                        "installed_dir": install.installed_dir,
-                        "version": install.version,
-                        "sha256": install.sha256,
-                        "source_url": install.source_url,
-                        "bytes": install.bytes,
-                        "ffmpeg_ok_after": ffmpeg_ok,
-                        "limitation": offer.as_ref().and_then(|o| o.limitation.clone()),
-                    }),
-                );
+                let mut result = json!({
+                    "tool": install.tool,
+                    "installed_dir": install.installed_dir,
+                    "version": install.version,
+                    "sha256": install.sha256,
+                    "source_url": install.source_url,
+                    "bytes": install.bytes,
+                    "ffmpeg_ok_after": ffmpeg_ok,
+                    "limitation": offer.as_ref().and_then(|o| o.limitation.clone()),
+                });
+                if warnings.is_empty() {
+                    st.jobs.finish(&jid, result);
+                } else {
+                    result["warnings"] = json!(warnings);
+                    st.jobs.finish_with_warnings(&jid, result);
+                }
             }
             Err(e) => st.jobs.fail(&jid, e),
         }
     });
     Ok(VerbResult::ok(json!({"job_id": job_id, "tool": a.tool})))
+}
+
+/// The warning for a stale FFmpeg choice that could not be cleared after a
+/// download: the new build may then not be the one used. `None` when it cleared.
+pub(super) fn stale_ffmpeg_choice_warning(
+    cleared: std::io::Result<()>,
+) -> Option<cut_core::VerbWarning> {
+    let error = cleared.err()?;
+    Some(cut_core::VerbWarning {
+        code: "ffmpeg_choice_not_cleared".into(),
+        message: format!(
+            "FFmpeg was downloaded, but your earlier FFmpeg choice, which no longer exists, could not be cleared ({error}), so the new download may not be used. Reset the video tool to automatic (system.set_ffmpeg with path null, or the video tool setting in Settings)."
+        ),
+        detail: Default::default(),
+    })
 }
 
 /// `system.fetch_tool {tool:"vc-runtime"}`: install
@@ -494,16 +549,19 @@ pub(super) async fn system_fetch_tool(
 /// accepts it as Microsoft's, and waits while Windows asks the PERSON for
 /// administrator permission; the result says installed, declined, cannot be
 /// approved by this account, download failed, signature failed or restart needed.
-fn fetch_vc_runtime(state: &AppState) -> Result<VerbResult, CutError> {
+fn fetch_vc_runtime(state: &AppState, rationale: Option<&str>) -> Result<VerbResult, CutError> {
     let current = crate::vc_runtime::status();
     if !current.applicable {
         return Err(CutError::new(
             error_codes::UNSUPPORTED_PLATFORM,
             "The Microsoft Visual C++ runtime is only needed on Windows",
             format!("this is {}", std::env::consts::OS),
+        )
+        .with_suggested_action(
+            "Continue without installing this Windows runtime on this computer.",
         ));
     }
-    let job = state.jobs.create("fetch_tool");
+    let job = state.jobs.create_with_rationale("fetch_tool", rationale);
     let job_id = job.job_id.clone();
     let st = state.clone();
     state.jobs.spawn(&job_id, async move {
@@ -569,7 +627,6 @@ pub(super) async fn system_setup_perception(
         #[serde(default = "default_true")]
         warm_model: bool,
         #[serde(default)]
-        #[allow(dead_code)] // recorded on the job for the audit trail
         rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
@@ -578,7 +635,9 @@ pub(super) async fn system_setup_perception(
     // refusal points at its tools-list entry and its install verb.
     crate::vc_runtime::require_for("Captions and transcription")?;
 
-    let job = state.jobs.create("setup_perception");
+    let job = state
+        .jobs
+        .create_with_rationale("setup_perception", a.rationale.as_deref());
     let job_id = job.job_id.clone();
     let st = state.clone();
     let jobs = state.jobs.clone();
@@ -652,7 +711,9 @@ pub(super) async fn system_setup_perception(
                     "perception_ok_after": sidecar_ok,
                     "warnings": warnings,
                 });
-                if model_preparation_failed || extras_missing || installation_record_failed {
+                if let Some(error) = setup_readiness_error(&report.cards, "perception") {
+                    st.jobs.fail(&jid, error);
+                } else if model_preparation_failed || extras_missing || installation_record_failed {
                     st.jobs.finish_with_warnings(&jid, result);
                 } else {
                     st.jobs.finish(&jid, result);
@@ -662,6 +723,81 @@ pub(super) async fn system_setup_perception(
         }
     });
     Ok(VerbResult::ok(json!({"job_id": job_id})))
+}
+
+// Shared setup decisions, kept together so a completed download and the
+// readiness reported to the person cannot drift apart.
+fn matte_setup_prerequisites(cards: &[crate::doctor::Card]) -> Result<(), CutError> {
+    for id in ["ffmpeg", "ffprobe"] {
+        if cards
+            .iter()
+            .any(|card| card.id == id && card.status == crate::doctor::CardStatus::Missing)
+        {
+            return Err(CutError::new(
+                error_codes::TOOL_MISSING,
+                "Background removal needs the video tools before it can be set up.",
+                format!("The required video tool {id} is missing."),
+            ).with_requirement(id).with_suggested_action(
+                "Install or select Video processing in Settings, then try background removal again.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn setup_readiness_error(cards: &[crate::doctor::Card], card_id: &str) -> Option<CutError> {
+    let missing_video = matches!(card_id, "matte" | "matte_premium")
+        .then(|| matte_setup_prerequisites(cards).err())
+        .flatten();
+    if missing_video.is_some() {
+        return missing_video;
+    }
+    let card = cards.iter().find(|card| card.id == card_id);
+    if card.is_some_and(|card| card.status == crate::doctor::CardStatus::Ok) {
+        return None;
+    }
+    let (name, action) = match card_id {
+        "perception" => ("Captions and transcription", "Re-scan in Settings > AI & transcription, then repair or install captions again."),
+        "matte_premium" => ("Cleaner background removal", "Re-scan in Settings > AI & transcription, then repair the tool or use standard background removal."),
+        _ => ("Background removal", "Re-scan in Settings > AI & transcription, then install or repair the required tools and try again."),
+    };
+    let cause = card
+        .and_then(|card| card.hint.clone())
+        .unwrap_or_else(|| format!("The readiness check for {name} did not confirm it is ready."));
+    Some(
+        CutError::new(
+            error_codes::JOB_FAILED,
+            format!("{name} is not ready. {cause}"),
+            cause,
+        )
+        .with_suggested_action(action),
+    )
+}
+
+fn save_ready_matte_choice(
+    cards: &[crate::doctor::Card],
+    card_id: &str,
+    path: &str,
+    save: fn(Option<&str>) -> Result<(), CutError>,
+) -> Result<(), CutError> {
+    if let Some(error) = setup_readiness_error(cards, card_id) {
+        return Err(error);
+    }
+    save(Some(path))
+}
+
+fn finish_setup_after_scan(
+    jobs: &crate::jobs::JobManager,
+    job_id: &str,
+    cards: &[crate::doctor::Card],
+    card_id: &str,
+    result: Value,
+) {
+    if let Some(error) = setup_readiness_error(cards, card_id) {
+        jobs.fail(job_id, error);
+    } else {
+        jobs.finish(job_id, result);
+    }
 }
 
 /// `system.setup_matte {path?, rationale?}` — make AI background removal usable
@@ -691,12 +827,15 @@ pub(super) async fn system_setup_matte(
         #[serde(default)]
         accept_noncommercial: Option<bool>,
         #[serde(default)]
-        #[allow(dead_code)] // recorded for the audit trail
         rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
+    let rationale = a.rationale.clone();
     let model = a.model.unwrap_or_default();
     let browse = a.path.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let setup_report = state.doctor_rescan().await;
+    matte_setup_prerequisites(&setup_report.cards)?;
 
     // A supplied prepared runtime owns the standard RVM path. It is already
     // hash-verified by Cut, so setup must report readiness without writing into
@@ -706,14 +845,18 @@ pub(super) async fn system_setup_matte(
             return Err(CutError::new(
                 error_codes::SIDECAR,
                 "prepared native runtime does not admit the MatAnyone2/SAM2 matte stack",
-                "use the standard RVM model supplied by the prepared runtime",
-            ));
+                "the prepared runtime contains RVM and cannot run the selected MatAnyone2 model",
+            )
+            .with_suggested_action("Choose model:rvm in system.setup_matte."));
         }
         if browse.is_some() {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "prepared native runtime fixes the RVM model identity",
-                "remove path; the prepared runtime does not accept a mutable matte model override",
+                "the prepared runtime fixes the matte model file, so path cannot override it",
+            )
+            .with_suggested_action(
+                "Omit path from system.setup_matte to use the prepared RVM model.",
             ));
         }
         let report = state.doctor_rescan().await;
@@ -723,6 +866,9 @@ pub(super) async fn system_setup_matte(
             .find(|card| card.id == "matte")
             .map(|card| matches!(card.status, crate::doctor::CardStatus::Ok))
             .unwrap_or(false);
+        if let Some(error) = setup_readiness_error(&report.cards, "matte") {
+            return Err(error);
+        }
         return Ok(VerbResult::ok(json!({
             "model": "rvm",
             "source": "prepared-native-runtime",
@@ -748,14 +894,32 @@ pub(super) async fn system_setup_matte(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         format!("'{p}' is not a file"),
-                        "point at an existing matanyone2 .pth, or omit path to download it",
-                    ));
+                        "the selected MatAnyone2 model file does not exist at path",
+                    ).with_suggested_action("Pass path to an existing MatAnyone2 .pth file, or omit path in system.setup_matte to download it."));
                 }
-                crate::matte::write_matanyone_model_setting(Some(p))?;
-                let report = state.doctor_rescan().await;
+                let candidate = std::path::PathBuf::from(p);
+                let addr = setup_report.addr.clone();
+                let report = run_blocking("check chosen background removal model", move || {
+                    Ok(crate::doctor::scan_with_matte_candidate(
+                        addr, &candidate, true,
+                    ))
+                })
+                .await?;
+                let doctor = serde_json::to_value(&report)?;
+                save_ready_matte_choice(
+                    &report.cards,
+                    "matte_premium",
+                    p,
+                    crate::matte::write_matanyone_model_setting,
+                )?;
+                state.doctor_cache.invalidate();
+                let st = state.clone();
+                tokio::spawn(async move {
+                    st.doctor_rescan().await;
+                });
                 return Ok(VerbResult::ok(json!({
                     "model": "matanyone", "source": "browse", "path": p,
-                    "doctor": serde_json::to_value(report)?,
+                    "doctor": doctor,
                 })));
             }
             // CONSENT GATE: the weights are non-commercial — require explicit accept.
@@ -765,7 +929,7 @@ pub(super) async fn system_setup_matte(
                     "MatAnyone2 (the premium background-removal model) is licensed NON-COMMERCIALLY \
                      under the NTU S-Lab License 1.0. ShellX Cut ships only the integration; the \
                      weights are downloaded to YOUR machine on YOUR consent and responsibility.",
-                    "the premium matte requires explicit consent to the non-commercial licence",
+                    "the premium matte requires explicit consent to the non-commercial license",
                 )
                 .with_suggested_action(
                     "re-run system.setup_matte{model:\"matanyone\", accept_noncommercial:true} to download it",
@@ -782,7 +946,9 @@ pub(super) async fn system_setup_matte(
             // Windows: torch needs Microsoft's Visual C++ runtime first.
             crate::vc_runtime::require_for("Cleaner background removal")?;
             // Consented install: several GB of tools + 141 MB MatAnyone2 + 646 MB SAM2 weights.
-            let job = state.jobs.create("setup_matte");
+            let job = state
+                .jobs
+                .create_with_rationale("setup_matte", rationale.as_deref());
             let job_id = job.job_id.clone();
             let st = state.clone();
             let jobs = state.jobs.clone();
@@ -829,8 +995,11 @@ pub(super) async fn system_setup_matte(
                             .find(|c| c.id == "matte_premium")
                             .map(|c| matches!(c.status, crate::doctor::CardStatus::Ok))
                             .unwrap_or(false);
-                        st.jobs.finish(
+                        finish_setup_after_scan(
+                            &st.jobs,
                             &jid,
+                            &report.cards,
+                            "matte_premium",
                             json!({
                                 "model": "matanyone",
                                 "venv_python": o.venv_python,
@@ -856,18 +1025,57 @@ pub(super) async fn system_setup_matte(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         format!("'{p}' is not a file"),
-                        "point at an existing RVM .onnx model file, or omit path to download it",
-                    ));
+                        "the selected RVM model file does not exist at path",
+                    ).with_suggested_action("Pass path to an existing RVM .onnx file, or omit path in system.setup_matte to download it."));
                 }
-                crate::matte::write_model_setting(Some(p))?;
-                let report = state.doctor_rescan().await;
+                let candidate = std::path::PathBuf::from(p);
+                let addr = setup_report.addr.clone();
+                let report = run_blocking("check chosen background removal model", move || {
+                    Ok(crate::doctor::scan_with_matte_candidate(
+                        addr, &candidate, false,
+                    ))
+                })
+                .await?;
+                let doctor = serde_json::to_value(&report)?;
+                save_ready_matte_choice(
+                    &report.cards,
+                    "matte",
+                    p,
+                    crate::matte::write_model_setting,
+                )?;
+                state.doctor_cache.invalidate();
+                let st = state.clone();
+                tokio::spawn(async move {
+                    st.doctor_rescan().await;
+                });
                 return Ok(VerbResult::ok(json!({
                     "model": "rvm", "source": "browse", "path": p,
-                    "doctor": serde_json::to_value(report)?,
+                    "doctor": doctor,
                 })));
             }
+            // This setup supplies only the model; captions setup supplies its runtime.
+            if setup_report
+                .cards
+                .iter()
+                .find(|card| card.id == "matte")
+                .is_some_and(|card| {
+                    ["onnxruntime", "numpy", "pillow"]
+                        .iter()
+                        .any(|key| card.details.get(*key).and_then(Value::as_bool) == Some(false))
+                })
+            {
+                return Err(CutError::new(
+                    error_codes::TOOL_MISSING,
+                    "Background removal needs the captions tools before it can be set up.",
+                    "The tools needed to run background removal are not installed completely.",
+                )
+                .with_requirement("captions_runtime")
+                .with_suggested_action("Install or repair captions in Settings > AI & transcription, then try background removal again."));
+            }
             // One-click download: a progress job (the model is ~14 MB).
-            let job = state.jobs.create("setup_matte");
+            let job = state
+                .jobs
+                .create_with_rationale("setup_matte", rationale.as_deref());
             let job_id = job.job_id.clone();
             let st = state.clone();
             let jobs = state.jobs.clone();
@@ -902,8 +1110,11 @@ pub(super) async fn system_setup_matte(
                             .find(|c| c.id == "matte")
                             .map(|c| matches!(c.status, crate::doctor::CardStatus::Ok))
                             .unwrap_or(false);
-                        st.jobs.finish(
+                        finish_setup_after_scan(
+                            &st.jobs,
                             &jid,
+                            &report.cards,
+                            "matte",
                             json!({ "model": model.display().to_string(), "matte_ready": ready }),
                         );
                     }
@@ -973,5 +1184,282 @@ mod screenshot_error_tests {
         let e = screenshot_capture_error(&reply);
         assert_eq!(e.message, "UI client returned no image");
         assert!(e.cause.contains("lacked png_base64"), "cause: {}", e.cause);
+    }
+}
+
+#[cfg(test)]
+mod setup_readiness_tests {
+    use super::*;
+    use crate::doctor::{Card, CardStatus};
+
+    fn card(id: &str, status: CardStatus, hint: &str) -> Card {
+        Card {
+            id: id.into(),
+            kind: id.into(),
+            status,
+            source: None,
+            version: None,
+            hint: Some(hint.into()),
+            details: json!({}),
+        }
+    }
+
+    #[test]
+    fn missing_video_tool_refuses_before_creating_a_job() {
+        let jobs = crate::jobs::JobManager::new(crate::events::EventBus::new());
+        let cards = [card("ffmpeg", CardStatus::Missing, "Video tool is missing")];
+        let error = matte_setup_prerequisites(&cards).expect_err("missing video tool must refuse");
+        assert!(!error.cause.is_empty());
+        assert!(error
+            .suggested_action
+            .as_ref()
+            .is_some_and(|s| !s.is_empty()));
+        assert!(jobs.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn matte_verb_with_missing_video_tool_creates_no_job() {
+        const CHILD: &str = "CUT_MATTE_MISSING_VIDEO_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "dispatch::ui_system::setup_readiness_tests::matte_verb_with_missing_video_tool_creates_no_job", "--nocapture"])
+                .env(CHILD, "1")
+                .env("SHELLX_CUT_HOME", home.path())
+                .env("HOME", home.path())
+                .env("XDG_DATA_HOME", home.path())
+                .env("SHELLX_CUT_FFMPEG", home.path().join("missing-video-tool"))
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let state = AppState::new();
+        let actor = Actor {
+            kind: cut_core::ActorKind::Agent,
+            name: "test".into(),
+            via: "test".into(),
+            request: None,
+        };
+        let error = system_setup_matte(&state, json!({}), actor)
+            .await
+            .expect_err("missing video tool must refuse");
+        assert!(error.cause.contains("ffmpeg"), "{error:?}");
+        assert!(error
+            .suggested_action
+            .as_ref()
+            .is_some_and(|s| !s.is_empty()));
+        assert!(state.jobs.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refused_browse_keeps_previous_model_choice() {
+        const CHILD: &str = "CUT_BROWSE_REFUSAL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "dispatch::ui_system::setup_readiness_tests::refused_browse_keeps_previous_model_choice", "--nocapture"])
+                .env(CHILD, "1")
+                .env("SHELLX_CUT_HOME", home.path())
+                .env("HOME", home.path())
+                .env("XDG_DATA_HOME", home.path())
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let chosen = home.join("chosen.model");
+        let previous = home.join("previous.model");
+        std::fs::write(&chosen, b"candidate").unwrap();
+        std::fs::write(&previous, b"previous").unwrap();
+        let state = AppState::new();
+        for premium in [false, true] {
+            for prior in [None, previous.to_str()] {
+                let write = if premium {
+                    crate::matte::write_matanyone_model_setting
+                } else {
+                    crate::matte::write_model_setting
+                };
+                let read = if premium {
+                    crate::matte::read_matanyone_model_setting
+                } else {
+                    crate::matte::read_model_setting
+                };
+                write(prior).unwrap();
+                let actor = Actor {
+                    kind: cut_core::ActorKind::Agent,
+                    name: "test".into(),
+                    via: "test".into(),
+                    request: None,
+                };
+                let args =
+                    json!({"model": if premium { "matanyone" } else { "rvm" }, "path": chosen});
+                let error = system_setup_matte(&state, args, actor)
+                    .await
+                    .expect_err("unavailable runtime must refuse");
+                assert_eq!(
+                    error.code,
+                    error_codes::JOB_FAILED,
+                    "must reach the final readiness check: {error:?}"
+                );
+                assert!(!error.cause.is_empty());
+                assert!(error
+                    .suggested_action
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty()));
+                assert_eq!(
+                    read(),
+                    prior.map(std::path::PathBuf::from),
+                    "refusal changed saved choice for premium={premium}"
+                );
+                let id = if premium { "matte_premium" } else { "matte" };
+                save_ready_matte_choice(
+                    &[card(id, CardStatus::Ok, "")],
+                    id,
+                    chosen.to_str().unwrap(),
+                    write,
+                )
+                .unwrap();
+                assert_eq!(read(), Some(chosen.clone()), "ready choice must be saved");
+                write(prior).unwrap();
+                let job = state.jobs.create("setup_matte");
+                finish_setup_after_scan(
+                    &state.jobs,
+                    &job.job_id,
+                    &[card(
+                        id,
+                        CardStatus::Degraded,
+                        "The installation is incomplete",
+                    )],
+                    id,
+                    json!({}),
+                );
+                let failure = state.jobs.get(&job.job_id).unwrap();
+                assert_eq!(failure.state, crate::jobs::JobState::Failed);
+                let failure = failure.error.unwrap();
+                assert!(!failure.cause.is_empty());
+                assert!(failure
+                    .suggested_action
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty()));
+                assert_eq!(
+                    read(),
+                    prior.map(std::path::PathBuf::from),
+                    "failed job changed saved choice"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ready_browse_saves_both_model_choices() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "CUT_BROWSE_READY_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let python = home.path().join("python");
+            std::fs::write(&python, "#!/bin/sh\nprintf '%s\n' 'cuda True' '__cut_import_probe:{\"onnxruntime\":true,\"numpy\":true,\"PIL\":true}'\n").unwrap();
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let runner = home.path().join("runner.py");
+            std::fs::write(&runner, "# test runner").unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "dispatch::ui_system::setup_readiness_tests::ready_browse_saves_both_model_choices", "--nocapture"])
+                .env(CHILD, "1").env("HOME", home.path()).env("XDG_DATA_HOME", home.path())
+                .env("SHELLX_CUT_HOME", home.path()).env("SHELLX_CUT_PYTHON", &python)
+                .env("MATTE_RUNNER_PY", &python).env("MATTE_RUNNER_SCRIPT", &runner)
+                .env("MATANYONE_PY", &python).env("MATANYONE_RUNNER", &runner)
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let chosen = home.join("ready.model");
+        std::fs::write(&chosen, b"candidate").unwrap();
+        let state = AppState::new();
+        state.set_addr("test-address").await;
+        for premium in [false, true] {
+            let actor = Actor {
+                kind: cut_core::ActorKind::Agent,
+                name: "test".into(),
+                via: "test".into(),
+                request: None,
+            };
+            let args = json!({"model": if premium { "matanyone" } else { "rvm" }, "path": chosen});
+            let result = system_setup_matte(&state, args, actor)
+                .await
+                .expect("ready model should be accepted");
+            let read = if premium {
+                crate::matte::read_matanyone_model_setting
+            } else {
+                crate::matte::read_model_setting
+            };
+            assert_eq!(read(), Some(chosen.clone()));
+            let report = state.doctor_cached().await;
+            let id = if premium { "matte_premium" } else { "matte" };
+            let card = report.cards.iter().find(|card| card.id == id).unwrap();
+            let path_key = if premium {
+                "checkpoint_path"
+            } else {
+                "model_path"
+            };
+            assert_eq!(card.details[path_key].as_str(), chosen.to_str());
+            assert!(format!("{result:?}").contains("test-address"));
+        }
+    }
+
+    #[test]
+    fn other_optional_setup_cards_must_be_ready() {
+        for id in ["perception", "matte_premium"] {
+            for status in [
+                CardStatus::Missing,
+                CardStatus::Degraded,
+                CardStatus::Unknown,
+            ] {
+                let error =
+                    setup_readiness_error(&[card(id, status, "A required part could not run")], id)
+                        .unwrap();
+                assert!(error.cause.contains("could not run"));
+                assert!(error.suggested_action.is_some());
+            }
+            assert!(setup_readiness_error(&[card(id, CardStatus::Ok, "")], id).is_none());
+        }
+    }
+
+    #[test]
+    fn installed_but_unready_setup_fails_and_ready_setup_succeeds() {
+        let jobs = crate::jobs::JobManager::new(crate::events::EventBus::new());
+        for (status, expected) in [
+            (CardStatus::Degraded, crate::jobs::JobState::Failed),
+            (CardStatus::Ok, crate::jobs::JobState::Done),
+        ] {
+            let job = jobs.create("setup_matte");
+            let cards = [card("matte", status, "Background removal needs repair")];
+            finish_setup_after_scan(&jobs, &job.job_id, &cards, "matte", json!({}));
+            let result = jobs.get(&job.job_id).unwrap();
+            assert_eq!(result.state, expected);
+            if status != CardStatus::Ok {
+                let error = result.error.unwrap();
+                assert!(!error.cause.is_empty());
+                assert!(error
+                    .suggested_action
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty()));
+            }
+        }
     }
 }

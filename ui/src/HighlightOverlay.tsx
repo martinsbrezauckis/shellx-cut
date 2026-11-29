@@ -11,11 +11,12 @@
 // Auto-clears after duration_ms (0 = stay until cleared/replaced). Pure view, no
 // verbs, no state mutation; clicks pass through except for the dismiss button.
 //
-// Callers: App.tsx (mounts when a highlight spec is active). Deps: highlight.css.
+// Callers: App.tsx (mounts when a highlight spec is active). The ring and the chip are the
+// shared Highlight; this file keeps what only the app knows: which element a spec names, the
+// scroll, the timer, and the Escape that dismisses it.
 
 import { useEffect, useRef, useState } from 'react'
-import { Icon } from './icons'
-import './highlight.css'
+import { Highlight } from './ds/overlays'
 
 export interface HighlightSpec {
   /** Resolve the target by exactly one of these. */
@@ -30,17 +31,8 @@ export interface HighlightSpec {
   scroll?: boolean
   /** Monotonic nonce so re-highlighting the SAME target re-triggers the effect. */
   n: number
-}
-
-interface Box { top: number; left: number; width: number; height: number }
-
-function isInsideViewport(r: DOMRect): boolean {
-  return r.width > 0
-    && r.height > 0
-    && r.left >= 0
-    && r.top >= 0
-    && r.right <= window.innerWidth
-    && r.bottom <= window.innerHeight
+  /** A Manual reveal is dismissed when the person starts another action. */
+  dismissOnInteraction?: boolean
 }
 
 /** Build the CSS selector for a spec (selector wins, then clip, then panel). */
@@ -52,9 +44,11 @@ function specSelector(s: HighlightSpec): string | null {
 }
 
 export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpec | null; onClear: () => void }) {
-  const [box, setBox] = useState<Box | null>(null)
-  const [missing, setMissing] = useState(false)
-  const rafRef = useRef<number>(0)
+  // The element the spec names, or null when it is not on the page (the shared Highlight then says so).
+  const [target, setTarget] = useState<HTMLElement | null>(null)
+  const [resolved, setResolved] = useState(false)
+  const clearRef = useRef(onClear)
+  clearRef.current = onClear
 
   useEffect(() => {
     if (!spec) return
@@ -69,118 +63,67 @@ export default function HighlightOverlay({ spec, onClear }: { spec: HighlightSpe
   }, [spec, onClear])
 
   useEffect(() => {
-    if (!spec) { setBox(null); setMissing(false); return }
+    if (!spec?.dismissOnInteraction) return
+    const dismiss = () => clearRef.current()
+    const onKey = (e: KeyboardEvent) => { if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) dismiss() }
+    window.addEventListener('pointerdown', dismiss, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('keydown', onKey, true) }
+  }, [spec])
+
+  useEffect(() => {
+    if (!spec) { setTarget(null); setResolved(false); return }
     const sel = specSelector(spec)
     const el = sel ? document.querySelector<HTMLElement>(sel) : null
+    setTarget(el)
+    setResolved(true)
     if (!el) {
-      // Honest: if the target isn't found, show a centered "not found" chip
-      // briefly rather than silently doing nothing (the agent gets visible feedback).
-      setMissing(true)
-      setBox(null)
-      const t = setTimeout(onClear, 1800)
+      // Honest: a target that is not found shows a centred "not found" chip briefly
+      // rather than silently doing nothing (the agent gets visible feedback).
+      const t = setTimeout(() => clearRef.current(), 1800)
       return () => clearTimeout(t)
     }
-    setMissing(false)
     if (spec.scroll !== false) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
-
-    // Follow the target: re-measure on a rAF tick (covers timeline scroll, drawer
-    // animations, layout shifts) — cheap, only while a highlight is active. Do
-    // not paint a chip/ring until the target has actually arrived in the viewport:
-    // smooth timeline scrolling otherwise leaves a visible chip pointing at an
-    // off-screen, clipped ring.
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      if (isInsideViewport(r)) setBox({ top: r.top, left: r.left, width: r.width, height: r.height })
-      else setBox(null)
-      rafRef.current = requestAnimationFrame(measure)
-    }
-    measure()
-
     const dur = spec.duration_ms ?? 3500
-    const clearTimer = dur > 0 ? setTimeout(onClear, dur) : null
-    return () => {
-      cancelAnimationFrame(rafRef.current)
-      if (clearTimer) clearTimeout(clearTimer)
+    const clearTimer = dur > 0 ? setTimeout(() => clearRef.current(), dur) : null
+    return () => { if (clearTimer) clearTimeout(clearTimer) }
+  }, [spec])
+
+  useEffect(() => {
+    if (!spec || !target) return
+    let frame = 0
+    let seen = false
+    let hiddenFrames = 0
+    const started = performance.now()
+    const check = () => {
+      const rect = target.getBoundingClientRect()
+      const style = getComputedStyle(target)
+      const inside = target.isConnected && rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && style.visibility !== 'hidden' && style.display !== 'none'
+      const visible = inside && [[0.2, 0.2], [0.8, 0.2], [0.5, 0.5], [0.2, 0.8], [0.8, 0.8]].every(([x, y]) => {
+        const hit = document.elementsFromPoint(rect.left + rect.width * x, rect.top + rect.height * y).find((el) => !el.closest('.ds-hl'))
+        return Boolean(hit && (target.contains(hit) || hit.contains(target)))
+      })
+      if (visible) { seen = true; hiddenFrames = 0 }
+      else if (!target.isConnected || style.visibility === 'hidden' || style.display === 'none' || (seen && ++hiddenFrames >= 2) || (!seen && performance.now() - started > 1200)) { clearRef.current(); return }
+      frame = requestAnimationFrame(check)
     }
-  }, [spec, onClear])
+    frame = requestAnimationFrame(check)
+    return () => cancelAnimationFrame(frame)
+  }, [spec, target])
 
-  if (!spec) return null
-
-  if (missing) {
-    return (
-      <div className="hl-root" data-cut-highlight-missing>
-        <div className="hl-chip hl-chip--center">
-          <button
-            className="hl-close"
-            type="button"
-            data-cut-highlight-close
-            aria-label="Close highlight"
-            onClick={onClear}
-          >
-            <Icon name="close" size={14} />
-          </button>
-          <div className="hl-chip-copy">
-            <div className="hl-chip-label">{spec.label ?? 'Highlight'}</div>
-            <div className="hl-chip-desc">target not found{spec.selector ? `: ${spec.selector}` : ''}</div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-  if (!box) return null
-
-  // Ring geometry. Normally the outline sits GROW px OUTSIDE the control so it
-  // frames it. But for a control flush against the window edge (top bar, left
-  // rail, the right-edge Inspect strip) an outset ring would draw its line at a
-  // negative coord / past innerWidth — that whole side is painted off-window and
-  // never shows. This was the ShellX Canvas edge-clip bug. Fix: clamp every side
-  // to stay >= MARGIN inside the viewport, so on an edge the line simply hugs in
-  // a few px instead of disappearing. The visible rectangle is always complete.
-  const GROW = 3
-  const MARGIN = 5 // keep the 2px border + pulse spread fully on-window
-  const ringTop = Math.max(MARGIN, box.top - GROW)
-  const ringLeft = Math.max(MARGIN, box.left - GROW)
-  const ringRight = Math.min(window.innerWidth - MARGIN, box.left + box.width + GROW)
-  const ringBottom = Math.min(window.innerHeight - MARGIN, box.top + box.height + GROW)
-  const ringStyle = {
-    top: ringTop,
-    left: ringLeft,
-    width: Math.max(0, ringRight - ringLeft),
-    height: Math.max(0, ringBottom - ringTop),
-  }
-
-  // Place the chip below the box if there's room, else above; clamp horizontally.
-  const PAD = 8
-  const below = box.top + box.height + PAD
-  const above = box.top - PAD
-  const preferBelow = below + 80 < window.innerHeight
-  const chipTop = preferBelow ? below : Math.max(8, above - 72)
-  const chipLeft = Math.max(8, Math.min(box.left, window.innerWidth - 320))
-
-  const showChip = Boolean(spec.label || spec.description || spec.duration_ms === 0)
-
+  if (!spec || !resolved) return null
   return (
-    <div className="hl-root" data-cut-highlight={spec.selector ?? spec.clip ?? spec.panel ?? ''}>
-      {/* the outline (a glowing ring that pulses) — clamped to stay on-window */}
-      <div className="hl-ring" style={ringStyle} aria-hidden="true" />
-      {/* the label/description chip */}
-      {showChip && (
-        <div className="hl-chip" style={{ top: chipTop, left: chipLeft }} data-cut-highlight-chip>
-          <button
-            className="hl-close"
-            type="button"
-            data-cut-highlight-close
-            aria-label="Close highlight"
-            onClick={onClear}
-          >
-            <Icon name="close" size={14} />
-          </button>
-          <div className="hl-chip-copy">
-            <div className="hl-chip-label">{spec.label ?? 'Highlight'}</div>
-            {spec.description && <div className="hl-chip-desc">{spec.description}</div>}
-          </div>
-        </div>
-      )}
-    </div>
+    <Highlight
+      data-cut-highlight={target ? (spec.selector ?? spec.clip ?? spec.panel ?? '') : undefined}
+      data-cut-highlight-missing={target ? undefined : ''}
+      target={target}
+      label={spec.label ?? 'Highlight'}
+      description={spec.description}
+      alwaysChip={spec.duration_ms === 0}
+      notFound={target ? undefined : 'The highlighted control was not found.'}
+      onClose={onClear}
+      closeLabel="Close highlight"
+      closeProps={{ 'data-cut-highlight-close': '' }}
+    />
   )
 }

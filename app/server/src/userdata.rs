@@ -12,7 +12,7 @@
 //!
 //! Callers: projects_index.rs and library.rs. Dependencies: standard library only.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `~/.shellx-cut` — the internal app-state root (projects index + asset library).
 /// `None` when no home directory env var is set.
@@ -40,6 +40,48 @@ pub fn shellx_cut_home() -> Option<PathBuf> {
     }
 }
 
+#[path = "private_state_home.rs"]
+mod private_state_home;
+pub(crate) use private_state_home::create_private_state_home_at;
+#[cfg(unix)]
+pub(crate) use private_state_home::secure_existing_state_home_with;
+
+/// Whether an existing source resolves inside Cut's own per-user state root.
+/// An unreadable existing root is indeterminate and callers must fail closed.
+pub fn state_home_contains(source: &Path) -> Result<bool, &'static str> {
+    let Some(home) = shellx_cut_home() else {
+        return Ok(false);
+    };
+    let root = match home.canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("Cut's data folder could not be checked"),
+    };
+    let candidate = source
+        .canonicalize()
+        .map_err(|_| "the source file location could not be checked")?;
+    #[cfg(windows)]
+    {
+        fn normalized(path: &Path) -> Option<String> {
+            let mut text = path.to_str()?.replace('/', "\\").to_lowercase();
+            if let Some(rest) = text.strip_prefix("\\\\?\\unc\\") {
+                text = format!("\\\\{rest}");
+            } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+                text = rest.to_owned();
+            }
+            Some(text.trim_end_matches('\\').to_owned())
+        }
+        let root = normalized(&root).ok_or("Cut's data folder name could not be checked")?;
+        let candidate =
+            normalized(&candidate).ok_or("the source file name could not be checked")?;
+        Ok(candidate == root || candidate.starts_with(&format!("{root}\\")))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(candidate.starts_with(root))
+    }
+}
+
 /// Process-global scratch app-state root for unit tests (crate-internal tests
 /// compile with `cfg(test)`, so every `project.create` in the dispatch suite
 /// lands here instead of the real registry). Keyed by pid so parallel test
@@ -51,7 +93,7 @@ fn test_home() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let d = std::env::temp_dir().join(format!("shellx-cut-test-home-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&d);
+        let _ = create_private_state_home_at(&d);
         d
     })
     .clone()
@@ -98,4 +140,125 @@ pub fn library_blobs_dir() -> Option<PathBuf> {
 /// keyed, so it is a pure derived cache (safe to delete; rebuilt on demand).
 pub fn library_posters_dir() -> Option<PathBuf> {
     library_dir().map(|d| d.join("posters"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn existing_writable_state_home_is_repaired() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("cut-home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o775)).unwrap();
+        create_private_state_home_at(&home).unwrap();
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
+    #[test]
+    fn existing_state_home_readable_by_others_is_made_private() {
+        for mode in [0o755, 0o750, 0o711, 0o701, 0o770] {
+            let parent = tempfile::tempdir().unwrap();
+            let home = parent.path().join("cut-home");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(home.join("kept.json"), b"kept").unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+            create_private_state_home_at(&home).unwrap();
+            assert_eq!(
+                std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{mode:o}"
+            );
+            assert_eq!(std::fs::read(home.join("kept.json")).unwrap(), b"kept");
+        }
+    }
+
+    #[test]
+    fn a_readable_state_home_that_cannot_be_made_private_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("cut-home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(
+            secure_existing_state_home_with(&home, uid, |_, _| Err(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied
+            ))),
+            Err("state home permissions cannot be set")
+        );
+        assert_eq!(
+            secure_existing_state_home_with(&home, uid.wrapping_add(1), |_, _| panic!(
+                "another user's folder was changed"
+            )),
+            Err("state home is shared with another user")
+        );
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(
+            secure_existing_state_home_with(&home, uid, |_, _| panic!(
+                "read-only folder was changed"
+            )),
+            Err("state home is read-only")
+        );
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            secure_existing_state_home_with(&home, uid, |_, _| panic!(
+                "a private folder was changed"
+            )),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn private_and_invalid_existing_homes_are_untouched() {
+        use std::os::unix::fs::symlink;
+        let parent = tempfile::tempdir().unwrap();
+        let home = parent.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        create_private_state_home_at(&home).unwrap();
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let file = parent.path().join("file");
+        std::fs::write(&file, b"keep").unwrap();
+        assert!(create_private_state_home_at(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        let link = parent.path().join("link");
+        symlink(&home, &link).unwrap();
+        assert!(create_private_state_home_at(&link).is_err());
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn new_state_home_is_private_without_changing_its_parent() {
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+        let home = parent.path().join("cut-home");
+        create_private_state_home_at(&home).unwrap();
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(parent.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o775
+        );
+    }
 }

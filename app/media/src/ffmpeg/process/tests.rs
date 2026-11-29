@@ -69,6 +69,10 @@ fn cancellation_reaps_the_ffmpeg_child_tree() {
     cancelled.store(true, Ordering::Release);
     let error = task.join().unwrap().unwrap_err();
     assert_eq!(error.code, error_codes::RENDER_CANCELLED);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Start the job again when you are ready.")
+    );
     assert_gone(pid);
 }
 
@@ -368,6 +372,10 @@ fn another_missing_program_keeps_the_generic_spawn_error() {
         .expect_err("a program that does not exist cannot start");
     assert_eq!(error.code, cut_core::error_codes::FFMPEG);
     assert_eq!(error.message, "helper failed");
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Check the reported error and try the task again.")
+    );
 }
 
 /// A command that prints a reason on stderr and exits with code 7 at once,

@@ -1,10 +1,14 @@
 import { useState } from 'react'
-import { callVerb, type VerbResult } from '../../lib/client'
+import { runUserVerb } from '../../lib/userActionFeedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
 import InspectorSection from '../../components/inspector/InspectorSection'
 import PropertyRow from '../../components/inspector/PropertyRow'
 import { SPEED_FACTOR_MAX, SPEED_FACTOR_MIN, SPEED_FACTOR_STEP } from '../Timeline/speedFactor'
 import SpeedRampCurveEditor from './SpeedRampCurveEditor'
 import type { InspectorSpeedRamp } from './model'
+import { Select } from '../../ds/inputs'
+import { useHint } from '../../components/Hint'
 
 /** edit.speed_ramp PRESET curves (variable-speed "speed ramp"). Each builds a
  *  piecewise-linear speed curve over the clip's SOURCE window [0, D] (D = source
@@ -29,10 +33,13 @@ function rampPresetFromInput(value: string, fallback: RampPreset): RampPreset {
  *  curve presets are hidden because the clip is too short to ramp meaningfully. */
 const RAMP_MIN_DUR_MS = 400
 
-function applyVisual(p: Promise<VerbResult>): void {
-  void p.then((r) => {
-    if (r.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
-  })
+/** Run one retime verb from the Inspector: a refusal says so (nothing silent), a success shows the composed frame. */
+async function runTiming(
+  run: () => ReturnType<typeof runUserVerb>,
+): Promise<boolean> {
+  const result = await run()
+  if (result?.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
+  return result?.ok === true
 }
 
 export interface SpeedSectionProps {
@@ -42,12 +49,33 @@ export interface SpeedSectionProps {
   frozen: boolean
   speedRamp: InspectorSpeedRamp | null | undefined
   srcDurMs: number
+  /** What the clip carries that the engine refuses to combine with a speed ramp (known from the clip). */
+  rampBlockers: RampBlockers
 }
+
+/** The other features of a clip that cannot be combined with a speed ramp. */
+export interface RampBlockers {
+  animation: boolean
+  keyframes: boolean
+  matte: boolean
+  redaction: boolean
+  stabilization: boolean
+}
+
+const setSpeed = (clip: string, factor: number, rationale: string) =>
+  runTiming(() => runUserVerb('edit.speed', { clip, factor, rationale }, 'The speed could not be changed. Try again.'))
+const setReverse = (clip: string, enabled: boolean, rationale: string) =>
+  runTiming(() => runUserVerb('edit.reverse', { clip, enabled, rationale }, 'Reverse could not be changed. Try again.'))
+const setFreeze = (clip: string, enabled: boolean, rationale: string) =>
+  runTiming(() => runUserVerb('edit.freeze', { clip, enabled, rationale }, 'Freeze could not be changed. Try again.'))
+const setRamp = (clip: string, args: { points: { at_ms: number; factor: number }[]; segments?: number }, rationale: string, fallback: string) =>
+  runTiming(() => runUserVerb('edit.speed_ramp', { clip, ...args, rationale }, fallback))
 
 /** SPEED / RETIME section (video clips). A continuous Speed PropertyRow plus a
  *  Reverse toggle, Freeze toggle, and mutually exclusive speed-ramp controls.
  *  This is the single selected-clip Inspector home for edit.speed,
- *  edit.reverse, edit.freeze, and edit.speed_ramp. */
+ *  edit.reverse, edit.freeze, and edit.speed_ramp. A ramp and a constant timing
+ *  exclude each other: each side greys under ONE line that says what to do. */
 export default function SpeedSection({
   clipId,
   speed,
@@ -55,19 +83,18 @@ export default function SpeedSection({
   frozen,
   speedRamp,
   srcDurMs,
+  rampBlockers,
 }: SpeedSectionProps) {
-  const [rampPreset, setRampPreset] = useState<RampPreset>('slow_fast_slow')
-  const [customOpen, setCustomOpen] = useState(false)
   const speedRampApplied = Boolean(speedRamp)
-  const rampBlocked = speed !== 1 || reverse || frozen
-  const rampTooShort = srcDurMs < RAMP_MIN_DUR_MS
-  const applyRamp = () => {
-    const d = Math.round(srcDurMs)
-    const preset = RAMP_PRESETS.find((p) => p.key === rampPreset)
-    if (!preset) return
-    applyVisual(callVerb('edit.speed_ramp', { clip: clipId, points: preset.points(d), rationale: `inspector: speed ramp ${rampPreset}` }))
+  const plainTiming = speed === 1 && !reverse && !frozen
+  const clearRamp = () => setRamp(clipId, { points: [] }, 'inspector: clear speed ramp', 'The speed ramp could not be cleared. Try again.')
+  // A ramp has to go first: with a ramp set the engine refuses speed, reverse and freeze, even to switch them off.
+  const resetTiming = async () => {
+    if (speedRampApplied && !(await clearRamp())) return
+    if (speed !== 1 && !(await setSpeed(clipId, 1, 'inspector: reset speed'))) return
+    if (reverse && !(await setReverse(clipId, false, 'inspector: reset reverse'))) return
+    if (frozen) await setFreeze(clipId, false, 'inspector: reset freeze')
   }
-  const clearRamp = () => applyVisual(callVerb('edit.speed_ramp', { clip: clipId, points: [], rationale: 'inspector: clear speed ramp' }))
   const activeTiming = [
     speedRampApplied ? 'Speed ramp' : '',
     speed !== 1 ? `${speed}×` : '',
@@ -82,104 +109,133 @@ export default function SpeedSection({
       defaultCollapsed
       summary={activeTiming.length > 0 ? activeTiming.join(' · ') : '1× · forward'}
       summaryTone={activeTiming.length > 0 ? 'active' : 'neutral'}
-      bypassed={speed === 1 && !reverse && !frozen && !speedRampApplied}
-      onToggleBypass={() => {
-        applyVisual(callVerb('edit.speed', { clip: clipId, factor: 1, rationale: 'inspector: clear speed' }))
-        if (reverse) applyVisual(callVerb('edit.reverse', { clip: clipId, enabled: false, rationale: 'inspector: clear reverse' }))
-        if (frozen) applyVisual(callVerb('edit.freeze', { clip: clipId, enabled: false, rationale: 'inspector: clear freeze' }))
-        if (speedRampApplied) clearRamp()
-      }}
-      onReset={() => {
-        applyVisual(callVerb('edit.speed', { clip: clipId, factor: 1, rationale: 'inspector: reset speed' }))
-        if (reverse) applyVisual(callVerb('edit.reverse', { clip: clipId, enabled: false, rationale: 'inspector: reset reverse' }))
-        if (frozen) applyVisual(callVerb('edit.freeze', { clip: clipId, enabled: false, rationale: 'inspector: reset freeze' }))
-        if (speedRampApplied) clearRamp()
-      }}
+      atDefault={plainTiming && !speedRampApplied}
+      onReset={() => void resetTiming()}
     >
+      <AvailabilityGroup id="inspector-speed-constant" conditions={{ 'clip.speed-ramp': speedRampApplied }} blocked="grey" onNext={() => void clearRamp()}>
+        <ConstantTiming clipId={clipId} speed={speed} reverse={reverse} frozen={frozen} />
+      </AvailabilityGroup>
+      <div className="insp__group-title insp__group-title--sub">Speed ramp</div>
+      <AvailabilityGroup
+        id="inspector-speed-ramp"
+        conditions={{
+          'inspector.ramp-too-short': srcDurMs < RAMP_MIN_DUR_MS,
+          'inspector.ramp-needs-plain-timing': !plainTiming,
+        }}
+        blocked="grey"
+        onNext={() => void resetTiming()}
+      >
+        <RampTools clipId={clipId} srcDurMs={srcDurMs} speedRamp={speedRamp} rampBlockers={rampBlockers} onClear={() => void clearRamp()} />
+      </AvailabilityGroup>
+    </InspectorSection>
+  )
+}
+
+/** Speed, Reverse and Freeze: one block that a speed ramp blocks as a whole. */
+function ConstantTiming({ clipId, speed, reverse, frozen }: { clipId: string; speed: number; reverse: boolean; frozen: boolean }) {
+  // Inside a greyed group these answers are the group's; outside they are ready.
+  const reverseAnswer = useControl('speed-reverse', {})
+  const freezeAnswer = useControl('speed-freeze', {})
+  return (
+    <>
       <PropertyRow
         label="Speed" propKey="speed" unit="×"
         value={speed} min={SPEED_FACTOR_MIN} max={SPEED_FACTOR_MAX} step={SPEED_FACTOR_STEP} default={1}
-        onCommit={(v) => applyVisual(callVerb('edit.speed', { clip: clipId, factor: v, rationale: `inspector: speed ${v}×` }))}
+        onCommit={(v) => void setSpeed(clipId, v, `inspector: speed ${v}×`)}
       />
       <div className="insp__row">
-        <button
-          type="button"
-          className={`insp__btn${reverse ? ' insp__btn--on' : ''}`}
+        <Button
+          pressed={reverse}
           data-cut-prop="speed-reverse"
           data-cut-speed-reverse-on={reverse ? 'true' : 'false'}
-          title={reverse ? 'Play this clip forward again' : 'Play this clip backward'}
-          onClick={() => applyVisual(callVerb('edit.reverse', { clip: clipId, enabled: !reverse, rationale: 'inspector: reverse' }))}
+          availability={reverseAnswer}
+          tooltip={reverse ? 'Play this clip forward again' : 'Play this clip backward'}
+          onClick={() => void setReverse(clipId, !reverse, 'inspector: reverse')}
         >
-          {reverse ? 'Un-reverse' : 'Reverse'}
-        </button>
-        <button
-          type="button"
-          className={`insp__btn${frozen ? ' insp__btn--on' : ''}`}
+          Reverse
+        </Button>
+        <Button
+          pressed={frozen}
           data-cut-prop="speed-freeze"
           data-cut-speed-freeze-on={frozen ? 'true' : 'false'}
-          title={frozen ? 'Release the freeze-frame and play normally' : 'Hold the first frame for the whole clip slot'}
-          onClick={() => applyVisual(callVerb('edit.freeze', { clip: clipId, enabled: !frozen, rationale: 'inspector: freeze frame' }))}
+          availability={freezeAnswer}
+          tooltip={frozen ? 'Release the freeze-frame and play normally' : 'Hold the first frame for the whole clip slot'}
+          onClick={() => void setFreeze(clipId, !frozen, 'inspector: freeze frame')}
         >
-          {frozen ? 'Un-freeze' : 'Freeze'}
-        </button>
+          Freeze
+        </Button>
       </div>
-      <div className="insp__group-title insp__group-title--sub">Speed ramp</div>
-      {rampBlocked ? (
-        <p className="insp__hint" data-cut-speed-ramp-blocked>
-          Reset Speed to 1× and clear Reverse / Freeze first — a speed ramp can't combine with them.
-        </p>
-      ) : rampTooShort ? (
-        <p className="insp__hint" data-cut-speed-ramp-blocked>Clip is too short to ramp.</p>
-      ) : (
-        <div className="insp__group" data-cut-speed-ramp>
-          <div className="insp__row">
-            <select
-              className="insp__select"
-              data-cut-speed-ramp-preset
-              value={rampPreset}
-              title="Variable-speed curve to apply over this clip"
-              onChange={(e) => setRampPreset(rampPresetFromInput(e.target.value, rampPreset))}
-            >
-              {RAMP_PRESETS.map(({ key, label }) => (<option key={key} value={key}>{label}</option>))}
-            </select>
-            <button
-              type="button"
-              className="insp__btn"
-              data-cut-action="speed-ramp"
-              title="Apply a variable-speed curve so the clip speeds up and slows down over its length"
-              onClick={applyRamp}
-            >Apply ramp</button>
-            <button
-              type="button"
-              className="insp__btn"
-              data-cut-action="speed-ramp-clear"
-              disabled={!speedRampApplied}
-              title="Remove the speed ramp (back to constant speed)"
-              onClick={clearRamp}
-            >Clear</button>
-          </div>
-          <button
-            type="button"
-            className="insp__btn speed-ramp-editor__toggle"
-            data-cut-action="speed-ramp-custom"
-            aria-expanded={customOpen}
-            onClick={() => setCustomOpen((open) => !open)}
-          >{customOpen ? 'Hide custom curve' : 'Custom curve…'}</button>
-          {customOpen ? (
-            <SpeedRampCurveEditor
-              key={`${clipId}:${JSON.stringify(speedRamp ?? null)}`}
-              srcDurMs={srcDurMs}
-              stored={speedRamp}
-              onApply={(points, segments) => applyVisual(callVerb('edit.speed_ramp', {
-                clip: clipId,
-                points,
-                segments,
-                rationale: 'inspector: custom speed ramp',
-              }))}
-            />
-          ) : null}
-        </div>
-      )}
-    </InspectorSection>
+    </>
+  )
+}
+
+/** The ramp presets, Apply, Clear and the custom curve. */
+function RampTools({ clipId, srcDurMs, speedRamp, rampBlockers, onClear }: {
+  clipId: string
+  srcDurMs: number
+  speedRamp: InspectorSpeedRamp | null | undefined
+  rampBlockers: RampBlockers
+  onClear: () => void
+}) {
+  const hint1 = useHint('Variable-speed curve to apply over this clip')
+  const [rampPreset, setRampPreset] = useState<RampPreset>('slow_fast_slow')
+  const [customOpen, setCustomOpen] = useState(false)
+  const speedRampApplied = Boolean(speedRamp)
+  const applyAnswer = useControl('speed-ramp', {
+    'inspector.ramp-animation': rampBlockers.animation,
+    'inspector.ramp-keyframes': rampBlockers.keyframes,
+    'inspector.ramp-matte': rampBlockers.matte,
+    'inspector.ramp-redaction': rampBlockers.redaction,
+    'inspector.ramp-stabilization': rampBlockers.stabilization,
+  })
+  const clearAnswer = useControl('speed-ramp-clear', { 'inspector.no-ramp': !speedRampApplied })
+  const customAnswer = useControl('speed-ramp-custom', {})
+  const applyRamp = () => {
+    const d = Math.round(srcDurMs)
+    const preset = RAMP_PRESETS.find((p) => p.key === rampPreset)
+    if (!preset) return
+    void setRamp(clipId, { points: preset.points(d) }, `inspector: speed ramp ${rampPreset}`, 'The speed ramp could not be set. Try again.')
+  }
+  return (
+    <div className="insp__group" data-cut-speed-ramp>
+      <div className="insp__row">
+        <Select
+          aria-label="Speed ramp curve"
+          data-cut-speed-ramp-preset=""
+          options={RAMP_PRESETS.map(({ key, label }) => ({ value: key, label }))}
+          value={rampPreset}
+          {...hint1.props}
+          onChange={(value) => setRampPreset(rampPresetFromInput(String(value), rampPreset))}
+        />{hint1.node}
+        <Button
+          data-cut-action="speed-ramp"
+          availability={applyAnswer}
+          tooltip="Apply a variable-speed curve so the clip speeds up and slows down over its length"
+          onClick={applyRamp}
+        >Apply ramp</Button>
+        <Button
+          data-cut-action="speed-ramp-clear"
+          availability={clearAnswer}
+          tooltip="Remove the speed ramp (back to constant speed)"
+          onClick={onClear}
+        >Clear</Button>
+      </div>
+      <Button
+        className="speed-ramp-editor__toggle"
+        data-cut-action="speed-ramp-custom"
+        aria-expanded={customOpen}
+        availability={customAnswer}
+        onClick={() => setCustomOpen((open) => !open)}
+      >{customOpen ? 'Hide custom curve' : 'Custom curve…'}</Button>
+      {customOpen ? (
+        <SpeedRampCurveEditor
+          key={`${clipId}:${JSON.stringify(speedRamp ?? null)}`}
+          srcDurMs={srcDurMs}
+          stored={speedRamp}
+          rampBlockers={rampBlockers}
+          onApply={(points, segments) => void setRamp(clipId, { points, segments }, 'inspector: custom speed ramp', 'The speed ramp could not be set. Try again.')}
+        />
+      ) : null}
+    </div>
   )
 }

@@ -101,8 +101,9 @@ pub(crate) fn normalize_variation(value: Option<&str>) -> Result<Option<String>,
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "variation must be a non-empty value of at most 128 bytes",
-            "use a short stable take label such as take-2",
-        ));
+            "the variation is empty, too long, or contains a control character",
+        )
+        .with_suggested_action("Pass a short take label such as take-2 in variation."));
     }
     Ok(Some(value.to_string()))
 }
@@ -297,8 +298,8 @@ pub(crate) fn resolve_generation_references(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("generation accepts at most {MAX_REFERENCES} reference assets"),
-            "remove extra references and submit again",
-        ));
+            "the reference list is longer than the allowed maximum",
+        ).with_suggested_action(format!("Remove references until the list has at most {MAX_REFERENCES} assets, then call assets.generate again.")));
     }
     let mut seen = BTreeSet::new();
     let mut resolved = Vec::with_capacity(ids.len());
@@ -307,15 +308,18 @@ pub(crate) fn resolve_generation_references(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("reference asset '{id}' was supplied more than once"),
-                "each registered project asset may be referenced once",
+                format!("'{id}' appears twice in the reference list"),
+            )
+            .with_suggested_action(
+                "Remove the duplicate asset id from references and submit assets.generate again.",
             ));
         }
         let asset = project.assets.get(id).ok_or_else(|| {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("reference asset '{id}' is not registered in the open project"),
-                "project.state lists the asset ids that may be used as references",
-            )
+                format!("'{id}' is absent from the open project's assets"),
+            ).with_suggested_action("Choose an existing image or video asset id from project.state and submit assets.generate again.")
         })?;
         let kind = asset
             .probe
@@ -327,8 +331,8 @@ pub(crate) fn resolve_generation_references(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("reference asset '{id}' is not a probed image or video"),
-                "probe the asset first and select visual reference media",
-            ));
+                "the reference asset is not a checked image or video",
+            ).with_suggested_action("Wait for its media.import job in jobs.status, or choose a checked image or video asset from project.state before assets.generate."));
         }
         resolved.push(GenerationReference {
             asset_id: id.clone(),
@@ -347,7 +351,7 @@ fn generation_reference_source(
     project: &cut_core::Project,
     expected: &GenerationReference,
     project_dir: &Path,
-) -> Result<PathBuf, CutError> {
+) -> Result<crate::project_copy_source::Admission, CutError> {
     let asset = project.assets.get(&expected.asset_id).ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
@@ -355,7 +359,10 @@ fn generation_reference_source(
                 "reference asset '{}' was removed after generation was submitted",
                 expected.asset_id
             ),
-            "review the open project and submit the generation again",
+            "the reference asset was removed after the generation request began",
+        )
+        .with_suggested_action(
+            "Choose a current reference asset from project.state and submit assets.generate again.",
         )
     })?;
     if asset.hash != expected.content_hash || asset.path != expected.source_path {
@@ -365,36 +372,23 @@ fn generation_reference_source(
                 "reference asset '{}' changed after generation was submitted",
                 expected.asset_id
             ),
-            "review the relinked or replaced asset and submit a new generation",
-        ));
+            format!("reference asset '{}' now has a different file or content hash", expected.asset_id),
+        ).with_suggested_action("Review the current asset in project.state and submit assets.generate again with its id."));
     }
-    let source = PathBuf::from(&asset.path);
-    let source = if source.is_absolute() {
-        source
-    } else {
-        project_dir.join(source)
-    };
-    if !source.is_file() {
+    let admitted = crate::project_copy_source::admit(
+        project_dir,
+        &asset.path,
+        &asset.hash,
+        "Relink this file or add it to the project again, then use it as a generation reference.",
+    )?;
+    if !admitted.canonical.is_file() {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("reference asset '{}' is offline", expected.asset_id),
-            "relink the source before generating from it",
-        ));
+            format!("{} is not a readable media file", asset.path),
+            ).with_suggested_action("Restore the source file or call media.relink for this asset, then submit assets.generate again."));
     }
-    if std::fs::symlink_metadata(&source)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            format!(
-                "reference asset '{}' resolves through a symbolic link",
-                expected.asset_id
-            ),
-            "relink or import the real source file before using it as a generation reference",
-        ));
-    }
-    Ok(source)
+    Ok(admitted)
 }
 
 pub(crate) fn validate_generation_references(
@@ -403,14 +397,9 @@ pub(crate) fn validate_generation_references(
     project_dir: &Path,
 ) -> Result<(), CutError> {
     for expected in references {
-        let source = generation_reference_source(project, expected, project_dir)?;
-        if cut_core::hash_file(&source)? != expected.content_hash {
-            return Err(CutError::new(
-                error_codes::CONFLICT,
-                format!("reference asset '{}' changed on disk", expected.asset_id),
-                "relink or re-import the changed source before using it as a reference",
-            ));
-        }
+        let admitted = generation_reference_source(project, expected, project_dir)?;
+        let full = admitted.full_digest()?;
+        admitted.verify_with_full_digest(&full)?;
     }
     Ok(())
 }
@@ -423,7 +412,10 @@ pub(crate) fn copy_generation_references(
 ) -> Result<Vec<String>, CutError> {
     let mut copied = Vec::with_capacity(references.len());
     for (index, expected) in references.iter().enumerate() {
-        let source = generation_reference_source(project, expected, project_dir)?;
+        let admitted = generation_reference_source(project, expected, project_dir)?;
+        let source = &admitted.canonical;
+        let source_full = admitted.full_digest()?;
+        admitted.verify_with_full_digest(&source_full)?;
         let extension = source
             .extension()
             .and_then(|value| value.to_str())
@@ -434,24 +426,24 @@ pub(crate) fn copy_generation_references(
                 "png"
             });
         let destination = workspace.join(format!("reference-{}.{}", index + 1, extension));
-        std::fs::copy(&source, &destination).map_err(|error| {
+        std::fs::copy(source, &destination).map_err(|error| {
             CutError::new(
                 error_codes::IO,
                 format!(
-                    "copy reference asset '{}' into generation workspace",
+                    "could not copy reference asset '{}' for generation",
                     expected.asset_id
                 ),
-                error.to_string(),
-            )
+                format!("the reference file could not be copied: {error}"),
+            ).with_suggested_action("Check that the reference file is readable and this computer has free space, then submit assets.generate again.")
         })?;
-        let copied_hash = cut_core::hash_file(&destination)?;
-        if copied_hash != expected.content_hash {
+        let copied_hash = crate::project_copy_source::full_file_digest(&destination)?;
+        if copied_hash != source_full {
             let _ = std::fs::remove_file(&destination);
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 format!("reference asset '{}' changed on disk", expected.asset_id),
-                "relink or re-import the changed source before using it as a reference",
-            ));
+                "the reference file changed while it was copied for generation",
+            ).with_suggested_action("Wait for the source file to stop changing, then call media.relink or media.import and submit assets.generate again."));
         }
         copied.push(destination.display().to_string());
     }
@@ -470,44 +462,70 @@ pub(crate) fn publish_generated_media(
     let metadata = std::fs::symlink_metadata(source).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "inspect generated media",
-            error.to_string(),
+            "could not inspect generated media",
+            format!(
+                "the generated file '{}' could not be inspected: {error}",
+                source.display()
+            ),
+        )
+        .with_suggested_action(
+            "Check that the generated file is accessible, then retry the generation job.",
         )
     })?;
     if !metadata.file_type().is_file() || metadata.len() == 0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generated media is not a nonempty regular file",
-            "the provider must write a real file into its generation workspace",
-        ));
+            "the selected provider returned no usable media file",
+        ).with_suggested_action("Inspect the failed assets.generate job in jobs.status, then retry with another provider or reference asset."));
     }
     let source_hash = cut_core::hash_file(source)?;
     let parent = destination.parent().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "generated media has no destination directory",
-            "keep the project generated-assets directory available",
+            "the chosen destination has no parent folder",
+        )
+        .with_suggested_action(
+            "Report this failed assets.generate job; no generated file was saved.",
         )
     })?;
     let mut stage = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
-        CutError::new(error_codes::IO, "stage generated media", error.to_string())
+        CutError::new(error_codes::IO, "could not prepare the generated file", format!("the project destination '{}' could not create a temporary file: {error}", parent.display())).with_suggested_action("Free space and restore write access to the project folder, then retry the generation job.")
     })?;
     let mut input = std::fs::File::open(source).map_err(|error| {
-        CutError::new(error_codes::IO, "read generated media", error.to_string())
+        CutError::new(
+            error_codes::IO,
+            "could not read generated media",
+            format!(
+                "the generated file '{}' could not be opened: {error}",
+                source.display()
+            ),
+        )
+        .with_suggested_action(
+            "Restore read access to the generated file, then retry the generation job.",
+        )
     })?;
     std::io::copy(&mut input, stage.as_file_mut()).map_err(|error| {
-        CutError::new(error_codes::IO, "copy generated media", error.to_string())
+        CutError::new(error_codes::IO, "could not copy generated media", format!("copying the generated file into the project stopped: {error}")).with_suggested_action("Free space and restore write access to the project folder, then retry the generation job.")
     })?;
     stage.as_file_mut().sync_all().map_err(|error| {
-        CutError::new(error_codes::IO, "sync generated media", error.to_string())
+        CutError::new(
+            error_codes::IO,
+            "could not save generated media",
+            format!("the generated file could not be saved to the project disk: {error}"),
+        )
+        .with_suggested_action(
+            "Check the project disk and free space, then retry the generation job.",
+        )
     })?;
     drop(input);
     drop(stage.persist_noclobber(destination).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "publish immutable generated media",
-            error.to_string(),
-        )
+            "could not save generated media",
+            format!("the generated file could not be placed at '{}': {error}", destination.display()),
+        ).with_suggested_action("Report this failed generation with the destination file name if it already exists; otherwise restore project write access and submit assets.generate again.")
     })?);
     let published_hash = cut_core::hash_file(destination)?;
     if published_hash != source_hash {
@@ -515,7 +533,10 @@ pub(crate) fn publish_generated_media(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "generated media changed during publication",
-            "retry generation after the provider has finished writing its output",
+            "the generated file changed between its first and final checks",
+        )
+        .with_suggested_action(
+            "Wait for the generated file to finish saving, then call assets.generate again.",
         ));
     }
     Ok(published_hash)
@@ -610,8 +631,8 @@ pub(super) async fn assets_generated_list(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unsupported generated-media kind '{kind}'"),
-                "kind is image | video",
-            ));
+                format!("'{kind}' is not a generated image or video kind"),
+            ).with_suggested_action("Pass kind as 'image' or 'video' to assets.generated_list, or omit kind to list both."));
         }
     }
     let limit = args.limit.unwrap_or(100).clamp(1, 200);
@@ -635,8 +656,11 @@ pub(super) async fn assets_generated_list(
     let generated_root = generated_dir.canonicalize().map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "open generated-media history",
-            error.to_string(),
+            "could not open generated media history",
+            format!("the project's generated media folder could not be opened: {error}"),
+        )
+        .with_suggested_action(
+            "Restore access to the project's generated media folder, then open its history again.",
         )
     })?;
     let mut items = Vec::new();
@@ -690,6 +714,152 @@ pub(super) async fn assets_generated_list(
 mod tests {
     use super::*;
 
+    fn reference_project(
+        source: &Path,
+        hash: &str,
+    ) -> (cut_core::Project, Vec<GenerationReference>) {
+        let mut project = cut_core::Project::new("reference", Default::default());
+        let asset: cut_core::Asset = serde_json::from_value(json!({
+            "path": source,
+            "hash": hash,
+            "probe": {"kind": "video"}
+        }))
+        .unwrap();
+        project.assets.insert("ref".into(), asset);
+        let references = resolve_generation_references(&project, &["ref".into()]).unwrap();
+        (project, references)
+    }
+
+    fn sparse_reference_video(path: &Path) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(include_bytes!("../../assets/first-edit-sample.mp4"))
+            .unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        file.seek(SeekFrom::End(-16)).unwrap();
+        file.write_all(b"same sample tail").unwrap();
+    }
+
+    #[test]
+    fn generation_refuses_unattested_sampled_outside_reference() {
+        use std::io::{Seek, SeekFrom, Write};
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        std::fs::create_dir(&project_dir).unwrap();
+        let source = root.path().join("outside.mp4");
+        sparse_reference_video(&source);
+        let sampled = cut_core::hash_file(&source).unwrap();
+        assert!(sampled.starts_with("sha256s:"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap();
+        file.seek(SeekFrom::Start(128 * 1024 * 1024)).unwrap();
+        file.write_all(b"private middle differs").unwrap();
+        assert_eq!(cut_core::hash_file(&source).unwrap(), sampled);
+        let (project, references) = reference_project(&source, &sampled);
+        let error =
+            validate_generation_references(&project, &references, &project_dir).unwrap_err();
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let error =
+            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap_err();
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        assert!(std::fs::read_dir(scratch).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn generation_copies_large_outside_reference_approved_here() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        std::fs::create_dir(&project_dir).unwrap();
+        let source = root.path().join("outside.mp4");
+        sparse_reference_video(&source);
+        let sampled = cut_core::hash_file(&source).unwrap();
+        assert!(sampled.starts_with("sha256s:"));
+        assert!(crate::source_attestation::remember(
+            &project_dir,
+            &source.canonicalize().unwrap(),
+            &sampled,
+        ));
+        let (project, references) = reference_project(&source, &sampled);
+        validate_generation_references(&project, &references, &project_dir).unwrap();
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let copied =
+            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
+        assert_eq!(
+            crate::project_copy_source::full_file_digest(Path::new(&copied[0])).unwrap(),
+            crate::project_copy_source::full_file_digest(&source).unwrap()
+        );
+    }
+
+    #[test]
+    fn generation_allows_own_project_reference_without_import_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        std::fs::create_dir(&project_dir).unwrap();
+        let source = project_dir.join("own.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../assets/first-edit-sample.mp4"),
+        )
+        .unwrap();
+        let (project, references) = reference_project(&source, "");
+        validate_generation_references(&project, &references, &project_dir).unwrap();
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let copied =
+            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
+        assert_eq!(
+            std::fs::read(&copied[0]).unwrap(),
+            std::fs::read(source).unwrap()
+        );
+    }
+
+    #[test]
+    fn generation_checks_full_digest_for_external_reference() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        std::fs::create_dir(&project_dir).unwrap();
+        let source = root.path().join("outside.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../assets/first-edit-sample.mp4"),
+        )
+        .unwrap();
+        let full = cut_core::hash_file(&source).unwrap();
+        let (project, references) = reference_project(&source, &full);
+        validate_generation_references(&project, &references, &project_dir).unwrap();
+        let scratch = root.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
+        std::fs::write(&source, b"changed source").unwrap();
+        let error =
+            validate_generation_references(&project, &references, &project_dir).unwrap_err();
+        assert!(error.message.contains("outside.mp4"), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generation_link_out_of_project_needs_external_proof() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        std::fs::create_dir(&project_dir).unwrap();
+        let outside = root.path().join("outside.mp4");
+        std::fs::write(
+            &outside,
+            include_bytes!("../../assets/first-edit-sample.mp4"),
+        )
+        .unwrap();
+        let link = project_dir.join("linked.mp4");
+        symlink(&outside, &link).unwrap();
+        let (project, references) = reference_project(&link, "");
+        assert!(validate_generation_references(&project, &references, &project_dir).is_err());
+    }
+
     #[test]
     fn generated_media_publication_copies_bytes_without_replacing_an_existing_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -705,7 +875,11 @@ mod tests {
         );
 
         std::fs::write(&source, b"different provider bytes").unwrap();
-        assert!(publish_generated_media(&source, &destination).is_err());
+        let error = publish_generated_media(&source, &destination).unwrap_err();
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.starts_with("Report this failed generation")));
         assert_eq!(std::fs::read(&destination).unwrap(), b"real provider bytes");
     }
 
@@ -721,6 +895,19 @@ mod tests {
         symlink(&outside, &source).unwrap();
         assert!(publish_generated_media(&source, &destination).is_err());
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn generated_media_publication_explains_an_unreadable_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("missing.png");
+        let destination = dir.path().join("generated.png");
+        let error = publish_generated_media(&source, &destination).unwrap_err();
+        assert!(error.cause.contains("missing.png"));
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.starts_with("Check that the generated file")));
     }
 
     #[test]

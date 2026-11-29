@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Checkbox } from '../../ds/controls'
+import { Loading, Notice } from '../../ds/feedback'
 import { callVerb, type PortableB5RelinkReceipt } from '../../lib/client'
 import { mediaBasename } from '../../lib/mediaPath'
 import { pickFolder } from '../../lib/tauri'
@@ -27,13 +30,13 @@ function requestId(): string {
 
 function dispositionLabel(row: PreviewRow): string {
   if (row.disposition === 'eligible_exact_hash') return 'Exact match'
-  if (row.disposition === 'ambiguous_exact_hash') return 'Multiple exact matches — choose elsewhere'
-  if (row.disposition === 'metadata_review') return 'Possible replacement — review individually'
-  if (row.disposition === 'metadata_insufficient') return 'Not enough stored facts to review'
-  if (row.disposition === 'metadata_mismatch') return 'Metadata conflict — refused'
-  if (row.disposition === 'ambiguous_metadata') return 'Ambiguous metadata — refused'
-  if (row.disposition === 'hash_unavailable') return 'No complete source hash — refused'
-  return 'No match found'
+  if (row.disposition === 'ambiguous_exact_hash') return 'Several files match exactly. Relink this one yourself.'
+  if (row.disposition === 'metadata_review') return 'Possible match. Check it with Relink source…'
+  if (row.disposition === 'metadata_insufficient') return 'Too little is known about this file to check it.'
+  if (row.disposition === 'metadata_mismatch') return 'A file was found but it does not match.'
+  if (row.disposition === 'ambiguous_metadata') return 'Several files might match. Relink this one yourself.'
+  if (row.disposition === 'hash_unavailable') return 'This file could not be checked for an exact match.'
+  return 'No match found in this folder.'
 }
 
 /** Human-only B5 recovery surface.  It never renders selected folder paths. */
@@ -77,7 +80,7 @@ export default function BulkRelinkPanel({
     try {
       const response = await callVerb('media.relink_preview', { root })
       if (activeScope.current !== scopeKey) return
-      if (!response.ok || !response.result) { setNote(response.error?.message ?? 'Could not inspect the selected folder.'); setPhase('idle'); return }
+      if (!response.ok || !response.result) { setNote('Cut could not check that folder. Try again.'); setPhase('idle'); return }
       const next = response.result as Preview
       setPreview(next)
       setRoot(root)
@@ -86,7 +89,7 @@ export default function BulkRelinkPanel({
       setPhase('ready')
     } catch {
       if (activeScope.current !== scopeKey) return
-      setNote('Recovery preview could not reach the local engine.')
+      setNote('Cut could not check that folder. Try again.')
       setPhase('idle')
     }
   }
@@ -99,7 +102,7 @@ export default function BulkRelinkPanel({
     if (!preview || selected.size === 0) return
     setPhase('applying'); setNote(null)
     try {
-      if (!root) { setNote('Preview origin is unavailable; choose the folder again.'); setPhase('idle'); return }
+      if (!root) { setNote('Choose the folder again.'); setPhase('idle'); return }
       const response = await callVerb('media.relink_apply', {
         root,
         plan_hash: preview.plan_hash,
@@ -109,59 +112,60 @@ export default function BulkRelinkPanel({
         rationale: 'Grouped exact-hash offline-media recovery',
       })
       if (activeScope.current !== scopeKey) return
-      if (!response.ok || !response.result) { setNote(response.error?.message ?? 'No media was relinked.'); setPhase('ready'); return }
+      if (!response.ok || !response.result) { setNote('No files were relinked. Try again.'); setPhase('ready'); return }
       setReceipt(response.result as Receipt)
       setPhase('done')
       await onProjectChanged?.()
       await onRefresh()
     } catch {
       if (activeScope.current !== scopeKey) return
-      setNote('Bulk relink could not reach the local engine. No success was confirmed.')
+      setNote('No files were relinked. Try again.')
       setPhase('ready')
     }
   }
 
+  const ticked = useControl('media-relink-bulk-apply', { 'library.assets-nothing-ticked': phase === 'ready' && eligible.length > 0 && selected.size === 0 })
   return (
     <section className="assets__bulk-relink" data-cut-media-relink-bulk data-cut-media-relink-state={phase} data-cut-media-relink-scope={scopeKey}>
       <div className="assets__bulk-relink-copy">
         <strong>Recover missing media</strong>
-        <span>{offlineCount} offline {offlineCount === 1 ? 'asset' : 'assets'} · exact files only</span>
+        <span>{offlineCount} offline {offlineCount === 1 ? 'file' : 'files'} · exact copies only</span>
       </div>
       {phase === 'idle' && (
         <Availability
           rule="shell.desktop"
           replacement={<p className="assets__bulk-relink-note" data-cut-media-relink-desktop-note>Recovering missing files needs the desktop app.</p>}
         >
-          <button type="button" className="assets__health-btn" data-cut-action="media-relink-bulk-open" data-cut-media-relink-bulk-open onClick={() => void start()}>Find files…</button>
+          <Button size="sm" data-cut-action="media-relink-bulk-open" data-cut-media-relink-bulk-open onClick={() => void start()}>Find files…</Button>
         </Availability>
       )}
-      {(phase === 'previewing' || phase === 'applying') && <span className="assets__bulk-relink-busy" aria-live="polite">{phase === 'previewing' ? 'Checking files…' : 'Relinking selected files…'}</span>}
-      {note && <p className="assets__bulk-relink-note" role="status">{note}</p>}
+      {(phase === 'previewing' || phase === 'applying') && <Loading size="sm" data-cut-media-relink-busy label={phase === 'previewing' ? 'Checking files' : 'Relinking selected files'} />}
+      {note && <Notice tone="warning" className="assets__bulk-relink-note">{note}</Notice>}
       {preview && (phase === 'ready' || phase === 'done') && (
         <div className="assets__bulk-relink-preview" data-cut-media-relink-preview>
-          <p>{preview.scan.files} files checked. Only complete SHA-256 matches can be applied; possible replacements must be reviewed one file at a time.</p>
+          <p>{preview.scan.files} files checked. Only exact copies can be relinked together. Possible matches are checked one file at a time.</p>
+          {phase === 'ready' && eligible.length === 0 && <p>No exact match was found in this folder.</p>}
           <ul>
             {preview.assets.map((row) => {
-              const selectable = row.disposition === 'eligible_exact_hash'
+              const selectable = row.disposition === 'eligible_exact_hash' && phase === 'ready'
               return <li key={row.asset} data-cut-media-relink-row={row.asset} data-cut-media-relink-disposition={row.disposition}>
-                <label>
-                  <input data-cut-media-relink-accept={row.asset} type="checkbox" checked={selected.has(row.asset)} disabled={!selectable || phase === 'done'} onChange={() => setSelected((prior) => {
+                {selectable
+                  ? <Checkbox data-cut-media-relink-accept={row.asset} checked={selected.has(row.asset)} label={mediaBasename(row.display_name)} onChange={() => setSelected((prior) => {
                     const next = new Set(prior); next.has(row.asset) ? next.delete(row.asset) : next.add(row.asset); return next
                   })} />
-                  <span>{mediaBasename(row.display_name)}</span>
-                </label>
+                  : <span>{mediaBasename(row.display_name)}</span>}
                 <em>{dispositionLabel(row)}</em>
                 {row.disposition === 'metadata_review' && phase === 'ready' && onReviewIndividually && (
-                  <button type="button" data-cut-media-relink-review={row.asset} onClick={() => void onReviewIndividually(row.asset)}>Relink source…</button>
+                  <Button size="sm" variant="quiet" data-cut-media-relink-review={row.asset} onClick={() => void onReviewIndividually(row.asset)}>Relink source…</Button>
                 )}
               </li>
             })}
           </ul>
           {phase === 'ready' && <div className="assets__bulk-relink-actions">
-            <button type="button" data-cut-media-relink-cancel onClick={cancel}>Cancel</button>
-            <button type="button" className="assets__health-btn" data-cut-media-relink-apply disabled={selected.size === 0 || eligible.length === 0} onClick={() => void apply()}>Relink {selected.size || ''} selected</button>
+            <Button size="sm" data-cut-media-relink-cancel onClick={cancel}>Cancel</Button>
+            {eligible.length > 0 && <Button size="sm" variant="primary" data-cut-action="media-relink-bulk-apply" data-cut-media-relink-apply availability={ticked} onClick={() => void apply()}>Relink {selected.size || ''} selected</Button>}
           </div>}
-          {receipt && <p className="assets__bulk-relink-success" role="status">Relinked {receipt.assets.length} assets in one project operation. The receipt is retained with the project.</p>}
+          {receipt && <Notice tone="success" className="assets__bulk-relink-success">Relinked {receipt.assets.length} files.</Notice>}
         </div>
       )}
     </section>

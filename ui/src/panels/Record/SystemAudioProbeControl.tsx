@@ -1,9 +1,17 @@
 import { recordingNotice } from './recordingUiModel'
 import { useState } from 'react'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { soundLockConditions, type RecordLock } from './recordLock'
 import { callVerb, type ScreenRecordSystemAudioProbeResult } from '../../lib/client'
 
 interface Props {
-  disabled: boolean
+  /** Today's one busy flag of a page that passes no `lock` yet. */
+  disabled?: boolean
+  /** Why the settings cannot change now (from the page, `recordLockOf`). */
+  lock?: RecordLock | null
+  /** The microphone test runs: this test waits for it. */
+  otherTestRunning?: boolean
   onRunningChange: (running: boolean) => void
   /** The engine's operating system from the environment report ('macos', 'windows', 'linux'); null until it is known. */
   hostOs?: string | null
@@ -22,8 +30,10 @@ type ProbeState =
   | { kind: 'done'; result: ScreenRecordSystemAudioProbeResult }
   | { kind: 'error'; detail: string }
 
-export function SystemAudioProbeControl({ disabled, onRunningChange, hostOs = null }: Props) {
+export function SystemAudioProbeControl({ disabled = false, lock, otherTestRunning = false, onRunningChange, hostOs = null }: Props) {
   const [state, setState] = useState<ProbeState>({ kind: 'idle' })
+  // Today's flag also covers this control's own test: that is the button's busy state, not a reason to grey.
+  const probe = useControl('record-system-audio-probe', soundLockConditions(lock, otherTestRunning, disabled && state.kind !== 'running'))
 
   const run = async () => {
     setState({ kind: 'running' })
@@ -68,15 +78,15 @@ export function SystemAudioProbeControl({ disabled, onRunningChange, hostOs = nu
 
   return (
     <div className="rec__audio-probe" data-cut-rec-system-audio-probe={statusKind}>
-      <button
-        type="button"
-        className="rec__export-btn rec__export-btn--small rec__export-btn--ghost"
+      <Button
+        size="sm"
         data-cut-action="record-system-audio-probe"
-        disabled={disabled || state.kind === 'running'}
+        busy={state.kind === 'running'}
+        availability={probe}
         onClick={() => void run()}
       >
         {state.kind === 'running' ? 'Testing…' : 'Test system audio'}
-      </button>
+      </Button>
       <span className="rec__audio-probe-status" aria-live="polite">{recordingNotice(status, 'No system sound was heard. Play a sound, check your sound settings and test again.')}</span>
     </div>
   )

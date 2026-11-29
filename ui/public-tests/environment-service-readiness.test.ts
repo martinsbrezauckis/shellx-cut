@@ -22,7 +22,7 @@ assert.match(noConnector, /Connect service/)
 assert.doesNotMatch(noConnector, /Open Transcript tools/)
 assert.match(noConnector, /Connector missing/)
 assert.match(noConnector, /External service ready/)
-assert.match(noConnector, /Install or repair the ShellX Cut perception connector/)
+assert.match(noConnector, /Install or repair the ShellX Cut speech connector/)
 assert.doesNotMatch(noConnector, /Ready for re-voicing/)
 
 const noService = visibleService('unknown', false, true)

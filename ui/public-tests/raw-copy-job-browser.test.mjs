@@ -101,7 +101,7 @@ test('raw copy retains exact project job through status and cancel failures', as
   await page.locator('[data-test-copy]').click()
   await reply(await waitFor(submitted, 2), { ok: true, result: { job_id: 'copy-2' } })
   await reply(await waitFor(status, 5), { ok: true, result: record('copy-2', 'failed', { outcome: 'cancelled' }) })
-  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Copy cancelled'))
+  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Copy canceled'))
 
   await page.locator('[data-test-copy]').click()
   await reply(await waitFor(submitted, 3), { ok: true, result: { job_id: 'copy-3' } })

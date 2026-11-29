@@ -1,12 +1,15 @@
 // The rows of the export check list. One row per check: a state mark, the name
 // and a short result. A row opens to one sentence and one action. The list is
 // the message: there is no paragraph above or below it.
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ExportCheckAction, ExportCheckEntry, ExportCheckPhase, ExportChecks } from '../../lib/exportChecks'
 import { writeClipboardText } from '../../lib/clipboard'
 import { Icon } from '../../icons'
+import { Button } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
 import { buildExportCheckView, plural, MARK_WORDS, type CheckMark, type CheckRow } from './model'
 import './exportChecks.css'
+import { Hint } from '../Hint'
 
 export type ExportCheckActionHandler = (action: ExportCheckAction, entry: ExportCheckEntry) => void | Promise<unknown>
 
@@ -42,7 +45,7 @@ export function CheckMark({ mark }: { mark: CheckMark }) {
     : mark === 'error' ? <Icon name="errorRing" size={16} />
       : mark === 'fine' ? <Icon name="check" size={16} />
         : <Icon name="minus" size={14} />
-  return <span className={`ecl-mark ecl-mark--${mark}`} data-cut-export-mark={mark} title={MARK_WORDS[mark]} aria-hidden="true">{glyph}</span>
+  return <Hint className={`ecl-mark ecl-mark--${mark}`} data-cut-export-mark={mark} tip={MARK_WORDS[mark]} aria-hidden="true">{glyph}</Hint>
 }
 
 function Row({ row, open, feedback, onToggle, onRun, canRun }: {
@@ -53,9 +56,6 @@ function Row({ row, open, feedback, onToggle, onRun, canRun }: {
   onRun: (row: CheckRow) => void
   canRun: boolean
 }) {
-  const base = useId()
-  const panelId = `${base}-open`
-  const buttonId = `${base}-row`
   const action = row.action
   const showButton = !!action && (action.kind === 'copy_details' || canRun)
   const busy = feedback === 'busy'
@@ -63,34 +63,40 @@ function Row({ row, open, feedback, onToggle, onRun, canRun }: {
   const label = `${row.stateWords}: ${row.name}${row.result ? `, ${row.result}` : ''}`
   return (
     <li className="ecl-row" data-cut-export-check={row.id} data-mark={row.mark} data-reason={row.entry.reason_code}>
-      <button type="button" id={buttonId} className="ecl-rowbtn" data-cut-action="export-check-row" aria-expanded={open} aria-controls={panelId} aria-label={label} onClick={onToggle}>
-        <CheckMark mark={row.mark} />
-        {/* One run of text, so a long row takes a second line instead of cutting a word off. */}
-        <span className="ecl-text">
-          <span className="ecl-name">{row.name}</span>
-          {row.shownResult && <><span className="ecl-sep" aria-hidden="true">·</span><wbr /><span className="ecl-result">{row.shownResult}</span></>}
-        </span>
-        <Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} className="ecl-chev" />
-      </button>
-      <div id={panelId} className="ecl-live" aria-live="polite">
-        {open && (
-          <div className="ecl-open" role="group" aria-labelledby={buttonId} data-cut-export-check-open={row.id}>
-            <p className="ecl-sentence">{row.sentence}</p>
-            {row.extraLine && <p className="ecl-extra">{row.extraLine}</p>}
-            {(showButton || note) && (
-              <div className="ecl-act-row">
-                {showButton && action && (
-                  // Waiting keeps the button focusable (a keyboard user keeps their place) and ignores a second press.
-                  <button type="button" className="ecl-act" data-cut-export-check-action={action.kind} aria-busy={busy || undefined} aria-disabled={busy || undefined} onClick={() => { if (!busy) onRun(row) }}>
-                    {busy ? <><Icon name="spinner" size={14} />{FEEDBACK_WORDS.busy}</> : action.label}
-                  </button>
-                )}
-                {note && <span className={`ecl-note${feedback === 'copied' ? ' ecl-note--ok' : ' ecl-note--bad'}`} data-cut-export-check-note={feedback}>{note}</span>}
-              </div>
+      {/* A long row takes a second line instead of cutting a word off (wrapTitle). */}
+      <Disclosure
+        variant="details"
+        wrapTitle
+        data-cut-action="export-check-row"
+        aria-label={label}
+        open={open}
+        onOpenChange={onToggle}
+        title={(
+          <>
+            <CheckMark mark={row.mark} />
+            {/* One run of text, so a long row takes a second line instead of cutting a word off. */}
+            <span className="ecl-text">
+              <span className="ecl-name">{row.name}</span>
+              {row.shownResult && <><span className="ecl-sep" aria-hidden="true">·</span><wbr /><span className="ecl-result">{row.shownResult}</span></>}
+            </span>
+          </>
+        )}
+        bodyProps={{ 'aria-live': 'polite', 'data-cut-export-check-open': row.id }}
+      >
+        <p className="ecl-sentence">{row.sentence}</p>
+        {row.extraLine && <p className="ecl-extra">{row.extraLine}</p>}
+        {(showButton || note) && (
+          <div className="ecl-act-row">
+            {showButton && action && (
+              // Waiting keeps the button focusable (a keyboard user keeps their place) and ignores a second press.
+              <Button size="sm" data-cut-export-check-action={action.kind} busy={busy ? true : undefined} onClick={() => { if (!busy) onRun(row) }}>
+                {busy ? FEEDBACK_WORDS.busy : action.label}
+              </Button>
             )}
+            {note && <span className={`ecl-note${feedback === 'copied' ? ' ecl-note--ok' : ' ecl-note--bad'}`} data-cut-export-check-note={feedback}>{note}</span>}
           </div>
         )}
-      </div>
+      </Disclosure>
     </li>
   )
 }
@@ -103,15 +109,23 @@ function Fold({ kind, text, mark, open, onToggle, children }: {
   onToggle: () => void
   children: ReactNode
 }) {
-  const id = `${useId()}-fold`
   return (
     <li className={`ecl-fold ecl-fold--${kind}`}>
-      <button type="button" className="ecl-rowbtn ecl-foldbtn" data-cut-export-fold={kind} aria-expanded={open} aria-controls={id} onClick={onToggle}>
-        {mark ? <CheckMark mark={mark} /> : <span className="ecl-mark ecl-mark--none" aria-hidden="true" />}
-        <span className="ecl-text"><span className="ecl-name">{text}</span></span>
-        <Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} className="ecl-chev" />
-      </button>
-      <div id={id}>{open && <ul role="list" className="ecl ecl--nested" aria-label={text}>{children}</ul>}</div>
+      <Disclosure
+        variant="details"
+        wrapTitle
+        data-cut-export-fold={kind}
+        open={open}
+        onOpenChange={onToggle}
+        title={(
+          <>
+            {mark ? <CheckMark mark={mark} /> : <span className="ecl-mark ecl-mark--none" aria-hidden="true" />}
+            <span className="ecl-text"><span className="ecl-name">{text}</span></span>
+          </>
+        )}
+      >
+        <ul role="list" className="ecl ecl--nested" aria-label={text}>{children}</ul>
+      </Disclosure>
     </li>
   )
 }

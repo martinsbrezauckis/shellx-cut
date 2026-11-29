@@ -38,4 +38,6 @@ export interface JobRecord {
   error?: CutError
   /** A non-fatal persistence mirror issue for this record, when reported. */
   persistence_error?: string
+  /** The agent's reason for starting a job that writes no op (tool download, setup). */
+  rationale?: string
 }

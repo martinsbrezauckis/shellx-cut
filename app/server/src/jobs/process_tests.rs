@@ -130,6 +130,7 @@ async fn pending_job_cancel_does_not_publish_a_terminal_outcome() {
     use tokio::sync::Notify;
 
     let jobs = crate::jobs::JobManager::new(crate::events::EventBus::new());
+    jobs.set_drain_timeout_for_test(Duration::from_millis(500));
     let job = jobs.create("process-test");
     let job_id = job.job_id.clone();
     let started = Arc::new(Notify::new());

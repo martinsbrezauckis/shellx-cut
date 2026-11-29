@@ -150,9 +150,10 @@ fn opaque_token(bytes: usize) -> Result<String, CutError> {
     getrandom::fill(&mut random).map_err(|_| {
         CutError::new(
             error_codes::JOB_FAILED,
-            "voiceover owner capability could not be issued",
-            "the server cannot safely reserve a microphone session without secure entropy",
+            "Could not start the voiceover session",
+            "the computer could not supply secure random data for the session",
         )
+        .with_suggested_action("Restart Cut and try again; report the failure if it continues.")
     })?;
     Ok(URL_SAFE_NO_PAD.encode(random))
 }
@@ -169,8 +170,8 @@ fn owner_refused() -> CutError {
     CutError::new(
         error_codes::CONFLICT,
         "voiceover session is not owned by this caller",
-        "return to the Timeline tab that started this take and retry with its active session claim",
-    )
+        "this caller does not hold the active Timeline voiceover claim",
+    ).with_suggested_action("Return to the Timeline that started this take and use its owner claim with voiceover.tick, stop, or cancel.")
 }
 
 impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
@@ -267,8 +268,8 @@ impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "a different voiceover take is already active",
-                "wait for it to finish, Stop or Cancel it, then submit a new request id",
-            ));
+                "another voiceover take already owns the microphone session",
+            ).with_suggested_action("Use that take's owner claim to call voiceover.stop or voiceover.cancel, or wait for it to finish; then start a new take with a new request_id."));
         }
         active
             .owner
@@ -285,8 +286,8 @@ impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "voiceover take cannot be released before finalization",
-                "wait for the sealed WAV to finish before placing it",
-            ));
+                "the microphone recording has not finished saving",
+            ).with_suggested_action("Continue voiceover.tick with the active owner claim until the take is finished or placed."));
         }
         self.active = None;
         Ok(())

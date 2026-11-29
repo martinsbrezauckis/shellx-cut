@@ -48,8 +48,8 @@ export function blendModeFromInput(value: string, fallback: BlendMode): BlendMod
 }
 
 export const REDACT_PRESETS: { mode: 'blur' | 'pixelate'; label: string }[] = [
-  { mode: 'blur', label: 'Blur centre' },
-  { mode: 'pixelate', label: 'Pixelate centre' },
+  { mode: 'blur', label: 'Blur center' },
+  { mode: 'pixelate', label: 'Pixelate center' },
 ]
 
 export const REDACT_CENTRE_POINTS: [number, number][] = [[0.33, 0.25], [0.67, 0.75]]

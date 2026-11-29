@@ -26,7 +26,6 @@ import type {
   KfParam,
   MarkerColor,
   PortableB5RelinkReceipt,
-  Project,
   ProjectSettings,
 } from './clientModel'
 import { UI_OPEN_SURFACE_IDS } from '../app/uiSurfaceRegistry'
@@ -287,15 +286,14 @@ export interface VerbArgs {
   'edit.ripple_delete': { track?: string; range_ms: [number, number]; ripple?: boolean; rationale?: string; group_id?: string }
   'edit.trim': { clip: string; src_in_ms?: number; src_out_ms?: number; linked?: boolean; rationale?: string }
   // Per-clip retime (slow-mo / speed-up): factor 0.25–4, 1 clears. Pitch is
-  // preserved (preserve_pitch:false / varispeed is a reserved v2, rejected).
-  'edit.speed': { clip: string; factor: number; preserve_pitch?: boolean; rationale?: string }
+  // always preserved (no varispeed option; an old preserve_pitch:false is refused).
+  'edit.speed': { clip: string; factor: number; rationale?: string }
   // Variable speed / time remap (the "speed curve"): a piecewise-linear speed
   // ramp over the clip, vs constant edit.speed. points:[] clears it. segments =
   // sampling granularity (default 24). Factors 0.25–4.0.
   'edit.speed_ramp': {
     clip: string
     points: Array<{ at_ms: number; factor: number }>
-    preserve_pitch?: boolean
     segments?: number
     rationale?: string
   }
@@ -758,7 +756,7 @@ export interface VerbArgs {
   // finalized project.json then surfaces the events track (+ optional autoedit).
   // `monitor_id`, when supplied from Doctor, is revalidated as the exact native
   // target. `monitor` remains the legacy ordinal compatibility path.
-  'screen_record.start': { duration_ms?: number; fps?: number; quality?: { output_size: 'source' | '1080p' | '720p'; profile: 'standard' | 'high' }; audio?: boolean; system_audio?: boolean; camera_id?: string; studio?: unknown; scenes?: RecordingSceneStartConfig; pause?: { mode: 'enabled' }; keys?: boolean; monitor?: number; monitor_id?: string; expected_project_identity?: ProjectIdentity; window?: string; rationale?: string }
+  'screen_record.start': { duration_ms?: number; fps?: number; quality?: { output_size: 'source' | '1080p' | '720p'; profile: 'standard' | 'high' }; audio?: boolean; system_audio?: boolean; camera_id?: string; studio?: unknown; scenes?: RecordingSceneStartConfig; pause?: { mode: 'enabled' }; keys?: boolean; monitor?: number; monitor_id?: string; expected_project_identity?: ProjectIdentity; window?: string }
   // A 3–5 second native video test take. It is process-local disposable media,
   // not a project recording; playback is an opaque server capability only.
   'screen_record.rehearsal_start': { duration_ms?: number; fps?: number; monitor?: number; monitor_id?: string; window?: string }
@@ -1077,7 +1075,7 @@ export interface VerbArgs {
   'export.frame': { at_ms: number; to_asset?: boolean; path?: string }
   'export.range': { range_ms: [number, number]; to_asset?: boolean; preset?: string; path?: string }
   'export.xml': { format: 'fcpxml' | 'premiere' | 'resolve'; path?: string }
-  'export.otio': { path?: string; rationale?: string }
+  'export.otio': { path?: string }
   'export.edl': { path?: string; title?: string; rationale?: string }
   'import.otio': { path: string; mode?: 'preview' | 'replace'; expected_hash?: string; rationale?: string }
   'export.audio': { format?: 'mp3' | 'm4a' | 'aac' | 'wav' | 'flac' | 'opus'; path?: string; track?: string; to_asset?: boolean; scratch?: string; rationale?: string }
@@ -1106,6 +1104,9 @@ export interface VerbArgs {
   'ui.select': { clip_ids: string[] }
   // The preview monitor's COMPOSED mode (exact frame while paused).
   'ui.preview': { composed: boolean }
+  'ui.theme': { theme: 'dark' | 'light' }
+  'ui.keymap': { operation: 'read' | 'bind' | 'clear' | 'reset' | 'reset_all' | 'export' | 'import' | 'preset'; action?: string; binding?: string; profile?: string; preset?: string }
+  'ui.update': { operation: 'read' | 'check' }
   // Agent-driven element highlight overlay (guided demos / debugging). Resolve by
   // ONE of selector|clip|panel; label/description show a chip; duration_ms=0 stays
   // until cleared by clear:true, the close button, or Escape.
@@ -1117,7 +1118,7 @@ export interface VerbArgs {
   'system.motion_status': Record<string, never>
   // Manual ffmpeg override (Change-ffmpeg control); path:null clears → automatic.
   'system.set_ffmpeg': { path?: string | null }
-  'system.set_stt_model': { model?: string; language?: string; clear?: boolean; rationale?: string }
+  'system.set_stt_model': { model?: string; language?: string; clear?: boolean }
   'system.fetch_tool': { tool: 'ffmpeg' | 'vc-runtime'; rationale?: string; accept_license?: boolean }
   // Provision the Python perception sidecar (uv + runtime + torch + model).
   // warm_model pulls the model in the same job so first transcription is warm.
@@ -1220,10 +1221,4 @@ export async function callVerb<N extends VerbName>(
     reportExportRefusal(result.error, name)
   }
   return result
-}
-
-/** Convenience: fetch full project state (the panels' refresh primitive). */
-export async function fetchProject(): Promise<Project | null> {
-  const r = await callVerb('project.state', {})
-  return r.ok ? (r.result as Project | undefined) ?? null : null
 }

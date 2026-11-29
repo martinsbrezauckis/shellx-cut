@@ -711,3 +711,15 @@ fn durable_linked_overwrite_replays_with_stable_clip_ids() {
         "one undo restores both linked overwrite targets"
     );
 }
+
+#[test]
+fn source_range_past_duration_suggests_a_shorter_range() {
+    let mut project = Project::new("overwrite", ProjectSettings::default());
+    project.assets.insert("a1".into(), asset(1_000));
+    let error = overwrite(&mut project, "a1", &["v1".into()], 0, [0, 1_001]).unwrap_err();
+    assert_eq!(error.code, codes::INVALID_ARGS);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Set the end of src_range_ms to 1000ms or earlier for edit.overwrite.")
+    );
+}

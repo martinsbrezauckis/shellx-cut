@@ -19,7 +19,7 @@
 # Removed only with the box ticked: the rest of the data folder (settings) and,
 # in %USERPROFILE%\.shellx-cut, the project list, the microphone choice, the remembered export
 # folder (export-folder.json) and the notes about interrupted work (jobs), plus the
-# private export staging (export-staging, in the data folder) and the notes that say which
+# non-empty private export staging (export-staging, in the data folder) and the notes that say which
 # recording renders Cut made (recording-render-origins).
 # Never removed: projects (and projects.damaged*.json, the old data kept by design), the Library copies and recordings in
 # %USERPROFILE%\.shellx-cut, and any uv or Python outside these folders (earlier
@@ -176,6 +176,27 @@ foreach ($tempRoot in $tempRoots) {
   if (Test-Link $log) { Write-Line ('Kept (the log is a link): ' + $log); continue }
   if (-not (Test-OwnedByCurrentUser $log)) { Write-Line ('Kept (not created by this user): ' + $log); continue }
   Remove-Owned $tempRoot 'shellx-cut-engine.log'
+}
+
+if (-not $deleteData) {
+  # Delete only an immediately empty staging folder. An empty child folder is
+  # still an entry and may be unfinished work; do not traverse it or links.
+  foreach ($root in $roots) {
+    $stage = Join-Path $root 'export-staging'
+    if (-not (Test-Path -LiteralPath $stage)) { continue }
+    if (Test-Link $stage) { Write-Line ('Kept (the export folder is a link): ' + $stage); continue }
+    try {
+      [IO.Directory]::Delete((Get-Long $stage), $false)
+      Write-Line ('Removed: ' + $stage)
+    } catch {
+      Write-Line ('Kept (unfinished exports or folder in use): ' + $stage)
+    }
+  }
+  # Like the uninstaller's non-recursive RMDir, remove the data folder only
+  # if nothing remains. A failure is harmless and must not interrupt uninstall.
+  if ($dataRoot -and -not (Test-Link $dataRoot)) {
+    try { [IO.Directory]::Delete((Get-Long $dataRoot), $false); Write-Line ('Removed: ' + $dataRoot) } catch { }
+  }
 }
 
 if ($deleteData) {

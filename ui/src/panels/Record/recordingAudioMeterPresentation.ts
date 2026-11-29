@@ -7,6 +7,8 @@ export interface RecordingAudioMeterPresentation {
   detail: string
   levelText: string | null
   fillPercent: number
+  /** The level on the shared Meter's scale (dBFS, -60 to 0); null when the reading is not current. */
+  levelDbfs: number | null
   live: boolean
   clipping: boolean
 }
@@ -49,6 +51,7 @@ export function recordingAudioMeterPresentation(
     detail: stateDetail(state, meter.detail),
     levelText: live ? `${Math.round(rmsDbfs)} dBFS` : null,
     fillPercent,
+    levelDbfs: live ? rmsDbfs : null,
     live,
     clipping: live && meter.clipping,
   }

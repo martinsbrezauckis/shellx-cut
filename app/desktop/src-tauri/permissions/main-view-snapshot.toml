@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-main-view-snapshot"
+description = "Allows the selected main window to capture its own view."
+commands.allow = ["main_view_snapshot"]

@@ -10,7 +10,8 @@ const portableCopy = readFileSync(resolve(ui, 'panels/Projects/PortableCopy.tsx'
 const leftPanel = readFileSync(resolve(ui, 'panels/LeftPanel/index.tsx'), 'utf8')
 
 assert.match(leftPanel, /<Assets[\s\S]*projectScope=\{projectScope\}/, 'Assets receives the app project session')
-assert.match(assets, /key=\{`\$\{projectScope\}:\$\{project\?\.project_revision \?\? ''\}`\}/, 'B5 recovery remounts for every project session or revision')
+assert.match(assets, /<BulkRelinkPanel\s+key=\{`\$\{projectScope\}:\$\{revision\}`\}/, 'B5 recovery remounts for every project session or revision')
+assert.match(assets, /<MediaHealthStrip[\s\S]*projectScope=\{projectScope\}[\s\S]*revision=\{project\?\.project_revision \?\? ''\}/, 'the strip that holds B5 recovery receives the session and the revision')
 assert.match(bulkRelink, /scopeKey: string/, 'B5 recovery declares its scope boundary')
 assert.match(bulkRelink, /activeScope\.current !== scopeKey/, 'late B5 picker and preview results are ignored after a scope change')
 

@@ -83,15 +83,18 @@ pub(super) fn validate_preview_args(args: &PreviewArgs) -> Result<(), CutError> 
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "caption find and track are required",
-            "choose a caption track and enter at least one search character",
-        ));
+            "track is empty or find has no search text",
+        ).with_suggested_action("Choose a caption track from project.state and pass its id in track with nonempty find text to captions.bulk_preview."));
     }
     if let Some([start, end]) = args.range_ms {
         if end <= start {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "caption replacement range must have an end after its start",
-                "use an absolute non-empty [start_ms, end_ms) timeline range",
+                "range_ms ends at or before its start",
+            )
+            .with_suggested_action(
+                "Pass range_ms with an end_ms greater than start_ms to captions.bulk_preview.",
             ));
         }
     }
@@ -106,15 +109,16 @@ pub(super) fn build_plan(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("caption track '{}' was not found", args.track),
-            "read project.state and choose a live caption-kind track",
+            "the requested track is absent from the open project",
         )
+        .with_suggested_action("Call project.state, choose a current caption track id, and pass it in track to captions.bulk_preview.")
     })?;
     if track.kind != cut_core::TrackKind::Caption {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("track '{}' is not a caption track", args.track),
-            "Caption Find & Replace only changes cues on one caption-kind track",
-        ));
+            "the selected track contains video or audio instead of captions",
+        ).with_suggested_action("Choose a caption track from project.state and pass its id in track to captions.bulk_preview."));
     }
     let matcher = matcher_for(&args)?;
     let mut total_match_count = 0usize;
@@ -288,7 +292,7 @@ pub(super) fn apply_ticket_to_tracks(
         };
         cue.text.clone_from(&row.replacement_text);
         if refresh_timing {
-            cue.range_ms = row.refreshed_range_ms.ok_or_else(|| CutError::new(error_codes::GUARDRAIL, "timing refresh is unavailable for this caption replacement", "the reviewed preview did not contain exact transcript word ranges for every changed cue"))?;
+            cue.range_ms = row.refreshed_range_ms.ok_or_else(|| CutError::new(error_codes::GUARDRAIL, "timing refresh is unavailable for this caption replacement", "the reviewed preview did not contain exact transcript word ranges for every changed cue").with_suggested_action("Apply the replacement without timing refresh, or refresh the transcript and preview the replacement again."))?;
         }
     }
     Ok(())
@@ -307,8 +311,9 @@ fn matcher_for(args: &PreviewArgs) -> Result<Regex, CutError> {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "caption search is invalid",
-                error.to_string(),
+                format!("the search text could not be matched: {error}"),
             )
+            .with_suggested_action("Change the find text and run captions.bulk_preview again.")
         })
 }
 
@@ -356,6 +361,28 @@ fn preview_unavailable() -> CutError {
 #[cfg(test)]
 mod utf16_tests {
     use super::*;
+
+    #[test]
+    fn preview_names_a_caption_track_when_video_track_is_selected() {
+        let project = cut_core::Project::new("test", cut_core::ProjectSettings::default());
+        let error = build_plan(
+            &project,
+            PreviewArgs {
+                track: "v1".into(),
+                find: "hello".into(),
+                replace_with: "goodbye".into(),
+                match_mode: MatchMode::Contains,
+                case_sensitive: false,
+                range_ms: None,
+            },
+        )
+        .unwrap_err();
+        assert!(error.cause.contains("video or audio"));
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.starts_with("Choose a caption track")));
+    }
 
     fn matcher(find: &str, mode: MatchMode, case_sensitive: bool) -> Regex {
         matcher_for(&PreviewArgs {

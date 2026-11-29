@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { Button } from '../../ds/controls'
 import { timecode } from '../Timeline/layout'
 import { useReleasedMediaRef } from './mediaElementRelease'
 
@@ -33,23 +34,24 @@ export default function PreviewExactReview({
           EXACT · {timecode(exact.rangeMs[0])}–{timecode(exact.rangeMs[1])}
         </span>
         {exactNote && <span className="pv-snap-note" data-cut-exact-note>{exactNote}</span>}
-        <button
-          className="pv-toggle pv-exact-save"
+        <Button
+          size="sm"
+          className="pv-exact-save"
           data-cut-action="save-section"
-          disabled={saveBusy}
-          title="Save this rendered section to Assets as a reusable clip (shorts / highlights)"
+          tooltip="Save this rendered section to Assets as a reusable clip (shorts / highlights)"
+          busy={saveBusy}
           onClick={onSave}
         >
-          {saveBusy ? 'Saving…' : 'Save to Assets'}
-        </button>
-        <button
-          className="pv-toggle"
+          {saveBusy ? 'Saving' : 'Save to Assets'}
+        </Button>
+        <Button
+          size="sm"
           data-cut-action="exit-exact"
-          title="Return to the live composite preview"
+          tooltip="Return to the live composite preview"
           onClick={onExit}
         >
           ← Back to live
-        </button>
+        </Button>
       </div>
     </div>
   )

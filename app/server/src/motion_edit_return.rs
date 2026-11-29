@@ -324,8 +324,14 @@ fn read_json_file(path: &Path) -> Result<Value, CutError> {
     if !info.is_file() || info.file_type().is_symlink() || info.len() > MAX_DESCRIPTOR_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "Motion edit return descriptor is invalid",
-            path.display().to_string(),
+            "Motion edit return file is invalid",
+            format!(
+                "{} is not a regular file within the size limit",
+                path.display()
+            ),
+        )
+        .with_suggested_action(
+            "Return the edit from Motion again; report the file path if the problem continues.",
         ));
     }
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
@@ -334,10 +340,27 @@ fn read_json_file(path: &Path) -> Result<Value, CutError> {
 fn now_unix_ms() -> Result<u64, CutError> {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| CutError::new(error_codes::IO, "read system clock", error.to_string()))?
+        .map_err(|error| {
+            CutError::new(
+                error_codes::IO,
+                "Could not read the system clock",
+                error.to_string(),
+            )
+            .with_suggested_action(
+                "Correct the computer date and time, then try the Motion edit again.",
+            )
+        })?
         .as_millis();
-    u64::try_from(millis)
-        .map_err(|_| CutError::new(error_codes::IO, "read system clock", "timestamp overflow"))
+    u64::try_from(millis).map_err(|_| {
+        CutError::new(
+            error_codes::IO,
+            "Could not read the system clock",
+            "the current date is outside the supported range",
+        )
+        .with_suggested_action(
+            "Correct the computer date and time, then try the Motion edit again.",
+        )
+    })
 }
 
 fn is_sha256(value: &str) -> bool {
@@ -366,7 +389,10 @@ fn required_link_id<'a>(link: &'a Value, field: &str) -> Result<&'a str, CutErro
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("linked Motion {field} is missing"),
-            format!("motion_link.{field} is required"),
+            format!("the linked Motion edit has no {field}"),
+        )
+        .with_suggested_action(
+            "Relink the Motion edit or create a new Motion clip, then try again.",
         )
     })
 }

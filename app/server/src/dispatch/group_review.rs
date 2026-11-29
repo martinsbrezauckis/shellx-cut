@@ -146,6 +146,9 @@ fn required_request_revision(actor: &Actor) -> Result<String, CutError> {
             "compound rejection requires expected_revision",
             "a request_id alone cannot prove that the reviewed group is still current",
         )
+        .with_suggested_action(
+            "Run project.group_preview, then pass its current revision as expected_revision.",
+        )
     })
 }
 

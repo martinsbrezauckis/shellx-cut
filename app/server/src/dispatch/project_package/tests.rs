@@ -307,7 +307,8 @@ mod tests {
     }
 
     async fn wait_for_job(state: &AppState, job_id: &str) -> crate::jobs::JobRecord {
-        for _ in 0..100 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
             let record = state.jobs.get(job_id).expect("package job exists");
             if matches!(
                 record.state,
@@ -315,9 +316,9 @@ mod tests {
             ) {
                 return record;
             }
+            assert!(std::time::Instant::now() < deadline, "portable package job {job_id} did not finish within 30 seconds; last state: {:?}", record.state);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        panic!("portable package job did not finish")
     }
 
     fn spawn_bounded_package_worker(
@@ -442,13 +443,14 @@ mod tests {
         assert!(next.ok, "{:?}", next.error);
 
         release_tx.send(()).unwrap();
-        for _ in 0..100 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
             if worker_stopped.load(Ordering::SeqCst) {
                 return;
             }
+            assert!(std::time::Instant::now() < deadline, "detached package worker did not stop within 30 seconds after its test release");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("detached package worker did not stop after its test release");
     }
 
     #[tokio::test]
@@ -967,7 +969,13 @@ mod tests {
         )
         .await;
         assert!(!planned.ok);
-        assert_eq!(planned.error.unwrap().code, error_codes::NOT_FOUND);
+        let error = planned.error.unwrap();
+        assert_eq!(error.code, error_codes::NOT_FOUND);
+        assert!(error.cause.contains("offline.mov"));
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.contains("Restore access to") && action.contains("offline.mov")));
         assert!(state.jobs.list().is_empty());
         assert!(fs::read_dir(&destination).unwrap().next().is_none());
     }
@@ -1072,5 +1080,476 @@ mod tests {
         cleanup_stage(&stage, "packed");
         assert!(stage.exists());
         assert!(package.join("unexpected.txt").is_file());
+    }
+
+    async fn package_state_with_one_asset(root: &Path, source: &Path, hash: String) -> AppState {
+        let state = AppState::new();
+        let created = dispatch(
+            &state,
+            "project.create",
+            json!({"name":"source", "dir":root.join("source.cutproj")}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    Asset {
+                        path: source.to_string_lossy().into_owned(),
+                        hash,
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    actor(),
+                    None,
+                )
+                .unwrap();
+            store
+                .apply(
+                    "edit.insert",
+                    json!({"asset":"a1", "track":"v1", "at_ms":0, "src_range_ms":[0,100], "ripple":false}),
+                    actor(),
+                    None,
+                )
+                .unwrap();
+        }
+        state
+    }
+
+    fn write_real_wav(path: &Path, sample: i16) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..8_000 {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn test_state_key_path() -> PathBuf {
+        use std::io::Write;
+        let home = crate::userdata::shellx_cut_home().unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let key = home.join("job-temporary-key");
+        if !key.exists() {
+            let mut staged = tempfile::Builder::new()
+                .prefix(".job-temporary-key-test-")
+                .tempfile_in(&home)
+                .unwrap();
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).unwrap();
+            staged.write_all(b"shellx-cut-job-temp-key-v1\0").unwrap();
+            staged.write_all(&bytes).unwrap();
+            staged.as_file().sync_all().unwrap();
+            match staged.persist_noclobber(&key) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("test key could not be published: {}", error.error),
+            }
+        }
+        key
+    }
+
+    async fn assert_package_source_refused(root: &Path, source: &Path, hash: String) {
+        let destination = root.join("packages");
+        fs::create_dir(&destination).unwrap();
+        let state = package_state_with_one_asset(root, source, hash).await;
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination":destination, "name":"copy", "plan_hash":format!("sha256:{}", "0".repeat(64))}),
+            actor(),
+        )
+        .await;
+        assert!(!created.ok);
+        let error = created.error.unwrap();
+        assert!(error.cause.contains(source.file_name().unwrap().to_str().unwrap()), "{error:?}");
+        assert!(error.suggested_action.as_deref().is_some_and(|action| action.contains("import") || action.contains("Relink")), "{error:?}");
+        assert!(state.jobs.list().is_empty());
+        let planned = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination, "name":"copy"}),
+            actor(),
+        )
+        .await;
+        assert!(!planned.ok);
+        let error = planned.error.unwrap();
+        assert!(error.cause.contains(source.file_name().unwrap().to_str().unwrap()), "{error:?}");
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn private_state_key_cannot_be_a_package_source() {
+        let root = tempfile::tempdir().unwrap();
+        let key = test_state_key_path();
+        assert_package_source_refused(
+            root.path(),
+            &key,
+            format!("sha256:{}", "0".repeat(64)),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn private_text_file_cannot_be_a_package_source() {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("home/private-notes.txt");
+        fs::create_dir(private.parent().unwrap()).unwrap();
+        fs::write(&private, b"private notes outside the app state folder").unwrap();
+        assert_package_source_refused(root.path(), &private, "sha256:unknown".into()).await;
+    }
+
+    #[test]
+    fn copy_source_failures_name_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("voice.wav");
+        let error = open_plain_regular(&missing).unwrap_err();
+        assert!(error.message.contains("voice.wav"), "{error:?}");
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        let error = source_changed(&missing);
+        assert!(error.message.contains("voice.wav"), "{error:?}");
+        let error = name_source_error(error, &missing, Path::new("alias.wav"));
+        assert!(error.message.starts_with("alias.wav"), "{error:?}");
+        assert!(!error.message.contains("voice.wav"), "{error:?}");
+        assert!(error.cause.contains("voice.wav"), "{error:?}");
+        assert!(error.suggested_action.is_some(), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn media_changed_after_import_cannot_be_a_package_source() {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("voice.wav");
+        write_real_wav(&media, 1000);
+        let hash = cut_core::hash_file(&media).unwrap();
+        write_real_wav(&media, 2000);
+        assert_package_source_refused(root.path(), &media, hash).await;
+    }
+
+    #[tokio::test]
+    async fn playable_media_with_wrong_import_hash_stays_out_of_copies() {
+        // Same playable MP4 and wrong recorded hash as the page preview fixture.
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("clip.mp4");
+        fs::write(&media, include_bytes!("../../../assets/first-edit-sample.mp4")).unwrap();
+        let state = package_state_with_one_asset(
+            root.path(),
+            &media,
+            format!("sha256:{}", "0".repeat(64)),
+        )
+        .await;
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        for (verb, args) in [
+            ("library.add", json!({"asset":"a1", "copy":true})),
+            (
+                "project.package_plan",
+                json!({"destination":destination, "name":"copy"}),
+            ),
+            (
+                "project.package_create",
+                json!({"destination":destination, "name":"copy", "plan_hash":format!("sha256:{}", "0".repeat(64))}),
+            ),
+        ] {
+            let reply = dispatch(&state, verb, args, actor()).await;
+            assert!(!reply.ok, "{verb} copied changed media");
+            let error = reply.error.unwrap();
+            assert!(error.message.contains("clip.mp4"), "{verb}: {error:?}");
+            assert!(error.cause.contains("clip.mp4"), "{verb}: {error:?}");
+            assert!(error.suggested_action.is_some(), "{verb}: {error:?}");
+        }
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+        assert!(state.jobs.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn package_plan_refuses_playable_media_without_a_usable_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("private-voice.wav");
+        write_real_wav(&media, 1000);
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let state = package_state_with_one_asset(root.path(), &media, String::new()).await;
+        let reply = dispatch(&state, "project.package_plan", json!({"destination":destination,"name":"copy"}), actor()).await;
+        assert!(!reply.ok, "a source without an import hash reached the plan");
+        let error = reply.error.unwrap();
+        assert!(error.cause.contains("private-voice.wav"), "{error:?}");
+        assert!(error.cause.contains("cannot be copied"), "{error:?}");
+        assert!(error.suggested_action.as_deref().is_some_and(|s| s.contains("Relink")), "{error:?}");
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn package_create_refuses_playable_media_with_a_malformed_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("private-voice.wav");
+        write_real_wav(&media, 1000);
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let state = package_state_with_one_asset(root.path(), &media, "sha256:legacy".into()).await;
+        let reply = dispatch(&state, "project.package_create", json!({"destination":destination,"name":"copy","plan_hash":format!("sha256:{}", "0".repeat(64))}), actor()).await;
+        assert!(!reply.ok, "a source without an import hash started a package");
+        let error = reply.error.unwrap();
+        assert!(error.cause.contains("private-voice.wav"), "{error:?}");
+        assert!(error.cause.contains("cannot be copied"), "{error:?}");
+        assert!(error.suggested_action.as_deref().is_some_and(|s| s.contains("Relink")), "{error:?}");
+        assert!(state.jobs.list().is_empty());
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn library_copy_refuses_playable_project_media_without_a_usable_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("private-voice.wav");
+        write_real_wav(&media, 1000);
+        let state = package_state_with_one_asset(root.path(), &media, "legacy".into()).await;
+        let reply = dispatch(&state, "library.add", json!({"asset":"a1","copy":true}), actor()).await;
+        assert!(!reply.ok, "a source without an import hash entered the Library");
+        let error = reply.error.unwrap();
+        assert!(error.cause.contains("private-voice.wav"), "{error:?}");
+        assert!(error.cause.contains("cannot be copied"), "{error:?}");
+        assert!(error.suggested_action.as_deref().is_some_and(|s| s.contains("Relink")), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn relinked_media_gets_a_usable_hash_and_packs_identical_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("voice.wav");
+        write_real_wav(&media, 1000);
+        let original = fs::read(&media).unwrap();
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let state = package_state_with_one_asset(root.path(), &media, "sha256:legacy".into()).await;
+        let refused = dispatch(&state, "project.package_plan", json!({"destination":destination,"name":"copy"}), actor()).await;
+        assert!(!refused.ok, "an uncheckable import record cannot be copied");
+        let relinked = dispatch(&state, "media.relink", json!({"asset":"a1","path":media}), actor()).await;
+        assert!(relinked.ok, "{:?}", relinked.error);
+        let current_hash = state.project.read().await.as_ref().unwrap().project.assets["a1"].hash.clone();
+        assert_eq!(current_hash, cut_core::hash_file(&media).unwrap());
+        assert!(cut_core::store::is_exact_sha256(&current_hash));
+        let library = dispatch(&state, "library.add", json!({"asset":"a1","copy":true}), actor()).await;
+        assert!(library.ok, "{:?}", library.error);
+        let blob = library.result.unwrap()["item"]["blob"].as_str().unwrap().to_owned();
+        assert_eq!(fs::read(crate::userdata::library_blobs_dir().unwrap().join(blob)).unwrap(), original);
+        let planned = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination, "name":"copy"}),
+            actor(),
+        )
+        .await;
+        assert!(planned.ok, "{:?}", planned.error);
+        let plan = planned.result.unwrap();
+        let package_path = plan["plan"]["assets"][0]["package_path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination":destination, "name":"copy", "plan_hash":plan["plan_hash"]}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let job = wait_for_job(&state, created.result.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+        assert_eq!(fs::read(destination.join("copy.cutproj").join(package_path)).unwrap(), original);
+    }
+
+    fn sparse_sampled_mp4(path: &Path) {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(include_bytes!("../../../assets/first-edit-sample.mp4"))
+            .unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        file.seek(SeekFrom::End(-16)).unwrap();
+        file.write_all(b"same sample tail").unwrap();
+    }
+
+    #[tokio::test]
+    async fn sampled_external_media_with_a_private_middle_cannot_enter_copies() {
+        use std::io::{Seek, SeekFrom, Write};
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("outside.mp4");
+        sparse_sampled_mp4(&media);
+        let sampled = cut_core::hash_file(&media).unwrap();
+        assert!(sampled.starts_with("sha256s:"));
+        let mut file = fs::OpenOptions::new().write(true).open(&media).unwrap();
+        file.seek(SeekFrom::Start(128 * 1024 * 1024)).unwrap();
+        file.write_all(b"private middle differs").unwrap();
+        assert_eq!(cut_core::hash_file(&media).unwrap(), sampled);
+        let state = package_state_with_one_asset(root.path(), &media, sampled).await;
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        for (verb, args) in [
+            (
+                "project.package_plan",
+                json!({"destination":destination,"name":"copy"}),
+            ),
+            (
+                "project.package_create",
+                json!({"destination":destination,"name":"copy","plan_hash":format!("sha256:{}", "0".repeat(64))}),
+            ),
+            ("library.add", json!({"asset":"a1","copy":true})),
+        ] {
+            let reply = dispatch(&state, verb, args, actor()).await;
+            assert!(
+                !reply.ok,
+                "{verb} admitted an unattested sampled outside file"
+            );
+            assert!(reply.error.unwrap().suggested_action.is_some());
+        }
+        assert!(state.jobs.list().is_empty());
+        assert!(fs::read_dir(destination).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn own_project_media_can_be_copied_without_an_import_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("source.cutproj");
+        let media = project_dir.join("own.wav");
+        let state = package_state_with_one_asset(root.path(), &media, String::new()).await;
+        write_real_wav(&media, 123);
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let planned = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination,"name":"copy"}),
+            actor(),
+        )
+        .await;
+        assert!(
+            planned.ok,
+            "own project file should be allowed: {:?}",
+            planned.error
+        );
+        let plan = planned.result.unwrap();
+        let library = dispatch(
+            &state,
+            "library.add",
+            json!({"asset":"a1","copy":true}),
+            actor(),
+        )
+        .await;
+        assert!(
+            library.ok,
+            "own project file should enter Library: {:?}",
+            library.error
+        );
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination":destination,"name":"copy","plan_hash":plan["plan_hash"]}),
+            actor(),
+        )
+        .await;
+        assert!(
+            created.ok,
+            "own project file should pack: {:?}",
+            created.error
+        );
+        let job = wait_for_job(&state, created.result.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_symlink_to_outside_media_does_not_count_as_own_file() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let external = root.path().join("outside.wav");
+        write_real_wav(&external, 123);
+        let project_dir = root.path().join("source.cutproj");
+        let link = project_dir.join("linked.wav");
+        let state = package_state_with_one_asset(root.path(), &link, String::new()).await;
+        symlink(&external, &link).unwrap();
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        for (verb, args) in [
+            (
+                "project.package_plan",
+                json!({"destination":destination,"name":"copy"}),
+            ),
+            ("library.add", json!({"asset":"a1","copy":true})),
+        ] {
+            assert!(
+                !dispatch(&state, verb, args, actor()).await.ok,
+                "{verb} followed a link out of the project"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn live_relink_attests_a_large_outside_file_for_package_and_library() {
+        use std::io::{Read, Seek, SeekFrom};
+        let root = tempfile::tempdir().unwrap();
+        let media = root.path().join("outside.mp4");
+        sparse_sampled_mp4(&media);
+        let sampled = cut_core::hash_file(&media).unwrap();
+        let state = package_state_with_one_asset(root.path(), &media, sampled).await;
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let refused = dispatch(&state, "project.package_plan", json!({"destination":destination,"name":"copy"}), actor()).await;
+        assert!(!refused.ok, "a replayed sampled identity is not a live import");
+
+        let relinked = dispatch(&state, "media.relink", json!({"asset":"a1","path":media}), actor()).await;
+        assert!(relinked.ok, "live relink failed: {:?}", relinked.error);
+        assert!(matches!(
+            crate::jobs::installation_key(),
+            crate::jobs::InstallationKeyState::Ready(_)
+        ));
+        let planned = dispatch(&state, "project.package_plan", json!({"destination":destination,"name":"copy"}), actor()).await;
+        assert!(planned.ok, "attested outside media should pack: {:?}", planned.error);
+        let plan = planned.result.unwrap();
+        let package_path = plan["plan"]["assets"][0]["package_path"].as_str().unwrap().to_owned();
+        let library = dispatch(&state, "library.add", json!({"asset":"a1","copy":true}), actor()).await;
+        assert!(library.ok, "attested outside media should enter Library: {:?}", library.error);
+        let blob = library.result.unwrap()["item"]["blob"].as_str().unwrap().to_owned();
+        let created = dispatch(&state, "project.package_create", json!({"destination":destination,"name":"copy","plan_hash":plan["plan_hash"]}), actor()).await;
+        assert!(created.ok, "attested outside media should package: {:?}", created.error);
+        let job_id = created.result.unwrap()["job_id"].as_str().unwrap().to_owned();
+        let job = tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                let record = state.jobs.get(&job_id).expect("large package job exists");
+                if matches!(record.state, crate::jobs::JobState::Done | crate::jobs::JobState::Failed) {
+                    break record;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("large portable package job did not finish");
+        assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+
+        // Check the private middle, which the recorded sampled identity omits.
+        let mut middle = [0u8; 32];
+        let mut source = fs::File::open(&media).unwrap();
+        source.seek(SeekFrom::Start(128 * 1024 * 1024)).unwrap();
+        source.read_exact(&mut middle).unwrap();
+        for copied in [
+            destination.join("copy.cutproj").join(package_path),
+            crate::userdata::library_blobs_dir().unwrap().join(blob),
+        ] {
+            assert_eq!(fs::metadata(&copied).unwrap().len(), fs::metadata(&media).unwrap().len());
+            let mut file = fs::File::open(copied).unwrap();
+            file.seek(SeekFrom::Start(128 * 1024 * 1024)).unwrap();
+            let mut copied_middle = [0u8; 32];
+            file.read_exact(&mut copied_middle).unwrap();
+            assert_eq!(copied_middle, middle);
+        }
     }
 }

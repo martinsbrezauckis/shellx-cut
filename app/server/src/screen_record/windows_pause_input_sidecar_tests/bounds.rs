@@ -42,6 +42,13 @@ fn oversized_sidecar_fails_before_hashing_in_all_shared_verifiers() {
         validation::verify_recovery_capture(&root, CAPTURE).unwrap_err(),
         expected
     );
+    // This deliberately named legacy capture needs a manifest entry to be
+    // admitted by the same capture rule as the status listing.
+    record_recovery::ManifestOwner::begin(
+        &root.cache_dir().join(CAPTURE),
+        record_recovery::CaptureStart::new(CAPTURE, 15_000),
+    )
+    .unwrap();
     let scan =
         crate::screen_record::recovery::scan(root.cache_dir(), "missing-ffmpeg", "missing-ffprobe");
     assert_eq!(

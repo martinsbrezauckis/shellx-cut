@@ -121,6 +121,7 @@ pub(crate) fn command_args(node: u32, remote_fd: RawFd, segment_path: &str) -> V
         "screen_frames.".into(),
         "!".into(),
         "queue".into(),
+        "!".into(),
         "x264enc".into(),
         "speed-preset=ultrafast".into(),
         "tune=zerolatency".into(),
@@ -292,6 +293,26 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair == ["tee", "name=screen_frames"]));
+        assert!(
+            args.windows(12).any(|branch| {
+                branch
+                    == [
+                        "screen_frames.",
+                        "!",
+                        "queue",
+                        "!",
+                        "x264enc",
+                        "speed-preset=ultrafast",
+                        "tune=zerolatency",
+                        "!",
+                        "mp4mux",
+                        "!",
+                        "filesink",
+                        "location=/tmp/capture/staging.mp4",
+                    ]
+            }),
+            "the complete encoder branch must link each element"
+        );
         assert!(args.windows(14).any(|branch| {
             branch
                 == [

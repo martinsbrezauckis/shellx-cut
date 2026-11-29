@@ -1,9 +1,18 @@
+// panels/Matte/PremiumTierPanel — the Premium (cleaner edges, choose the subject) offer inside the
+// Remove background drawer: what it gives, what it needs, the licence the install accepts, and the
+// one step that fits the Doctor's answer. Outcome first; no engine words.
+// While a tier installs, this offer is greyed with the rule drawers.matte-installing by the group `matte-installing`
+// that Matte/index.tsx draws around it.
+import { Button } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
+import { useControl } from '../../lib/availability'
 import type { PremiumMatteAvailability } from '../../lib/doctor'
+import './matte.css'
 
 const fallback: Record<Exclude<PremiumMatteAvailability, 'missing' | 'ready'>, string> = {
-  'hardware-unavailable': 'Premium is installed, but no NVIDIA CUDA GPU is available. Use Standard (RVM), or run Premium on a supported NVIDIA machine.',
-  unverified: 'Premium hardware could not be verified. Re-check before using this tier.',
-  unavailable: 'Premium could not be prepared. Check the diagnostic hint, then re-check.',
+  'hardware-unavailable': 'Premium is installed, but this computer has no NVIDIA graphics card. Use Standard, or run Premium on a computer that has one.',
+  unverified: 'Premium could not be checked. Check again before using it.',
+  unavailable: 'Premium could not be prepared. Check again, or read the hint above.',
 }
 
 export function PremiumTierPanel({ availability, hint, setupBlocked = false, installing, error, context, onInstall, onRecheck }: {
@@ -16,35 +25,52 @@ export function PremiumTierPanel({ availability, hint, setupBlocked = false, ins
   onInstall: () => void
   onRecheck: () => void
 }) {
+  const unsupported = useControl('matte-install-premium-blocked', { 'drawers.matte-premium-unsupported': setupBlocked })
   if (availability === 'ready') return null
   const missing = availability === 'missing'
   return (
-    <div className={context === 'controls' ? 'cd-result' : undefined}
+    <div
+      className="mt-card"
       data-cut-matte-premium-consent={context === 'controls' && missing ? '' : undefined}
-      data-cut-matte-premium-status={availability}>
-      <div className="cd-result-head">Premium — MatAnyone2 (pick the subject)</div>
+      data-cut-matte-premium-status={availability}
+    >
+      <div className="mt-card__title">Premium: cleaner edges and subject picking</div>
       {missing ? (
         <>
-          <p className="cd-note">Cleaner edges + temporal stability + click-to-pick WHICH subject. NVIDIA GPU. Models: 141 MB + 323 MB + 323 MB (about 790 MB), plus several GB for tools;
+          <p className="mt-card__text">Cleaner edges + temporal stability + click-to-pick WHICH subject. NVIDIA GPU. Models: 141 MB + 323 MB + 323 MB (about 790 MB), plus several GB for tools;
             <strong> non-commercial license (NTU S-Lab 1.0)</strong> — installing accepts it.</p>
-          <button className="cd-btn" data-cut-matte-install-premium disabled={installing !== null} onClick={onInstall}>
-            {installing === 'matanyone' ? 'Installing…' : 'Install Premium (accept non-commercial)'}
-          </button>
+          {!setupBlocked && (
+            <Button
+              data-cut-matte-install-premium
+              data-cut-action="matte-install-premium"
+              busy={installing === 'matanyone'}
+              onClick={onInstall}
+            >
+              {installing === 'matanyone' ? 'Installing…' : 'Install Premium (accept non-commercial)'}
+            </Button>
+          )}
         </>
       ) : (
-        <p className="cd-note">{hint || fallback[availability]}
-          {availability === 'hardware-unavailable' && hint && ' Use Standard (RVM), or run Premium on a supported NVIDIA machine.'}
+        <p className="mt-card__text">{hint || fallback[availability]}
+          {availability === 'hardware-unavailable' && hint && ' Use Standard, or run Premium on a computer that has an NVIDIA graphics card.'}
         </p>
       )}
-      {setupBlocked && <button className="cd-btn cd-btn--primary" data-cut-action="matte-install-premium-blocked" disabled title={hint ?? undefined}>Install Premium</button>}
-      {context === 'controls' && (
-        <>
-          <div style={{ height: 8 }} />
-          <button className="cd-btn cd-btn--ghost" data-cut-matte-premium-recheck
-            disabled={installing !== null} onClick={onRecheck}>Re-check</button>
-        </>
+      {setupBlocked && (
+        <Button
+          variant="primary"
+          data-cut-action="matte-install-premium-blocked"
+          availability={unsupported}
+          reasonPlace="inline"
+        >
+          Install Premium
+        </Button>
       )}
-      {context === 'controls' && error && <div className="cd-err" data-cut-matte-error role="alert">{error}</div>}
+      {context === 'controls' && (
+        <Button size="sm" variant="quiet" data-cut-action="matte-premium-recheck" data-cut-matte-premium-recheck onClick={onRecheck}>
+          Check again
+        </Button>
+      )}
+      {context === 'controls' && error && <Notice tone="error" live="assertive"><span data-cut-matte-error="">{error}</span></Notice>}
     </div>
   )
 }

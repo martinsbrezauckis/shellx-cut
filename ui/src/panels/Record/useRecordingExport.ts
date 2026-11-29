@@ -111,7 +111,7 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
               const duration = typeof result?.elapsed_ms === 'number' ? ` (${(result.elapsed_ms / 1000).toFixed(1)}s)` : ''
               setNote(`Saved ${job.format.toUpperCase()}.${duration}`)
             } else if (status.outcome === 'cancelled' || status.error?.code === 'job_cancelled' || status.error?.code === 'render_cancelled') {
-              setNote(`Export cancelled after ${elapsed(job.startedAt)}.`)
+              setNote(`Export canceled after ${elapsed(job.startedAt)}.`)
             } else setNote(`export failed: ${status.error?.message ?? 'render failed'}`)
             return
           }
@@ -213,7 +213,7 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
     const admitted = admittedRef.current
     if (!admitted || admitted.projectKey !== projectRef.current || cancelRef.current) return
     cancelRef.current = true
-    setNote(`Cancelling ${admitted.format.toUpperCase()} export…`)
+    setNote(`Canceling ${admitted.format.toUpperCase()} export…`)
     try {
       const response = await callVerb('jobs.cancel', { job_id: admitted.id, expected_origin_path_sha256: admitted.projectKey })
       if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current && !response.ok) {

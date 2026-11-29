@@ -4,6 +4,11 @@ import {
   type MotionClipLink,
   type MotionTrackingInventory,
 } from '../../lib/client'
+import { AvailabilityGroup, useControl, useOwnControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { Loading } from '../../ds/feedback'
+import { NumberField, Select, TextField } from '../../ds/inputs'
+import { failureText } from './inspectorFeedback'
 import {
   defaultTrackingAnalysisId,
   normalizedTrackingRegion,
@@ -31,6 +36,7 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
   const [everyMs, setEveryMs] = useState(100)
   const [busy, setBusy] = useState<BusyAction | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const loadInventory = useCallback(async (preserveNote = false) => {
     if (!link.sourcePath) return
@@ -38,15 +44,16 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
     try {
       const response = await callVerb('motion.link.tracking.inventory', { clip: link.clipId })
       if (!response.ok || !response.result) {
-        setNote(response.error?.message ?? 'Tracking inventory is unavailable.')
+        setLoadFailed(true)
         return
       }
       setInventory(response.result.inventory)
+      setLoadFailed(false)
       setAssetId((current) => current || response.result!.inventory.videoAssets.find((asset) => asset.available)?.id || '')
       setLayerId((current) => current || response.result!.inventory.targetLayers[0]?.id || '')
       if (!preserveNote) setNote(null)
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Tracking inventory is unavailable.')
+      setLoadFailed(true)
     } finally {
       setBusy((current) => current === 'load' ? null : current)
     }
@@ -60,9 +67,10 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
   const attachedLayerId = link.tracking?.attachedLayerId || inventory?.targetLayers.find((layer) => layer.trackingAttached)?.id || null
 
   const analyze = async () => {
-    if (!canAnalyze || !normalizedRegion) return
+    if (!normalizedRegion) { setNote('Keep the region inside the frame (0 to 100 %).'); return }
+    if (!canAnalyze) return
     setBusy('analyze')
-    setNote('Analyzing package-local footage…')
+    setNote('Analyzing the footage…')
     try {
       const response = await callVerb('motion.link.tracking.request', {
         clip: link.clipId,
@@ -74,10 +82,10 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
         every_ms: everyMs,
         rationale: 'inspector: analyze linked Motion footage',
       })
-      setNote(response.ok ? `Analysis ${response.result?.lifecycle.state || 'completed'}.` : response.error?.message ?? 'Analysis failed.')
+      setNote(response.ok ? 'The analysis is done.' : failureText(response, 'The analysis could not be run. Try again.'))
       if (response.ok) await loadInventory(true)
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Analysis failed.')
+      setNote('The analysis could not be run. Try again.')
     } finally {
       setBusy(null)
     }
@@ -86,14 +94,14 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
   const inspect = async () => {
     if (!analysisId || busy) return
     setBusy('inspect')
-    setNote('Checking source identity…')
+    setNote('Checking the source…')
     try {
       const response = await callVerb('motion.link.tracking.inspect', { clip: link.clipId, analysis_id: analysisId })
       setNote(response.ok
-        ? response.result?.current ? 'Analysis and source bytes are current.' : 'Source changed; rerun analysis before applying.'
-        : response.error?.message ?? 'Inspection failed.')
+        ? response.result?.current ? 'The analysis and the source are current.' : 'The source changed. Analyze the footage again.'
+        : failureText(response, 'The check could not be run. Try again.'))
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Inspection failed.')
+      setNote('The check could not be run. Try again.')
     } finally {
       setBusy(null)
     }
@@ -102,7 +110,7 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
   const apply = async () => {
     if (!canUseAnalysis) return
     setBusy('apply')
-    setNote('Compiling stabilization keyframes…')
+    setNote('Applying the stabilization…')
     try {
       const response = await callVerb('motion.link.tracking.apply', {
         clip: link.clipId,
@@ -111,11 +119,11 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
         rationale: 'inspector: apply linked Motion stabilization',
       })
       setNote(response.ok
-        ? `Stabilization applied${response.result?.plan.fidelity ? ` (${response.result.plan.fidelity})` : ''}. Refresh the render to update pixels.`
-        : response.error?.message ?? 'Apply failed.')
+        ? `Stabilization applied${response.result?.plan.fidelity ? ` (${response.result.plan.fidelity})` : ''}. Refresh the render to update the picture.`
+        : failureText(response, 'The stabilization could not be applied. Try again.'))
       if (response.ok) await loadInventory(true)
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Apply failed.')
+      setNote('The stabilization could not be applied. Try again.')
     } finally {
       setBusy(null)
     }
@@ -125,7 +133,7 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
     const target = attachedLayerId || layerId
     if (!target || busy) return
     setBusy('verify')
-    setNote('Verifying stabilization and source…')
+    setNote('Verifying…')
     try {
       const response = await callVerb('motion.link.tracking.verify', {
         clip: link.clipId,
@@ -134,9 +142,9 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
       })
       setNote(response.ok && response.result
         ? trackingVerificationLabel(response.result.verification)
-        : response.error?.message ?? 'Verification failed.')
+        : failureText(response, 'The check could not be run. Try again.'))
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Verification failed.')
+      setNote('The check could not be run. Try again.')
     } finally {
       setBusy(null)
     }
@@ -146,17 +154,17 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
     const target = attachedLayerId || layerId
     if (!target || busy) return
     setBusy('detach')
-    setNote('Restoring the pre-stabilization keyframes…')
+    setNote('Restoring the earlier keyframes…')
     try {
       const response = await callVerb('motion.link.tracking.detach', {
         clip: link.clipId,
         layer_id: target,
         rationale: 'inspector: detach linked Motion stabilization',
       })
-      setNote(response.ok ? 'Stabilization detached. Refresh the render to update pixels.' : response.error?.message ?? 'Detach failed.')
+      setNote(response.ok ? 'Stabilization removed. Refresh the render to update the picture.' : failureText(response, 'The stabilization could not be removed. Try again.'))
       if (response.ok) await loadInventory(true)
     } catch (error) {
-      setNote(error instanceof Error ? error.message : 'Detach failed.')
+      setNote('The stabilization could not be removed. Try again.')
     } finally {
       setBusy(null)
     }
@@ -166,39 +174,85 @@ export default function MotionTrackingSection({ link }: MotionTrackingSectionPro
     setRegion((current) => ({ ...current, [field]: value }))
   }
 
-  if (!link.sourcePath) {
-    return <p className="insp__motion-warning">Relink the editable Motion package to use tracking and stabilization.</p>
-  }
+  const running = busy !== null && busy !== 'load'
+  const analysisKnown = !!inventory?.analyses.some((analysis) => analysis.analysisId === analysisId)
+  const hasFootage = !!inventory?.videoAssets.some((asset) => asset.available)
+  const hasLayer = (inventory?.targetLayers.length ?? 0) > 0
+  // Edits of the linked source take the track-locked group's answer; Inspect and Verify only read,
+  // so they use useOwnControl (not the group answer) and stay active on a locked track.
+  const analyzeAnswer = useControl('motion-tracking-analyze', { 'operation.running': running && busy !== 'analyze', 'field.required-missing': !analysisId })
+  const applyAnswer = useControl('motion-tracking-apply', {
+    'operation.running': running && busy !== 'apply',
+    'field.required-missing': !analysisId,
+    'inspector.tracking-no-analysis': !analysisKnown,
+    'inspector.tracking-no-layer': !hasLayer,
+  })
+  const pickAnswer = useControl('motion-tracking-pick')
+  const detachAnswer = useControl('motion-tracking-detach', { 'operation.running': running && busy !== 'detach', 'inspector.tracking-not-attached': !attachedLayerId })
+  const inspectAnswer = useOwnControl('motion-tracking-inspect', { 'operation.running': running && busy !== 'inspect', 'field.required-missing': !analysisId, 'inspector.tracking-no-analysis': !analysisKnown })
+  const verifyAnswer = useOwnControl('motion-tracking-verify', { 'operation.running': running && busy !== 'verify', 'inspector.tracking-not-attached': !attachedLayerId })
+
+  // Without an editable source the line over the Motion actions says what to do: nothing is drawn here.
+  if (!link.sourcePath) return null
 
   return (
     <div className="insp__motion-tracking" data-cut-motion-tracking data-cut-motion-tracking-state={link.tracking?.lifecycleState || 'idle'}>
       <div className="insp__subhead">Track & stabilize</div>
-      <p className="insp__hint">Track a subject or surface in package footage, then compile ordinary Motion transform keyframes. Your current Cut render stays intact until Refresh render.</p>
-      {inventory ? (
-        <>
+      <p className="insp__hint">Track a subject in the package footage, then apply it as a stabilization. Your render stays as it is until you refresh it.</p>
+      {!inventory && !loadFailed && <Loading label="Reading the tracking controls…" size="sm" />}
+      {!inventory && loadFailed && (
+        <div className="insp__row">
+          <p className="insp__hint">The tracking controls could not be read.</p>
+          <Button data-cut-action="motion-tracking-reload" size="sm" onClick={() => { setLoadFailed(false); void loadInventory(false) }}>Try again</Button>
+        </div>
+      )}
+      {inventory && (
+        <AvailabilityGroup id="motion-tracking-form" conditions={{ 'inspector.tracking-no-footage': !hasFootage }} blocked="replace" reasonClassName="insp__hint">
           <div className="insp__motion-grid">
-            <label>Analysis <input data-cut-motion-tracking-analysis value={analysisId} list={`tracking-analyses-${link.clipId}`} onChange={(event) => setAnalysisId(event.currentTarget.value)} /></label>
+            <TextField data-cut-motion-tracking-analysis label="Analysis" size="sm" value={analysisId} list={`tracking-analyses-${link.clipId}`} onChange={(event) => setAnalysisId(event.currentTarget.value)} />
             <datalist id={`tracking-analyses-${link.clipId}`}>{inventory.analyses.map((analysis) => <option key={analysis.analysisId} value={analysis.analysisId}>{analysis.state}</option>)}</datalist>
-            <label>Footage <select data-cut-motion-tracking-asset value={assetId} onChange={(event) => setAssetId(event.currentTarget.value)}>{inventory.videoAssets.map((asset) => <option key={asset.id} value={asset.id} disabled={!asset.available}>{asset.name}{asset.available ? '' : ' (missing)'}</option>)}</select></label>
-            <label>Target <select data-cut-motion-tracking-layer value={layerId} onChange={(event) => setLayerId(event.currentTarget.value)}>{inventory.targetLayers.map((layer) => <option key={layer.id} value={layer.id}>{layer.name} · {layer.kind}</option>)}</select></label>
-            <label>Mode <select data-cut-motion-tracking-mode value={mode} onChange={(event) => setMode(event.currentTarget.value as MotionTrackingMode)}><option value="point">Point · position</option><option value="planar">Planar · perspective</option></select></label>
-            <label>Sample <select data-cut-motion-tracking-sample value={everyMs} onChange={(event) => setEveryMs(Number(event.currentTarget.value))}><option value={50}>50 ms</option><option value={100}>100 ms</option><option value={200}>200 ms</option><option value={500}>500 ms</option></select></label>
+            <Select label="Footage" data-cut-motion-tracking-asset value={assetId || null} availability={pickAnswer}
+  options={inventory.videoAssets.map((asset) => ({ value: asset.id, label: `${asset.name}${asset.available ? '' : ' (missing)'}`, availability: asset.available ? undefined : { state: 'not-now', rule: 'source.offline', reason: 'Relink this source first.' } }))}
+  onChange={(value) => setAssetId(value)} />
+            <Select label="Target" data-cut-motion-tracking-layer value={layerId || null} availability={pickAnswer}
+  options={inventory.targetLayers.map((layer) => ({ value: layer.id, label: `${layer.name} · ${layer.kind}` }))}
+  onChange={(value) => setLayerId(value)} />
+            <Select label="Mode" data-cut-motion-tracking-mode value={mode} availability={pickAnswer}
+  options={[{ value: 'point', label: 'Point · position' }, { value: 'planar', label: 'Planar · perspective' }]}
+  onChange={(value) => setMode(value as MotionTrackingMode)} />
+            <Select label="Sample" data-cut-motion-tracking-sample value={String(everyMs)} availability={pickAnswer}
+  options={[50, 100, 200, 500].map((ms) => ({ value: String(ms), label: `${ms} ms` }))}
+  onChange={(value) => setEveryMs(Number(value))} />
           </div>
           <fieldset className="insp__motion-region" data-cut-motion-tracking-region>
             <legend>Seed region · frame %</legend>
-            {(['x', 'y', 'width', 'height'] as const).map((field) => <label key={field}>{field === 'width' ? 'W' : field === 'height' ? 'H' : field.toUpperCase()}<input type="number" data-cut-motion-tracking-region-field={field} min={field === 'width' || field === 'height' ? 1 : 0} max={100} step={1} value={region[field]} onChange={(event) => setRegionField(field, Number(event.currentTarget.value))} /></label>)}
+            {(['x', 'y', 'width', 'height'] as const).map((field) => (
+              <NumberField
+                key={field}
+                size="sm"
+                data-cut-motion-tracking-region-field={field}
+                label={field === 'width' ? 'W' : field === 'height' ? 'H' : field.toUpperCase()}
+                min={field === 'width' || field === 'height' ? 1 : 0}
+                max={100}
+                step={1}
+                invalid={!normalizedRegion}
+                value={region[field]}
+                onPreview={(value) => setRegionField(field, value)}
+                onCommit={(value) => setRegionField(field, value)}
+              />
+            ))}
           </fieldset>
-          {!normalizedRegion && <p className="insp__motion-warning">The seed region must stay fully inside the 0–100% frame.</p>}
+          {!normalizedRegion && <p className="insp__motion-warning" role="alert">Keep the region inside the frame (0 to 100 %).</p>}
           <div className="insp__motion-actions">
-            <button className="insp__btn insp__btn--primary" data-cut-motion-tracking-analyze disabled={!canAnalyze} onClick={() => void analyze()}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze'}</button>
-            <button className="insp__btn" data-cut-motion-tracking-inspect disabled={!analysisId || busy !== null} onClick={() => void inspect()}>Inspect</button>
-            <button className="insp__btn" data-cut-motion-tracking-apply disabled={!canUseAnalysis} onClick={() => void apply()}>{busy === 'apply' ? 'Applying…' : 'Apply stabilization'}</button>
-            <button className="insp__btn" data-cut-motion-tracking-verify disabled={!attachedLayerId || busy !== null} onClick={() => void verify()}>Verify</button>
-            <button className="insp__btn" data-cut-motion-tracking-detach disabled={!attachedLayerId || busy !== null} onClick={() => void detach()}>Detach</button>
+            <Button variant="primary" data-cut-motion-tracking-analyze data-cut-action="motion-tracking-analyze" busy={busy === 'analyze'} availability={analyzeAnswer} onClick={() => void analyze()}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze'}</Button>
+            <Button data-cut-motion-tracking-inspect busy={busy === 'inspect'} availability={inspectAnswer} onClick={() => void inspect()}>Inspect</Button>
+            <Button data-cut-motion-tracking-apply data-cut-action="motion-tracking-apply" busy={busy === 'apply'} availability={applyAnswer} onClick={() => void apply()}>{busy === 'apply' ? 'Applying…' : 'Apply stabilization'}</Button>
+            <Button data-cut-motion-tracking-verify busy={busy === 'verify'} availability={verifyAnswer} onClick={() => void verify()}>Verify</Button>
+            <Button data-cut-motion-tracking-detach data-cut-action="motion-tracking-detach" busy={busy === 'detach'} availability={detachAnswer} onClick={() => void detach()}>Detach</Button>
           </div>
           {attachedLayerId && <p className="insp__motion-note">Attached to <strong>{attachedLayerId}</strong>{link.tracking?.fidelity ? ` · ${link.tracking.fidelity}` : ''}</p>}
-        </>
-      ) : <p className="insp__hint">{busy === 'load' ? 'Reading tracking controls…' : 'Tracking controls are unavailable.'}</p>}
+        </AvailabilityGroup>
+      )}
       {note && <p className="insp__motion-note" role="status" data-cut-motion-tracking-status>{note}</p>}
     </div>
   )

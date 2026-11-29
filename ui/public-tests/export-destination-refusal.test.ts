@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import {
+  applyExportOutputDirResult,
   applyOutputFolderStatus,
   clearStoredOutputDirIfAccepted,
   ensureExportDestinationUsable,
   getOutputFolderStatus,
   getStoredOutputDir,
   refreshOutputFolder,
+  withAuthorizedOutputPath,
 } from '../src/lib/exportDestination'
 import { outputFolderLabel, outputFolderStatusFrom, outputFolderTitle } from '../src/lib/outputFolderStatus'
 
@@ -91,7 +93,7 @@ Object.assign(globalThis, {
       agentBeforeSet = null
     }
     if (only_if_empty && engine.dir) return Response.json({ ok: true, result: engine })
-    if (refused) return Response.json({ ok: false, error: { code: 'invalid_args', message: refused } })
+    if (refused) return Response.json({ ok: false, error: { code: 'invalid_args', message: refused, suggested_action: refused === 'That folder is read-only.' ? 'Choose a writable folder' : undefined } })
     engine = chosen(dir)
     return Response.json({ ok: true, result: engine })
   },
@@ -107,6 +109,13 @@ function installation(legacy: string | null, current = projectExports) {
   conditionalCalls.length = 0
   notices.length = 0
 }
+
+installation(null)
+refused = 'That folder is read-only.'
+assert.deepEqual(await applyExportOutputDirResult('/readonly'), {
+  ok: false, message: 'That folder is read-only. · Choose a writable folder',
+}, 'a refused choice includes the reason and the next step')
+await assert.rejects(withAuthorizedOutputPath('/readonly/file.mp4', async () => 'unused'), /That folder is read-only\. · Choose a writable folder/)
 
 const legacy = 'C:\\Users\\Editor\\Deliveries'
 installation(legacy)

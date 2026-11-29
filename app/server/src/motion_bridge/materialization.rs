@@ -34,9 +34,10 @@ impl TemplateInput {
         let input: Self = serde_json::from_value(args).map_err(|e| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "motion.template_to_cut args did not match schema",
+                "motion.template_to_cut arguments are invalid",
                 e.to_string(),
             )
+            .with_suggested_action("Check the motion.template_to_cut argument types and try again.")
         })?;
         input.policy()?;
         Ok(input)
@@ -49,8 +50,9 @@ impl TemplateInput {
             other => Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("invalid motion.template_to_cut policy '{other}'"),
-                "allowed policy values: preview, insert",
-            )),
+                format!("{other} is not a supported policy"),
+            )
+            .with_suggested_action("Pass policy preview or insert to motion.template_to_cut.")),
         }
     }
 
@@ -117,9 +119,10 @@ impl ScriptInput {
         let input: Self = serde_json::from_value(args).map_err(|e| {
             CutError::new(
                 error_codes::INVALID_ARGS,
-                "motion.script_to_cut args did not match schema",
+                "motion.script_to_cut arguments are invalid",
                 e.to_string(),
             )
+            .with_suggested_action("Check the motion.script_to_cut argument types and try again.")
         })?;
         let script_path = input
             .script_path
@@ -129,7 +132,10 @@ impl ScriptInput {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "motion.script_to_cut requires exactly one of script or script_path",
-                "pass an inline shellx-motion/scripted-video@1 object, or a path to one",
+                "the request supplied both script forms or neither one",
+            )
+            .with_suggested_action(
+                "Pass exactly one of script or script_path to motion.script_to_cut.",
             ));
         }
         input.policy()?;
@@ -143,8 +149,9 @@ impl ScriptInput {
             other => Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("invalid motion.script_to_cut policy '{other}'"),
-                "allowed policy values: preview, insert",
-            )),
+                format!("{other} is not a supported policy"),
+            )
+            .with_suggested_action("Pass policy preview or insert to motion.script_to_cut.")),
         }
     }
 

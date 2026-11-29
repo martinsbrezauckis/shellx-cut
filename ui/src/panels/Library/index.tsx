@@ -1,13 +1,16 @@
 // Dedicated, server-paged cross-project media workspace. Mounted by LibraryWorkspace.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { callVerb, type LibItem, type Project } from '../../lib/client'
+import { callVerb, type CutError, type LibItem, type Project } from '../../lib/client'
 import { libraryIdFromAssetHash } from '../../lib/mediaPath'
 import type { SourceNavigationState } from '../../app/useSourceNavigationController'
-import { availabilitySentence, useAvailability } from '../../lib/availability'
-import { confirmAction, pickMedia } from '../../lib/tauri'
+import { Availability, AvailabilityGroup, availabilitySentence, greyAnswer, useAvailability } from '../../lib/availability'
+import { pickMedia } from '../../lib/tauri'
 import LibraryBrowseControl from './LibraryBrowseControl'
 import { Icon } from '../../icons'
+import { Button, Checkbox, IconButton } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
+import { publishUserActionMessage } from '../../lib/userActionFeedback'
 import { LibraryBulkBar } from './LibraryBulkBar'
 import { LibraryCard } from './LibraryCard'
 import { LibraryCollections } from './LibraryCollections'
@@ -16,15 +19,24 @@ import { LibraryDetails } from './LibraryDetails'
 import { LibraryFilters } from './LibraryFilters'
 import { LibraryFolders } from './LibraryFolders'
 import { LibraryPagination } from './LibraryPagination'
+import { LibraryPlaces } from './LibraryPlaces'
 import { LibraryRow } from './LibraryRow'
 import { insertLibraryItemAtPlayhead } from './libraryPlacement'
-import { libraryDetailItem, type LibraryCollection, type SortKey, type TypeFilter, type ViewMode } from './model'
+import {
+  addedFilesSentence, addedToProjectSentence, COPY_FAILED_STATEMENT, notAddedToProjectStatement, SOME_NOT_ADDED_STATEMENT, folderRemovedSentence, folderRenamedSentence,
+  libraryDetailItem, libraryFailureNotice, LIBRARY_WORDS, notAddedToProjectSentence, resultsPlace, showsBrowseTools,
+  type LibraryCollection, type LibraryWorking, type SortKey, type TypeFilter, type ViewMode,
+} from './model'
 import { useLibraryQuery } from './useLibraryQuery'
 import { useLibraryKeyboardNavigation } from './useLibraryKeyboardNavigation'
+import { useLibraryBulkActions } from './useLibraryBulkActions'
 import { useLibraryRelink } from './useLibraryRelink'
 import { useLibrarySourceReveal } from './useLibrarySourceReveal'
-import '../drawer.css'
+import { LibraryRemoveQuestion, returnFocus } from '../Review/restoreQuestions'
+import { removeCancelFocusTargets, type RemoveAskedFrom } from './removeFocus'
+import { askRestore, cancelRestore, confirmRestore, type PendingRestore } from '../Review/restoreConfirmModel'
 import './library.css'
+import { Hint } from '../../components/Hint'
 export interface LibraryPanelProps {
   /** Current project, used to mark media already attached to this edit. */
   project: Project | null
@@ -40,9 +52,16 @@ export interface LibraryPanelProps {
 export default function LibraryPanel({ project, onAddedToProject, active, playheadMs = 0, sourceNavigation }: LibraryPanelProps) {
   const browseAvailability = useAvailability('shell.desktop')
   const hasProject = !!project
-  const [actionErr, setErr] = useState<string | null>(null)
-  const [note, setNote] = useState<string | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [actionErr, setActionErr] = useState<string | null>(null)
+  const [actionErrDetail, setActionErrDetail] = useState<string | null>(null)
+  // One Library operation at a time (today's single slot). The control that started it shows its own busy word; every
+  // other action stays ready and a click while the slot is taken is refused after the click with a neutral notice.
+  const [working, setWorking] = useState<LibraryWorking | null>(null)
+  // A failure is shown in the person's words; the engine's code stays in a data attribute.
+  const setErr = useCallback((message: string | null, detail?: string) => {
+    setActionErr(message)
+    setActionErrDetail(message ? detail ?? null : null)
+  }, [])
 
   // Filters — ALL pushed to library.list server-side (scales past load-all-then-filter).
   const [type, setType] = useState<TypeFilter>('all')
@@ -67,6 +86,7 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     qDebounced,
     queryKey,
     loadedQueryKey,
+    errorDetail: queryErrorDetail,
     reload: reloadQuery,
     previousPage,
     nextPage,
@@ -83,16 +103,14 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
   const visibleItems = items
   const itemIds = useMemo(() => visibleItems.map((item) => item.id), [visibleItems])
   const keyboardNavigation = useLibraryKeyboardNavigation(itemIds)
-  const err = actionErr ?? queryError
+  const err = actionErr
 
   useEffect(() => {
     setErr(null)
-  }, [queryKey])
+  }, [queryKey, setErr])
 
-  const reload = useCallback(() => {
-    setErr(null)
-    reloadQuery()
-  }, [reloadQuery])
+  // A reload keeps a failure the action just reported (the filter change above is what clears it); an action clears it when it starts.
+  const reload = reloadQuery
 
   // Density + multi-select.
   const [view, setView] = useState<ViewMode>('list')
@@ -120,10 +138,16 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
   const [renameDraft, setRenameDraft] = useState('')
   const [cardMenu, setCardMenu] = useState<LibraryCardMenuState | null>(null)
 
-  const flash = useCallback((msg: string) => {
-    setNote(msg)
-    setTimeout(() => setNote(null), 3000)
+  // A "done" note and a hint are toasts (the app shell's one host); a failure the person must act on stays drawn below.
+  const showNote = useCallback((text: string, tone: 'success' | 'neutral') => {
+    publishUserActionMessage(text, { source: 'library', tone: tone === 'success' ? 'success' : 'info' })
   }, [])
+  const flash = useCallback((msg: string) => showNote(msg, 'success'), [showNote])
+  // A click while another operation runs: said after the click, as a neutral notice (never a silent dead click).
+  const refuseBusy = useCallback(() => {
+    const answer = greyAnswer({ 'operation.running': true })
+    if (answer.state !== 'ready') showNote(answer.reason, 'neutral')
+  }, [showNote])
 
   useLibrarySourceReveal({ sourceNavigation, revealedLibraryId, loading, queryError, loadedQueryKey, queryKey, visibleItems, flash, setType, setFolder, setTagFilter, setQ, setSort, setCollection, setSelected, setAnchorId })
 
@@ -145,29 +169,33 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
   // Browse for media with the native OS picker, without requiring path typing. Adds each
   // chosen file to the GLOBAL library; addCopy stores a managed blob copy.
   const browseAdd = useCallback(async () => {
-    if (busy) return
+    if (working) { refuseBusy(); return }
     if (browseAvailability.state === 'absent') {
       setErr(availabilitySentence('shell.desktop'))
       return
     }
     const paths = await pickMedia()
     if (!paths.length) return
-    setBusy('add')
+    setWorking({ id: 'add', what: 'add-files' })
     setErr(null)
     let added = 0
-    let firstErr: string | null = null
+    let firstErr: CutError | undefined
+    let failed = false
     for (const path of paths) {
       const r = await callVerb('library.add', { path, copy: addCopy, source: 'user' })
       if (r.ok) added++
-      else if (!firstErr) firstErr = `${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'could not add (is it a media file?)'}`
+      else if (!failed) { failed = true; firstErr = r.error }
     }
-    setBusy(null)
+    setWorking(null)
     if (added > 0) {
-      flash(`Added ${added} to library`)
+      flash(addedFilesSentence(added))
       void reload()
     }
-    if (firstErr) setErr(firstErr)
-  }, [addCopy, browseAvailability.state, busy, reload])
+    if (failed) {
+      const n = libraryFailureNotice(SOME_NOT_ADDED_STATEMENT, LIBRARY_WORDS.someNotAdded, firstErr, 'could not add (is it a media file?)')
+      setErr(n.message, n.detail)
+    }
+  }, [addCopy, browseAvailability.state, working, reload, refuseBusy, flash, setErr])
 
   const toggleFavorite = useCallback(
     async (it: LibItem) => {
@@ -179,20 +207,26 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
 
   const makePortable = useCallback(
     async (it: LibItem) => {
-      if (!it.src_path || busy) return
-      setBusy(it.id)
+      if (!it.src_path) return
+      if (working) { refuseBusy(); return }
+      setErr(null)
+      setWorking({ id: it.id, what: 'portable' })
       const r = await callVerb('library.add', { path: it.src_path, copy: true, source: it.source })
-      setBusy(null)
-      if (r.ok) flash('Stored a copy in the Library')
-      else setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'could not store a copy'}`)
+      setWorking(null)
+      if (r.ok) flash(LIBRARY_WORDS.copyStored)
+      else {
+        const n = libraryFailureNotice(COPY_FAILED_STATEMENT, LIBRARY_WORDS.copyFailed, r.error, 'could not store a copy')
+        setErr(n.message, n.detail)
+      }
       void reload()
     },
-    [busy, reload],
+    [working, reload, refuseBusy, flash, setErr],
   )
 
   const relinkMissing = useLibraryRelink({
-    busy,
-    setBusy,
+    working,
+    setWorking,
+    refuseBusy,
     setError: setErr,
     flash,
     reload,
@@ -214,6 +248,27 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     },
     [reload],
   )
+
+  // A single Remove (card strip, row, item menu) asks first; the bulk bar has its own question. Only Remove runs `remove`.
+  const [pendingRemove, setPendingRemove] = useState<PendingRestore<LibItem>>(null)
+  // What opened the question decides where focus returns after Cancel (removeFocus.ts).
+  const removeAskedFrom = useRef<RemoveAskedFrom>('strip')
+  const askRemove = useCallback((it: LibItem, from: RemoveAskedFrom = 'strip') => {
+    removeAskedFrom.current = from
+    setPendingRemove(askRestore(it))
+  }, [])
+  // The bulk bar's Remove asks with the same dialog, in the words of the count; Cancel keeps the selection.
+  const [pendingBulk, setPendingBulk] = useState<PendingRestore<number>>(null)
+  const answerRemove = (yes: boolean) => {
+    if (pendingBulk !== null) {
+      setPendingBulk(yes ? confirmRestore(pendingBulk, () => void bulkRemove()) : cancelRestore())
+      returnFocus(yes ? ['[data-cut-library-card]', '[data-cut-panel="library"]'] : ['[data-cut-library-bulk-remove]', '[data-cut-library-card]'])
+      return
+    }
+    const item = pendingRemove
+    setPendingRemove(yes ? confirmRestore(pendingRemove, (it) => void remove(it)) : cancelRestore())
+    returnFocus(yes ? ['[data-cut-library-card]', '[data-cut-panel="library"]'] : removeCancelFocusTargets(item?.id ?? '', removeAskedFrom.current))
+  }
 
   const saveTags = useCallback(
     async (it: LibItem, draftOverride?: string) => {
@@ -244,12 +299,12 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     const r = await callVerb('library.folder_rename', { old: oldName, new: next })
     if (r.ok && (r.result as { renamed?: boolean } | undefined)?.renamed) {
       if (folder === oldName) setFolder(next) // follow the rename
-      flash(`Renamed folder to "${next}"`)
+      flash(folderRenamedSentence(next))
     } else {
-      setErr(`Could not rename — "${next}" may be empty or already taken`)
+      setErr(LIBRARY_WORDS.folderTaken)
     }
     void reload()
-  }, [renameDraft, folder, reload])
+  }, [renameDraft, folder, reload, flash, setErr])
 
   // Begin renaming a folder (shared by the visible pencil AND the right-click menu).
   const startRename = useCallback((name: string) => {
@@ -264,46 +319,50 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     const r = await callVerb('library.folder_remove', { name })
     if (r.ok && (r.result as { removed?: boolean } | undefined)?.removed) {
       if (folder === name) setFolder(null)
-      flash(`Removed folder "${name}" (its items moved to All)`)
+      flash(folderRemovedSentence(name))
     } else {
-      setErr(`Could not remove folder "${name}"`)
+      setErr(LIBRARY_WORDS.folderNotRemoved)
     }
     void reload()
-  }, [folder, reload])
+  }, [folder, reload, flash, setErr])
 
   const addToProject = useCallback(
     async (it: LibItem) => {
-      if (!hasProject || busy) return
-      setBusy(it.id)
+      if (!hasProject) return
+      if (working) { refuseBusy(); return }
+      setErr(null)
+      setWorking({ id: it.id, what: 'add-to-project' })
       const r = await callVerb('library.add_to_project', { id: it.id })
-      setBusy(null)
+      setWorking(null)
       if (r.ok) {
-        flash(`Added "${it.name}" to the project`)
+        flash(addedToProjectSentence(it.name))
         onAddedToProject()
       } else {
-        setErr(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'could not add to project'}`)
+        const n = libraryFailureNotice(notAddedToProjectStatement(it.name), notAddedToProjectSentence(it.name), r.error, 'could not add to project')
+        setErr(n.message, n.detail)
       }
       void reload()
     },
-    [hasProject, busy, onAddedToProject, reload],
+    [hasProject, working, onAddedToProject, reload, refuseBusy, flash, setErr],
   )
 
   const insertAtPlayhead = useCallback(
     async (it: LibItem) => {
-      if (!hasProject || busy) return
-      setBusy(it.id)
+      if (!hasProject) return
+      if (working) { refuseBusy(); return }
+      setWorking({ id: it.id, what: 'insert' })
       setErr(null)
       const placement = await insertLibraryItemAtPlayhead({ item: it, project, playheadMs })
-      setBusy(null)
+      setWorking(null)
       if (placement.ok) {
         flash(placement.message)
       } else {
-        setErr(placement.message)
+        setErr(placement.message, placement.detail)
       }
       if (placement.projectChanged) onAddedToProject()
       void reload()
     },
-    [busy, hasProject, onAddedToProject, playheadMs, project, reload],
+    [working, hasProject, onAddedToProject, playheadMs, project, reload, refuseBusy, flash, setErr],
   )
 
   // Close any open context menu on Escape (a full-screen backdrop handles click-away).
@@ -360,65 +419,9 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     [selected, visibleItems],
   )
 
-  // ---- bulk actions (iterate the selection; one reload at the end) ----
-  const bulkMove = useCallback(async (dest: string) => {
-    let ok = 0
-    let failed = 0
-    for (const it of selectedItems) {
-      const moveResult = await callVerb('library.move', { id: it.id, folder: dest })
-      if (moveResult.ok) ok++
-      else failed++
-    }
-    flash(`Moved ${ok}/${selectedItems.length} to ${dest ? `"${dest}"` : 'All'}${failed ? ` (${failed} failed)` : ''}`)
-    clearSelection()
-    void reload()
-  }, [selectedItems, clearSelection, reload])
-
-  const bulkAddTags = useCallback(async () => {
-    const add = bulkTagDraft.split(',').map((t) => t.trim()).filter(Boolean)
-    if (add.length) {
-      let ok = 0
-      let failed = 0
-      for (const it of selectedItems) {
-        // ADD to existing tags (library.tag replaces the set), de-duped.
-        const merged = Array.from(new Set([...it.tags, ...add]))
-        const tagResult = await callVerb('library.tag', { id: it.id, tags: merged })
-        if (tagResult.ok) ok++
-        else failed++
-      }
-      flash(`Tagged ${ok}/${selectedItems.length} items${failed ? ` (${failed} failed)` : ''}`)
-    }
-    setBulkTagOpen(false)
-    setBulkTagDraft('')
-    clearSelection()
-    void reload()
-  }, [bulkTagDraft, selectedItems, clearSelection, reload])
-
-  const bulkAddToProject = useCallback(async () => {
-    if (!hasProject) return
-    let n = 0
-    for (const it of selectedItems) {
-      const r = await callVerb('library.add_to_project', { id: it.id })
-      if (r.ok) n++
-    }
-    if (n > 0) { flash(`Added ${n} to the project`); onAddedToProject() }
-    clearSelection()
-    void reload()
-  }, [hasProject, selectedItems, onAddedToProject, clearSelection, reload])
-
-  const bulkRemove = useCallback(async () => {
-    if (!await confirmAction(`Remove ${selectedItems.length} item(s) from the library? Source files are not deleted.`, { title: 'Remove from Library?', okLabel: 'Remove', cancelLabel: 'Keep' })) return
-    let ok = 0
-    let failed = 0
-    for (const it of selectedItems) {
-      const removeResult = await callVerb('library.remove', { id: it.id })
-      if (removeResult.ok) ok++
-      else failed++
-    }
-    flash(`Removed ${ok}/${selectedItems.length} from the library${failed ? ` (${failed} failed)` : ''}`)
-    clearSelection()
-    void reload()
-  }, [selectedItems, clearSelection, reload])
+  const { bulkMove, bulkAddTags, bulkAddToProject, bulkRemove } = useLibraryBulkActions({
+    selectedItems, hasProject, working, setWorking, bulkTagDraft, setBulkTagOpen, setBulkTagDraft, clearSelection, reload, flash, setErr, refuseBusy, onAddedToProject,
+  })
 
   const markPosterFail = useCallback((id: string) => {
     setPosterFail((s) => { if (s.has(id)) return s; const n = new Set(s); n.add(id); return n })
@@ -441,68 +444,115 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
     setCardMenu({ x, y, id })
   }, [])
 
-  const anyFilter = collection !== 'all' || type !== 'all' || folder != null || tagFilter != null || qDebounced.trim() !== ''
+  const otherFilter = type !== 'all' || folder != null || tagFilter != null || qDebounced.trim() !== ''
+  const anyFilter = collection !== 'all' || otherFilter
+  const hasLoaded = loadedQueryKey !== null
+  const place = resultsPlace({ loading, loadError: queryError !== null, itemCount: visibleItems.length, total, hasLoaded, collection, otherFilter })
+  // The filters, count, Grid/List, pager and Details pane exist while there is an item to work on or a filter to clear.
+  const tools = showsBrowseTools(place, hasLoaded)
+  const desktop = browseAvailability.state !== 'absent'
+  // In the browser build the empty Library says "Importing files needs the desktop app." once, in its empty state.
+  const showAddBar = desktop || tools
+  const clearFilters = useCallback(() => {
+    if (collection === 'recent') setSort('added')
+    setType('all'); setFolder(null); setTagFilter(null); setQ(''); setCollection('all')
+  }, [collection])
   const projectLibraryIds = useMemo(() => new Set(Object.values(project?.assets ?? {})
     .map((asset) => libraryIdFromAssetHash(asset.hash))
     .filter((id): id is string => !!id)), [project])
   const cardMenuItem = cardMenu ? (visibleItems.find((it) => it.id === cardMenu.id) ?? null) : null
   const detailItem = libraryDetailItem(visibleItems, selectedItems, keyboardNavigation.activeId)
   const contextMenuController: LibraryContextMenuController = {
-    hasProject, busy, folders, onStartRename: startRename,
+    hasProject, canRelink: desktop, folders, onStartRename: startRename,
     onCloseFolderMenu: () => setFolderMenu(null), onCloseCardMenu: () => setCardMenu(null),
     onRemoveFolder: removeFolder, onAddToProject: addToProject, onInsertAtPlayhead: insertAtPlayhead,
     onMoveTo: moveTo, onToggleFavorite: toggleFavorite, onEditTags: openTagEditor,
-    onRelink: relinkMissing, onMakePortable: makePortable, onRemove: remove,
+    onRelink: relinkMissing, onMakePortable: makePortable, onRemove: (it) => askRemove(it, 'menu'),
   }
-  const emptyMessage = collection === 'favorites'
-    ? 'No favorites match this view yet.'
-    : collection === 'missing'
-      ? 'No missing media matches this view.'
-      : anyFilter
-        ? 'Nothing matches these filters.'
-        : 'Your Library is empty. Add reusable media here. Project imports stay in Assets.'
-
+  const itemProps = (it: LibItem) => ({
+    item: it,
+    inProject: projectLibraryIds.has(it.id),
+    selected: selected.has(it.id),
+    failedPoster: posterFail.has(it.id),
+    hasProject,
+    working,
+    folders,
+    tagDraft,
+    activeTagFilter: tagFilter,
+    editingTags: tagging === it.id,
+    keyboardTabIndex: keyboardNavigation.tabIndexFor(it.id),
+    onOpenMenu: openCardMenu,
+    onKeyboardFocus: keyboardNavigation.onItemFocus,
+    onKeyboardKeyDown: keyboardNavigation.onItemKeyDown,
+    onPosterFail: markPosterFail,
+    onToggleSelect: toggleSelect,
+    onToggleFavorite: toggleFavorite,
+    onAddToProject: addToProject,
+    onInsertAtPlayhead: insertAtPlayhead,
+    onMoveTo: moveTo,
+    onEditTags: openTagEditor,
+    onRelink: relinkMissing,
+    onMakePortable: makePortable,
+    onRemove: (it: LibItem) => askRemove(it, 'strip'),
+    onTagDraftChange: setTagDraft,
+    onSaveTags: saveTags,
+    onCancelTagEditor: cancelTagEditor,
+    onToggleTagFilter: toggleTagFilter,
+  })
   return (
     <section className="panel library-panel library-panel--workspace" data-cut-panel="library" data-cut-library>
-      <div className="cd-body lb-panel-body">
+      <div className="lb-panel-body">
         <div className="lb-command-stack">
-        {/* Browse to add media + an optional managed-copy toggle (no path typing). */}
+        {/* Add files + the managed-copy option (no path typing). */}
+        {showAddBar && (
         <div className="lb-add" data-cut-library-add>
-          <LibraryBrowseControl busy={busy} onBrowse={() => void browseAdd()} />
-          <label className="lb-copy" title="Store a managed copy in the Library folder so the original file can move">
-            <input type="checkbox" data-cut-library-portable-toggle checked={addCopy} onChange={(e) => setAddCopy(e.target.checked)} />
-            Keep a copy
-          </label>
+          <LibraryBrowseControl adding={working?.what === 'add-files'} onBrowse={() => void browseAdd()} showDesktopNote={tools} starting={tools} />
+          <Availability rule="shell.desktop">
+            <Checkbox
+              className="lb-copy"
+              data-cut-library-portable-toggle
+              label="Keep a copy"
+              tooltip="Store a managed copy in the Library folder so the original file can move"
+              checked={addCopy}
+              onChange={(e) => setAddCopy(e.target.checked)}
+            />
+          </Availability>
           <span className="lb-add-spacer" />
-          {selCount > 0 ? (
+          {tools && (selCount > 0 ? (
             <span className="lb-count lb-count--sel">{selCount} selected</span>
           ) : (
             <span className="lb-count" data-cut-library-count={total}>{total}{anyFilter ? ' matching' : ' total'}</span>
-          )}
-          {/* Density toggle: Grid ↔ List. */}
+          ))}
+          {/* Density toggle: Grid or List. */}
+          {tools && (
           <div className="lb-view" role="group" aria-label="View density">
-            <button
-              className={`lb-view-btn ${view === 'grid' ? 'lb-view-btn--on' : ''}`}
+            <IconButton
+              size="xs"
+              className="lb-view-btn"
               data-cut-library-view-grid
               data-cut-on={view === 'grid'}
-              title="Grid view"
+              label="Grid view"
+              pressed={view === 'grid'}
+              icon={<Icon name="grid" size={16} />}
               onClick={() => setView('grid')}
-            >
-              <Icon name="grid" size={16} label="Grid" />
-            </button>
-            <button
-              className={`lb-view-btn ${view === 'list' ? 'lb-view-btn--on' : ''}`}
+            />
+            <IconButton
+              size="xs"
+              className="lb-view-btn"
               data-cut-library-view-list
               data-cut-on={view === 'list'}
-              title="List view"
+              label="List view"
+              pressed={view === 'list'}
+              icon={<Icon name="list" size={16} />}
               onClick={() => setView('list')}
-            >
-              <Icon name="list" size={16} label="List" />
-            </button>
+            />
           </div>
+          )}
         </div>
+        )}
 
         {/* Type tabs + sort + search */}
+        {tools && (
         <LibraryFilters
           type={type}
           sort={sort}
@@ -516,9 +566,10 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
           onSearchChange={setQ}
           onClearTagFilter={() => setTagFilter(null)}
         />
+        )}
         </div>
 
-        <div className="lb-browser">
+        <div className="lb-browser" data-cut-library-tools={tools ? 'on' : 'off'}>
           <aside className="lb-collection-rail" aria-label="Library collections">
             <p className="lb-collection-rail__eyebrow">Collections</p>
             <h2>Browse</h2>
@@ -565,99 +616,54 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
           </aside>
 
           <main className="lb-results" aria-label="Library media">
-        <div className="lb-results-scroll" data-cut-library-results-scroll>
-        {note && <div className="cd-note lb-flash" data-cut-library-note>{note}</div>}
-        {err && <div className="cd-err" data-cut-library-error role="alert">{err}</div>}
-        {loading && <div className="cd-empty" data-cut-library-loading>Loading library…</div>}
-        {!loading && !err && visibleItems.length === 0 && (
-          <div className="cd-empty" data-cut-library-empty>
-            {emptyMessage}
+        {/* No project open: Add to project and Insert at playhead are not drawn; this one line says why. */}
+        {place === 'items' && !hasProject && (
+          <div className="lb-project-line">
+            <AvailabilityGroup id="library-project" conditions={{ 'project.none': true }} blocked="replace" onNext="surface" />
           </div>
         )}
+        <div className="lb-results-scroll" data-cut-library-results-scroll>
+        {err && (
+          <Notice
+            tone="error"
+            live="assertive"
+            data-cut-library-error
+            data-cut-library-error-detail={actionErrDetail ?? undefined}
+            onDismiss={() => setErr(null)}
+            dismissLabel="Dismiss message"
+            dismissProps={{ 'data-cut-library-error-dismiss': '' }}
+          >
+            {err}
+          </Notice>
+        )}
+        <LibraryPlaces
+          place={place}
+          desktop={desktop}
+          adding={working?.what === 'add-files'}
+          loadErrorDetail={queryErrorDetail}
+          onBrowse={() => void browseAdd()}
+          onClearFilters={clearFilters}
+          onRetry={reload}
+        />
 
         {/* Grid/list body. data-cut-library-grid stays on both containers for legacy harnesses. */}
-        {view === 'grid' ? (
+        {place === 'items' && (view === 'grid' ? (
           <div className="lb-grid" data-cut-library-grid>
-            {visibleItems.map((it) => (
-              <LibraryCard
-                key={it.id}
-                item={it}
-                inProject={projectLibraryIds.has(it.id)}
-                selected={selected.has(it.id)}
-                failedPoster={posterFail.has(it.id)}
-                hasProject={hasProject}
-                busy={busy}
-                folders={folders}
-                tagDraft={tagDraft}
-                activeTagFilter={tagFilter}
-                editingTags={tagging === it.id}
-                keyboardTabIndex={keyboardNavigation.tabIndexFor(it.id)}
-                onOpenMenu={openCardMenu}
-                onKeyboardFocus={keyboardNavigation.onItemFocus}
-                onKeyboardKeyDown={keyboardNavigation.onItemKeyDown}
-                onPosterFail={markPosterFail}
-                onToggleSelect={toggleSelect}
-                onToggleFavorite={toggleFavorite}
-                onAddToProject={addToProject}
-                onInsertAtPlayhead={insertAtPlayhead}
-                onMoveTo={moveTo}
-                onEditTags={openTagEditor}
-                onRelink={relinkMissing}
-                onMakePortable={makePortable}
-                onRemove={remove}
-                onTagDraftChange={setTagDraft}
-                onSaveTags={saveTags}
-                onCancelTagEditor={cancelTagEditor}
-                onToggleTagFilter={toggleTagFilter}
-              />
-            ))}
+            {visibleItems.map((it) => <LibraryCard key={it.id} {...itemProps(it)} />)}
           </div>
         ) : (
           <div className="lb-list" data-cut-library-grid data-cut-library-list>
-            {visibleItems.length > 0 && (
-              <div className="lb-list-head" data-cut-library-list-header>
-                <span className="lb-list-h" aria-label="Selection" title="Select">✓</span>
-                <span className="lb-list-h">Media</span>
-                <button className="lb-list-h lb-list-h--sort" data-cut-library-list-sort-name title="Sort by name" onClick={() => setSort('name')}>Name</button>
-                <span className="lb-list-h" title="Favorite">Pin</span>
-              </div>
-            )}
-            {visibleItems.map((it) => (
-              <LibraryRow
-                key={it.id}
-                item={it}
-                inProject={projectLibraryIds.has(it.id)}
-                selected={selected.has(it.id)}
-                failedPoster={posterFail.has(it.id)}
-                hasProject={hasProject}
-                busy={busy}
-                folders={folders}
-                tagDraft={tagDraft}
-                activeTagFilter={tagFilter}
-                editingTags={tagging === it.id}
-                keyboardTabIndex={keyboardNavigation.tabIndexFor(it.id)}
-                onOpenMenu={openCardMenu}
-                onKeyboardFocus={keyboardNavigation.onItemFocus}
-                onKeyboardKeyDown={keyboardNavigation.onItemKeyDown}
-                onPosterFail={markPosterFail}
-                onToggleSelect={toggleSelect}
-                onToggleFavorite={toggleFavorite}
-                onAddToProject={addToProject}
-                onInsertAtPlayhead={insertAtPlayhead}
-                onMoveTo={moveTo}
-                onEditTags={openTagEditor}
-                onRelink={relinkMissing}
-                onMakePortable={makePortable}
-                onRemove={remove}
-                onTagDraftChange={setTagDraft}
-                onSaveTags={saveTags}
-                onCancelTagEditor={cancelTagEditor}
-                onToggleTagFilter={toggleTagFilter}
-              />
-            ))}
+            <div className="lb-list-head" data-cut-library-list-header>
+              <Hint className="lb-list-h" aria-label="Selection" tip="Select">✓</Hint>
+              <span className="lb-list-h">Media</span>
+              <Button variant="quiet" size="sm" className="lb-list-h lb-list-h--sort" data-cut-library-list-sort-name tooltip="Sort by name" onClick={() => setSort('name')}>Name</Button>
+              <span className="lb-list-h">Pin</span>
+            </div>
+            {visibleItems.map((it) => <LibraryRow key={it.id} {...itemProps(it)} />)}
           </div>
-        )}
+        ))}
         </div>
+            {tools && (
             <LibraryPagination
               offset={offset}
               limit={limit}
@@ -669,8 +675,10 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
               onPrevious={previousPage}
               onNext={nextPage}
             />
+            )}
           </main>
 
+          {tools && (
           <LibraryDetails
             item={detailItem}
             selectedCount={selectedItems.length}
@@ -678,15 +686,17 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
             inProject={detailItem ? projectLibraryIds.has(detailItem.id) : false}
             onPosterFail={markPosterFail}
           />
+          )}
         </div>
       </div>
 
-      {/* Bulk action bar — appears when ≥1 item is selected. */}
+      {/* Bulk action bar: it exists for the selection, so it is drawn only while items are selected. */}
       {selCount > 0 && (
         <LibraryBulkBar
           selectedCount={selCount}
           folders={folders}
           hasProject={hasProject}
+          working={working}
           tagEditorOpen={bulkTagOpen}
           tagDraft={bulkTagDraft}
           onStartTagEdit={() => { setBulkTagDraft(''); setBulkTagOpen(true) }}
@@ -695,7 +705,7 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
           onCancelTagEdit={() => setBulkTagOpen(false)}
           onMove={bulkMove}
           onAddToProject={bulkAddToProject}
-          onRemove={bulkRemove}
+          onRemove={() => setPendingBulk(askRestore(selCount))}
           onClearSelection={clearSelection}
         />
       )}
@@ -707,6 +717,7 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
         controller={contextMenuController}
       />
 
+      <LibraryRemoveQuestion open={pendingRemove !== null || pendingBulk !== null} count={pendingBulk ?? 1} onCancel={() => answerRemove(false)} onConfirm={() => answerRemove(true)} />
     </section>
   )
 }

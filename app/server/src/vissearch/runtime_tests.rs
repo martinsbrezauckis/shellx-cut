@@ -238,4 +238,8 @@ fn prepared_runtime_refuses_symlinked_bundled_indexer() {
     .expect_err("prepared runtime must not follow a bundled indexer link");
     assert_eq!(error.code, cut_core::error_codes::SIDECAR);
     assert!(error.message.contains("regular bundled SigLIP indexer"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Repair or reinstall Cut, then try visual search again.")
+    );
 }

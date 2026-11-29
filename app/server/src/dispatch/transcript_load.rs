@@ -14,8 +14,9 @@ pub(crate) async fn load_transcript(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no asset '{asset_id}'"),
-            "unknown asset id",
+            "the requested media is not in the open project",
         )
+        .with_suggested_action("Call project.state and choose an existing media id.")
     })?;
     // No transcript: say why (captions not installed, or never transcribed).
     let rel = asset
@@ -70,7 +71,8 @@ pub(crate) async fn assets_with_transcript(
             error_codes::NOT_FOUND,
             format!("no asset '{unknown}'"),
             "unknown asset id",
-        ));
+        )
+        .with_suggested_action("call project.state for this project's asset ids, then pass an existing id to the transcript verb"));
     }
     let (with, without) = asset_ids.iter().cloned().partition(|id| {
         store

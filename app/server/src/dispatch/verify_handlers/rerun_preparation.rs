@@ -113,6 +113,7 @@ pub(super) fn retry_conflict(cause: impl Into<String>) -> CutError {
         "verify.rerun retry is not safe to admit",
         cause.into(),
     )
+    .with_suggested_action("Open the current project, render again, then start a new output check.")
 }
 
 pub(super) fn retry_revalidation_error(error: CutError) -> CutError {
@@ -132,5 +133,20 @@ pub(super) fn verify_retry_descriptor_matches(
         Err(retry_conflict(
             "the project revision, source render receipt, or rendered output changed since the failed verification",
         ))
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_retry_tells_the_editor_to_make_a_fresh_render() {
+        let err = retry_conflict("the saved project changed");
+        assert_eq!(err.cause, "the saved project changed");
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Open the current project, render again, then start a new output check.")
+        );
     }
 }

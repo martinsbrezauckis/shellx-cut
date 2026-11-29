@@ -1,0 +1,302 @@
+/* controls.css -- the controls family of the shared components: Button, Icon button, Split button, Toolbar, Switch,
+   Checkbox, Radio, Segmented control, Tabs, Chip, Badge, Key cap (design 8.1 and 8.2). Owned by the controls lane only.
+   Built on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), .ds-icon, .ds-sr-only. Tokens only.
+
+   Rules this file keeps (ds-base HANDOFF section 0):
+   - a variant is ONE class (.ds-btn--primary), so the greyed paint (a two-part selector) always wins;
+   - hover and pressed are written  .ds-x:hover:not([aria-disabled="true"])  so a greyed control never reacts;
+   - a greyed control keeps a shape cue where the colour carried a state (a pressed toggle, a checked box): never colour alone;
+   - nothing here defines a custom property. */
+
+/* ---------- icon slot: every icon (any size it was drawn at) is scaled to the slot, the spinner takes its place ---------- */
+.ds-slot { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--icon-md); height: var(--icon-md); color: inherit; }
+.ds-slot--sm { width: var(--icon-sm); height: var(--icon-sm); }
+.ds-slot--lg { width: var(--icon-lg); height: var(--icon-lg); }
+.ds-slot > svg, .ds-slot > .ds-spinner { width: 100%; height: 100%; }
+.ds-greyable[aria-disabled="true"] .ds-slot, .ds-greyable[aria-disabled="true"] .ds-slot svg { color: var(--disabled-ink); }
+
+/* ---------- Button ---------- */
+.ds-btn {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5);
+  height: var(--control-md); max-width: 100%; min-width: 0; padding: 0 var(--space-4);
+  border: 1px solid transparent; border-radius: var(--radius-md);
+  font: var(--type-control-strong); white-space: nowrap; cursor: pointer; user-select: none;
+  background: var(--surface-2); color: var(--ink); transition: var(--transition-control);
+}
+.ds-btn--sm { height: var(--control-sm); padding: 0 var(--space-3); }
+.ds-btn--lg { height: var(--control-lg); padding: 0 var(--space-5); font: var(--type-ui-strong); }
+.ds-btn--block { display: flex; width: 100%; }
+/* a label that does not fit is cut with an ellipsis (its full text is the tooltip), never overflowing */
+.ds-btn > .ds-btn__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ds-btn--primary { background: var(--accent); color: var(--accent-ink); }
+.ds-btn--primary:hover:not([aria-disabled="true"]) { background: var(--accent-hover); }
+.ds-btn--primary:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 86%, var(--fill-shade)); }
+.ds-btn--secondary { background: transparent; border-color: var(--hairline-2); color: var(--ink-2); }
+.ds-btn--secondary:hover:not([aria-disabled="true"]) { background: var(--surface-3); border-color: var(--border); color: var(--ink); }
+.ds-btn--secondary:active:not([aria-disabled="true"]) { background: var(--surface-4); color: var(--ink); }
+.ds-btn--quiet { background: transparent; color: var(--ink-2); }
+.ds-btn--quiet:hover:not([aria-disabled="true"]) { background: var(--surface-3); color: var(--ink); }
+.ds-btn--quiet:active:not([aria-disabled="true"]) { background: var(--surface-4); color: var(--ink); }
+.ds-btn--cut { background: var(--cut-deep); color: var(--on-fill); }
+.ds-btn--cut:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--cut-deep) 88%, var(--fill-shade)); }
+.ds-btn--cut:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--cut-deep) 78%, var(--fill-shade)); }
+.ds-btn--danger { background: var(--err-fill); color: var(--on-fill); }
+.ds-btn--danger:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--err-fill) 88%, var(--fill-shade)); }
+.ds-btn--danger:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--err-fill) 78%, var(--fill-shade)); }
+/* record: an ordinary control with a red dot (owner decision 2026-11-26), never a red fill */
+.ds-btn--record { background: transparent; border-color: var(--hairline-2); color: var(--ink); }
+.ds-btn--record:hover:not([aria-disabled="true"]) { background: var(--surface-3); border-color: var(--border); }
+.ds-btn--record:active:not([aria-disabled="true"]) { background: var(--surface-4); }
+.ds-btn--media { background: var(--media-action-bg); color: var(--on-fill); }
+.ds-btn--media:hover:not([aria-disabled="true"]) { background: var(--media-action-hover); }
+.ds-btn--media:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--media-action-hover) 86%, var(--fill-shade)); }
+
+/* link: an inline text action inside a sentence */
+.ds-link { all: unset; box-sizing: border-box; display: inline; cursor: pointer; color: var(--cut-ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; border-radius: var(--radius-xs); }
+.ds-link:hover:not([aria-disabled="true"]) { text-decoration-thickness: 2px; }
+.ds-link > .ds-btn__label { display: inline; }
+
+/* selected: a toggle button (aria-pressed), the same recipe in every variant */
+.ds-btn[aria-pressed="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); border-color: var(--cut); color: var(--cut-ink); }
+.ds-btn[aria-pressed="true"][aria-disabled="true"] { border-color: var(--disabled-ink); }
+
+/* ---------- Icon button ---------- */
+.ds-iconbtn {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--control-md); height: var(--control-md); border: 1px solid transparent; border-radius: var(--radius-md);
+  color: var(--ink-2); cursor: pointer; user-select: none; transition: var(--transition-control);
+}
+.ds-iconbtn--xs { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-sm); }
+.ds-iconbtn--sm { width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-sm); }
+.ds-iconbtn--lg { width: var(--control-lg); height: var(--control-lg); }
+.ds-iconbtn--round { border-radius: var(--radius-round); }
+.ds-iconbtn__glyph { font: var(--type-caption-strong); }
+.ds-iconbtn:hover:not([aria-disabled="true"]) { background: var(--surface-3); color: var(--ink); }
+.ds-iconbtn:active:not([aria-disabled="true"]) { background: var(--surface-4); color: var(--ink); }
+.ds-iconbtn--secondary { border-color: var(--hairline-2); }
+.ds-iconbtn--secondary:hover:not([aria-disabled="true"]) { border-color: var(--border); }
+.ds-iconbtn--primary { background: var(--accent); color: var(--accent-ink); }
+.ds-iconbtn--primary:hover:not([aria-disabled="true"]) { background: var(--accent-hover); color: var(--accent-ink); }
+.ds-iconbtn--primary:active:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 86%, var(--fill-shade)); color: var(--accent-ink); }
+.ds-iconbtn--danger:hover:not([aria-disabled="true"]) { background: var(--err-bg); color: var(--err); }
+.ds-iconbtn--record { color: var(--ink); }
+.ds-iconbtn[aria-pressed="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); border-color: var(--cut); color: var(--cut-ink); }
+.ds-iconbtn[aria-pressed="true"][aria-disabled="true"] { border-color: var(--disabled-ink); }
+
+/* ---------- Record dot (a capture's red mark; recording is the dot with its word, never a red fill) ---------- */
+.ds-recdot { display: inline-block; flex: none; width: calc(var(--space-2) + var(--space-0_5)); height: calc(var(--space-2) + var(--space-0_5)); border-radius: var(--radius-round); background: var(--rec); }
+.ds-recdot--sm { width: var(--space-2); height: var(--space-2); }
+.ds-recdot--lg { width: var(--space-3); height: var(--space-3); }
+.ds-recdot--pulse { animation: ds-recdot-pulse var(--pulse-duration) ease-in-out infinite; } /* a slow pulse of the dot only; steady under reduced motion */
+.ds-recdot--ring { background: transparent; box-shadow: inset 0 0 0 2px var(--rec); } /* paused: the same dot as a ring, steady */
+@keyframes ds-recdot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: var(--opacity-disabled); } }
+.ds-greyable[aria-disabled="true"] .ds-recdot { background: var(--disabled-ink); box-shadow: none; animation: none; }
+.ds-greyable[aria-disabled="true"] .ds-recdot--ring { background: transparent; box-shadow: inset 0 0 0 2px var(--disabled-ink); }
+
+/* ---------- Split button: two controls, one outline, each with its own availability ---------- */
+.ds-split { display: inline-flex; align-items: stretch; max-width: 100%; }
+.ds-split > .ds-split__main { border-radius: var(--radius-md) 0 0 var(--radius-md); border-right-width: 0; min-width: 0; }
+.ds-split > .ds-split__caret { border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.ds-split--primary > .ds-split__caret:not([aria-disabled="true"]) { border-left-color: color-mix(in srgb, var(--accent-ink) 35%, transparent); }
+.ds-split--secondary > .ds-split__caret:hover:not([aria-disabled="true"]) { border-color: var(--border); }
+.ds-split--secondary > .ds-split__main { background: transparent; }
+.ds-split--secondary > .ds-split__caret[aria-expanded="true"]:not([aria-disabled="true"]) { background: var(--surface-4); color: var(--ink); }
+
+/* ---------- Toolbar ---------- */
+.ds-toolbar { display: inline-flex; align-items: center; gap: var(--space-0_5); max-width: 100%; }
+.ds-toolbar--vertical { flex-direction: column; align-items: stretch; }
+.ds-toolbar__sep { align-self: stretch; width: 1px; margin: var(--space-1) var(--space-1_5); background: var(--hairline-2); flex: none; }
+.ds-toolbar--vertical > .ds-toolbar__sep { width: auto; height: 1px; margin: var(--space-1_5) var(--space-1); }
+
+/* ---------- Switch, Checkbox, Radio: a native input stretched over the label, the drawing is its siblings ---------- */
+.ds-choice { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.ds-switch, .ds-check, .ds-radio {
+  position: relative; display: inline-flex; align-items: flex-start; gap: var(--space-2); box-sizing: border-box; max-width: 100%;
+  min-height: var(--control-xs); padding: var(--space-1) 0; border-radius: var(--radius-sm);
+  font: var(--type-control); color: var(--ink); cursor: pointer;
+}
+.ds-switch { align-items: center; }
+.ds-choice__input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; appearance: none;
+  background: transparent; border-radius: var(--radius-sm); cursor: inherit;
+}
+.ds-choice__text { min-width: 0; overflow-wrap: anywhere; } /* a label that does not fit wraps; it never overflows its row */
+.ds-choice__hint { font: var(--type-caption); color: var(--ink-3); overflow-wrap: anywhere; }
+.ds-choice--check > .ds-choice__hint, .ds-choice--radio > .ds-choice__hint { padding-inline-start: calc(var(--icon-md) + var(--space-2)); }
+.ds-choice--switch > .ds-choice__hint { padding-inline-start: calc(var(--space-6) + var(--space-2)); }
+.ds-choice__error { display: flex; gap: var(--space-1_5); font: var(--type-caption); color: var(--err); }
+.ds-choice__input[aria-disabled="true"] ~ .ds-choice__text, .ds-choice__input[aria-disabled="true"] ~ .ds-switch__state { color: var(--disabled-ink); }
+
+/* switch: 32 x 18 track, 12 px thumb */
+.ds-switch__track {
+  position: relative; flex: none; box-sizing: border-box; width: var(--space-6); height: calc(var(--space-4) + var(--space-0_5));
+  border: 1px solid var(--control-border); border-radius: var(--radius-pill); background: var(--surface-3); transition: var(--transition-control);
+}
+.ds-switch__thumb {
+  position: absolute; top: var(--space-0_5); left: var(--space-0_5); display: inline-flex; align-items: center; justify-content: center;
+  width: var(--space-3); height: var(--space-3); border-radius: var(--radius-round); background: var(--ink-2);
+  transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out);
+}
+.ds-switch__thumb > .ds-spinner { width: 100%; height: 100%; }
+.ds-switch__state { font: var(--type-caption); color: var(--ink-3); }
+.ds-choice__input:checked ~ .ds-switch__track { background: var(--cut); border-color: var(--cut); color: var(--on-fill); }
+.ds-choice__input:checked ~ .ds-switch__track > .ds-switch__thumb { transform: translateX(calc(var(--space-3) + var(--space-0_5))); background: var(--on-fill); }
+.ds-choice__input:hover:not([aria-disabled="true"]) ~ .ds-switch__track { border-color: var(--ink-3); }
+.ds-choice__input:checked:hover:not([aria-disabled="true"]) ~ .ds-switch__track { border-color: var(--cut); background: color-mix(in srgb, var(--cut) 88%, var(--on-fill)); }
+.ds-switch.is-busy .ds-switch__thumb { background: transparent; color: var(--ink-2); }
+.ds-switch.is-busy .ds-choice__input:checked ~ .ds-switch__track .ds-switch__thumb { color: var(--on-fill); }
+/* greyed: the position of the thumb keeps saying on or off, the border of an on switch stays visible */
+.ds-choice__input[aria-disabled="true"] ~ .ds-switch__track { background: var(--disabled-bg); border-color: var(--disabled-line); }
+.ds-choice__input[aria-disabled="true"] ~ .ds-switch__track > .ds-switch__thumb { background: var(--disabled-ink); }
+.ds-choice__input[aria-disabled="true"]:checked ~ .ds-switch__track { background: var(--disabled-bg); border-color: var(--disabled-ink); }
+.ds-switch.is-busy .ds-choice__input[aria-disabled="true"] ~ .ds-switch__track > .ds-switch__thumb { background: transparent; }
+
+/* checkbox: 16 px box, a tick (checked) or a dash (indeterminate) */
+.ds-check__box, .ds-radio__dot {
+  position: relative; flex: none; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--icon-md); height: var(--icon-md); border: 1px solid var(--control-border); background: var(--surface-2);
+  color: var(--on-fill); transition: var(--transition-control);
+}
+.ds-check__box { border-radius: var(--radius-xs); }
+.ds-check__box > .ds-spinner { width: 100%; height: 100%; color: var(--ink-2); }
+/* busy: the box is neutral (a spinner on the blue fill would not be seen), whatever the value */
+.ds-check.is-busy .ds-choice__input ~ .ds-check__box { background: var(--surface-2); border-color: var(--control-border); }
+.ds-check__tick, .ds-check__dash { display: none; width: calc(var(--icon-md) - var(--space-1)); height: calc(var(--icon-md) - var(--space-1)); }
+.ds-choice__input:checked ~ .ds-check__box, .ds-choice__input:indeterminate ~ .ds-check__box { background: var(--cut); border-color: var(--cut); }
+.ds-choice__input:checked ~ .ds-check__box .ds-check__tick { display: block; }
+.ds-choice__input:indeterminate ~ .ds-check__box .ds-check__tick { display: none; }
+.ds-choice__input:indeterminate ~ .ds-check__box .ds-check__dash { display: block; }
+.ds-choice__input:hover:not([aria-disabled="true"]) ~ .ds-check__box, .ds-choice__input:hover:not([aria-disabled="true"]) ~ .ds-radio__dot { border-color: var(--ink-3); }
+.ds-choice__input:checked:hover:not([aria-disabled="true"]) ~ .ds-check__box, .ds-choice__input:indeterminate:hover:not([aria-disabled="true"]) ~ .ds-check__box { border-color: var(--cut); background: color-mix(in srgb, var(--cut) 88%, var(--on-fill)); }
+.ds-check.is-invalid .ds-check__box { border-color: var(--err); }
+.ds-choice__input[aria-disabled="true"] ~ .ds-check__box { background: var(--disabled-bg); border-color: var(--disabled-line); color: var(--disabled-ink); }
+.ds-choice__input[aria-disabled="true"]:checked ~ .ds-check__box, .ds-choice__input[aria-disabled="true"]:indeterminate ~ .ds-check__box { background: var(--disabled-bg); border-color: var(--disabled-ink); }
+
+/* radio: 16 px ring, an 8 px dot when chosen */
+.ds-radio__dot { border-radius: var(--radius-round); color: var(--cut); }
+.ds-radio__dot > .ds-spinner { width: 100%; height: 100%; color: var(--ink-2); }
+.ds-radio__dot::after { content: ""; display: none; width: var(--space-2); height: var(--space-2); border-radius: var(--radius-round); background: var(--cut); }
+.ds-choice__input:checked ~ .ds-radio__dot { border-color: var(--cut); }
+.ds-choice__input:checked ~ .ds-radio__dot::after { display: block; }
+.ds-radio.is-busy .ds-radio__dot::after { display: none; }
+.ds-choice__input[aria-disabled="true"] ~ .ds-radio__dot { background: var(--disabled-bg); border-color: var(--disabled-line); }
+.ds-choice__input[aria-disabled="true"]:checked ~ .ds-radio__dot { border-color: var(--disabled-ink); }
+.ds-choice__input[aria-disabled="true"]:checked ~ .ds-radio__dot::after { background: var(--disabled-ink); }
+.ds-radiogroup { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.ds-radiogroup--horizontal { flex-direction: row; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+
+/* ---------- Segmented control ---------- */
+.ds-seg { display: inline-flex; max-width: 100%; box-sizing: border-box; gap: var(--space-0_5); padding: var(--space-0_5); background: var(--surface-2); border: 1px solid var(--hairline-2); border-radius: var(--radius-md); }
+.ds-seg--wrap { display: flex; flex-wrap: wrap; }
+.ds-seg--block { display: flex; width: 100%; }
+.ds-seg--block > .ds-seg__opt { flex: 1 1 0; }
+.ds-seg__opt {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5); min-width: 0;
+  height: calc(var(--control-md) - var(--space-1_5)); padding: 0 var(--space-3); border-radius: var(--radius-sm);
+  font: var(--type-control); color: var(--ink-2); cursor: pointer; white-space: nowrap; user-select: none; transition: var(--transition-control);
+}
+.ds-seg > .ds-seg__opt { min-width: calc(var(--space-7) + var(--space-2)); }
+.ds-seg--sm > .ds-seg__opt { min-width: var(--space-7); height: calc(var(--control-sm) - var(--space-1_5)); padding: 0 var(--space-2); }
+.ds-seg--icons > .ds-seg__opt { min-width: calc(var(--control-sm) - var(--space-1)); padding: 0; }
+.ds-seg__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-seg__opt:hover:not([aria-disabled="true"]) { color: var(--ink); background: var(--surface-3); }
+.ds-seg__opt:active:not([aria-disabled="true"]) { background: var(--surface-4); }
+.ds-seg__opt[aria-checked="true"]:not([aria-disabled="true"]), .ds-seg__opt[aria-pressed="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); color: var(--cut-ink); box-shadow: inset 0 0 0 1px var(--cut); }
+.ds-seg__opt[aria-checked="true"][aria-disabled="true"], .ds-seg__opt[aria-pressed="true"][aria-disabled="true"] { box-shadow: inset 0 0 0 1px var(--disabled-ink); }
+
+/* ---------- Tabs: navigation between panels; the strip never wraps and never scrolls: it draws whole tabs, the rest are in More ---------- */
+.ds-tabs { display: flex; align-items: stretch; gap: var(--space-1); max-width: 100%; overflow: hidden; }
+/* a horizontal strip sits in a wrapper beside its "More tabs" button (shown only when the strip overflows) */
+.ds-tabs-wrap { display: flex; align-items: stretch; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.ds-tabs-wrap > .ds-tabs { flex: 1 1 auto; min-width: 0; }
+/* The strip takes the height of its tabs, whatever height a screen gives the row: it clips the tabs that are away horizontally and never a drawn tab
+   vertically (a row 1 px lower than a tab used to cut the tab's underline). A taller row leaves the strip at the top. */
+.ds-tabs-wrap > .ds-tabs { align-self: flex-start; }
+.ds-tabs-wrap > .ds-iconbtn { flex: none; align-self: center; }
+/* a tab that is not drawn keeps its natural width (so the strip can measure it) but sits after the drawn ones, invisible and out of reach */
+.ds-tab.ds-tab--away { order: 1; visibility: hidden; pointer-events: none; }
+.ds-tab {
+  all: unset; box-sizing: border-box; position: relative; display: inline-flex; align-items: center; flex: none; gap: var(--space-1_5);
+  height: var(--control-md); max-width: 100%; padding: 0 var(--space-3); border-radius: var(--radius-md);
+  font: var(--type-control-strong); color: var(--ink-2); cursor: pointer; white-space: nowrap; user-select: none; transition: var(--transition-control);
+}
+.ds-tabs--lg > .ds-tab { height: var(--control-lg); }
+.ds-tab__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-tab__count { flex: none; padding: var(--space-0_5) var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-3); color: var(--ink-2); font: var(--type-mono-micro); }
+.ds-tab[aria-disabled="true"] > .ds-tab__count { color: var(--disabled-ink); }
+.ds-tab:hover:not([aria-disabled="true"]) { color: var(--ink); background: var(--surface-3); }
+.ds-tab:active:not([aria-disabled="true"]) { background: var(--surface-4); }
+/* pill: workspace tabs in the top bar */
+.ds-tabs--pill > .ds-tab[aria-selected="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); color: var(--cut-ink); box-shadow: inset 0 0 0 1px var(--cut); }
+.ds-tabs--pill > .ds-tab[aria-selected="true"][aria-disabled="true"] { box-shadow: inset 0 0 0 1px var(--disabled-ink); }
+/* underline: panel strips */
+.ds-tabs--underline { gap: 0; }
+.ds-tabs-wrap--underline { border-bottom: 1px solid var(--hairline); }
+.ds-tabs--underline > .ds-tab { border-radius: 0; }
+.ds-tabs--underline > .ds-tab:hover:not([aria-disabled="true"]) { background: transparent; color: var(--ink); }
+.ds-tabs--underline > .ds-tab[aria-selected="true"]:not([aria-disabled="true"]) { color: var(--ink); }
+.ds-tabs--underline > .ds-tab[aria-selected="true"]::after { content: ""; position: absolute; left: var(--space-3); right: var(--space-3); bottom: 0; height: 2px; border-radius: var(--radius-pill); background: var(--cut); }
+.ds-tabs--underline > .ds-tab[aria-selected="true"][aria-disabled="true"]::after { background: var(--disabled-ink); }
+/* vertical: Settings categories */
+.ds-tabs--vertical { flex-direction: column; gap: var(--space-0_5); overflow: visible; }
+.ds-tabs--vertical > .ds-tab { justify-content: flex-start; width: 100%; flex: none; }
+.ds-tabs--vertical > .ds-tab[aria-selected="true"]:not([aria-disabled="true"]) { background: var(--cut-dim); color: var(--cut-ink); }
+.ds-tabs--vertical > .ds-tab[aria-selected="true"]::before { content: ""; position: absolute; left: 0; top: var(--space-1_5); bottom: var(--space-1_5); width: 2px; border-radius: var(--radius-pill); background: var(--cut); }
+.ds-tabs--vertical > .ds-tab[aria-selected="true"][aria-disabled="true"]::before { background: var(--disabled-ink); }
+
+/* ---------- Chip: an interactive filter (button) or a read-only tag (info) ---------- */
+.ds-chip {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%;
+  height: var(--control-xs); padding: 0 var(--space-2); border: 1px solid var(--hairline-2); border-radius: var(--radius-sm);
+  background: transparent; color: var(--ink-2); font: var(--type-caption-strong); white-space: nowrap; cursor: pointer; user-select: none;
+  transition: var(--transition-control);
+}
+.ds-chip--sm { height: var(--control-sm); padding: 0 var(--space-3); font: var(--type-control); }
+.ds-chip__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-chip__count { flex: none; font: var(--type-mono-micro); color: var(--ink-3); }
+.ds-chip:hover:not([aria-disabled="true"]):not(.ds-chip--info):not(.ds-chip--removable) { background: var(--surface-3); border-color: var(--border); color: var(--ink); }
+.ds-chip:active:not([aria-disabled="true"]):not(.ds-chip--info):not(.ds-chip--removable) { background: var(--surface-4); }
+.ds-chip[aria-pressed="true"]:not([aria-disabled="true"]), .ds-chip--removable.is-pressed:not(.is-greyed) { background: var(--cut-dim); border-color: var(--cut); color: var(--cut-ink); }
+.ds-chip[aria-pressed="true"][aria-disabled="true"], .ds-chip--removable.is-pressed.is-greyed { border-color: var(--disabled-ink); }
+.ds-chip[aria-disabled="true"], .ds-chip.is-greyed { border-color: var(--disabled-line); color: var(--disabled-ink); cursor: not-allowed; }
+.ds-chip[aria-disabled="true"] > .ds-chip__count, .ds-chip.is-greyed .ds-chip__count { color: var(--disabled-ink); }
+.ds-chip--info { background: var(--surface-2); cursor: default; }
+/* removable: the toggle button and a small remove button inside one outline */
+.ds-chip--removable { gap: 0; padding: 0; overflow: hidden; }
+.ds-chip--removable:hover:not(.is-greyed) { border-color: var(--border); color: var(--ink); }
+.ds-chip__main { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: var(--space-1); flex: 0 1 auto; min-width: 0; height: 100%; padding: 0 var(--space-1) 0 var(--space-2); cursor: inherit; color: inherit; }
+.ds-chip__x { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--icon-xl); height: 100%; cursor: pointer; color: inherit; }
+.ds-chip__x:hover:not([aria-disabled="true"]) { background: var(--surface-4); color: var(--ink); }
+.ds-chip__x[aria-disabled="true"] { color: var(--disabled-ink); cursor: not-allowed; }
+
+/* ---------- Badge: a read-only word with a status, never clickable ---------- */
+.ds-badge {
+  display: inline-flex; align-items: center; gap: var(--space-1); box-sizing: border-box; max-width: 100%;
+  height: calc(var(--control-xs) - var(--space-1)); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: var(--surface-3); color: var(--ink-2); font: var(--type-caption-strong); white-space: nowrap;
+}
+.ds-badge__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-badge--md { height: var(--control-xs); font: var(--type-control-strong); }
+.ds-badge__dot { flex: none; width: var(--space-1_5); height: var(--space-1_5); border-radius: var(--radius-round); background: currentColor; }
+.ds-badge__icon { display: inline-flex; flex: none; width: var(--icon-sm); height: var(--icon-sm); }
+.ds-badge__icon > svg { width: 100%; height: 100%; }
+.ds-badge__time { font: var(--type-mono); font-variant-numeric: tabular-nums; }
+.ds-badge--info { background: color-mix(in srgb, var(--cut) 14%, var(--surface-2)); color: var(--cut-ink); }
+.ds-badge--success { background: color-mix(in srgb, var(--green) 10%, var(--surface-2)); color: var(--green); border-color: var(--green-line); }
+.ds-badge--running { background: color-mix(in srgb, var(--orange) 10%, var(--surface-2)); color: var(--orange); border-color: var(--orange-line); }
+.ds-badge--review { background: color-mix(in srgb, var(--amber) 10%, var(--surface-2)); color: var(--amber); border-color: var(--amber-line); }
+.ds-badge--error { background: color-mix(in srgb, var(--err) 10%, var(--surface-2)); color: var(--err); border-color: var(--err-line); }
+/* recording is a NEUTRAL badge with the red dot, the word and the timer: never a red surface */
+.ds-badge--live, .ds-badge--paused { background: var(--surface-3); color: var(--ink); border-color: var(--hairline-2); }
+.ds-badge--count { min-width: calc(var(--space-4) + var(--space-0_5)); justify-content: center; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); font: var(--type-mono-micro); }
+
+/* ---------- Key cap ---------- */
+.ds-kbd {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  min-width: calc(var(--space-4) + var(--space-0_5)); height: calc(var(--space-4) + var(--space-0_5)); padding: 0 var(--space-1);
+  border: 1px solid var(--hairline-2); border-bottom-width: 2px; border-radius: var(--radius-xs);
+  background: var(--surface-3); color: var(--ink-2); font: var(--type-mono-micro);
+}
+.ds-kbd-keys { display: inline-flex; align-items: center; gap: var(--space-0_5); }
+.ds-kbd-part { display: inline-flex; }

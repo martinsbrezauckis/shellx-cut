@@ -8,6 +8,8 @@ interface TimelineGuidesProps {
   tracksH: number
   fullH: number
   snapLineMs: number | null
+  /** No project open: nothing to position on, so no playhead and no lines. */
+  hasProject: boolean
   playheadRef: RefObject<HTMLDivElement | null>
   onPlayheadMouseDown: (e: MouseEvent<HTMLDivElement>) => void
 }
@@ -18,9 +20,11 @@ export default function TimelineGuides({
   tracksH,
   fullH,
   snapLineMs,
+  hasProject,
   playheadRef,
   onPlayheadMouseDown,
 }: TimelineGuidesProps) {
+  if (!hasProject) return null
   return (
     <>
       {markers.map((m) => (

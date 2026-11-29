@@ -5,17 +5,18 @@
   display: flex; align-items: center; gap: var(--space-4);
   height: 100%; padding: 0 var(--space-3);
   background: var(--surface-2); border-top: 1px solid var(--hairline);
-  color: var(--ink-3); font-size: var(--fs-mono); user-select: none;
+  color: var(--ink-3); font-size: var(--fs-sm); user-select: none;
   white-space: nowrap; overflow: hidden;
+  position: relative;
 }
 
 /* Connection: 7px dot + --mono label */
 .sb-conn { display: flex; align-items: center; gap: 7px; font-family: var(--mono); }
-.sb-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.sb-dot { width: 7px; height: 7px; border-radius: var(--radius-round); flex: none; }
 .sb-dot--open { background: var(--green); }
-.sb-dot--connecting { background: var(--orange); animation: sb-pulse 1.2s ease-in-out infinite; }
+.sb-dot--connecting { background: var(--orange); animation: sb-pulse var(--pulse-duration) ease-in-out infinite; }
 .sb-dot--closed { background: var(--err); }
-@keyframes sb-pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes sb-pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } } /* ds-allow: opacity a pulse animation of the connecting dot, not a dimmed state */
 
 /* Job pills (.tl-event pattern: orange dot, name, % mono tabular) */
 .sb-env, .sb-conn { flex: none; }
@@ -25,73 +26,55 @@
    over another. */
 .sb-job {
   flex: none;
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center; gap: var(--space-1_5);
   background: var(--surface-3); border: 1px solid var(--hairline-2);
   border-radius: var(--radius-pill); padding: 2px 10px;
-  font-family: var(--mono); font-size: var(--fs-mono-xs); color: var(--ink-2);
+  font-family: var(--mono); font-size: var(--fs-micro); color: var(--ink-2);
 }
 .sb-job-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: var(--orange);
-  animation: sb-pulse 1.2s ease-in-out infinite;
+  width: 6px; height: 6px; border-radius: var(--radius-round); background: var(--orange);
+  animation: sb-pulse var(--pulse-duration) ease-in-out infinite;
 }
 .sb-job-dot { flex: none; }
 .sb-job-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sb-job-pct { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--ink-3); }
-.sb-job-cancel {
-  all: unset; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; flex: none; border-radius: 999px;
-  font-size: 16px; line-height: 1;
-  color: var(--ink-4);
-}
-.sb-job-cancel:hover {
-  color: var(--err);
-  background: color-mix(in srgb, var(--err) 12%, transparent);
-}
-.sb-job-cancel:disabled {
-  cursor: wait;
-  color: var(--ink-4);
-  opacity: .55;
-}
+/* The cancel control is the shared IconButton (its look, hover, focus ring and busy state are the shared ones); only its place is set here. */
+.sb-job-cancel { width: 24px; height: 24px; flex: none; }
 .sb-job--retry { border-color: color-mix(in srgb, var(--orange) 45%, var(--hairline-2)); }
-.sb-job-retry {
-  all: unset; cursor: pointer; border-radius: 999px; padding: 2px 7px;
-  color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent);
-}
-.sb-job-retry:hover { background: color-mix(in srgb, var(--orange) 22%, transparent); }
-.sb-job-retry:disabled { cursor: wait; opacity: .55; }
 /* The pill may not shrink below its title, Details and dismiss controls: only
    the reason text gives way (ellipsis). With min-width: 0 here, three rows in a
    busy bar squeezed their pills under their content, so each pill's buttons
    were covered by the next pill and could not be clicked. */
-.sb-job--failed { border-color: color-mix(in srgb, var(--err) 45%, var(--hairline-2)); max-width: 520px; flex: 0 1 auto; }
+.sb-job--failed { border-color: color-mix(in srgb, var(--err) 45%, var(--hairline-2)); flex: none; }
+/* A control inside a pill keeps its whole label: a shared Button would otherwise shrink to "D." (its label ends in an ellipsis when the box is
+   narrower than the label). Only the reason text of a failed note gives way. */
+.sb-job > .ds-btn, .sb-job > .ds-iconbtn, .sb .sb-receipt, .sb .sb-env { flex: none; }
 .sb-job-dot--failed { background: var(--err); animation: none; flex: none; }
 .sb-job-failed-title { flex: none; color: var(--ink); }
+/* The reason text is the one part of a failed note that gives way: it takes the room barFit.ts left for it (--note-text, set by the bar from its
+   own measurements) and ends in an ellipsis; its full words are the tooltip of the row and of its buttons. */
 .sb-job-failed-text {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: var(--note-text, 0px);
   color: var(--ink-3);
 }
-.sb-job-failed-more { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px;
-  background: var(--surface-3); border: 1px solid color-mix(in srgb, var(--err) 45%, var(--hairline-2));
-  border-radius: var(--radius-pill); padding: 2px 10px;
-  font-family: var(--mono); font-size: var(--fs-mono-xs); color: var(--ink-2); }
+/* Measuring probe for one character of the title font; never seen. */
+.sb-probe { position: absolute; visibility: hidden; pointer-events: none; }
+/* The "+N more failed" control is the shared Button; the pill rows set its place. */
+.sb-job-failed-more { flex: none; }
 
 .sb-spacer { flex: 1; }
 
 .sb-output {
-  all: unset; cursor: pointer; display: flex; align-items: center; gap: 5px;
+  display: flex; align-items: center; gap: var(--space-1);
   /* The folder chip is the one that gives way (its path ends in an ellipsis);
      it clips its own content, so nothing of it spills over the chip beside it. */
   flex: 0 1 auto; min-width: 150px; max-width: 280px; overflow: hidden;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-pill); padding: 2px 8px;
-  background: var(--surface-3); color: var(--ink-2);
-  font: 600 var(--fs-mono-xs) var(--mono);
+  font: var(--fw-semibold) var(--fs-micro) var(--mono);
 }
-.sb-output:hover { border-color: var(--hairline-2); color: var(--ink); }
-.sb-output--unusable { border-color: var(--warn, #fbbf24); color: var(--warn, #fbbf24); }
+.sb-output--unusable { border-color: var(--amber); color: var(--amber); }
 .sb-output > svg, .sb-output-label, .sb-output-warn { flex: none; }
-.sb-output-warn { color: var(--warn, #fbbf24); }
+.sb-output-warn { color: var(--amber); }
 .sb-output-label { color: var(--ink-4); }
 .sb-output-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -99,25 +82,29 @@
 
 /* Last receipt chip — click opens RECEIPTS tab */
 .sb-receipt {
-  all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px;
-  font: 700 var(--fs-mono-xs) var(--mono); letter-spacing: .06em;
-  border-radius: var(--radius-chip); padding: 2px 8px;
-  border: 1px solid transparent; transition: border-color 120ms ease;
+  display: flex; align-items: center; gap: var(--space-1_5);
+  font: var(--fw-bold) var(--fs-micro) var(--mono); letter-spacing: .06em;
 }
-.sb-receipt--pass { color: var(--receipt-pass); background: var(--receipt-pass-bg); }
-.sb-receipt--fail { color: var(--receipt-fail); background: var(--receipt-fail-bg); }
+.sb-receipt--pass { color: var(--green); background: var(--green-bg); }
+.sb-receipt--fail { color: var(--err); background: var(--err-bg); }
 .sb-receipt--unmeasured,
-.sb-receipt--waived { color: var(--receipt-pending); background: var(--receipt-pending-bg); }
-[data-theme="light"] .sb-receipt--waived { color: color-mix(in srgb, var(--receipt-pending) 98%, var(--ink)); }
-.sb-receipt--none { color: var(--ink-4); cursor: default; font-weight: 400; }
-.sb-receipt:hover { border-color: var(--hairline-2); }
+.sb-receipt--waived { color: var(--amber); background: var(--amber-bg); }
+[data-theme="light"] .sb-receipt--waived { color: color-mix(in srgb, var(--amber) 98%, var(--ink)); }
+.sb-receipt--none { color: var(--ink-4); cursor: default; font-weight: var(--fw-regular); }
 
 /* Playhead/selection readout — mono fact */
 .sb-pos { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-3); }
 .sb-note {
   min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis;
-  font: 700 var(--fs-mono-xs) var(--mono); color: var(--warn, #fbbf24);
+  font: var(--fw-bold) var(--fs-micro) var(--mono); color: var(--amber);
 }
 
 /* Build id — quietest element on screen */
-.sb-build { font: var(--fs-mono-xs) var(--mono); color: var(--ink-4); }
+.sb-build { font: var(--fs-micro) var(--mono); color: var(--ink-4); }
+
+/* Priority when a failed-job note is showing (barFit.ts decides how many readouts stay): receipts chip, playhead readout, operations count and
+   build id leave in the order of the last to the first. */
+.sb[data-readouts="0"] .sb-receipt, .sb[data-readouts="0"] [data-cut-pos], .sb[data-readouts="0"] .sb-ops, .sb[data-readouts="0"] .sb-build,
+.sb[data-readouts="1"] [data-cut-pos], .sb[data-readouts="1"] .sb-ops, .sb[data-readouts="1"] .sb-build,
+.sb[data-readouts="2"] .sb-ops, .sb[data-readouts="2"] .sb-build,
+.sb[data-readouts="3"] .sb-build { display: none; }

@@ -36,8 +36,11 @@ pub(crate) fn live_frame_handler(args: Value) -> Result<VerbResult, CutError> {
             {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
-                    "active recording preview frame is outside its memory bound",
-                    "only bounded BMP bytes from the current capture may be returned",
+                    format!("preview image for recording {} is invalid", args.capture_id),
+                    "the current recording produced an empty, oversized, or invalid preview image",
+                )
+                .with_suggested_action(
+                    "Report this message to support, then start a new recording.",
                 ));
             }
             json!({
@@ -67,8 +70,11 @@ pub(crate) fn live_frame_handler(args: Value) -> Result<VerbResult, CutError> {
 fn not_found() -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
-        "screen recording is not active in this cutd process",
-        "the capture may have finalized or this cutd process may have restarted",
+        "screen recording is not active",
+        "the recording is no longer active or belongs to another Cut session",
+    )
+    .with_suggested_action(
+        "Call screen_record.active to find the active recording, then use its capture_id.",
     )
 }
 
@@ -107,12 +113,12 @@ mod tests {
             .unwrap();
         assert_eq!(result["generation"], second);
         assert!(result["frame"].is_null());
-        assert_eq!(
-            live_frame_handler(json!({"capture_id": "other-capture"}))
-                .unwrap_err()
-                .code,
-            error_codes::NOT_FOUND
-        );
+        let error = live_frame_handler(json!({"capture_id": "other-capture"})).unwrap_err();
+        assert_eq!(error.code, error_codes::NOT_FOUND);
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("screen_record.active"));
         control.terminalize().unwrap();
         let result = live_frame_handler(json!({"capture_id": id}))
             .unwrap()

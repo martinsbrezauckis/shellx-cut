@@ -251,7 +251,7 @@ export interface Keyframe {
  * grade (edit.grade): per-clip color grade; serde-skipped when identity. */
 export type Clip =
   | { kind: 'gap'; duration_ms: number }
-  | { id: string; asset: string; src_in_ms: number; src_out_ms: number; effects?: unknown[]; gain_db?: number; transform?: ClipTransform; crop?: ClipCrop | null; fade?: ClipFade; xfade_in_ms?: number; speed?: number; grade?: ClipGrade | null; reverse?: boolean; freeze?: ClipFreeze | null; animation?: ClipAnimation | null; eq?: ClipEq | null; keyframes?: Keyframe[]; markers?: ClipMarker[];
+  | { id: string; asset: string; src_in_ms: number; src_out_ms: number; effects?: unknown[]; gain_db?: number; transform?: ClipTransform; crop?: ClipCrop | null; fade?: ClipFade; xfade_in_ms?: number; xfade_kind?: string | null /* style (ffmpeg xfade name), same right clip; absent = dissolve */; speed?: number; grade?: ClipGrade | null; reverse?: boolean; freeze?: ClipFreeze | null; animation?: ClipAnimation | null; eq?: ClipEq | null; keyframes?: Keyframe[]; markers?: ClipMarker[];
       /** Non-destructive mute ranges (edit.mute_range / transcript.mute_words),
        *  SOURCE-asset ms [start,end) — engine serde-skips when empty. Drives the
        *  Transcript panel's muted-word styling. */

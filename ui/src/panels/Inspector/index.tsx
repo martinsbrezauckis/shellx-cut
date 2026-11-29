@@ -1,17 +1,12 @@
-// panels/Inspector — the context-revealed Inspector with the highest-value
-// pattern). ONE right-side panel that RESHAPES to the selection: no selection →
-// project properties; a video clip → Transform/Crop/Speed/Grade/Effects/Fade; an
-// audio clip → Level/Fades. It surfaces quick inline facts + actions and launches
-// the matching deep-edit drawer (the 12 drawers stay as the focused surfaces; the
-// Inspector is the selection-aware launcher + at-a-glance state that replaces
-// hunting for the right drawer).
-//
-// Non-breaking: dispatches the existing `cut:open-drawer` events the drawers
-// already listen to, and a couple of one-shot verbs (edit.fade, edit.speed) for
-// quick actions. Zero local mutation beyond firing verbs. Callers: App (Edit-mode
-// right rail). Deps: lib/client (verbs + Clip shape).
+// panels/Inspector — the context-revealed Inspector: ONE right-side panel that RESHAPES to the
+// selection (no selection → project facts; a video clip → Transform/Crop/Speed/Effects/Fades; an
+// audio clip → Level/Fades/Cleanup). It surfaces quick facts + actions and launches the matching
+// deep-edit drawer through the existing `cut:open-drawer` events. Callers: App (Edit-mode right
+// rail). Deps: lib/client (verbs + Clip shape).
 
 import { useMemo } from 'react'
+import InspectorEmptyPlace from './InspectorEmptyPlace'
+import { hasSetupAction } from '../../lib/doctor'
 import { baseVideoTrackId, isTrackLocked } from '../../lib/layerStack'
 import AudioInspectorTools from './AudioInspectorTools'
 import CaptionEditSection from './CaptionEditSection'
@@ -23,6 +18,7 @@ import MotionLinkSection from './MotionLinkSection'
 import ProjectCaptionsSection from './ProjectCaptionsSection'
 import ShapeEditSection from './ShapeEditSection'
 import SpeedSection from './SpeedSection'
+import { inspectorScopeLabel, isRetimed, rampBlockersOf } from './inspectorFacts'
 import TitleEditSection from './TitleEditSection'
 import TrackLockGate from './TrackLockGate'
 import TransformSection from './TransformSection'
@@ -54,7 +50,8 @@ function openDrawer(name: string) {
   document.dispatchEvent(new CustomEvent('cut:open-drawer', { detail: name }))
 }
 
-export default function Inspector({ project, projectSession, projectRevision, selectedClipId, playheadMs = 0, onSeek, doctor }: InspectorProps) {
+export default function Inspector({ project, projectSession, currentProjectSession, projectRevision, selectedClipId, playheadMs = 0, onSeek, doctor }: InspectorProps) {
+  const commitAllowed = () => !currentProjectSession || currentProjectSession() === projectSession
   // Resolve the selected clip + its track kind from project state.
   const sel = useMemo(() => {
     if (!project || !selectedClipId) return null
@@ -88,10 +85,7 @@ export default function Inspector({ project, projectSession, projectRevision, se
             range_ms: c.range_ms,
             style_ref: 'style_ref' in c && typeof c.style_ref === 'string' ? c.style_ref : undefined,
           }
-          return {
-            clip,
-            trackId: t.id,
-          }
+          return { clip, trackId: t.id }
         }
       }
     }
@@ -118,10 +112,7 @@ export default function Inspector({ project, projectSession, projectRevision, se
         ) {
           if (typeof c.id !== 'string') continue
           const clip: TitleSelectionClip = { id: c.id, title_text: c.title_text }
-          return {
-            clip,
-            trackId: t.id,
-          }
+          return { clip, trackId: t.id }
         }
       }
     }
@@ -153,17 +144,15 @@ export default function Inspector({ project, projectSession, projectRevision, se
             shape_label: 'shape_label' in c && typeof c.shape_label === 'string' ? c.shape_label : undefined,
             shape_color: 'shape_color' in c && typeof c.shape_color === 'string' ? c.shape_color : undefined,
           }
-          return {
-            clip,
-            trackId: t.id,
-          }
+          return { clip, trackId: t.id }
         }
       }
     }
     return null
   }, [project, selectedClipId])
 
-  const selectedTrackLocked = isTrackLocked(project?.tracks ?? [], capSel?.trackId ?? titleSel?.trackId ?? shapeSel?.trackId ?? sel?.trackId)
+  const lockedTrackId = capSel?.trackId ?? titleSel?.trackId ?? shapeSel?.trackId ?? sel?.trackId
+  const selectedTrackLocked = isTrackLocked(project?.tracks ?? [], lockedTrackId)
   const baseTrackId = baseVideoTrackId(project?.tracks ?? [])
   const isOverlayVideo = sel?.trackKind === 'video' && sel.trackId !== baseTrackId
   // Server truth for the Blend select: the SELECTED overlay track's stored blend
@@ -204,68 +193,75 @@ export default function Inspector({ project, projectSession, projectRevision, se
     [isVideoClip, sel, project],
   )
 
+  // The heading is the tab's own name; the line under it says what is selected, by its name (never its id).
+  const scopeLabel = inspectorScopeLabel({
+    project,
+    caption: capSel?.clip,
+    title: titleSel?.clip,
+    shape: shapeSel?.clip,
+    media: sel ? { trackKind: sel.trackKind, asset: sel.clip.asset } : undefined,
+  })
+  const rampBlockers = rampBlockersOf(sel?.clip)
+  const retimed = isRetimed(sel?.clip)
+  // The Short-form score needs the analysis that the captions tool makes: confirmed missing or half installed only.
+  const analysisMissing = !!doctor?.cards?.some(hasSetupAction)
+
   return (
     <section className="insp" data-cut-panel="inspector" data-cut-inspector-kind={capSel ? 'caption' : titleSel ? 'title' : shapeSel ? 'shape' : sel ? sel.trackKind : 'none'}>
       <header className="insp__head">
-        <h2 className="insp__title">Inspector</h2>
-        <span className="insp__scope" data-cut-inspector-scope>
-          {capSel
-            ? `Caption · ${capSel.clip.id}`
-            : titleSel
-              ? `Title · ${titleSel.clip.id}`
-              : shapeSel
-                ? `Shape · ${shapeSel.clip.id}`
-                : sel
-                  ? `${sel.trackKind === 'audio' ? 'Audio' : 'Video'} clip · ${sel.clip.id}`
-                  : 'No selection'}
-        </span>
+        <h2 className="insp__title">Properties</h2>
+        <span className="insp__scope" data-cut-inspector-scope>{scopeLabel}</span>
       </header>
 
       <div className="insp__body">
-        <TrackLockGate locked={selectedTrackLocked}>
         {capSel ? (
           // A caption clip is selected → edit its text in place (caption-editing regression fix).
-          <CaptionEditSection
-            key={capSel.clip.id}
-            clipId={capSel.clip.id}
-            text={capSel.clip.text}
-            rangeMs={capSel.clip.range_ms}
-            onSeek={onSeek}
-          />
+          <TrackLockGate locked={selectedTrackLocked} trackId={lockedTrackId}>
+            <CaptionEditSection
+              key={capSel.clip.id}
+              clipId={capSel.clip.id}
+              text={capSel.clip.text}
+              rangeMs={capSel.clip.range_ms}
+              onSeek={onSeek}
+            />
+          </TrackLockGate>
         ) : titleSel ? (
           // A title clip is selected → edit its text in place (title-editing regression).
-          <TitleEditSection
-            key={titleSel.clip.id}
-            clipId={titleSel.clip.id}
-            text={titleSel.clip.title_text}
-          />
+          <TrackLockGate locked={selectedTrackLocked} trackId={lockedTrackId}>
+            <TitleEditSection
+              key={titleSel.clip.id}
+              clipId={titleSel.clip.id}
+              text={titleSel.clip.title_text}
+            />
+          </TrackLockGate>
         ) : shapeSel ? (
           // A shape clip is selected → edit its props in place (shape-editing regression).
-          <ShapeEditSection
-            key={shapeSel.clip.id}
-            clipId={shapeSel.clip.id}
-            kind={shapeSel.clip.shape_kind}
-            label={shapeSel.clip.shape_label ?? ''}
-            color={shapeSel.clip.shape_color ?? ''}
-          />
+          <TrackLockGate locked={selectedTrackLocked} trackId={lockedTrackId}>
+            <ShapeEditSection
+              key={shapeSel.clip.id}
+              clipId={shapeSel.clip.id}
+              kind={shapeSel.clip.shape_kind}
+              label={shapeSel.clip.shape_label ?? ''}
+              color={shapeSel.clip.shape_color ?? ''}
+            />
+          </TrackLockGate>
         ) : !sel ? (
           // No selection → project / sequence properties.
           <>
             <div className="insp__group" data-cut-inspector-group="project">
-              <div className="insp__group-title">Project</div>
-              {project ? (
+              {project && <div className="insp__group-title">Project</div>}
+              {project && (
                 <dl className="insp__props">
                   <dt>Name</dt><dd>{project.name}</dd>
                   <dt>Resolution</dt><dd>{project.settings?.width}×{project.settings?.height}</dd>
                   <dt>Frame rate</dt><dd>{project.settings?.fps} fps</dd>
                   <dt>Tracks</dt><dd>{project.tracks?.length ?? 0}</dd>
                 </dl>
-              ) : (
-                <p className="insp__hint">Open a project, then select a clip to edit it here.</p>
               )}
-              <p className="insp__hint">Select a clip on the timeline — its tools appear here.</p>
+              {/* Clip tools' group answer (GREYING.md model 2): their thing is missing, so one sentence, no grey controls. */}
+              <InspectorEmptyPlace hasProject={!!project} hasClip={!!sel} />
             </div>
-            <ProjectCaptionsSection project={project} playheadMs={playheadMs} onSeek={onSeek} />
+            {project && <ProjectCaptionsSection project={project} playheadMs={playheadMs} onSeek={onSeek} />}
           </>
         ) : (
           <>
@@ -289,82 +285,86 @@ export default function Inspector({ project, projectSession, projectRevision, se
                 caption clips have no source media to score). Keyed by the App's
                 confirmed project session and clip id so deterministic ids in a new
                 project cannot retain a prior project's score. */}
-            {mediaCapable && <EngagementSection key={engagementScopeKey(projectSession, sel.clip.id)} clipId={sel.clip.id} />}
-
-            {/* Fades section — scrubbable fade-in/out sliders replacing the
-                old fixed "Fade 0.5s" buttons (→ edit.fade {in_ms|out_ms}). Gated to
-                clips that carry audio/video that can fade (audio clip OR video clip);
-                caption clips have nothing to fade. Seeds from sel.clip.fade. */}
-            {mediaCapable && (
-              <FadesSection
-                clipId={sel.clip.id}
-                fadeInMs={sel.clip.fade?.in_ms ?? 0}
-                fadeOutMs={sel.clip.fade?.out_ms ?? 0}
-                isVideo={isVideoClip}
-                clipDurMs={Math.round((sel.clip.src_out_ms - sel.clip.src_in_ms) / (sel.clip.speed ?? 1))}
-              />
-            )}
-
-            <ClipActionsSection
-              trackKind={sel.trackKind} sourceHasAudio={(project?.assets?.[sel.clip.asset]?.probe as { has_audio?: boolean } | undefined)?.has_audio}
-              replaceOptions={replaceOptions}
-              replaceAssetId={replaceAssetId}
-              note={clipActionNote}
-              onReplaceAssetChange={setReplaceAssetId}
-              onReplaceSource={runReplaceSource}
-              onDetachAudio={runDetachAudio}
-            />
-
-            {sel.trackKind === 'video' ? (
-              // Video clip → Transform (flagship continuous UI) + the picture tools.
-              <>
-                {/* Continuous Transform section, gated to
-                    VIDEO clips here (only rendered in the trackKind === 'video'
-                    branch — never for audio/caption). Seeds from sel.clip.transform. */}
-                {isTakeCamera(sel.clip, project?.recordings) && (
-                  <CameraSection key={sel.clip.id} clip={sel.clip.id} stored={sel.clip.transform}
-                    width={project!.settings.width} height={project!.settings.height} />
-                )}
-                <TransformSection clipId={sel.clip.id} stored={sel.clip.transform} isOverlay={isOverlayVideo}
-                  hideShape={isTakeCamera(sel.clip, project?.recordings)} />
-                {/* Cropping (source-px X/Y/W/H -> edit.crop) and speed/retime
-                    (factor → edit.speed, Reverse → edit.reverse, Freeze →
-                    edit.freeze). VIDEO clips only — same branch as Transform. */}
-                <CroppingSection clipId={sel.clip.id} stored={sel.clip.crop} dims={cropDims} />
-                <SpeedSection
+            {mediaCapable && <EngagementSection key={engagementScopeKey(projectSession, sel.clip.id)} clipId={sel.clip.id} analysisMissing={analysisMissing} />}
+            {/* Every EDIT below sits in the track-lock group; the facts and the score above stay readable on a locked track. */}
+            <TrackLockGate key={`properties:${engagementScopeKey(projectSession, sel.clip.id)}`} locked={selectedTrackLocked} trackId={lockedTrackId} commitAllowed={commitAllowed}>
+              {/* Fades section — scrubbable fade-in/out sliders replacing the
+                  old fixed "Fade 0.5s" buttons (→ edit.fade {in_ms|out_ms}). Gated to
+                  clips that carry audio/video that can fade (audio clip OR video clip);
+                  caption clips have nothing to fade. Seeds from sel.clip.fade. */}
+              {mediaCapable && (
+                <FadesSection
                   clipId={sel.clip.id}
-                  speed={typeof sel.clip.speed === 'number' ? sel.clip.speed : 1}
-                  reverse={!!sel.clip.reverse}
-                  frozen={!!sel.clip.freeze}
-                  speedRamp={sel.clip.speed_ramp}
-                  srcDurMs={sel.clip.src_out_ms - sel.clip.src_in_ms}
+                  fadeInMs={sel.clip.fade?.in_ms ?? 0}
+                  fadeOutMs={sel.clip.fade?.out_ms ?? 0}
+                  isVideo={isVideoClip}
+                  clipDurMs={Math.round((sel.clip.src_out_ms - sel.clip.src_in_ms) / (sel.clip.speed ?? 1))}
                 />
-                <VideoInspectorTools
-                  projectRevision={projectRevision}
-                  playheadMs={playheadMs}
-                  project={project}
-                  selection={sel}
-                  doctor={doctor}
-                  isOverlayVideo={isOverlayVideo}
-                  trackBlendMode={trackBlendMode}
-                  auto={autoVideoControls}
-                  color={colorControls}
-                  onOpenDrawer={openDrawer}
-                />
-              </>
-            ) : (
-              <>
-                <VolumeSection clip={sel.clip} isAudioClip={sel.trackKind === 'audio'} projectRevision={projectRevision} />
-                <AudioInspectorTools
-                  selection={sel}
-                  speechTrackId={speechTrackId}
-                  onOpenDrawer={openDrawer}
-                />
-              </>
-            )}
+              )}
+
+              <ClipActionsSection
+                retimed={retimed}
+                trackKind={sel.trackKind} sourceHasAudio={(project?.assets?.[sel.clip.asset]?.probe as { has_audio?: boolean } | undefined)?.has_audio}
+                replaceOptions={replaceOptions}
+                replaceAssetId={replaceAssetId}
+                note={clipActionNote}
+                onReplaceAssetChange={setReplaceAssetId}
+                onReplaceSource={runReplaceSource}
+                onDetachAudio={runDetachAudio}
+              />
+
+              {sel.trackKind === 'video' ? (
+                // Video clip → Transform (flagship continuous UI) + the picture tools.
+                <>
+                  {/* Continuous Transform section, gated to
+                      VIDEO clips here (only rendered in the trackKind === 'video'
+                      branch — never for audio/caption). Seeds from sel.clip.transform. */}
+                  {isTakeCamera(sel.clip, project?.recordings) && (
+                    <CameraSection key={sel.clip.id} clip={sel.clip.id} stored={sel.clip.transform}
+                      width={project!.settings.width} height={project!.settings.height} />
+                  )}
+                  <TransformSection clipId={sel.clip.id} stored={sel.clip.transform} isOverlay={isOverlayVideo}
+                    hideShape={isTakeCamera(sel.clip, project?.recordings)} />
+                  {/* Cropping (source-px X/Y/W/H -> edit.crop) and speed/retime
+                      (factor → edit.speed, Reverse → edit.reverse, Freeze →
+                      edit.freeze). VIDEO clips only — same branch as Transform. */}
+                  <CroppingSection clipId={sel.clip.id} stored={sel.clip.crop} dims={cropDims} />
+                  <SpeedSection
+                    rampBlockers={rampBlockers}
+                    clipId={sel.clip.id}
+                    speed={typeof sel.clip.speed === 'number' ? sel.clip.speed : 1}
+                    reverse={!!sel.clip.reverse}
+                    frozen={!!sel.clip.freeze}
+                    speedRamp={sel.clip.speed_ramp}
+                    srcDurMs={sel.clip.src_out_ms - sel.clip.src_in_ms}
+                  />
+                  <VideoInspectorTools
+                    projectRevision={projectRevision}
+                    playheadMs={playheadMs}
+                    project={project}
+                    selection={sel}
+                    doctor={doctor}
+                    isOverlayVideo={isOverlayVideo}
+                    trackBlendMode={trackBlendMode}
+                    auto={autoVideoControls}
+                    color={colorControls}
+                    onOpenDrawer={openDrawer}
+                  />
+                </>
+              ) : (
+                <>
+                  <VolumeSection clip={sel.clip} projectRevision={projectRevision} />
+                  <AudioInspectorTools
+                    selection={sel}
+                    trackLocked={selectedTrackLocked}
+                    speechTrackId={speechTrackId}
+                    onOpenDrawer={openDrawer}
+                  />
+                </>
+              )}
+            </TrackLockGate>
           </>
         )}
-        </TrackLockGate>
       </div>
     </section>
   )

@@ -27,12 +27,14 @@ fn revalidate_plan(store: &ProjectStore, plan: &CachePurgePlan) -> Result<(), Cu
         return Err(cache_error(
             "cache purge plan is no longer valid",
             "the preview is older than five minutes",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     if store.dir != plan.project_dir {
         return Err(cache_error(
             "cache purge plan is no longer valid",
             "the open project changed",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let (revision, _) = store.log.current_revision_and_count()?;
@@ -40,6 +42,7 @@ fn revalidate_plan(store: &ProjectStore, plan: &CachePurgePlan) -> Result<(), Cu
         return Err(cache_error(
             "cache purge plan is no longer valid",
             "the project journal changed after the preview",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let ledger = read_ledger(&store.dir)?;
@@ -48,6 +51,7 @@ fn revalidate_plan(store: &ProjectStore, plan: &CachePurgePlan) -> Result<(), Cu
         return Err(cache_error(
             "cache purge plan is no longer valid",
             "the cache roots changed after the preview",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(())
@@ -82,6 +86,9 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                     error_codes::NOT_FOUND,
                     "no project open",
                     "the project closed before cache cleanup started",
+                )
+                .with_suggested_action(
+                    "Reopen the project, preview its editing cache, and confirm cleanup again.",
                 ),
             );
             return;
@@ -146,6 +153,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
             cache_error(
                 "cache purge plan is no longer valid",
                 "a cache root changed after the preview",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         });
         if current_root.as_ref().ok() != expected_root.map(|expected| &expected.canonical) {
@@ -158,6 +166,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                 cache_error(
                     "cache purge plan is no longer valid",
                     "a cache root changed after the preview",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ),
             )
             .await;
@@ -176,6 +185,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                     cache_error(
                         "cache purge plan is no longer valid",
                         "a cache entry changed after the preview",
+                        crate::cache_lifecycle::CACHE_NEXT_ACTION,
                     ),
                 )
                 .await;
@@ -204,6 +214,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                 cache_error(
                     "cache purge could not remove a cache entry",
                     "the planned cache file could not be removed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ),
             )
             .await;
@@ -219,6 +230,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                 cache_error(
                     "cache purge plan is no longer valid",
                     "a cache filename is not valid text after it was removed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ),
             );
             return;
@@ -233,6 +245,7 @@ pub(super) async fn execute_purge(state: AppState, job_id: String, plan: CachePu
                 cache_error(
                     "cache purge plan is no longer valid",
                     "an ownership record disappeared after the cache file was removed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ),
             );
             return;

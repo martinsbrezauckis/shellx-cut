@@ -14,10 +14,7 @@ pub(super) fn create(project: &Path, run_name: &str) -> Result<PathBuf, CutError
     std::fs::create_dir(&run).map_err(|e| {
         CutError::new(
             cut_core::error_codes::IO,
-            format!(
-                "generation run folder {} could not be created",
-                run.display()
-            ),
+            "The temporary folder for generation could not be created.",
             e.to_string(),
         )
         .with_suggested_action("retry the generation; a new run folder name is chosen each time")

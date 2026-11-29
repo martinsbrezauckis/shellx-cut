@@ -38,8 +38,9 @@ fn generate_not_found(id: &str) -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         format!("no generate template '{id}'"),
-        "template ids come from generate.list",
+        "the requested template id is not in the catalog",
     )
+    .with_suggested_action("Call generate.list and choose a template id from the results.")
 }
 
 fn validate_generate_filter(field: &str, value: &str, allowed: &[&str]) -> Result<(), CutError> {
@@ -49,8 +50,9 @@ fn validate_generate_filter(field: &str, value: &str, allowed: &[&str]) -> Resul
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid {field} '{value}'"),
-            format!("allowed {field} values: {}", allowed.join(", ")),
-        ))
+            format!("{value} is not a supported {field}"),
+        )
+        .with_suggested_action(format!("Choose {field} from: {}.", allowed.join(", "))))
     }
 }
 
@@ -101,8 +103,11 @@ pub(crate) fn validate_preview_dimension(
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("generate.preview {label} must be between 64 and {max}"),
-            format!("got {value}"),
-        ))
+            format!("{label} is {value}, outside the supported range"),
+        )
+        .with_suggested_action(format!(
+            "Pass {label} between 64 and {max} to generate.preview."
+        )))
     }
 }
 
@@ -292,7 +297,10 @@ pub(crate) async fn generate_preview(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.preview width and height must be supplied together",
-            "pass both width and height, or omit both to use project/default geometry",
+            "only one of width and height was supplied",
+        )
+        .with_suggested_action(
+            "pass both width and height to generate.preview, or omit both to use the project size",
         ));
     }
 
@@ -350,9 +358,13 @@ pub(crate) async fn generate_preview(
                 serde_json::from_value(lowering_args.clone()).map_err(|e| {
                     CutError::new(
                         error_codes::INVALID_ARGS,
-                        "resolved generate title args did not parse",
+                        "Could not prepare the title preview",
                         e.to_string(),
                     )
+                    .with_suggested_action(format!(
+                        "Report the failure with template id {}.",
+                        template.id
+                    ))
                 })?;
             build_title_spec(&title_args, width, height, fps)?
         }
@@ -361,9 +373,13 @@ pub(crate) async fn generate_preview(
                 serde_json::from_value(lowering_args.clone()).map_err(|e| {
                     CutError::new(
                         error_codes::INVALID_ARGS,
-                        "resolved generate shape args did not parse",
+                        "Could not prepare the shape preview",
                         e.to_string(),
                     )
+                    .with_suggested_action(format!(
+                        "Report the failure with template id {}.",
+                        template.id
+                    ))
                 })?;
             build_shape_spec(&shape_args, width, height, fps)?
         }
@@ -374,9 +390,10 @@ pub(crate) async fn generate_preview(
                     "generate.preview does not support template '{}'",
                     template.id
                 ),
-                format!(
-                    "template lowers to {other}; preview supports title.add and edit.add_shape only"
-                ),
+                format!("the template uses an unsupported preview type: {other}"),
+            )
+            .with_suggested_action(
+                "Call generate.list and choose a template that supports preview.",
             ))
         }
     };
@@ -396,8 +413,11 @@ pub(crate) async fn generate_preview(
         std::fs::create_dir_all(&out_dir).map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                "create generate preview output dir",
+                "Could not create the preview folder",
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Check disk space and access to the temporary folder, then try the preview again.",
             )
         })?;
         (out_dir.join(&file_name), None)
@@ -411,16 +431,24 @@ pub(crate) async fn generate_preview(
     .map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
-            "generate preview render task panicked",
+            "Could not render the preview",
             e.to_string(),
         )
+        .with_suggested_action(format!(
+            "Try the preview again; report template {} if it continues.",
+            template.id
+        ))
     })?
     .map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
-            "generate preview frame render failed",
+            "Could not render the preview",
             e.to_string(),
         )
+        .with_suggested_action(format!(
+            "Check the template settings and try again; report template {} if it continues.",
+            template.id
+        ))
     })?;
 
     let mut result = json!({
@@ -462,8 +490,12 @@ async fn generate_motion_preview(
                 "generate template '{}' lowered to non-object args",
                 template.id
             ),
-            "Motion Generate templates require object args",
-        ));
+            "the template did not produce valid Motion settings",
+        )
+        .with_suggested_action(format!(
+            "Report the failure with template id {}.",
+            template.id
+        )));
     }
     let preview_id = generate_preview_id(&template.id, &lowering_args, width, height, frame_ms);
     let out_dir = project_dir
@@ -512,8 +544,12 @@ async fn generate_motion_preview(
             CutError::new(
                 error_codes::SIDECAR,
                 "Motion preview returned no PNG path",
-                "preview.outputPath is required for generate.preview",
+                "Motion returned no path for the preview image",
             )
+            .with_suggested_action(format!(
+                "Try the preview again; report template {} if it continues.",
+                template.id
+            ))
         })?;
     let file_name = format!("{preview_id}.png");
     let (path, url) = if let Some(project_dir) = project_dir {
@@ -612,8 +648,12 @@ async fn generate_insert_materialized(
                 "generate template '{}' lowered to non-object args",
                 template.id
             ),
-            "native verbs require object args",
-        ));
+            "the template did not produce valid insert settings",
+        )
+        .with_suggested_action(format!(
+            "Report the failure with template id {}.",
+            template.id
+        )));
     }
     let lowering_verb = template.lowering.verb.as_str();
     if !matches!(
@@ -626,10 +666,14 @@ async fn generate_insert_materialized(
     ) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("generate.insert does not support template '{}'", template.id),
             format!(
-                "template lowers to {lowering_verb}; Generate insert supports title.add, edit.add_shape, captions.kinetic, motion.template_to_cut, and motion.script_to_cut"
+                "generate.insert does not support template '{}'",
+                template.id
             ),
+            format!("the template uses an unsupported insert type: {lowering_verb}"),
+        )
+        .with_suggested_action(
+            "Call generate.list and choose a template that supports insertion.",
         ));
     }
 
@@ -868,7 +912,7 @@ async fn run_generate_prompt_adapter(
                 return json!({
                     "schema": "shellx-cut/generate-plan/1",
                     "status": "error",
-                    "reason": format!("generate prompt adapter cancelled ({})", reason.label()),
+                    "reason": format!("generate prompt adapter canceled ({})", reason.label()),
                     "plan": Value::Null,
                     "warnings": [],
                 })
@@ -1057,30 +1101,35 @@ pub(crate) async fn generate_from_prompt(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.from_prompt prompt is required",
-            "pass a non-empty prompt",
-        ));
+            "prompt is empty",
+        )
+        .with_suggested_action("pass a non-empty prompt to generate.from_prompt"));
     }
     if a.width.is_some() != a.height.is_some() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.from_prompt width and height must be supplied together",
-            "pass both width and height, or omit both to use project/default geometry",
-        ));
+            "only one of width and height was supplied",
+        ).with_suggested_action("pass both width and height to generate.from_prompt, or omit both to use the project size"));
     }
     let policy = a.policy.unwrap_or_else(|| "plan".to_string());
     if !["plan", "preview", "insert"].contains(&policy.as_str()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid generate.from_prompt policy '{policy}'"),
-            "allowed policy values: plan, preview, insert",
-        ));
+            format!("{policy} is not a supported policy"),
+        )
+        .with_suggested_action("Pass policy plan, preview, or insert to generate.from_prompt."));
     }
     let agent = a.agent.unwrap_or_else(|| "auto".to_string());
     if !["auto", "claude", "codex", "grok"].contains(&agent.as_str()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid generate.from_prompt agent '{agent}'"),
-            "allowed agent values: auto, claude, codex, grok",
+            format!("{agent} is not a supported agent"),
+        )
+        .with_suggested_action(
+            "Pass agent auto, claude, codex, or grok to generate.from_prompt.",
         ));
     }
     let project_pin = if policy == "insert" {
@@ -1115,9 +1164,10 @@ pub(crate) async fn generate_from_prompt(
     let agents = generate_agent_paths(&agent).map_err(|reason| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "Generate planner provider context is unavailable",
+            "Generate planner provider is unavailable",
             reason,
         )
+        .with_suggested_action("Choose an available provider and try generate.from_prompt again.")
     })?;
     let request = json!({
         "schema": "shellx-cut/generate-prompt-request/1",
@@ -1230,19 +1280,27 @@ pub(crate) async fn generate_from_prompt(
             )
             .await;
             if !preview.ok {
-                return Ok(VerbResult::ok(generate_prompt_result(
+                let error = preview.error;
+                let reason = error
+                    .as_ref()
+                    .map(|e| json!(e.message))
+                    .unwrap_or_else(|| json!("generate.preview failed"));
+                let mut result = generate_prompt_result(
                     "error",
                     request,
                     backend,
                     plan,
                     validation,
-                    preview
-                        .error
-                        .map(|e| json!(e.message))
-                        .unwrap_or_else(|| json!("generate.preview failed")),
+                    reason,
                     warnings,
                     vec!["adjust prompt or template", "retry policy:preview"],
-                )));
+                );
+                if let Some(error) = error {
+                    result["code"] = json!(error.code);
+                    result["cause"] = json!(error.cause);
+                    result["suggested_action"] = json!(error.suggested_action);
+                }
+                return Ok(VerbResult::ok(result));
             }
             let mut result = generate_prompt_result(
                 "completed",
@@ -1289,19 +1347,27 @@ pub(crate) async fn generate_from_prompt(
             .await
             .unwrap_or_else(VerbResult::err);
             if !insert.ok {
-                return Ok(VerbResult::ok(generate_prompt_result(
+                let error = insert.error;
+                let reason = error
+                    .as_ref()
+                    .map(|e| json!(e.message))
+                    .unwrap_or_else(|| json!("generate.insert failed"));
+                let mut result = generate_prompt_result(
                     "error",
                     request,
                     backend,
                     plan,
                     validation,
-                    insert
-                        .error
-                        .map(|e| json!(e.message))
-                        .unwrap_or_else(|| json!("generate.insert failed")),
+                    reason,
                     warnings,
                     vec!["open a project or adjust prompt", "retry policy:insert"],
-                )));
+                );
+                if let Some(error) = error {
+                    result["code"] = json!(error.code);
+                    result["cause"] = json!(error.cause);
+                    result["suggested_action"] = json!(error.suggested_action);
+                }
+                return Ok(VerbResult::ok(result));
             }
             let op_ids = insert.op_ids.clone().unwrap_or_default();
             let mut result = generate_prompt_result(
@@ -1403,7 +1469,7 @@ async fn run_generate_storyboard_adapter(
                 return json!({
                     "schema": "shellx-cut/generate-storyboard-result/1",
                     "status": "error",
-                    "reason": format!("generate storyboard adapter cancelled ({})", reason.label()),
+                    "reason": format!("generate storyboard adapter canceled ({})", reason.label()),
                     "storyboard": Value::Null,
                     "questions": [],
                     "warnings": [],
@@ -1873,6 +1939,7 @@ struct GenerateStoryboardInsertError {
     reason: String,
     insert: Value,
     op_ids: Vec<String>,
+    error: Option<CutError>,
 }
 
 impl GenerateStoryboardInsertError {
@@ -1881,6 +1948,7 @@ impl GenerateStoryboardInsertError {
             reason,
             insert: Value::Null,
             op_ids: Vec::new(),
+            error: None,
         }
     }
 }
@@ -1889,35 +1957,43 @@ async fn generate_storyboard_preview_scenes(
     state: &AppState,
     storyboard: &Value,
     actor: Actor,
-) -> Result<Value, String> {
+) -> Result<Value, GenerateStoryboardInsertError> {
     let scenes = storyboard
         .get("scenes")
         .and_then(|v| v.as_array())
-        .ok_or_else(|| "storyboard.scenes must be an array before preview".to_string())?;
+        .ok_or_else(|| {
+            GenerateStoryboardInsertError::plain(
+                "storyboard.scenes must be an array before preview".to_string(),
+            )
+        })?;
     let mut preview_scenes: Vec<Value> = Vec::new();
 
     for (idx, scene) in scenes.iter().enumerate() {
         let scene_id = generate_storyboard_scene_id(scene, idx);
         let source = scene.get("source").and_then(|v| v.as_str()).unwrap_or("");
         if source != "generate_template" {
-            return Err(format!(
+            return Err(GenerateStoryboardInsertError::plain(format!(
                 "scene {scene_id} source '{source}' is not preview-supported yet"
-            ));
+            )));
         }
         let template_id = scene
             .get("template_id")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("scene {scene_id} is missing template_id"))?;
+            .ok_or_else(|| {
+                GenerateStoryboardInsertError::plain(format!(
+                    "scene {scene_id} is missing template_id"
+                ))
+            })?;
         match generate_storyboard_template_lowering(template_id) {
             Some("title.add" | "edit.add_shape") => {}
             Some(verb) if is_motion_generate_lowering(verb) => {}
             Some(other) => {
-                return Err(format!(
+                return Err(GenerateStoryboardInsertError::plain(format!(
                     "scene {scene_id} template '{template_id}' lowers to {other}; storyboard preview supports title.add, edit.add_shape, and Motion Generate connector scenes"
-                ))
+                )))
             }
-            None => return Err(format!("scene {scene_id} uses unknown template '{template_id}'")),
+            None => return Err(GenerateStoryboardInsertError::plain(format!("scene {scene_id} uses unknown template '{template_id}'"))),
         }
         let preview = dispatch_send(
             state,
@@ -1931,10 +2007,17 @@ async fn generate_storyboard_preview_scenes(
         )
         .await;
         if !preview.ok {
-            return Err(preview
-                .error
+            let error = preview.error;
+            let reason = error
+                .as_ref()
                 .map(|e| format!("scene {scene_id} preview failed: {}", e.message))
-                .unwrap_or_else(|| format!("scene {scene_id} preview failed")));
+                .unwrap_or_else(|| format!("scene {scene_id} preview failed"));
+            return Err(GenerateStoryboardInsertError {
+                reason,
+                insert: Value::Null,
+                op_ids: Vec::new(),
+                error,
+            });
         }
         let out = preview.result.unwrap_or(Value::Null);
         preview_scenes.push(json!({
@@ -2047,8 +2130,9 @@ async fn generate_storyboard_insert_scenes(
         .await
         .unwrap_or_else(VerbResult::err);
         if !insert.ok {
-            let reason = insert
-                .error
+            let error = insert.error;
+            let reason = error
+                .as_ref()
                 .map(|e| format!("scene {scene_id} insert failed: {}", e.message))
                 .unwrap_or_else(|| format!("scene {scene_id} insert failed"));
             let restore_hint = checkpoints
@@ -2078,6 +2162,7 @@ async fn generate_storyboard_insert_scenes(
                     "warnings": [],
                 }),
                 op_ids: all_op_ids,
+                error,
             });
         }
         let out = insert.result.unwrap_or(Value::Null);
@@ -2171,8 +2256,8 @@ pub(crate) async fn generate_storyboard(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.storyboard input is required",
-            "pass a non-empty prompt, brief, script, outline, or media request",
-        ));
+            "input is empty",
+        ).with_suggested_action("pass a non-empty prompt, brief, script, outline, or media request as generate.storyboard input"));
     }
     let mode = a.mode.unwrap_or_else(|| "auto".to_string());
     if ![
@@ -2187,31 +2272,36 @@ pub(crate) async fn generate_storyboard(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid generate.storyboard mode '{mode}'"),
-            "allowed mode values: auto, quick_prompt, director_brief, script, existing_media",
-        ));
+            format!("{mode} is not a supported storyboard mode"),
+        ).with_suggested_action("Pass mode auto, quick_prompt, director_brief, script, or existing_media to generate.storyboard."));
     }
     let policy = a.policy.unwrap_or_else(|| "plan".to_string());
     if !["plan", "preview", "insert"].contains(&policy.as_str()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid generate.storyboard policy '{policy}'"),
-            "allowed policy values: plan, preview, insert",
-        ));
+            format!("{policy} is not a supported policy"),
+        )
+        .with_suggested_action("Pass policy plan, preview, or insert to generate.storyboard."));
     }
     let agent = a.agent.unwrap_or_else(|| "auto".to_string());
     if !["auto", "claude", "codex", "grok"].contains(&agent.as_str()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("invalid generate.storyboard agent '{agent}'"),
-            "allowed agent values: auto, claude, codex, grok",
-        ));
+            format!("{agent} is not a supported agent"),
+        )
+        .with_suggested_action("Pass agent auto, claude, codex, or grok to generate.storyboard."));
     }
     let answers = a.answers.unwrap_or_else(|| json!({}));
     if !answers.is_object() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.storyboard answers must be an object",
-            "pass structured director answers keyed by field",
+            "answers is not an object",
+        )
+        .with_suggested_action(
+            "pass generate.storyboard answers as an object keyed by director question",
         ));
     }
     let context = a.context.unwrap_or_else(|| json!({}));
@@ -2219,8 +2309,8 @@ pub(crate) async fn generate_storyboard(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "generate.storyboard context must be an object",
-            "pass selected media, transcript, brand, or platform context as an object",
-        ));
+            "context is not an object",
+        ).with_suggested_action("pass generate.storyboard context as an object with selected media, transcript, brand, or platform details"));
     }
     let project_pin = if policy == "insert" {
         Some(ProjectMaterializationPin::capture(state, "Generate").await?)
@@ -2236,9 +2326,10 @@ pub(crate) async fn generate_storyboard(
     let agents = generate_agent_paths(&agent).map_err(|reason| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "Generate storyboard provider context is unavailable",
+            "Generate storyboard provider is unavailable",
             reason,
         )
+        .with_suggested_action("Choose an available provider and try generate.storyboard again.")
     })?;
     let request = json!({
         "schema": "shellx-cut/generate-storyboard-request/1",
@@ -2361,18 +2452,26 @@ pub(crate) async fn generate_storyboard(
                 result["preview"] = preview;
                 Ok(VerbResult::ok(result))
             }
-            Err(reason) => Ok(VerbResult::ok(generate_storyboard_result(
-                "error",
-                request,
-                backend,
-                storyboard,
-                questions,
-                validation,
-                evidence,
-                json!(reason),
-                warnings,
-                vec!["adjust storyboard scenes", "retry policy:preview"],
-            ))),
+            Err(failure) => {
+                let mut result = generate_storyboard_result(
+                    "error",
+                    request,
+                    backend,
+                    storyboard,
+                    questions,
+                    validation,
+                    evidence,
+                    json!(failure.reason),
+                    warnings,
+                    vec!["adjust storyboard scenes", "retry policy:preview"],
+                );
+                if let Some(error) = failure.error {
+                    result["code"] = json!(error.code);
+                    result["cause"] = json!(error.cause);
+                    result["suggested_action"] = json!(error.suggested_action);
+                }
+                Ok(VerbResult::ok(result))
+            }
         };
     }
     if final_status == "completed" && policy == "insert" {
@@ -2423,6 +2522,11 @@ pub(crate) async fn generate_storyboard(
                         "retry policy:insert",
                     ],
                 );
+                if let Some(error) = failure.error {
+                    result["code"] = json!(error.code);
+                    result["cause"] = json!(error.cause);
+                    result["suggested_action"] = json!(error.suggested_action);
+                }
                 if !failure.insert.is_null() {
                     result["insert"] = failure.insert;
                 }

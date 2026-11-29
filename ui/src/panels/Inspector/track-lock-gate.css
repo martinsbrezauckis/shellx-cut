@@ -1,11 +1,6 @@
-.insp__edit-fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-inline-size: 0;
+/* The edits below the track-locked line keep the Inspector's section rhythm. */
+.insp__edit-gate {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
-
-.insp__lock-note { color: var(--warn, #f59e0b); }

@@ -70,14 +70,14 @@ assert.match(rehearsal, /data-cut-rec-rehearsal-video/,
 assert.match(rehearsal, /never claims audio that it did not capture/,
   'the video-only rehearsal has an explicit audio boundary')
 
-assert.match(record, /<RecordingRehearsal[\s\S]*disabled=\{busy \|\| startAdmissionUnknown\}[\s\S]*startError=\{startAdmissionUnknown[\s\S]*preflightStartError\(\)\}/,
-  'rehearsal receives the visible start preflight and shares the uncertain-admission lock')
+assert.match(record, /<RecordingRehearsal[\s\S]*conditions=\{rehearseConditions\(startFacts\)\}/,
+  'rehearsal takes the answer of its own conditions (source, finished checks, applied frame rate, the uncertain-admission lock)')
 assert.ok(
   record.indexOf('<RecordingSourcePreview') < record.indexOf('<RecordingRehearsal'),
   'rehearsal follows the preview action under the real source image',
 )
-assert.match(record, /Recording is locked until ShellX Cut restarts\./,
-  'rehearsal explains the app-session admission lock without claiming a local reset can reconcile capture ownership')
+assert.match(record, /conditions=\{rehearseConditions\(startFacts\)\}/,
+  'rehearsal shares the start facts, including the uncertain-admission lock that only a restart clears')
 assert.match(record, /<RecordingLiveControls[\s\S]*onMarker=\{addRecordingMarker\}[\s\S]*onStop=\{stop\}/,
   'the active HUD owns the same real marker and stop mutations')
 assert.match(record, /screen_record\.studio_event/,
@@ -97,8 +97,9 @@ assert.match(live, /data-cut-action="record-marker"/,
   'the marker button has a stable actionable identity')
 assert.match(live, /<RecordingPauseControl[\s\S]*mode="live"/,
   'pause uses the existing acknowledged control in its live-only form')
-assert.match(live, /data-cut-rec-live-pause-unavailable/,
-  'unadmitted pause has an explicit reason instead of a dead action')
+assert.doesNotMatch(live, /data-cut-rec-live-pause-unavailable/,
+  'a take without Pause and resume draws no Pause control and no dead label')
+assert.match(live, /\{pauseEnabled && \(/, 'Pause is drawn only when it was switched on for this take')
 assert.match(live, /data-cut-action="record-stop"/,
   'stop remains a visible live control')
 assert.match(live, /captureSafety/, 'the compact live HUD has one capture-owned safety status slot')

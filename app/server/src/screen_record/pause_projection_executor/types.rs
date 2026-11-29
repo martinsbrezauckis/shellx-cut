@@ -91,9 +91,10 @@ impl PauseProjectionArtifactVerifier for FfmpegPauseProjectionArtifactVerifier {
             record_recovery::verify_media(&self.ffmpeg, &self.ffprobe, path).map_err(|error| {
                 CutError::new(
                     cut_core::error_codes::INVALID_ARGS,
-                    "cannot execute pause-session legacy projection",
-                    format!("verify sealed screen artifact: {error}"),
+                    "the paused recording video could not be verified",
+                    error.to_string(),
                 )
+                .with_suggested_action("Keep the recording files and call screen_record.pending to check recovery options; report this message to support if recovery fails.")
             })?;
         Ok(ProjectionMediaFacts {
             duration_ms: facts.duration_ms,

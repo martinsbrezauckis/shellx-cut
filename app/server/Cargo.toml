@@ -40,6 +40,7 @@ record-capture = { workspace = true }
 record-recovery = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+same-file = "1.0.6"
 # Public verb input schemas are compiled once at startup and enforced before
 # every dispatch path. Remote/file resolution stays disabled: committed verb
 # schemas are deliberately self-contained, and validation must never perform I/O.
@@ -64,6 +65,7 @@ base64 = "0.22"
 # security boundary — publisher URL + checksum — stays native in Rust).
 ureq = "3"
 sha2 = { workspace = true }
+subtle = "2"
 hound = "3"
 hex = "0.4"
 getrandom = "0.3"
@@ -110,6 +112,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
   "Win32_System_Threading",
+  "Win32_System_Pipes",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

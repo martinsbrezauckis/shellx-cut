@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { callVerb, exportUrl, type Project } from '../../lib/client'
-import { layoutTrack } from '../Timeline/layout'
+import { availabilitySentence } from '../../lib/availability'
+import { sectionRangeOf } from './previewSection'
 import type { PreviewExactReviewState } from './PreviewExactReview'
 import type { Rate } from './PreviewTransport'
 
@@ -32,38 +33,22 @@ export function usePreviewExportActions({
     setSnapNote(null)
     const r = await callVerb('export.frame', { at_ms: Math.max(0, Math.round(playheadMs)) })
     setSnapBusy(false)
-    setSnapNote(r.ok ? 'Frame saved → Assets' : `Snapshot failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+    setSnapNote(r.ok ? 'Frame saved to Assets.' : (r.error?.message ?? 'The frame could not be saved. Try again.'))
     setTimeout(() => setSnapNote(null), 3500)
   }, [snapBusy, playheadMs])
 
-  const sectionRange = useCallback((): [number, number] | null => {
-    if (exportRange && exportRange[1] - exportRange[0] >= 100) {
-      return [Math.round(exportRange[0]), Math.round(exportRange[1])]
-    }
-    const sel = selectedClipIds ?? []
-    if (project && sel.length) {
-      const items = project.tracks
-        .flatMap((t) => layoutTrack(t))
-        .filter((i) => sel.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'))
-      if (items.length) {
-        const start = Math.min(...items.map((i) => i.startMs))
-        const end = Math.max(...items.map((i) => i.startMs + i.durMs))
-        if (end > start) return [Math.round(start), Math.round(end)]
-      }
-    }
-    return null
-  }, [project, selectedClipIds, exportRange])
-
-  const hasSection = useMemo(() => {
-    if (exportRange && exportRange[1] - exportRange[0] >= 100) return true
-    return !!(project && (selectedClipIds?.length ?? 0) > 0)
-  }, [project, selectedClipIds, exportRange])
+  const sectionRange = useCallback(
+    () => sectionRangeOf(project, selectedClipIds, exportRange),
+    [project, selectedClipIds, exportRange],
+  )
+  // The same fact the verb uses: the Render selection button is greyed without it.
+  const hasSection = useMemo(() => sectionRange() !== null, [sectionRange])
 
   const renderSection = useCallback(async () => {
     if (exactBusy || !project) return
     const range = sectionRange()
     if (!range) {
-      setExactNote('Drag on the ruler to select a span (or select clips) to save to Assets')
+      setExactNote(availabilitySentence('preview.no-section'))
       return
     }
     setRate(0)
@@ -73,7 +58,7 @@ export function usePreviewExportActions({
     setExactBusy(false)
     const path = (r.result as { path?: string } | undefined)?.path
     if (r.ok && path) setExact({ url: exportUrl(path), path, rangeMs: range })
-    else setExactNote(`Render failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+    else setExactNote(r.error?.message ?? 'The range could not be rendered. Try again.')
   }, [exactBusy, project, sectionRange, setRate])
 
   const saveSection = useCallback(async () => {
@@ -81,7 +66,7 @@ export function usePreviewExportActions({
     setSaveBusy(true)
     const r = await callVerb('media.import', { path: exact.path, rationale: 'save rendered section as a clip' })
     setSaveBusy(false)
-    setExactNote(r.ok ? 'Saved to Assets' : `Save failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
+    setExactNote(r.ok ? 'Saved to Assets.' : (r.error?.message ?? 'The section could not be saved. Try again.'))
   }, [exact, saveBusy])
 
   const closeExactReview = useCallback(() => {

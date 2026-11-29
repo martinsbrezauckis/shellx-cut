@@ -25,9 +25,8 @@ pub(crate) struct VoiceoverPlacement {
     pub(crate) already_applied: bool,
 }
 
-/// Typed request carried over the existing server-to-UI WebSocket bridge.
-/// A future Preview handler must seek/start normal program playback and echo
-/// the nested identity payload only after that action has applied.
+/// Typed request on the server-to-UI bridge; the future Preview handler must
+/// seek and start playback before echoing the nested identity payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VoiceoverPreviewPlaybackRequest {
     request_id: String,
@@ -184,7 +183,6 @@ pub(super) fn commit_with_actor(
     let result = store.apply_atomic_media_insert(transaction, actor, None)?;
     Ok(placement_result(result))
 }
-
 fn ensure_current_target(
     store: &ProjectStore,
     materialization: &VoiceoverMaterialization,
@@ -208,19 +206,22 @@ fn ensure_current_target(
             CutError::new(
                 error_codes::NOT_FOUND,
                 "voiceover target audio track no longer exists",
-                "refresh the Timeline and record again",
-            )
+                "the audio track chosen when recording began was removed",
+            ).with_suggested_action("Choose a current audio track in Timeline and start a new take with voiceover.start.")
         })?;
-    if track.kind != TrackKind::Audio || track.locked {
+    if track.kind != TrackKind::Audio {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover target audio track is no longer eligible",
-            "choose an unlocked audio track and record again",
+            "the chosen track is no longer an audio track",
+        )
+        .with_suggested_action(
+            "Choose an unlocked audio track in Timeline and start a new take with voiceover.start.",
         ));
     }
+    cut_core::locked_track::require_unlocked(track)?;
     Ok(())
 }
-
 #[cfg(test)]
 fn placement_actor(materialization: &VoiceoverMaterialization, key: &str) -> Actor {
     Actor::system().with_request(MutationRequest {
@@ -230,7 +231,6 @@ fn placement_actor(materialization: &VoiceoverMaterialization, key: &str) -> Act
         expected_revision: Some(materialization.take.revision.clone()),
     })
 }
-
 fn voiceover_asset(source: &std::path::Path, materialization: &VoiceoverMaterialization) -> Asset {
     Asset {
         path: source.display().to_string(),
@@ -248,7 +248,6 @@ fn voiceover_asset(source: &std::path::Path, materialization: &VoiceoverMaterial
         filmstrip: None,
     }
 }
-
 fn placement_binding(materialization: &VoiceoverMaterialization) -> Value {
     json!({
         "schema": "shellx-cut/voiceover-placement/1",
@@ -268,7 +267,6 @@ fn placement_binding(materialization: &VoiceoverMaterialization) -> Value {
         },
     })
 }
-
 fn placement_fingerprint(materialization: &VoiceoverMaterialization) -> String {
     let mut digest = Sha256::new();
     digest.update(PLACEMENT_DOMAIN);
@@ -284,12 +282,10 @@ fn placement_fingerprint(materialization: &VoiceoverMaterialization) -> String {
     digest.update([u8::from(materialization.device_lost_after_prefix)]);
     format!("{:x}", digest.finalize())
 }
-
 fn hash_text(digest: &mut Sha256, value: &str) {
     digest.update((value.len() as u64).to_be_bytes());
     digest.update(value.as_bytes());
 }
-
 fn placement_result(result: AtomicMediaInsertResult) -> VoiceoverPlacement {
     VoiceoverPlacement {
         asset_id: result.asset_id,
@@ -298,7 +294,6 @@ fn placement_result(result: AtomicMediaInsertResult) -> VoiceoverPlacement {
         already_applied: result.already_applied,
     }
 }
-
 fn acknowledgement_from_reply(
     request: &VoiceoverPreviewPlaybackRequest,
     reply: &Value,
@@ -307,7 +302,10 @@ fn acknowledgement_from_reply(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "Preview did not start voiceover playback",
-            "recording remains blocked until Preview confirms the exact request",
+            "Preview did not confirm the current playback request",
+        )
+        .with_suggested_action(
+            "Return to the Timeline that started the take and retry Preview playback.",
         ));
     }
     let acknowledgement = reply
@@ -317,7 +315,10 @@ fn acknowledgement_from_reply(
             CutError::new(
                 error_codes::CONFLICT,
                 "Preview acknowledgement is missing voiceover identity",
-                "echo the exact request_id, request_fingerprint, and bridge_epoch",
+                "the Preview reply omitted the take identity",
+            )
+            .with_suggested_action(
+                "Call voiceover.tick and retry playback with the current take request.",
             )
         })?;
     let request_id = acknowledgement.get("request_id").and_then(Value::as_str);
@@ -332,7 +333,10 @@ fn acknowledgement_from_reply(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "Preview acknowledgement is stale or mismatched",
-            "acknowledge the exact latest durable request, fingerprint, and bridge epoch",
+            "the Preview reply identifies a different or older take request",
+        )
+        .with_suggested_action(
+            "Call voiceover.tick and retry playback with the current take request.",
         ));
     }
     Ok(VoiceoverPreviewAcknowledgement {
@@ -341,7 +345,6 @@ fn acknowledgement_from_reply(
         bridge_epoch: request.bridge_epoch,
     })
 }
-
 #[cfg(test)]
 #[path = "placement_tests.rs"]
 mod tests;

@@ -1,0 +1,2456 @@
+[
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "bg"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "float"
+  ],
+  "note": "primary text",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "bg"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "float"
+  ],
+  "note": "secondary text and labels",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "bg"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "surface"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "float"
+  ],
+  "note": "metadata, helper text, placeholders",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-4",
+  "bg": [
+   "surface"
+  ],
+  "note": "faint: disabled and decorative only (held to 4.5 on the common surfaces)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-4",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "faint: disabled and decorative only (held to 4.5 on the common surfaces)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-4",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "faint: disabled and decorative only (held to 4.5 on the common surfaces)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-4",
+  "bg": [
+   "float"
+  ],
+  "note": "faint: disabled and decorative only (held to 4.5 on the common surfaces)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "bg"
+  ],
+  "note": "blue text / link / active label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "bg"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "bg"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "bg"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "bg"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface"
+  ],
+  "note": "blue text / link / active label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "blue text / link / active label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "blue text / link / active label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "float"
+  ],
+  "note": "blue text / link / active label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "float"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "float"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "float"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Blue, status and tone as text",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "float"
+  ],
+  "note": "status text and status dot",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface",
+   "green-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface-2",
+   "green-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "surface-3",
+   "green-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "bg-deep",
+   "green-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "float",
+   "green-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-2",
+   "green-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-2",
+   "green-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-3",
+   "green-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-3",
+   "green-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface",
+   "orange-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface-2",
+   "orange-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "surface-3",
+   "orange-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "bg-deep",
+   "orange-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "float",
+   "orange-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-2",
+   "orange-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-2",
+   "orange-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-3",
+   "orange-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-3",
+   "orange-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface",
+   "amber-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface-2",
+   "amber-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "surface-3",
+   "amber-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "bg-deep",
+   "amber-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "float",
+   "amber-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-2",
+   "amber-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-2",
+   "amber-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-3",
+   "amber-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-3",
+   "amber-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface",
+   "err-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface-2",
+   "err-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "surface-3",
+   "err-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "bg-deep",
+   "err-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "float",
+   "err-bg"
+  ],
+  "note": "badge or notice text on its tint, over this parent surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-2",
+   "err-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-2",
+   "err-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-3",
+   "err-bg"
+  ],
+  "note": "body text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Status on its own tint",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-3",
+   "err-bg"
+  ],
+  "note": "secondary text inside a status notice",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Badges (opaque backing, independent of the parent)",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "mix:green:10:surface-2"
+  ],
+  "note": "status badge and marker label: 10%% of its own colour mixed into --surface-2",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Badges (opaque backing, independent of the parent)",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "mix:orange:10:surface-2"
+  ],
+  "note": "status badge and marker label: 10%% of its own colour mixed into --surface-2",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Badges (opaque backing, independent of the parent)",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "mix:amber:10:surface-2"
+  ],
+  "note": "status badge and marker label: 10%% of its own colour mixed into --surface-2",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Badges (opaque backing, independent of the parent)",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "mix:err:10:surface-2"
+  ],
+  "note": "status badge and marker label: 10%% of its own colour mixed into --surface-2",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Badges (opaque backing, independent of the parent)",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "mix:cut:14:surface-2"
+  ],
+  "note": "info badge",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface",
+   "cut-dim"
+  ],
+  "note": "selected tab, segment, chip, row label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface-2",
+   "cut-dim"
+  ],
+  "note": "selected tab, segment, chip, row label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface-3",
+   "cut-dim"
+  ],
+  "note": "selected tab, segment, chip, row label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "float",
+   "cut-dim"
+  ],
+  "note": "selected tab, segment, chip, row label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "cut-deep"
+  ],
+  "note": "current word in a transcript phrase (filled)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "slider fill and progress fill against the unfilled track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "bg"
+  ],
+  "note": "selection outline, playhead and slider fill against the surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "surface"
+  ],
+  "note": "selection outline, playhead and slider fill against the surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "selection outline, playhead and slider fill against the surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "float"
+  ],
+  "note": "selection outline, playhead and slider fill against the surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "tooltip and pressed rows (status colours are not used on surface-4)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "float",
+   "cut-dim"
+  ],
+  "note": "text on a selected row",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "tooltip and pressed rows (status colours are not used on surface-4)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "tooltip and pressed rows (status colours are not used on surface-4)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Text on surfaces",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "tooltip and pressed rows (status colours are not used on surface-4)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "accent-ink",
+  "bg": [
+   "accent"
+  ],
+  "note": "primary button label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "accent-ink",
+  "bg": [
+   "accent-hover"
+  ],
+  "note": "primary button label on hover",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "err-fill"
+  ],
+  "note": "danger button label",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "mix:cut-deep:88:fill-shade"
+  ],
+  "note": "filled button label while hover (fill darkened 12% toward --fill-shade)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "mix:cut-deep:78:fill-shade"
+  ],
+  "note": "filled button label while pressed (fill darkened 22% toward --fill-shade)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "mix:err-fill:88:fill-shade"
+  ],
+  "note": "filled button label while hover (fill darkened 12% toward --fill-shade)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "mix:err-fill:78:fill-shade"
+  ],
+  "note": "filled button label while pressed (fill darkened 22% toward --fill-shade)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "mix:media-action-bg:88:fill-shade"
+  ],
+  "note": "monitor action label while hovered",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "text",
+  "fg": "accent-ink",
+  "bg": [
+   "mix:accent:86:fill-shade"
+  ],
+  "note": "primary button label while pressed (darkened toward --fill-shade)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Buttons",
+  "kind": "ui",
+  "fg": "accent",
+  "bg": [
+   "surface"
+  ],
+  "note": "primary button fill against the panel",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "bg"
+  ],
+  "note": "field, checkbox, radio, switch track, slider track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "bg"
+  ],
+  "note": "keyboard focus ring against the surface behind the control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "surface"
+  ],
+  "note": "field, checkbox, radio, switch track, slider track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "surface"
+  ],
+  "note": "keyboard focus ring against the surface behind the control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "field, checkbox, radio, switch track, slider track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "keyboard focus ring against the surface behind the control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "field, checkbox, radio, switch track, slider track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "keyboard focus ring against the surface behind the control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "float"
+  ],
+  "note": "field, checkbox, radio, switch track, slider track",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "float"
+  ],
+  "note": "keyboard focus ring against the surface behind the control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "surface-2",
+   "cut-dim"
+  ],
+  "note": "focus ring on a selected control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "surface-4"
+  ],
+  "note": "scrollbar thumb and drop zone border against the hover surface",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "media-focus",
+  "bg": [
+   "media-well"
+  ],
+  "note": "focus ring on the dark monitor",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Focus",
+  "kind": "ui",
+  "fg": "media-focus",
+  "bg": [
+   "media-action-bg"
+  ],
+  "note": "focus ring on the blue monitor action",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Disabled control",
+  "kind": "large",
+  "fg": "disabled-ink",
+  "bg": [
+   "disabled-bg"
+  ],
+  "note": "disabled label (exempt from 4.5, held to 3.0)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Disabled control",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "disabled-bg"
+  ],
+  "note": "the visible REASON next to a disabled control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-media",
+  "bg": [
+   "surface"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-media",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-media",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-audio",
+  "bg": [
+   "surface"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-audio",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-audio",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-asset",
+  "bg": [
+   "surface"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-asset",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-asset",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-record",
+  "bg": [
+   "surface"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-record",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Icon tones",
+  "kind": "ui",
+  "fg": "ic-record",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "semantic icon tone",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Timeline",
+  "kind": "ui",
+  "fg": "clip-strip-video",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "clip kind strip against the clip body",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Timeline",
+  "kind": "ui",
+  "fg": "clip-strip-audio",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "clip kind strip against the clip body",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Timeline",
+  "kind": "ui",
+  "fg": "clip-strip-text",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "clip kind strip against the clip body",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Timeline",
+  "kind": "ui",
+  "fg": "clip-strip-image",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "clip kind strip against the clip body",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Timeline",
+  "kind": "ui",
+  "fg": "clip-strip-fx",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "clip kind strip against the clip body",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink",
+  "bg": [
+   "media-well"
+  ],
+  "note": "text on the dark monitor, both themes",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink-2",
+  "bg": [
+   "media-well"
+  ],
+  "note": "text on the dark monitor, both themes",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink-3",
+  "bg": [
+   "media-well"
+  ],
+  "note": "text on the dark monitor, both themes",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "text on its scrim over the WORST case (white footage)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink",
+  "bg": [
+   "#808080",
+   "media-scrim"
+  ],
+  "note": "text on its scrim over mid-grey footage",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink-2",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "text on its scrim over the WORST case (white footage)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "media-ink-2",
+  "bg": [
+   "#808080",
+   "media-scrim"
+  ],
+  "note": "text on its scrim over mid-grey footage",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "media-action-bg"
+  ],
+  "note": "monitor action label (Preview source)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "text",
+  "fg": "on-fill",
+  "bg": [
+   "media-action-hover"
+  ],
+  "note": "monitor action label on hover",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On media",
+  "kind": "ui",
+  "fg": "media-action-bg",
+  "bg": [
+   "media-well"
+  ],
+  "note": "monitor action fill against the well (label identifies it; reported only)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "same on its scrim over white footage (worst case)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink-2",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "same on its scrim over white footage (worst case)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "ink-3",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "same on its scrim over white footage (worst case)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "cut-ink",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "cut-ink",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "status or blue ICON on its scrim over white footage (worst case; the words stay media-ink)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "green",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "green",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "status or blue ICON on its scrim over white footage (worst case; the words stay media-ink)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "orange",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "orange",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "status or blue ICON on its scrim over white footage (worst case; the words stay media-ink)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "amber",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "amber",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "status or blue ICON on its scrim over white footage (worst case; the words stay media-ink)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "text",
+  "fg": "err",
+  "bg": [
+   "media-well"
+  ],
+  "note": "shared component placed over the dark monitor, either theme",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "err",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "status or blue ICON on its scrim over white footage (worst case; the words stay media-ink)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "On the monitor (media scope)",
+  "kind": "ui",
+  "fg": "focus",
+  "bg": [
+   "media-well"
+  ],
+  "note": "focus ring over the monitor",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "Control boundaries",
+  "kind": "ui",
+  "fg": "control-border",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "field boundary on the recessed well",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Selected and active",
+  "kind": "ui",
+  "fg": "cut",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "selection outline and playhead on the recessed well",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "bg"
+  ],
+  "note": "dot on the app floor (tab, status row)",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "bg-deep"
+  ],
+  "note": "dot on a recessed well",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "surface"
+  ],
+  "note": "dot on a panel, secondary button, tab",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "surface-2"
+  ],
+  "note": "dot on a neutral notice, status row, card",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "surface-3"
+  ],
+  "note": "dot on a badge or hovered control",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "float"
+  ],
+  "note": "dot in a menu or popover",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "accent"
+  ],
+  "note": "dot inside a primary button at rest",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "accent-hover"
+  ],
+  "note": "dot inside a primary button on hover",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "mix:accent:86:fill-shade"
+  ],
+  "note": "dot inside a primary button while pressed",
+  "themes": [
+   "dark",
+   "light"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "media-well"
+  ],
+  "note": "dot on the dark monitor and its chips (media scope)",
+  "themes": [
+   "media"
+  ]
+ },
+ {
+  "group": "Recording dot (graphic object)",
+  "kind": "ui",
+  "fg": "rec",
+  "bg": [
+   "#ffffff",
+   "media-scrim"
+  ],
+  "note": "dot on a chip scrim over white footage (worst case)",
+  "themes": [
+   "media"
+  ]
+ }
+]

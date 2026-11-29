@@ -45,16 +45,16 @@ const source = readFileSync(resolve(root, 'src/panels/Grade/index.tsx'), 'utf8')
  *  Shape mirrors exactly what findMediaGrade() walks (tracks[].clips[]). */
 function projectWith(grade: Record<string, number | string> | null): Project {
   return {
-    tracks: [{ clips: [{ id: 'c1', asset: 'a1', ...(grade ? { grade } : {}) }] }],
+    tracks: [{ id: 'v1', kind: 'video', clips: [{ id: 'c1', asset: 'a1', ...(grade ? { grade } : {}) }] }],
   } as unknown as Project
 }
 
 const render = (project: Project | null, clipId: string | null) =>
   renderToStaticMarkup(createElement(GradeDrawer, { project, clipId }))
 
-/** Pull one <input data-cut-grade-input="attr" …> tag from rendered markup. */
+/** Pull one slider thumb (<span role="slider" data-cut-grade-input="attr" …>) from rendered markup. */
 function sliderTag(html: string, attr: string): string {
-  const m = html.match(new RegExp(`<input[^>]*data-cut-grade-input="${attr}"[^>]*>`))
+  const m = html.match(new RegExp(`<span[^>]*data-cut-grade-input="${attr}"[^>]*>`))
   assert.ok(m, `slider [${attr}] renders`)
   return m[0]
 }
@@ -71,14 +71,16 @@ function readout(html: string, attr: string): string {
   // API-precision grade: 1.13 is representable at step 0.01, NOT at 0.05.
   const html = render(projectWith({ contrast: 1.13, brightness: -0.07, saturation: 1, gamma: 1, temperature_k: 5600 }), 'c1')
 
+  // The shared slider's thumb carries no step attribute: the step is pinned at source, per slider.
   for (const attr of ['contrast', 'brightness', 'saturation', 'gamma']) {
-    assert.match(sliderTag(html, attr), /step="0\.01"/, `[${attr}] slider steps 0.01 so API-precision grades stay reachable from the UI`)
+    assert.match(source, new RegExp(`attr="${attr}"[^>]*step=\\{0\\.01\\}`), `[${attr}] slider steps 0.01 so API-precision grades stay reachable from the UI`)
+    assert.match(sliderTag(html, attr), /role="slider"/, `[${attr}] is a slider`)
   }
-  assert.match(sliderTag(html, 'temperature_k'), /step="100"/, 'temperature keeps its designed 100 K step (engine rounds Kelvin to int)')
+  assert.match(source, /attr="temperature_k"[^>]*step=\{100\}/, 'temperature keeps its designed 100 K step (engine rounds Kelvin to int)')
 
   // The seeded input holds the clip's EXACT stored value (no snap-on-seed).
-  assert.match(sliderTag(html, 'contrast'), /value="1\.13"/, 'API-precision stored grade seeds the slider exactly')
-  assert.match(sliderTag(html, 'brightness'), /value="-0\.07"/, 'negative fine-precision brightness seeds exactly')
+  assert.match(sliderTag(html, 'contrast'), /aria-valuenow="1\.13"/, 'API-precision stored grade seeds the slider exactly')
+  assert.match(sliderTag(html, 'brightness'), /aria-valuenow="-0\.07"/, 'negative fine-precision brightness seeds exactly')
 
   // Readouts stay human-readable at 2 decimals (parseFloat-compatible for the
   // automated UI checks, which read them numerically).

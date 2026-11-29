@@ -37,9 +37,9 @@ impl ProjectStore {
             if op.actor.request != actor.request {
                 return Err(CutError::new(
                     codes::CONFLICT,
-                    "atomic media insert idempotency key belongs to another request",
-                    "reuse the original request identity or allocate a new transaction",
-                ));
+                    "This media placement belongs to another request",
+                    "the placement key is already associated with a different request",
+                ).with_suggested_action("Retry with the original request details, or start a new placement with a new key."));
             }
             return replay_result(self, op, &request, true);
         }
@@ -48,8 +48,11 @@ impl ProjectStore {
         let asset_id = self.next_asset_ids(1)?.pop().ok_or_else(|| {
             CutError::new(
                 codes::CONFLICT,
-                "atomic media insert could not allocate an asset id",
-                "the durable project history did not yield the requested allocation",
+                "Could not assign an ID to the imported file",
+                "the project history did not provide an ID for the file",
+            )
+            .with_suggested_action(
+                "Report this message and reopen the project before trying the import again.",
             )
         })?;
         let mut insert = request
@@ -68,7 +71,10 @@ impl ProjectStore {
             return Err(CutError::new(
                 codes::CONFLICT,
                 format!("asset '{asset_id}' already exists"),
-                "atomic media insert ids are allocated from durable project history",
+                "the newly assigned file ID is already in this project",
+            )
+            .with_suggested_action(
+                "Report the file ID in this message and reopen the project before trying again.",
             ));
         }
         let mut effects = apply_track(&mut next, request.track.as_ref(), None)?;
@@ -79,8 +85,11 @@ impl ProjectStore {
             .ok_or_else(|| {
                 CutError::new(
                     codes::CONFLICT,
-                    "atomic media insert produced no clip identity",
-                    "the canonical edit.insert lowering did not bind a timeline clip",
+                    "The imported file could not be placed on the timeline",
+                    "the placement did not produce a clip ID",
+                )
+                .with_suggested_action(
+                    "Report this message and reopen the project before trying the placement again.",
                 )
             })?
             .to_string();
@@ -197,7 +206,7 @@ pub(super) fn replay(project: &mut Project, op: &OpRecord) -> Result<(), CutErro
     Ok(())
 }
 
-fn one_prior_op<'a>(
+pub(super) fn one_prior_op<'a>(
     records: &'a [OpRecord],
     op_ids: &[String],
     request: &AtomicMediaInsert,
@@ -205,8 +214,14 @@ fn one_prior_op<'a>(
     let [op_id] = op_ids else {
         return Err(CutError::new(
             codes::CONFLICT,
-            "atomic media insert request has an ambiguous durable history",
-            format!("expected one operation, found {}", op_ids.len()),
+            "The media placement history is ambiguous",
+            format!(
+                "the request has {} saved history entries instead of one",
+                op_ids.len()
+            ),
+        )
+        .with_suggested_action(
+            "Report this message and restore an earlier project copy before retrying.",
         ));
     };
     let op = records
@@ -215,16 +230,20 @@ fn one_prior_op<'a>(
         .ok_or_else(|| {
             CutError::new(
                 codes::CONFLICT,
-                "atomic media insert request history is incomplete",
-                format!("operation '{op_id}' is absent from the validated journal"),
+                "The media placement history is incomplete",
+                format!("history entry '{op_id}' is missing"),
+            )
+            .with_suggested_action(
+                "Report the history entry ID in this message and restore an earlier project copy.",
             )
         })?;
     if detail(op).is_none() {
         return Err(CutError::new(
             codes::CONFLICT,
-            "atomic media insert request was reused by another operation",
-            format!("operation '{op_id}' is not an atomic media insert"),
-        ));
+            "This media placement request was used for another change",
+            format!("history entry '{op_id}' belongs to a different change"),
+        )
+        .with_suggested_action("Start the placement again with a new request ID."));
     }
     if detail(op)
         .and_then(|detail| detail.get("idempotency_key"))
@@ -233,9 +252,9 @@ fn one_prior_op<'a>(
     {
         return Err(CutError::new(
             codes::CONFLICT,
-            "atomic media insert request does not match its committed transaction",
-            "request identity and transaction fingerprint must describe the same placement",
-        ));
+            "This media placement differs from the saved request",
+            "the request and its saved placement key do not match",
+        ).with_suggested_action("Retry with the original request details, or start a new placement with a new request ID and key."));
     }
     Ok(op)
 }
@@ -265,14 +284,14 @@ fn replay_result(
     {
         return Err(CutError::new(
             codes::CONFLICT,
-            "atomic media insert idempotency key was reused with different semantics",
-            "reuse the exact attested transaction or allocate a new request id",
-        ));
+            "This media placement key was reused for different content",
+            "the saved file, placement, or destination differs from this request",
+        ).with_suggested_action("Retry with the original placement details, or start a new placement with a new request ID and key."));
     }
     let asset_is_live = store.project.assets.contains_key(&asset_id);
-    let clip_is_live = store
-        .project
-        .all_sequence_tracks()
+    let clip_is_live = crate::asset_references::tracks(&store.project)
+        .into_iter()
+        .map(|(track, _)| track)
         .flat_map(|track| track.clips.iter())
         .any(|clip| clip.id() == Some(clip_id.as_str()));
     if !asset_is_live || !clip_is_live {
@@ -311,6 +330,7 @@ fn invalid_insert() -> CutError {
     CutError::new(
         codes::INVALID_ARGS,
         "atomic media insert has an invalid insert payload",
-        "pass canonical edit.insert arguments as an object",
+        "the insert payload is not an object",
     )
+    .with_suggested_action("pass edit.insert arguments as an object to the import")
 }

@@ -356,6 +356,10 @@ fn fold_video_rejects_crafted_transition_before_filtergraph_use() {
     let mut graph = String::new();
     let err = fold_video(&mut graph, &segs, "vout", 30.0).unwrap_err();
     assert_eq!(err.code, error_codes::INVALID_ARGS);
+    assert_eq!(
+        err.suggested_action.as_deref(),
+        Some("Choose a supported transition with edit.crossfade, then export again.")
+    );
     assert!(!graph.contains("movie="));
 }
 

@@ -26,20 +26,33 @@ pub(crate) async fn validate_request_scope(
                 "invalid chat attachments",
                 detail,
             )
+            .with_suggested_action(
+                "Choose attachments from the current project and send the message again.",
+            )
         })?;
-    let target = target.map(|candidate| {
-        let identity = path_free_project_identity(store)?;
-        let revision = store.log.current_revision()?.ok_or_else(|| CutError::new(
-            error_codes::CONFLICT,
-            "timeline target cannot be checked against an empty project history",
-            "make an initial project edit or choose the target again after the project state is available",
-        ))?;
-        chat::timeline_target::validate(candidate, &store.project, &identity, Some(&revision))
-            .map_err(|detail| CutError::new(
-                error_codes::CONFLICT,
-                "timeline target changed before Agent Chat started",
-                detail,
-            ).with_suggested_action("choose the target again from the current timeline"))
-    }).transpose()?;
+    let target = target
+        .map(|candidate| {
+            let identity = path_free_project_identity(store)?;
+            let revision = store.log.current_revision()?.ok_or_else(|| {
+                CutError::new(
+                    error_codes::CONFLICT,
+                    "timeline target cannot be checked against an empty project history",
+                    "the project has no saved edit history to check the target against",
+                )
+                .with_suggested_action(
+                    "Make an edit or choose the target again after the project state is available.",
+                )
+            })?;
+            chat::timeline_target::validate(candidate, &store.project, &identity, Some(&revision))
+                .map_err(|detail| {
+                    CutError::new(
+                        error_codes::CONFLICT,
+                        "timeline target changed before Agent Chat started",
+                        detail,
+                    )
+                    .with_suggested_action("choose the target again from the current timeline")
+                })
+        })
+        .transpose()?;
     Ok((attachments, target))
 }

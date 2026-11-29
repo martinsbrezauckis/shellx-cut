@@ -37,8 +37,9 @@ pub(in super::super) fn candidate_metadata(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "recovery candidate became an unsafe path during metadata review",
-            "the bounded recovery scan does not follow symlinks or path escapes",
-        ));
+            format!("{} became a link, a non-file, or a path outside the recovery folder", path.display()),
+        )
+        .with_suggested_action("Choose a recovery folder containing only local files, then run media.relink_preview again."));
     }
     let bytes = before.len();
     // A recovery folder may include non-media files. They remain full-hash
@@ -55,7 +56,10 @@ pub(in super::super) fn candidate_metadata(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "recovery candidate changed during metadata review",
-            "run the preview again after file copying finishes",
+            "the candidate file changed while its details were checked",
+        )
+        .with_suggested_action(
+            "Wait for file copying to finish, then call media.relink_preview again.",
         ));
     }
     Ok(CandidateMetadata { bytes, facts })

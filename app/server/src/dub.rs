@@ -153,8 +153,9 @@ pub(crate) async fn audio_dub(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "target_lang is empty",
-            "pass the language to dub INTO, e.g. \"lv\"",
-        ));
+            "target_lang has no language code after trimming",
+        )
+        .with_suggested_action("Pass a target_lang code such as \"lv\" to audio.dub."));
     }
     let voice = a
         .voice
@@ -185,15 +186,19 @@ pub(crate) async fn audio_dub(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         "no transcribed asset in the project",
-                        "media.transcribe an asset first (dubbing re-voices its transcript)",
-                    ))
+                        "dubbing needs a transcript and none is available",
+                    )
+                    .with_suggested_action("call media.transcribe for an asset before audio.dub"))
                 }
                 many => {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "several assets have transcripts — name one",
-                        format!("pass asset; candidates: {many:?}"),
-                    ))
+                        "more than one asset has a transcript",
+                    )
+                    .with_suggested_action(format!(
+                        "pass an asset to audio.dub; the transcribed assets are {many:?}"
+                    )))
                 }
             }
         };
@@ -219,7 +224,10 @@ pub(crate) async fn audio_dub(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("asset '{asset_id}' transcript has no words"),
-            "nothing to dub (silent footage / 0-word transcript)",
+            "the transcript contains no words",
+        )
+        .with_suggested_action(
+            "Choose a clip with speech or create a transcript with words before dubbing.",
         ));
     }
     let source_lang = a.source_lang.clone().or_else(|| src.language.clone());
@@ -233,7 +241,10 @@ pub(crate) async fn audio_dub(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("asset '{asset_id}' produced no speech segments"),
-            "nothing to dub",
+            "the transcript produced no speech segments",
+        )
+        .with_suggested_action(
+            "Check the transcript and choose a clip with speech before dubbing.",
         ));
     }
     let seg_texts: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
@@ -302,7 +313,8 @@ pub(crate) async fn audio_dub(
             error_codes::SIDECAR,
             "dubbing produced no placeable audio",
             "every translated segment was empty or zero-length",
-        ));
+        )
+        .with_suggested_action("Check the transcript and translation, then try dubbing again."));
     }
 
     // Import the dubbed WAV as a first-class asset (its own import op + probe),
@@ -325,11 +337,26 @@ pub(crate) async fn audio_dub(
         .ok_or_else(|| {
             CutError::new(
                 error_codes::IO,
-                "dub: importing the dubbed WAV returned no asset_id",
-                "the media.import sub-call did not register the dubbed track",
-            )
+                "Could not add the dubbed audio to the project",
+                "the import returned no audio asset id",
+            ).with_suggested_action("Check the project for the dubbed audio before retrying; report the source asset id if it is missing.")
         })?
         .to_string();
+
+    let import_job = imp
+        .result
+        .as_ref()
+        .and_then(|r| r.get("job_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            CutError::new(
+                error_codes::IO,
+                "Could not finish adding the dubbed audio",
+                "the import returned no job to check",
+            )
+            .with_suggested_action("Check the project for the dubbed audio before trying again.")
+        })?;
+    wait_for_dub_import(state, import_job).await?;
 
     // Allocate a fresh `dub<N>` audio track (a new dub never reuses a prior one;
     // the original audio is kept → a mutable mix).
@@ -401,9 +428,12 @@ pub(crate) async fn audio_dub(
     let receipt_bytes = serde_json::to_vec_pretty(&receipt_json).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            "could not serialize dubbing receipt",
+            "Could not save dubbing details",
             e.to_string(),
         )
+        .with_suggested_action(format!(
+            "Report the failure and include the source asset id {asset_id}."
+        ))
     })?;
     outputs.write_receipt(&receipt_bytes)?;
 
@@ -456,6 +486,51 @@ pub(crate) async fn audio_dub(
     .with_warnings(crate::dispatch::translation_warnings_to_verb(
         &outcome.warnings,
     )))
+}
+
+async fn wait_for_dub_import(state: &AppState, job_id: &str) -> Result<(), CutError> {
+    let cancellation = crate::jobs::current_job_cancellation();
+    let _hold = crate::jobs::hold_cooperative_cancellation();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if cancellation.is_cancelled() || tokio::time::Instant::now() >= deadline {
+            let _ = state.jobs.abort(job_id).await;
+            return Err(CutError::new(
+                error_codes::JOB_FAILED,
+                "Could not finish adding the dubbed audio",
+                "the import was canceled or did not finish in time",
+            )
+            .with_suggested_action(format!(
+                "Check jobs.status for {job_id} and the project before trying again."
+            )));
+        }
+        match state.jobs.get(job_id) {
+            Some(job) if job.state == crate::jobs::JobState::Done => return Ok(()),
+            Some(job) if job.state == crate::jobs::JobState::Failed => {
+                return Err(job.error.unwrap_or_else(|| {
+                    CutError::new(
+                        error_codes::JOB_FAILED,
+                        "Could not add the dubbed audio",
+                        "the import failed without a reason",
+                    )
+                    .with_suggested_action(format!(
+                        "Check jobs.status for {job_id}, then try again."
+                    ))
+                }))
+            }
+            None => {
+                return Err(CutError::new(
+                    error_codes::NOT_FOUND,
+                    "Could not check the dubbed audio",
+                    "the import job is no longer available",
+                )
+                .with_suggested_action(format!(
+                    "Check jobs.status for {job_id} and the project before trying again."
+                )))
+            }
+            _ => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    }
 }
 
 /// One translated, timestamped segment to dub — the runner input unit. `slot_ms`
@@ -587,8 +662,11 @@ pub async fn synthesize_track(
         std::fs::create_dir_all(parent).map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                format!("dub: create output dir failed: {e}"),
-                "could not create the dubbed-audio output directory",
+                "Could not create the dubbed audio folder",
+                format!("the output folder could not be created: {e}"),
+            )
+            .with_suggested_action(
+                "Check disk space and write access to the project folder, then try dubbing again.",
             )
         })?;
     }
@@ -642,16 +720,18 @@ pub async fn synthesize_track(
             Some(ProcessTermination::Cancelled(reason)) => {
                 return Err(CutError::new(
                     "job_cancelled",
-                    format!("dubbing synthesis cancelled ({})", reason.label()),
-                    "the owning background job stopped this external worker",
-                ))
+                    format!("dubbing synthesis canceled ({})", reason.label()),
+                    "the background job stopped before dubbing finished",
+                )
+                .with_suggested_action("Start dubbing again if its result is still needed."))
             }
             None => {
                 return Err(CutError::new(
                     error_codes::IO,
-                    format!("the dub runner errored: {error}"),
-                    "dubbing synthesis failed",
-                ))
+                    "Dubbing failed",
+                    format!("the dubbing process stopped: {error}"),
+                )
+                .with_suggested_action("Check the dubbing service and try again."))
             }
         },
     };
@@ -675,9 +755,13 @@ pub async fn synthesize_track(
     parse_receipt(&stdout).ok_or_else(|| {
         CutError::new(
             error_codes::SIDECAR,
-            "the dub runner returned no JSON receipt",
-            format!("got: {}", stdout.trim()),
+            "Dubbing returned no readable result",
+            format!(
+                "the response contained no readable result: {}",
+                stdout.trim()
+            ),
         )
+        .with_suggested_action("Try dubbing again; report the failure if it continues.")
     })
 }
 

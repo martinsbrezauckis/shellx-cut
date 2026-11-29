@@ -116,7 +116,7 @@ fields are estimates only and must remain absent when pricing is unknown.
   error envelope remains attached for audit.
 - A refused project file is also recorded as `error`, with a reason that
   starts with `review not run` and names the file to remove.
-- Failed CLI diagnostics retain bounded, labelled `stdout` and `stderr` text.
+- Failed CLI diagnostics retain bounded, labeled `stdout` and `stderr` text.
   A structured error envelope may be on stdout; Cut reports that evidence and
   does not infer a root cause from a keyword alone.
 - `pass`, `fail`, and `needs_review` are model verdicts. The normalized job

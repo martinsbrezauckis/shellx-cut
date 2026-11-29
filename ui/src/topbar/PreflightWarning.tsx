@@ -1,5 +1,7 @@
 import type { PregateReport, PregateRisk } from '../lib/client'
 import { openCutManual } from '../lib/manual'
+import { Button } from '../ds/controls/index'
+import { Dialog } from '../ds/overlays/index'
 import { ExportCheckWarningBody } from '../components/exportChecks'
 import type { ExportCheckActionHandler } from '../components/exportChecks/ExportCheckList'
 import { PREGATE_RISK_KINDS } from './videoPreflight'
@@ -9,7 +11,6 @@ interface PreflightWarningProps {
   actionLabel: string
   onCancel: () => void
   onContinue: () => void
-  overModal?: boolean
   /** Buttons of the check list rows (go to place, install tools, Check now). */
   onAction?: ExportCheckActionHandler
 }
@@ -98,31 +99,21 @@ const formatRange = (risk: PregateRisk) => {
   return ` (${start}s-${end}s)`
 }
 
-export default function PreflightWarning({ report, actionLabel, onCancel, onContinue, overModal = false, onAction }: PreflightWarningProps) {
+/** What the warning says and asks, without the dialog around it: unit tests draw this directly (the dialog is
+ * drawn in the layer root and has no server markup). */
+export function PreflightWarningContent(props: PreflightWarningProps) {
+  const { report, actionLabel, onCancel, onContinue, onAction } = props
   const checks = report.export_checks
   const risks = (report.risks ?? []).filter((risk) => !checks || !PREGATE_RISK_KINDS.has(risk.kind))
   const uninstrumented = checks ? [] : report.uninstrumented_assets ?? []
   const continueLabel = actionLabel === 'rendering queued deliveries' ? 'Queue anyway' : 'Export anyway'
   const guideFeature = risks.map((risk) => riskCopyFor(risk).guide).find(Boolean) ?? 'cut.export.preflight'
-  // Pregate predicts quality; actual tool, media, and output failures remain
-  // enforced by the export action. A user can deliberately keep a still screen.
   const summary = `Review these warnings and checks that could not be completed before ${actionLabel}. You can cancel to make changes or choose to continue anyway.`
-
   return (
-    <section
-      className={`tb-pregate${overModal ? ' tb-pregate--over-modal' : ''}`}
-      data-cut-pregate-warning
-      data-cut-pregate-blocked="false"
-      role="dialog"
-      aria-modal="false"
-      aria-label="Export checks"
-    >
-      <div className="tb-pregate-head">
-        <span className="tb-pregate-kicker">Export checks</span>
-        <button type="button" className="tb-pregate-close" data-cut-pregate-close onClick={onCancel} aria-label="Close export checks">x</button>
-      </div>
-      <h2>Review before export</h2>
-      {checks ? <ExportCheckWarningBody checks={checks} onAction={onAction} /> : <p>{summary}</p>}
+    <>
+      <div className="tb-pregate-body" data-cut-pregate-blocked="false">
+        {checks ? null : <p>{summary}</p>}
+      {checks ? <ExportCheckWarningBody checks={checks} onAction={onAction} /> : null}
       {(risks.length > 0 || uninstrumented.length > 0) && (
         <ul className="tb-pregate-risks">
           {risks.map((risk, index) => (
@@ -170,32 +161,42 @@ export default function PreflightWarning({ report, actionLabel, onCancel, onCont
           )}
         </dl>
       </details>
-      <div className="tb-pregate-actions">
-        <button type="button" className="tb-btn tb-btn--secondary" data-cut-pregate-cancel onClick={onCancel}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="tb-btn tb-btn--secondary"
-          data-cut-pregate-guide
-          data-cut-pregate-guide-feature={guideFeature}
-          onClick={() => {
-            if (guideFeature === 'cut.export.preflight') openCutManual('cut.export.preflight')
-            else openCutManual(guideFeature)
-          }}
-        >
-          Guide
-        </button>
-        <button
-          type="button"
-          className="tb-btn tb-btn--primary"
-          data-cut-pregate-continue
-          onClick={onContinue}
-          title={continueLabel}
-        >
-          {continueLabel}
-        </button>
       </div>
-    </section>
+      <div className="tb-pregate-actions">
+        <>
+          <Button data-cut-pregate-cancel onClick={onCancel}>Cancel</Button>
+          <Button
+            data-cut-pregate-guide
+            data-cut-pregate-guide-feature={guideFeature}
+            onClick={() => {
+              if (guideFeature === 'cut.export.preflight') openCutManual('cut.export.preflight')
+              else openCutManual(guideFeature)
+            }}
+          >
+            Guide
+          </Button>
+          <Button variant="primary" data-cut-pregate-continue tooltip={continueLabel} onClick={onContinue}>
+            {continueLabel}
+          </Button>
+        </>
+      </div>
+    </>
+  )
+}
+
+export default function PreflightWarning(props: PreflightWarningProps) {
+  return (
+    <Dialog
+      title="Review before export"
+      size="lg"
+      className="tb-pregate"
+      data-cut-pregate-warning
+      aria-label="Export checks"
+      closeLabel="Close export checks"
+      closeProps={{ 'data-cut-pregate-close': '' }}
+      onClose={() => props.onCancel()}
+    >
+      <PreflightWarningContent {...props} />
+    </Dialog>
   )
 }

@@ -28,7 +28,7 @@ impl TrackingInventory {
             .get("fps")
             .and_then(Value::as_f64)
             .filter(|value| value.is_finite() && *value > 0.0)
-            .ok_or_else(|| invalid("motion.fps must be a positive finite number"))?;
+            .ok_or_else(|| invalid("motion.fps must be a positive finite number", "Export the composition again from Motion and relink the package before tracking."))?;
         let declared: BTreeSet<&str> = manifest
             .get("assets")
             .and_then(Value::as_array)
@@ -117,6 +117,7 @@ fn lifecycle_summaries(root: &Path) -> Result<Vec<TrackingLifecycleSummary>, Cut
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(invalid(
             "tracking lifecycle directory must be a real package directory",
+            "Export the composition again from Motion and relink the package before tracking.",
         ));
     }
     let mut summaries = Vec::new();
@@ -124,6 +125,7 @@ fn lifecycle_summaries(root: &Path) -> Result<Vec<TrackingLifecycleSummary>, Cut
         if summaries.len() == MAX_LIFECYCLES {
             return Err(invalid(
                 "Motion package contains too many tracking lifecycles",
+                "Choose a Motion package with fewer tracking results.",
             ));
         }
         let entry = entry?;
@@ -171,10 +173,14 @@ fn canonical_package_root(path: &Path) -> Result<PathBuf, CutError> {
             "linked Motion package was not found",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Restore or relink the original Motion package, then try tracking again.",
+        )
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(invalid(
             "linked Motion package root must be a real directory, not a symlink",
+            "Restore or relink the original Motion package folder.",
         ));
     }
     Ok(path.canonicalize()?)
@@ -186,14 +192,18 @@ fn resolve_package_file(root: &Path, reference: &str) -> Result<PathBuf, CutErro
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(invalid(
             "Motion package asset must be a regular non-symlink file",
+            "Restore the missing or invalid file inside the Motion package.",
         ));
     }
     let canonical = joined.canonicalize()?;
     if !canonical.starts_with(root) {
         return Err(CutError::new(
             error_codes::GUARDRAIL,
-            "Motion package path escapes its package root",
-            reference,
+            "Motion package file is outside its folder",
+            format!("the referenced file {reference} is outside the package"),
+        )
+        .with_suggested_action(
+            "Export the package again from Motion and relink it before tracking.",
         ));
     }
     Ok(canonical)
@@ -202,15 +212,19 @@ fn resolve_package_file(root: &Path, reference: &str) -> Result<PathBuf, CutErro
 fn read_json(path: &Path, label: &str) -> Result<Value, CutError> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_JSON_BYTES {
-        return Err(invalid(format!(
-            "{label} must be a bounded regular non-symlink file"
-        )));
+        return Err(invalid(
+            format!("{label} must be a bounded regular non-symlink file"),
+            "Restore the missing or invalid file inside the Motion package.",
+        ));
     }
     serde_json::from_slice(&std::fs::read(path)?).map_err(|error| {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} is invalid JSON"),
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Export the package again from Motion and relink it before tracking.",
         )
     })
 }
@@ -221,7 +235,12 @@ fn required_id(value: &Value, key: &str, label: &str) -> Result<String, CutError
         .and_then(Value::as_str)
         .filter(|value| safe_id(value))
         .map(str::to_string)
-        .ok_or_else(|| invalid(format!("{label} must be a safe identifier")))
+        .ok_or_else(|| {
+            invalid(
+                format!("{label} must be a safe identifier"),
+                "Export the composition again from Motion and relink the package before tracking.",
+            )
+        })
 }
 
 fn positive_u64(value: &Value, key: &str) -> Result<u64, CutError> {
@@ -229,13 +248,19 @@ fn positive_u64(value: &Value, key: &str) -> Result<u64, CutError> {
         .get(key)
         .and_then(Value::as_u64)
         .filter(|number| *number > 0)
-        .ok_or_else(|| invalid(format!("motion.{key} must be a positive integer")))
+        .ok_or_else(|| {
+            invalid(
+                format!("motion.{key} must be a positive integer"),
+                "Export the composition again from Motion and relink the package before tracking.",
+            )
+        })
 }
 
-fn invalid(detail: impl Into<String>) -> CutError {
+fn invalid(detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "Motion tracking request is invalid",
         detail,
     )
+    .with_suggested_action(action)
 }

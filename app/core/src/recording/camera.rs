@@ -313,7 +313,7 @@ fn camera_look_for_clip_inner(
             crate::error_codes::INVALID_ARGS,
             "this recording's camera is part of the video",
             "only a recording with a separate camera look can reset its camera",
-        ));
+        ).with_suggested_action("use edit.transform to change this video, or record a new take with Edit the camera later enabled"));
     }
     let mut matches = project.recordings.iter().filter(|take| {
         take.camera_asset.as_deref() == Some(media.asset.as_str()) && take.camera_look.is_some()
@@ -502,6 +502,21 @@ mod tests {
             &json!({"clip": "ordinary"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn baked_camera_refusal_explains_the_working_alternatives() {
+        let mut project = fixture();
+        project.recordings[0].camera_look = None;
+        let error = camera_look_for_clip(&project, "camera").unwrap_err();
+        assert_eq!(
+            error.message,
+            "this recording's camera is part of the video"
+        );
+        assert_ne!(error.cause, error.message);
+        let action = error.suggested_action.unwrap();
+        assert!(action.contains("edit.transform"));
+        assert!(action.contains("Edit the camera later"));
     }
 
     #[test]

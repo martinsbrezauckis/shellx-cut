@@ -179,6 +179,7 @@ fn rollback_configuration(
     original_paths: &[String],
     entry: &gio::Settings,
     original_entry: &EntryValues,
+    original_unset: &[bool; 3],
     error: String,
 ) -> Result<(), String> {
     let root_result = root
@@ -187,6 +188,24 @@ fn rollback_configuration(
     gio::Settings::sync();
     let entry_result = apply_entry(entry, original_entry)
         .map_err(|rollback| format!("could not restore GNOME shortcut entry: {rollback}"));
+    for (key, was_unset) in ["name", "binding", "command"]
+        .into_iter()
+        .zip(original_unset)
+    {
+        if *was_unset {
+            entry.reset(key);
+        }
+    }
+    entry.apply();
+    gio::Settings::sync();
+    for (key, was_unset) in ["name", "binding", "command"]
+        .into_iter()
+        .zip(original_unset)
+    {
+        if *was_unset && entry.user_value(key).is_some() {
+            eprintln!("[shellx-cut] Could not clear the ShellX Cut recording shortcut {key} from GNOME settings.");
+        }
+    }
     match (root_result, entry_result) {
         (Ok(()), Ok(())) => Err(error),
         (root_result, entry_result) => Err(format!(
@@ -223,6 +242,7 @@ fn configure_exact_owned_binding() -> Result<(), String> {
     let entry = entry_settings();
     let paths = configured_paths(&root);
     let original_entry = entry_values(&entry);
+    let original_unset = ["name", "binding", "command"].map(|key| entry.user_value(key).is_none());
     reject_foreign_f9(&paths)?;
     if paths.iter().any(|path| path == ENTRY_PATH) && !exact_entry(&entry, &command) {
         return Err(
@@ -241,7 +261,14 @@ fn configure_exact_owned_binding() -> Result<(), String> {
     }
     if !exact_entry(&entry, &command) {
         if let Err(error) = set_exact_entry(&entry, &command) {
-            return rollback_configuration(&root, &paths, &entry, &original_entry, error);
+            return rollback_configuration(
+                &root,
+                &paths,
+                &entry,
+                &original_entry,
+                &original_unset,
+                error,
+            );
         }
     }
     if !paths.iter().any(|path| path == ENTRY_PATH) {
@@ -253,6 +280,7 @@ fn configure_exact_owned_binding() -> Result<(), String> {
                 &paths,
                 &entry,
                 &original_entry,
+                &original_unset,
                 format!("could not add ShellX Cut to GNOME shortcuts: {error}"),
             );
         }
@@ -266,6 +294,7 @@ fn configure_exact_owned_binding() -> Result<(), String> {
                 &paths,
                 &entry,
                 &original_entry,
+                &original_unset,
                 "GNOME did not retain ShellX Cut's custom shortcut entry.".to_string(),
             );
         }
@@ -280,11 +309,19 @@ pub(crate) fn remove_exact_owned_binding() -> Result<(), String> {
     let command = executable_command()?;
     let root = root_settings();
     let entry = entry_settings();
-    let paths = configured_paths(&root);
+    remove_from_settings(&root, &entry, &command)
+}
+
+fn remove_from_settings(
+    root: &gio::Settings,
+    entry: &gio::Settings,
+    command: &str,
+) -> Result<(), String> {
+    let paths = configured_paths(root);
     if !paths.iter().any(|path| path == ENTRY_PATH) {
         return Ok(());
     }
-    if !exact_entry(&entry, &command) {
+    if !exact_entry(entry, command) {
         return Err(
             "The GNOME shortcut at ShellX Cut's path changed ownership; it was not removed."
                 .to_string(),
@@ -297,11 +334,18 @@ pub(crate) fn remove_exact_owned_binding() -> Result<(), String> {
     root.set_strv("custom-keybindings", updated)
         .map_err(|error| format!("could not remove ShellX Cut's GNOME F9 shortcut: {error}"))?;
     gio::Settings::sync();
-    if configured_paths(&root)
-        .iter()
-        .any(|path| path == ENTRY_PATH)
-    {
+    if configured_paths(root).iter().any(|path| path == ENTRY_PATH) {
         return Err("GNOME did not remove ShellX Cut's exact shortcut entry.".to_string());
+    }
+    for key in ["name", "command", "binding"] {
+        entry.reset(key);
+    }
+    entry.apply();
+    gio::Settings::sync();
+    for (key, label) in [("name", "name"), ("command", "command"), ("binding", "key")] {
+        if entry.user_value(key).is_some() {
+            eprintln!("[shellx-cut] Could not clear the ShellX Cut recording shortcut {label} from GNOME settings.");
+        }
     }
     Ok(())
 }
@@ -318,6 +362,64 @@ fn schema_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_off_unsets_the_owned_fields() {
+        struct Schemas(std::path::PathBuf);
+        impl Drop for Schemas {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let schemas = Schemas(
+            std::env::temp_dir().join(format!("shellx-cut-gnome-schema-{}", std::process::id())),
+        );
+        std::fs::create_dir(&schemas.0).unwrap();
+        std::fs::write(schemas.0.join("test.gschema.xml"), r#"<schemalist>
+          <schema id="org.gnome.settings-daemon.plugins.media-keys" path="/org/gnome/settings-daemon/plugins/media-keys/">
+            <key name="custom-keybindings" type="as"><default>[]</default></key>
+          </schema>
+          <schema id="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding">
+            <key name="name" type="s"><default>''</default></key>
+            <key name="command" type="s"><default>''</default></key>
+            <key name="binding" type="s"><default>''</default></key>
+          </schema>
+        </schemalist>"#).unwrap();
+        // Every process start of the shell, also in tests, goes through the spawn gate.
+        let mut compile = std::process::Command::new("glib-compile-schemas");
+        compile.arg(&schemas.0);
+        assert!(crate::spawn_gate::status(&mut compile).unwrap().success());
+        let source = gio::SettingsSchemaSource::from_directory(
+            &schemas.0,
+            None::<&gio::SettingsSchemaSource>,
+            false,
+        )
+        .unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let root_schema = source.lookup(ROOT_SCHEMA, true).expect("root schema");
+        let entry_schema = source.lookup(ENTRY_SCHEMA, true).expect("entry schema");
+        let root = gio::Settings::new_full(&root_schema, Some(&backend), None);
+        let entry = gio::Settings::new_full(&entry_schema, Some(&backend), Some(ENTRY_PATH));
+        let command = "'/usr/bin/shellx-cut' --record-hotkey-forwarder";
+        let other_path =
+            "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/another_app/";
+        let other = gio::Settings::new_full(&entry_schema, Some(&backend), Some(other_path));
+        other.set_string("name", "Another app").unwrap();
+        other.set_string("command", "another-app").unwrap();
+        other.set_string("binding", "F8").unwrap();
+        set_exact_entry(&entry, command).unwrap();
+        root.set_strv("custom-keybindings", [other_path, ENTRY_PATH])
+            .unwrap();
+        remove_from_settings(&root, &entry, command).unwrap();
+        assert_eq!(configured_paths(&root), [other_path]);
+        assert_eq!(
+            entry_values(&other),
+            ("Another app".into(), "F8".into(), "another-app".into())
+        );
+        for key in ["name", "command", "binding"] {
+            assert!(entry.user_value(key).is_none(), "{key} was left behind");
+        }
+    }
 
     #[test]
     fn shell_quote_keeps_the_forwarder_argument_separate() {

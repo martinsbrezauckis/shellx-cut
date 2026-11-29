@@ -70,12 +70,12 @@ fn ordinary_seed_static_links_fail_before_runtime_resolution() {
     assert!(rvm_seed_mask(&dir, Path::new("unused"), "sha256:a2")
         .unwrap_err()
         .message
-        .contains("unsafe"));
+        .contains("temporary mask file or folder cannot be used"));
     assert!(
         sam2_seed_mask(&dir, Path::new("unused"), "sha256:a2", &seed, &runtime)
             .unwrap_err()
             .message
-            .contains("unsafe")
+            .contains("temporary mask file or folder cannot be used")
     );
     assert_eq!(std::fs::read(outside).unwrap(), b"sentinel");
 }

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import type { TimelineWord } from '../../lib/client'
 import { TemporalRange } from '../../components/TemporalNavigation'
+import { Button } from '../../ds/controls'
+import { Select } from '../../ds/inputs'
+import { EmptyState } from '../../ds/feedback'
 import type { Sel } from './model'
 import {
   activePhraseIndex,
@@ -13,6 +16,8 @@ import {
   type TranscriptPhrase,
 } from './phraseGrouping'
 import './transcript-phrases.css'
+import { Hint } from '../../components/Hint'
+import { CLIP_WORDS_EMPTY_SENTENCE, type ClipWordsEmpty } from './transcriptAvailability'
 
 interface TranscriptPhraseListProps {
   entries: TimelineWord[]
@@ -24,6 +29,12 @@ interface TranscriptPhraseListProps {
   onWordEnter: (word: TimelineWord) => void
   onWordActivate: (word: TimelineWord) => void
   onSelectPhrase: (phrase: TranscriptPhrase) => void
+  /** The file name a person knows an asset by (ids stay in data-cut-*). */
+  labelOf?: (asset: string) => string
+  /** The empty Clip view's starting action: the view that has words. (The empty Program view has none: the Source switch is in the header.) */
+  onShowProgram?: () => void
+  /** Why the Clip view is empty (nothing selected / the clip has no sound / no words yet); default: nothing selected. */
+  clipEmpty?: ClipWordsEmpty
 }
 
 function wordSelected(word: TimelineWord, selection: Sel | null): boolean {
@@ -46,6 +57,7 @@ function PhraseRow({
   onWordEnter,
   onWordActivate,
   onSelectPhrase,
+  labelOf,
 }: {
   phrase: TranscriptPhrase
   active: boolean
@@ -55,6 +67,7 @@ function PhraseRow({
   onWordEnter: (word: TimelineWord) => void
   onWordActivate: (word: TimelineWord) => void
   onSelectPhrase: (phrase: TranscriptPhrase) => void
+  labelOf?: (asset: string) => string
 }) {
   const [expanded, setExpanded] = useState(false)
   const range = `${formatTranscriptTime(phrase.startMs)} → ${formatTranscriptTime(phrase.endMs)}`
@@ -76,14 +89,13 @@ function PhraseRow({
         className="tpx__time"
         data={{ 'data-cut-transcript-seek': phrase.id }}
         ariaLabel={seekLabel}
-        title={seekLabel}
         onActivate={() => onSeek(phraseTimelineSeek(phrase))}
       >
         <span className="tpx__range">{formatTranscriptTime(phrase.startMs)} <span aria-hidden="true">→</span> {formatTranscriptTime(phrase.endMs)}</span>
       </TemporalRange>
-      <div
+      <Hint as="div"
         className="tpx__content"
-        title={seekLabel}
+        tip={seekLabel}
         onClick={() => onSeek(phraseTimelineSeek(phrase))}
       >
         <p className="tpx__words">
@@ -118,9 +130,10 @@ function PhraseRow({
         </p>
         <div className="tpx__meta">
           {phrase.speaker && <span className="tpx__speaker">{phrase.speaker}</span>}
-          <span>{phrase.track} · {occurrence}</span>
-          <button
-            type="button"
+          <Hint tip={occurrence}>{phrase.track} · {labelOf?.(phrase.asset) ?? occurrence}</Hint>
+          <Button
+            variant="quiet"
+            size="sm"
             className="tpx__expand"
             data-cut-transcript-phrase-expand={phrase.id}
             aria-expanded={expanded}
@@ -131,22 +144,22 @@ function PhraseRow({
             }}
           >
             {expanded ? 'Hide word actions' : 'Word actions'}
-          </button>
+          </Button>
         </div>
         {expanded && (
           <div id={`phrase-actions-${phrase.id}`} className="tpx__actions" data-cut-transcript-phrase-actions={phrase.id}>
             <span>Select individual words, or</span>
-            <button
-              type="button"
+            <Button
+              size="sm"
               data-cut-action="transcript-select-phrase"
               onClick={(event) => { event.stopPropagation(); onSelectPhrase(phrase) }}
             >
               select this phrase
-            </button>
+            </Button>
             <span>for Cut, Mute, Ignore, or Reel actions.</span>
           </div>
         )}
-      </div>
+      </Hint>
     </article>
   )
 }
@@ -161,6 +174,9 @@ export default function TranscriptPhraseList({
   onWordEnter,
   onWordActivate,
   onSelectPhrase,
+  labelOf,
+  onShowProgram,
+  clipEmpty = 'no-selection',
 }: TranscriptPhraseListProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const followingRef = useRef(false)
@@ -210,7 +226,14 @@ export default function TranscriptPhraseList({
   if (entries.length === 0) {
     return (
       <div className="tx__empty" data-cut-timeline-empty>
-        {scope === 'clip' ? 'Select a clip on the timeline to see its words' : 'No words on the timeline yet'}
+        <EmptyState
+          variant="no-selection"
+          form="rail"
+          text={scope === 'clip' ? CLIP_WORDS_EMPTY_SENTENCE[clipEmpty] : 'No words on the timeline yet.'}
+          action={scope === 'clip' && onShowProgram
+            ? <Button data-cut-action="transcript-show-program" onClick={onShowProgram}>Show whole program</Button>
+            : undefined}
+        />
       </div>
     )
   }
@@ -230,20 +253,17 @@ export default function TranscriptPhraseList({
         <span data-cut-transcript-window>{boundedStart + 1}–{Math.min(phrases.length, boundedStart + TRANSCRIPT_PHRASE_RENDER_LIMIT)} of {phrases.length} phrases</span>
         <label className="tpx__window-picker">
           <span>Phrase range</span>
-          <select
+          <Select
+            size="sm"
+            fit="widest"
             data-cut-action="transcript-phrase-window"
             aria-label="Choose transcript phrase range"
+            options={windowStarts.map((start) => ({ value: start, label: `${start + 1}–${Math.min(phrases.length, start + TRANSCRIPT_PHRASE_RENDER_LIMIT)}` }))}
             value={boundedStart}
-            onChange={(event) => setWindowStart(Number(event.currentTarget.value))}
-          >
-            {windowStarts.map((start) => (
-              <option key={start} value={start}>
-                {start + 1}–{Math.min(phrases.length, start + TRANSCRIPT_PHRASE_RENDER_LIMIT)}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => setWindowStart(value)}
+          />
         </label>
-        {followPaused && <button type="button" data-cut-transcript-resume-follow onClick={resumeFollow}>Resume follow</button>}
+        {followPaused && <Button size="sm" data-cut-transcript-resume-follow onClick={resumeFollow}>Resume follow</Button>}
       </div>
       {visiblePhrases.map((phrase, index) => (
         <PhraseRow
@@ -256,6 +276,7 @@ export default function TranscriptPhraseList({
           onWordEnter={onWordEnter}
           onWordActivate={onWordActivate}
           onSelectPhrase={onSelectPhrase}
+          labelOf={labelOf}
         />
       ))}
     </div>

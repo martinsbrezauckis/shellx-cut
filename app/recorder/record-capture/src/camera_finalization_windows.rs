@@ -12,10 +12,14 @@ use record_core::{error_codes, CameraMediaFacts, RecordError, Result};
 use sha2::{Digest, Sha256};
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, MFCreateSourceReaderFromByteStream, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 };
 
 use super::{CameraMediaSeal, WindowsNoReplaceCameraStage};
+
+#[path = "camera_finalization_windows_admission.rs"]
+mod admission;
+use admission::{timing_diagnostics, verify_native_span, DecodedTimingEdges, MeasuredMp4};
 
 #[path = "camera_finalization_windows_clock.rs"]
 mod clock;
@@ -24,15 +28,16 @@ mod timescale;
 
 /// Measure, hash, and protect the one retained `CREATE_NEW` leaf after
 /// `MF_CAPTURE_ENGINE_RECORD_STOPPED`. `expected_duration_hns` is the exact
-/// 100-nanosecond interval accepted from the native sample callback timeline.
-/// A quantized file must retain every accepted frame and match the adjacent
-/// ticks of that interval in its own verified track timebase. Artifact and
+/// 100-nanosecond interval observed by the native PREVIEW sample callback.
+/// That callback is not a record-sink write acknowledgment.
+/// A quantized file must match that interval in its verified track timebase.
+/// A bounded preview/record count difference is recorded separately. Artifact and
 /// session facts both use the measured file's deterministic floor projection.
 pub(crate) fn finalize_windows_no_replace(
     mut stage: WindowsNoReplaceCameraStage,
     expected_duration_hns: i64,
     expected_frame_count: u64,
-) -> Result<(CameraMediaSeal, Duration)> {
+) -> Result<(CameraMediaSeal, Duration, Option<String>)> {
     if expected_duration_hns <= 0 {
         return Err(finalization_error(
             "finalize Windows camera output",
@@ -68,25 +73,17 @@ pub(crate) fn finalize_windows_no_replace(
     .map_err(|cause| {
         finalization_error(
             "anchored Windows camera MP4 has inconsistent track timing",
-            &cause,
+            &format!("{cause}; {}", timing_diagnostics(&measured, &track_timing)),
         )
     })?;
     measured.duration_ticks = reconciled_ticks;
     measured.duration_hns = reconciled_hns;
-    if measured.frame_count != expected_frame_count
-        || (measured.duration_hns != expected_duration_hns
-            && !measured
-                .duration_ticks
-                .is_some_and(|ticks| clock::span_matches(expected_duration_hns, ticks, timescale)))
-    {
-        return Err(finalization_error(
-            "finalize Windows camera output",
-            &format!(
-                "decoded final-file sample-end span differs from the accepted native 100-nanosecond span; expected_hns={expected_duration_hns}; measured_hns={}; expected_frames={expected_frame_count}; decoded_frames={}; track_timescale={timescale}; fps={}/{}",
-                measured.duration_hns, measured.frame_count, measured.fps_num, measured.fps_den
-            ),
-        ));
-    }
+    let count_note = verify_native_span(
+        &measured,
+        expected_duration_hns,
+        expected_frame_count,
+        &track_timing,
+    )?;
     let (sha256, bytes) = hash_anchored_file(&stage)?;
     let (rehashed_sha256, rehashed_bytes) = hash_anchored_file(&stage)?;
     if sha256 != rehashed_sha256 || bytes != rehashed_bytes {
@@ -134,7 +131,7 @@ pub(crate) fn finalize_windows_no_replace(
         bytes,
     );
     stage.mark_finalized();
-    Ok((seal, encoded_duration))
+    Ok((seal, encoded_duration, count_note))
 }
 
 fn hash_anchored_file(stage: &WindowsNoReplaceCameraStage) -> Result<(String, u64)> {
@@ -189,18 +186,6 @@ fn hash_anchored_file(stage: &WindowsNoReplaceCameraStage) -> Result<(String, u6
     Ok((format!("{:x}", hasher.finalize()), bytes))
 }
 
-#[derive(Debug)]
-struct MeasuredMp4 {
-    width: u32,
-    height: u32,
-    fps_num: u32,
-    fps_den: u32,
-    frame_count: u64,
-    duration_hns: i64,
-    duration_ticks: Option<u64>,
-    final_pts_duration_ticks: Option<u64>,
-}
-
 /// Decode the closed MP4 from a byte stream over the retained leaf. The span
 /// is `last sample end - first sample start` in Media Foundation's native
 /// 100-nanosecond units, never wall-clock callback arrival time.
@@ -229,6 +214,10 @@ fn measure_mp4(stage: &WindowsNoReplaceCameraStage, timescale: u32) -> Result<Me
         let frame_rate = media_type.GetUINT64(&MF_MT_FRAME_RATE).map_err(|error| {
             finalization_error("read anchored Windows camera FPS", &error.to_string())
         })?;
+        // Diagnostic only: do not add an admission dependency on this query.
+        // The subtype distinguishes compressed sample readback from an
+        // explicitly negotiated uncompressed decoder output.
+        let reader_subtype = media_type.GetGUID(&MF_MT_SUBTYPE).ok();
         let width = (frame_size >> 32) as u32;
         let height = frame_size as u32;
         let fps_num = (frame_rate >> 32) as u32;
@@ -245,6 +234,7 @@ fn measure_mp4(stage: &WindowsNoReplaceCameraStage, timescale: u32) -> Result<Me
         let mut first_start_ticks: Option<u64> = None;
         let mut final_end_ticks: Option<u64> = None;
         let mut highest_start_ticks: Option<(u64, u64)> = None;
+        let mut edges = DecodedTimingEdges::default();
         loop {
             let mut flags = 0_u32;
             let mut timestamp_hns = 0_i64;
@@ -274,6 +264,7 @@ fn measure_mp4(stage: &WindowsNoReplaceCameraStage, timescale: u32) -> Result<Me
                         "decoded samples need non-negative starts and positive durations",
                     ));
                 }
+                edges.observe(timestamp_hns, duration_hns);
                 let end_hns = timestamp_hns.checked_add(duration_hns).ok_or_else(|| {
                     finalization_error(
                         "anchored Windows camera frame timing overflowed",
@@ -334,6 +325,8 @@ fn measure_mp4(stage: &WindowsNoReplaceCameraStage, timescale: u32) -> Result<Me
                 .and_then(|(first, last)| last.checked_sub(first))
                 .filter(|duration| *duration != 0),
             final_pts_duration_ticks: highest_start_ticks.map(|(_, dur)| dur),
+            reader_subtype,
+            edges,
         })
     }
 }
@@ -341,3 +334,7 @@ fn measure_mp4(stage: &WindowsNoReplaceCameraStage, timescale: u32) -> Result<Me
 fn finalization_error(message: &str, cause: &str) -> RecordError {
     RecordError::new(error_codes::CAPTURE, message, cause)
 }
+
+#[cfg(test)]
+#[path = "camera_finalization_windows_diagnostics_tests.rs"]
+mod diagnostics_tests;

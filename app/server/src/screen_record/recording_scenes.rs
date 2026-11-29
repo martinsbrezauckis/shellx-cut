@@ -27,6 +27,7 @@ pub(super) fn admit_start_config(
             "Recording Scenes catalog is invalid",
             error.to_string(),
         )
+        .with_suggested_action("Correct the Recording Scenes settings, including the initial scene and its presets, then start again.")
     })?;
     if initial_requires_camera && !camera_selected {
         return Err(CutError::new(
@@ -112,12 +113,16 @@ pub(super) async fn screen_record_scene_activate(
             "Recording Scene id is invalid",
             error.to_string(),
         )
+        .with_suggested_action("Pass a scene_id from the presets supplied to screen_record.start.")
     })?;
     let preset_revision = PresetRevision::new(args.preset_revision).map_err(|error| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Recording Scene preset revision must be non-zero",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Pass the positive preset_revision supplied for that scene to screen_record.start.",
         )
     })?;
     let acknowledged_scene_id = scene_id.as_str().to_owned();
@@ -126,14 +131,20 @@ pub(super) async fn screen_record_scene_activate(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "Recording Scene capture is not in the open project",
-            "the capture_id does not name a local capture directory under this project",
+            "the capture_id does not name a recording in the open project",
+        )
+        .with_suggested_action(
+            "Open the project that contains the recording and use its active capture_id.",
         ));
     }
     let control = active_capture_control(&args.capture_id).ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "Recording Scene capture is not active in this cutd process",
-            "scene switching is available only while this exact capture remains live; terminal projection is published at stop",
+            "the recording is not active",
+            "scenes can only be changed while this recording is running",
+        )
+        .with_suggested_action(
+            "Call screen_record.active and use the active recording's capture_id.",
         )
     })?;
     let (logical_media_time_ms, scene) = control
@@ -143,6 +154,9 @@ pub(super) async fn screen_record_scene_activate(
                 error_codes::CONFLICT,
                 "Recording Scene could not switch",
                 error.to_string(),
+            )
+            .with_suggested_action(
+                "Check the selected scene and camera, then try screen_record.scene_activate again.",
             )
         })?;
     Ok(VerbResult::ok(json!({
@@ -207,14 +221,20 @@ pub(super) async fn screen_record_scene_timer(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "Recording Scene capture is not in the open project",
-            "the capture_id does not name a local capture directory under this project",
+            "the capture_id does not name a recording in the open project",
+        )
+        .with_suggested_action(
+            "Open the project that contains the recording and use its active capture_id.",
         ));
     }
     let control = active_capture_control(&args.capture_id).ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "Recording Scene capture is not active in this cutd process",
-            "timer control is available only while this exact capture remains live",
+            "the recording is not active",
+            "the timer can only be changed while this recording is running",
+        )
+        .with_suggested_action(
+            "Call screen_record.active and use the active recording's capture_id.",
         )
     })?;
     let (logical_media_time_ms, scene) = control
@@ -225,12 +245,18 @@ pub(super) async fn screen_record_scene_timer(
                 "Recording Scene timer could not switch",
                 error.to_string(),
             )
+            .with_suggested_action(
+                "Check the timer's current state and choose a valid action, then try again.",
+            )
         })?;
     let timer_state = timer_state(&scene).ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
             "Recording Scene timer could not acknowledge a live state",
-            "the requested action left no running, paused, or ended timer state",
+            "the timer did not return a running, paused, or ended state",
+        )
+        .with_suggested_action(
+            "Report the recording id and this message to support before trying the timer again.",
         )
     })?;
     Ok(VerbResult::ok(json!({

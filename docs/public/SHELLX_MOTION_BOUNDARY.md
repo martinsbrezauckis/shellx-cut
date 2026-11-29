@@ -70,7 +70,7 @@ opaque-reference authority, and an immutable binding journal. Connector requests
 reference tokens and bounded scalar values, never paths or URLs. Motion journals the exact catalog,
 descriptor, request, caller, and job binding before queueing or resolving a token. Explicit retry
 may reconstruct only a terminal retryable failed binding; interrupted pending/running work and
-cancelled work are never automatically resurrected.
+canceled work are never automatically resurrected.
 
 The current v2 catalog admits Canvas-to-Cut, Script-to-Cut, Source-to-Cut, and Template-to-Cut to
 that generic lifecycle on their declared Linux route. Canvas bridge export, Canvas-to-MP4, and Cut

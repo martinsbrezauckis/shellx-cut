@@ -10,8 +10,9 @@ class FakeWebSocket {
   static instances: FakeWebSocket[] = []
 
   readyState = 0
-  onopen: ((event: Event) => void) | null = null
+  onopen: ((event: Event) => void | Promise<void>) | null = null
   onclose: ((event: CloseEvent) => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
 
   constructor(readonly url: string) {
     FakeWebSocket.instances.push(this)
@@ -19,9 +20,9 @@ class FakeWebSocket {
 
   send(): void {}
 
-  open(): void {
+  async open(): Promise<void> {
     this.readyState = FakeWebSocket.OPEN
-    this.onopen?.({} as Event)
+    await this.onopen?.({} as Event)
   }
 
   closeFromServer(): void {
@@ -37,6 +38,7 @@ const priorLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
 Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: FakeWebSocket })
 Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol: 'http:', host: '127.0.0.1:6161' } })
 
+async function main() {
 try {
   const client = new EventsClient()
   const firstSubscriber: string[] = []
@@ -44,7 +46,8 @@ try {
   client.connect()
   const socket = FakeWebSocket.instances.at(-1)
   assert.ok(socket, 'client constructed its WebSocket')
-  socket.open()
+  await socket.open()
+  socket.onmessage?.({ data: JSON.stringify({ type: 'ui_registered', desktop: false }) })
 
   const remountedSubscriber: string[] = []
   const unsubscribe = client.onStatus((status) => remountedSubscriber.push(status))
@@ -68,3 +71,5 @@ try {
 }
 
 console.log('PASS events status replay')
+}
+main().catch((error) => { console.error(error); process.exitCode = 1 })

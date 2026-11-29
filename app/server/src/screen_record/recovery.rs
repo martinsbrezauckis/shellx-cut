@@ -24,6 +24,14 @@ pub(crate) use seal::seal_after_failure;
 pub(crate) const CHECKPOINT_INTERVAL_MS: u64 = 15_000;
 const MAX_RECOVERY_CAPTURE_ENTRIES: usize = 512;
 
+/// A generated capture may be missing its journal after an interrupted write;
+/// older capture names are admitted only when a manifest entry exists. Inspect
+/// the entry itself so a dangling or external symlink is still examined and
+/// rejected by the ordinary manifest checks.
+fn is_capture_candidate(root: &Path, id: &str) -> bool {
+    id.starts_with("cap_") || std::fs::symlink_metadata(root.join(MANIFEST_FILE)).is_ok()
+}
+
 pub(crate) fn scan_recovery_for_project(project_dir: &Path) -> Result<RecoveryScan, CutError> {
     let Some(cache) = crate::screen_record::containment::existing_cache_dir(project_dir)? else {
         return Ok(RecoveryScan::default());
@@ -111,6 +119,7 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return scan;
     };
+    // Bound directory enumeration itself, including unrelated cache folders.
     for (index, entry) in entries.enumerate() {
         if index >= MAX_RECOVERY_CAPTURE_ENTRIES {
             scan.failed_closed
@@ -127,10 +136,15 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
             continue;
         }
         let Ok(id) = entry.file_name().into_string() else {
-            scan.failed_closed
-                .push("capture-id-unavailable: invalid_capture_id".into());
+            if std::fs::symlink_metadata(root.join(MANIFEST_FILE)).is_ok() {
+                scan.failed_closed
+                    .push("capture-id-unavailable: invalid_capture_id".into());
+            }
             continue;
         };
+        if !is_capture_candidate(&root, &id) {
+            continue;
+        }
         if validate_capture_id(&id).is_err() {
             scan.failed_closed
                 .push("capture-id-unavailable: invalid_capture_id".into());
@@ -215,8 +229,11 @@ pub(crate) async fn recovery_status_handler(
     let result = serde_json::to_value(page).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "could not serialize recovery status",
+            "could not show recording recovery status",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Report this message to support, then call screen_record.recovery_status again.",
         )
     })?;
     Ok(VerbResult::ok(result))
@@ -276,4 +293,9 @@ mod status;
 #[cfg(test)]
 use status::status_page;
 #[cfg(test)]
+mod render_status_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod admission_tests;

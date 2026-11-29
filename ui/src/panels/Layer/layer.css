@@ -1,0 +1,8 @@
+/* panels/Layer — layout of the Layer drawer (tokens only). The look of every control is the shared components'. */
+.tp-grow { flex: 1 1 0; min-width: 0; }
+.ly-curve { width: 100%; height: var(--control-lg); background: var(--surface-3); border-radius: var(--radius-sm); }
+.ly-curve__line { stroke: var(--cut); }
+.ly-curve__dot { fill: var(--cut); }
+.ly-curve__empty { fill: var(--ink-3); font: var(--type-caption); }
+.ly-points { display: flex; flex-direction: column; gap: var(--space-1); }
+.ly-points__row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }

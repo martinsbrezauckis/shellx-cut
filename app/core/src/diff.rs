@@ -107,8 +107,11 @@ pub fn diff(
         all_ops.last().map(|o| o.op_id.clone()).ok_or_else(|| {
             CutError::new(
                 crate::error::codes::NOT_FOUND,
-                "'now' has nothing to resolve to — the op log is empty",
-                "a project always logs project.create as op 1; an empty log means no project",
+                "The current project has no saved history",
+                "the project history is empty",
+            )
+            .with_suggested_action(
+                "Open a project with saved history, then call project.diff again.",
             )
         })
     };
@@ -126,9 +129,10 @@ pub fn diff(
         all_ops.iter().position(|o| o.op_id == id).ok_or_else(|| {
             CutError::new(
                 crate::error::codes::NOT_FOUND,
-                format!("op '{id}' not found in the log"),
-                "diff endpoints must be existing checkpoints or op ids",
+                format!("History entry '{id}' was not found"),
+                "the selected entry is absent from the project history",
             )
+            .with_suggested_action("Call project.ops or project.state and choose an existing history entry for project.diff.")
         })
     };
     let (fi, ti) = (idx_of(&from_op)?, idx_of(&to_op)?);
@@ -136,7 +140,10 @@ pub fn diff(
         return Err(CutError::new(
             crate::error::codes::INVALID_ARGS,
             format!("'{from_op}' comes after '{to_op}' in the log"),
-            "diff(from, to) requires from ≤ to; swap the arguments",
+            "the first selected history entry is later than the second",
+        )
+        .with_suggested_action(
+            "Swap from and to in project.diff so the earlier entry comes first.",
         ));
     }
     // Replay both endpoint states (inclusive prefixes — at_op semantics).
@@ -243,8 +250,8 @@ pub fn resolve_ref(project: &Project, r: &LogRef) -> Result<String, CutError> {
     Err(CutError::new(
         crate::error::codes::NOT_FOUND,
         format!("'{r}' is neither a checkpoint nor an op id"),
-        "use project.state to list checkpoints, or project.ops for op ids",
-    ))
+        "this reference is absent from the project's saved history",
+    ).with_suggested_action("call project.state for checkpoint ids, or project.ops for operation ids, then pass one to project.diff"))
 }
 
 #[cfg(test)]
@@ -252,6 +259,16 @@ mod tests {
     use super::*;
     use crate::edit;
     use serde_json::json;
+
+    #[test]
+    fn empty_history_explains_how_to_compare() {
+        let project = crate::Project::new("test", crate::types::ProjectSettings::default());
+        let error = diff(&project, &[], &"now".into(), &"now".into()).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Open a project with saved history, then call project.diff again.")
+        );
+    }
 
     #[test]
     fn detail_timeline_ranges_include_review_ranges_but_not_source_ranges() {

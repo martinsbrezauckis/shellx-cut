@@ -47,14 +47,14 @@ pub(super) fn replacement_background(
         Some(MatteBg::Color { color }) => Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
             format!("invalid matte replacement color '{color}'"),
-            "use a color name, 0xRRGGBB[AA], or the Matte panel's #RRGGBB form",
-        )),
+            "the replacement color cannot be read as a color",
+        ).with_suggested_action("choose a color name, 0xRRGGBB[AA], or #RRGGBB in the Matte panel")),
         Some(MatteBg::Asset { asset }) => Ok(Some(ReplacementBackground::Asset(asset))),
         None => Err(CutError::new(
             cut_core::error_codes::INVALID_ARGS,
             "matte replace needs a background",
-            "pass bg:{type:'color', color:'…'} or bg:{type:'asset', asset:'…'} when mode is replace",
-        )),
+            "replacement mode has no color or media behind the subject",
+        ).with_suggested_action("pass bg with a color or imported image or video asset to edit.matte when mode is replace")),
     }
 }
 
@@ -93,16 +93,19 @@ pub(super) fn background_filter_for(
             let idx = input_idx.get(asset_id).copied().ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
-                    format!("matte background asset {asset_id} is not available to render"),
-                    "the declared replace background must remain an imported project asset",
+                    format!("Background file {asset_id} is unavailable for export"),
+                    "the selected background file was not included in the export inputs",
+                )
+                .with_suggested_action(
+                    "Select an imported background file in edit.matte, then try the export again.",
                 )
             })?;
             let asset = project.assets.get(asset_id).ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("matte background asset {asset_id} does not exist"),
-                    "import the replacement image/video before rendering the matted clip",
-                )
+                    "the selected background media is absent from the project",
+                ).with_suggested_action("import the replacement image or video with media.import, then select its asset id in edit.matte")
             })?;
             let conform = conform_filter_for_asset(asset, None, w, h, fit);
             let bg_fps = fps_filter_for_asset(asset, project.settings.fps, 1.0, false);

@@ -97,9 +97,12 @@ pub(super) async fn resolve_linked_media(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no clip '{clip_id}' on the timeline"),
-            "clip must be an existing media clip id (project.state lists clips)",
+            "the clip id is absent from the current timeline",
         )
         .with_clip(clip_id)
+        .with_suggested_action(
+            "Choose a current video or audio clip id from project.state and retry the move.",
+        )
     })?;
     let from_kind = project
         .track(from_track)
@@ -113,9 +116,10 @@ pub(super) async fn resolve_linked_media(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("clip '{clip_id}' is not a media clip"),
-            format!("{verb} accepts video/audio media clips; use captions.* for captions"),
+            format!("{verb} can move only a video or audio media clip"),
         )
-        .with_clip(clip_id));
+        .with_clip(clip_id)
+        .with_suggested_action("Choose a video or audio clip from project.state, or use a captions command for caption clips."));
     };
     let opposite = match from_kind {
         cut_core::TrackKind::Video => Some(cut_core::TrackKind::Audio),
@@ -141,9 +145,10 @@ pub(super) async fn resolve_linked_media(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("clip '{clip_id}' has no timeline segment"),
-            format!("repair the project timeline before using {verb} on this clip"),
+            "the selected clip has no playable position on the timeline",
         )
         .with_clip(clip_id)
+        .with_suggested_action(format!("Open the project again and retry {verb}; report the clip id if it still has no timeline position."))
     })?;
     let mut matches = Vec::new();
     if let Some(opposite) = opposite {

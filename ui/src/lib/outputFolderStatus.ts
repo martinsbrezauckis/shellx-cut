@@ -1,6 +1,7 @@
+import { displayMediaPath } from './mediaPath'
 // The export destination as the engine reports it (`project.get_output_dir`
 // and the `output_folder_changed` event). The engine holds the ONE truth; the
-// UI only mirrors it. Pure module: no imports, safe for tests and for events.ts.
+// UI only mirrors it. The pure display helper is safe for tests and for events.ts.
 
 export interface OutputFolderStatus {
   /** The chosen export folder, or null when exports go to each project's exports folder. */
@@ -37,14 +38,14 @@ export function outputFolderStatusFrom(value: unknown): OutputFolderStatus | nul
 /** What the status bar and the Export menu say about the destination. */
 export function outputFolderLabel(status: OutputFolderStatus | null, tail: (dir: string) => string): string {
   if (!status || !status.dir) return 'project exports'
-  return status.usable ? tail(status.dir) : `${tail(status.dir)} (unavailable)`
+  return status.usable ? tail(displayMediaPath(status.dir)) : `${tail(displayMediaPath(status.dir))} (unavailable)`
 }
 
 /** Hover text: where exports go, and for an unusable folder why and what to do. */
 export function outputFolderTitle(status: OutputFolderStatus | null): string {
   if (!status || !status.dir) return 'Default export folder: each project /exports folder'
-  if (status.usable) return `Default export folder: ${status.dir}`
-  return `Default export folder: ${status.dir}. ${status.problem ?? 'It cannot be used.'}${status.suggested_action ? ` ${status.suggested_action}` : ''}`
+  if (status.usable) return `Default export folder: ${displayMediaPath(status.dir)}`
+  return `Default export folder: ${displayMediaPath(status.dir)}. ${status.problem ?? 'It cannot be used.'}${status.suggested_action ? ` ${status.suggested_action}` : ''}`
 }
 
 /** What `ui.state` says about the destination: the name of the folder, never its path. */

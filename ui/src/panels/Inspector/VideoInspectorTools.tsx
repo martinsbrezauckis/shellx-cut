@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import InspectorSection from '../../components/inspector/InspectorSection'
 import { getEffectsCatalog, type EffectCatalogEntry } from '../../lib/catalogs'
-import { type Project, type VerbResult } from '../../lib/client'
+import { type Project } from '../../lib/client'
 import type { DoctorReport } from '../../lib/doctor'
 import { runUserVerb } from '../../lib/userActionFeedback'
+import { greyAnswer, useControl } from '../../lib/availability'
+import { Button, Chip } from '../../ds/controls'
+import { Select } from '../../ds/inputs'
+import { blurFacesConditions, noFaceFound, stabilizeConditions } from './inspectorVideoAnswers'
+import { applyVisual, openVideoSetup } from './videoToolActions'
 import EffectChainControls, { type EffectOption } from './EffectChainControls'
 import VideoColorSection from './VideoColorSection'
 import RecordingZoomSection from './RecordingZoomSection'
@@ -25,7 +30,6 @@ import {
   type RedactMode,
 } from './model'
 import {
-  stabilizationReadiness,
   videoEffectsSummary,
   videoMotionSummary,
   videoPrivacySummary,
@@ -47,18 +51,8 @@ interface VideoInspectorToolsProps {
   auto: AutoVideoControls
   color: ColorControls
   onOpenDrawer: (name: string) => void
-}
-
-function applyVisual(promise: Promise<VerbResult | null>): void {
-  void promise.then((result) => {
-    if (result?.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
-  })
-}
-
-function openVideoSetup() {
-  document.dispatchEvent(new CustomEvent('cut:open-ui-surface', {
-    detail: { id: 'settings-video-performance' },
-  }))
+  /** Moves the playhead (the step "Go to clip start" of Add zoom here). */
+  onSeek?: (atMs: number) => void
 }
 
 export default function VideoInspectorTools({
@@ -72,6 +66,7 @@ export default function VideoInspectorTools({
   auto,
   color,
   onOpenDrawer,
+  onSeek,
 }: VideoInspectorToolsProps) {
   const clip = selection.clip
   const [drawRedact, setDrawRedact] = useState(false)
@@ -120,25 +115,54 @@ export default function VideoInspectorTools({
         ? event.detail.ok
         : false
       setDrawRedact(false)
-      setRedactNote(ok ? 'Region obscured.' : 'Draw cancelled.')
+      setRedactNote(ok ? 'Region obscured.' : 'Drawing was canceled.')
       setTimeout(() => setRedactNote(null), 4000)
     }
     document.addEventListener('cut:redact-draw-done', onDone)
     return () => document.removeEventListener('cut:redact-draw-done', onDone)
   }, [])
 
+  // The engine answers ok with "found 0" when the frame has no face: say so out loud.
+  const blurFaces = async () => {
+    const result = await runUserVerb('edit.redact', {
+      clip: clip.id,
+      faces: true,
+      mode: 'blur',
+      strength: 30,
+      rationale: 'inspector: blur faces',
+    }, 'Faces could not be blurred. Try again.')
+    if (!result?.ok) return
+    document.dispatchEvent(new CustomEvent('cut:show-composed'))
+    setRedactNote(noFaceFound(result.result)
+      ? 'No face was found in this frame. Move the playhead to a frame with a face.'
+      : 'Blurred the faces in this frame.')
+    setTimeout(() => setRedactNote(null), 4000)
+  }
+
   const motion = videoMotionSummary(clip)
   const effectsSummary = videoEffectsSummary(clip, trackBlendMode)
   const privacy = videoPrivacySummary(clip)
-  const stabilization = stabilizationReadiness(doctor)
   const stabilizationApplied = Boolean(clip.stabilize)
+  // Stabilize greys with ONE reason (tools check, setup, speed ramp); removing it is never blocked.
+  const stabilizeAnswer = useControl('stabilize', stabilizationApplied ? {} : stabilizeConditions(doctor, clip))
+  const zoomRunning = auto.autoBusy !== '' && auto.autoBusy !== 'zoom'
+  const autoZoomAnswer = useControl('auto-zoom', { 'operation.running': zoomRunning })
+  const layerMotionAnswer = greyAnswer()
+  const blurAnswer = useControl('inspector-redact-faces', blurFacesConditions(doctor))
+  const redactAnswer = useControl('inspector-redact-preset')
+  const clearRedactAnswer = useControl('inspector-redact-clear', { 'inspector.nothing-to-clear': !clip.mask })
+  const drawAnswer = useControl('redact-draw')
+  const drawModeAnswer = useControl('inspector-redact-mode')
+  const intensityAnswer = useControl('autozoom-intensity')
+  // The engine accepts a blend on the bottom video track but it changes nothing there (core/edit.rs set_track_blend): the row stays in its place and says why.
+  const blendAnswer = useControl('inspector-blend', { 'inspector.blend-base-track': !isOverlayVideo })
   const track = project?.tracks.find(t => t.id === selection.trackId)
   const span = track && layoutTrack(track).find(item => item.id === clip.id)
   const timelineAtPlayhead = span && playheadMs >= span.startMs && playheadMs < span.startMs + span.durMs ? playheadMs : null
 
   return (
     <>
-      {clip.recording && !clip.recording.camera && <RecordingZoomSection key={clip.id} clip={clip.id} revision={projectRevision} timelineAtPlayhead={timelineAtPlayhead} />}
+      {clip.recording && !clip.recording.camera && <RecordingZoomSection key={clip.id} clip={clip.id} revision={projectRevision} timelineAtPlayhead={timelineAtPlayhead} onGoToClipStart={onSeek && span ? () => onSeek(span.startMs) : undefined} />}
       {!clip.recording && clip.old_recording && <OldRecordingZoomSection key={clip.id} clip={clip.id} revision={projectRevision} />}
       <InspectorSection
         title="Stabilization & auto zoom"
@@ -149,58 +173,54 @@ export default function VideoInspectorTools({
         <div className="insp__group" data-cut-inspector-group="video-motion">
           <div className="insp__group-title">Motion repair</div>
           <div className="insp__row">
-            <button
-              type="button"
-              className={`insp__btn${stabilizationApplied ? ' insp__btn--on' : ''}`}
+            <Button
+              pressed={stabilizationApplied}
+              data-cut-action="stabilize"
               data-cut-inspector-action="stabilize"
               data-cut-inspector-stabilize-applied={stabilizationApplied ? 'true' : 'false'}
-              disabled={!stabilizationApplied && !stabilization.ready}
+              reasonPlace="inline"
+              availability={stabilizeAnswer}
+              onNext={() => {
+                // The step of the reason on the line: the ramp is cleared here, the tools are set up in Settings.
+                if (stabilizeAnswer.state !== 'ready' && stabilizeAnswer.rule === 'clip.speed-ramp') {
+                  applyVisual(runUserVerb('edit.speed_ramp', { clip: clip.id, points: [], rationale: 'inspector: clear speed ramp' }, 'The speed ramp could not be cleared. Try again.'))
+                } else openVideoSetup()
+              }}
               onClick={() => void runUserVerb('edit.stabilize', {
                 clip: clip.id,
                 enabled: !stabilizationApplied,
                 rationale: `inspector: ${stabilizationApplied ? 'remove' : 'apply'} stabilization`,
-              }, stabilizationApplied ? 'Could not remove stabilization.' : 'Could not stabilize this clip.')}
+              }, stabilizationApplied ? 'Stabilization could not be removed. Try again.' : 'This clip could not be stabilized. Try again.')}
             >
               {stabilizationApplied ? 'Remove stabilization' : 'Stabilize'}
-            </button>
-            <button
-              type="button"
-              className="insp__btn"
+            </Button>
+            <Button
               data-cut-inspector-tool="layer"
+              availability={layerMotionAnswer}
               onClick={() => onOpenDrawer('layer')}
             >
               Layer motion
-            </button>
+            </Button>
           </div>
-          {!stabilizationApplied && stabilization.reason && (
-            <div className="insp__setup-blocker" data-cut-inspector-blocked="stabilize">
-              <span>{stabilization.reason}</span>
-              <button type="button" data-cut-inspector-open-video-setup onClick={openVideoSetup}>Open video setup</button>
-            </div>
-          )}
-
           {!clip.recording && <><div className="insp__group-title insp__group-title--sub">Automatic punch-ins</div>
           <div className="insp__row" data-cut-inspector-autozoom>
-            <select
-              className="insp__select"
+            <Select
               data-cut-autozoom-intensity
-              value={auto.zoomIntensity}
-              disabled={auto.autoBusy !== ''}
-              title="How far each punch zooms in"
-              onChange={(event) => auto.setZoomIntensity(Number(event.currentTarget.value))}
-            >
-              {ZOOM_INTENSITIES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </select>
-            <button
-              type="button"
-              className="insp__btn"
+              aria-label="How far each punch zooms in"
+              value={String(auto.zoomIntensity)}
+              availability={intensityAnswer}
+              options={ZOOM_INTENSITIES.map(({ value, label }) => ({ value: String(value), label }))}
+              onChange={(value) => auto.setZoomIntensity(Number(value))}
+            />
+            <Button
               data-cut-action="auto-zoom"
-              disabled={auto.autoBusy !== ''}
-              title="Add punch-in zooms at detected emphasis beats"
+              tooltip="Add punch-in zooms at detected emphasis beats"
+              busy={auto.autoBusy === 'zoom'}
+              availability={autoZoomAnswer}
               onClick={() => void auto.autoZoom()}
             >
               {auto.autoBusy === 'zoom' ? 'Adding zooms…' : 'Add auto zoom'}
-            </button>
+            </Button>
           </div></>}
         </div>
       </InspectorSection>
@@ -231,25 +251,26 @@ export default function VideoInspectorTools({
             extraOptions={extraVideoEffects}
             onApplied={() => document.dispatchEvent(new CustomEvent('cut:show-composed'))}
           />
-          {isOverlayVideo && (
+          {(
             <>
               <div className="insp__group-title insp__group-title--sub">Blend mode</div>
               <div className="insp__row">
-                <select
-                  className="insp__select"
+                <Select
                   data-cut-inspector-blend
+                  data-cut-action="inspector-blend"
+                  aria-label="Blend mode"
                   value={trackBlendMode}
-                  onChange={(event) => {
-                    const mode = blendModeFromInput(event.currentTarget.value, trackBlendMode)
+                  availability={blendAnswer}
+                  options={BLEND_MODES.map((mode) => ({ value: mode, label: blendModeLabel(mode) }))}
+                  onChange={(value) => {
+                    const mode = blendModeFromInput(value, trackBlendMode)
                     applyVisual(runUserVerb('edit.blend', {
                       track: selection.trackId,
                       mode,
                       rationale: `inspector: blend ${mode}`,
-                    }, 'Could not change the blend mode.'))
+                    }, 'The blend mode could not be changed. Try again.'))
                   }}
-                >
-                  {BLEND_MODES.map((mode) => <option key={mode} value={mode}>{blendModeLabel(mode)}</option>)}
-                </select>
+                />
               </div>
             </>
           )}
@@ -265,60 +286,57 @@ export default function VideoInspectorTools({
       >
         <div className="insp__group" data-cut-inspector-group="video-privacy">
           <div className="insp__tools">
-            <button type="button" className="insp__tool" data-cut-inspector-tool="matte" onClick={() => onOpenDrawer('matte')}>
+            <Button data-cut-inspector-tool="matte" onClick={() => onOpenDrawer('matte')}>
               Remove or replace background
-            </button>
-            <button type="button" className="insp__tool" data-cut-inspector-tool="shape" onClick={() => onOpenDrawer('shape')}>
+            </Button>
+            <Button data-cut-inspector-tool="shape" onClick={() => onOpenDrawer('shape')}>
               Add shape or mask
-            </button>
+            </Button>
           </div>
           <div className="insp__group-title insp__group-title--sub">Quick privacy</div>
           <div className="insp__effects" data-cut-inspector-privacy>
-            <button type="button" className="insp__chip insp__chip--accent" data-cut-inspector-redact="faces"
-              onClick={() => applyVisual(runUserVerb('edit.redact', {
-                clip: clip.id,
-                faces: true,
-                mode: 'blur',
-                strength: 30,
-                rationale: 'inspector: blur faces',
-              }, 'Could not blur faces in this clip.'))}>
+            <Chip size="sm" data-cut-inspector-redact="faces" data-cut-action="inspector-redact-faces" availability={blurAnswer}
+              onClick={() => void blurFaces()}>
               Blur faces
-            </button>
+            </Chip>
             {REDACT_PRESETS.map(({ mode, label }) => (
-              <button key={mode} type="button" className="insp__chip" data-cut-inspector-redact={mode}
+              <Chip key={mode} size="sm" data-cut-inspector-redact={mode} availability={redactAnswer}
                 onClick={() => applyVisual(runUserVerb('edit.redact', {
                   clip: clip.id,
                   shape: 'rect',
                   points: REDACT_CENTRE_POINTS,
                   mode,
                   strength: mode === 'blur' ? 25 : 16,
-                  rationale: `inspector: redact ${mode} centre`,
-                }, `Could not apply ${label.toLocaleLowerCase()}.`))}>
+                  rationale: `inspector: redact ${mode} center`,
+                }, `${label} could not be applied. Try again.`))}>
                 {label}
-              </button>
+              </Chip>
             ))}
-            <button type="button" className="insp__chip" data-cut-inspector-redact="clear"
+            <Chip size="sm" data-cut-inspector-redact="clear" data-cut-action="inspector-redact-clear" availability={clearRedactAnswer}
               onClick={() => applyVisual(runUserVerb('edit.redact', {
                 clip: clip.id,
                 enabled: false,
                 rationale: 'inspector: clear redaction',
-              }, 'Could not clear redaction.'))}>
+              }, 'The redaction could not be cleared. Try again.'))}>
               Clear
-            </button>
+            </Chip>
           </div>
           <div className="insp__group-title insp__group-title--sub">Draw a region</div>
           <div className="insp__row">
-            <select className="insp__select" data-cut-inspector-redact-mode value={redactMode}
-              onChange={(event) => setRedactMode(redactModeFromInput(event.currentTarget.value, redactMode))}>
-              <option value="blur">Blur</option>
-              <option value="pixelate">Pixelate</option>
-              <option value="box">Solid box</option>
-            </select>
-            <button type="button" className={`insp__btn${drawRedact ? ' insp__btn--on' : ''}`}
+            <Select
+              data-cut-inspector-redact-mode
+              aria-label="Draw mode"
+              value={redactMode}
+              availability={drawModeAnswer}
+              options={[{ value: 'blur', label: 'Blur' }, { value: 'pixelate', label: 'Pixelate' }, { value: 'box', label: 'Solid box' }]}
+              onChange={(value) => setRedactMode(redactModeFromInput(value, redactMode))}
+            />
+            <Button pressed={drawRedact}
               data-cut-action="redact-draw" data-cut-redact-drawing={drawRedact ? 'true' : 'false'}
+              availability={drawAnswer}
               onClick={() => setDrawRedact((value) => !value)}>
               {drawRedact ? 'Drawing — drag on preview…' : 'Draw region'}
-            </button>
+            </Button>
           </div>
           {redactNote && <p className="insp__hint" role="status" data-cut-inspector-redact-note>{redactNote}</p>}
         </div>

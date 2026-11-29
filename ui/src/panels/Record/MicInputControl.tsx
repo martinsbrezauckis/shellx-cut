@@ -1,7 +1,13 @@
 import { recordingNotice } from './recordingUiModel'
-import { Availability } from '../../lib/availability'
+import { Availability, AvailabilityGroup, useControl } from '../../lib/availability'
+import type { GreyConditions } from '../../lib/availability'
+import { Button, Switch } from '../../ds/controls'
+import { Meter, Notice } from '../../ds/feedback'
+import { Select } from '../../ds/inputs'
+import { configLockConditions, soundLockConditions, type RecordLock } from './recordLock'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
+import { openPermissionSettings, type PermissionSettingsReply } from '../../lib/tauri'
 import { microphoneProblemText, type MicrophoneProblem } from '../../app/microphoneMessages'
 
 interface MicWarm {
@@ -23,7 +29,15 @@ interface MicrophoneSelection {
 
 interface Props {
   audio: boolean
-  disabled: boolean
+  /** Today's one busy flag of a page that passes no `lock` yet. */
+  disabled?: boolean
+  /** Why the settings cannot change now (from the page, `recordLockOf`). */
+  lock?: RecordLock | null
+  onStopRecording?: () => void
+  /** Opens the system's microphone privacy page (default: the shell's own route; a test passes its own). */
+  onOpenPrivacySettings?: () => Promise<PermissionSettingsReply>
+  /** The system-audio test runs: the microphone input and this test wait for it. */
+  otherTestRunning?: boolean
   /** Browser devicechange is allowed to refresh only in this phase. */
   idle: boolean
   /** Explicit Refresh sources also refreshes this independent doctor read. */
@@ -37,11 +51,6 @@ type TestState =
   | { kind: 'testing' }
   | { kind: 'result'; result: MicWarm }
   | { kind: 'error'; detail: string }
-
-function meterPercent(peakDbfs: number | undefined): number {
-  if (typeof peakDbfs !== 'number') return 0
-  return Math.round(Math.max(0, Math.min(100, ((peakDbfs + 60) / 60) * 100)))
-}
 
 function statusFor(state: TestState): string {
   if (state.kind === 'testing') return 'Listening for your voice for a moment…'
@@ -57,12 +66,66 @@ function statusFor(state: TestState): string {
     : 'Ready — no measurable signal yet.'
 }
 
+/** Each answer is read where its control is drawn, inside the microphone group, so a greyed group greys it. */
+function MicSwitch({ config, audio, onAudioChange }: { config: GreyConditions; audio: boolean; onAudioChange: (audio: boolean) => void }) {
+  const toggle = useControl('rec-audio-toggle-input', config)
+  return (
+    <Switch
+      label="Capture microphone audio"
+      data-cut-rec-audio-toggle-input
+      data-cut-action="rec-audio-toggle-input"
+      checked={audio}
+      availability={toggle}
+      onChange={(event) => onAudioChange(event.target.checked)}
+    />
+  )
+}
+
+function MicTestButton({ sound, testing, onTest }: { sound: GreyConditions; testing: boolean; onTest: () => void }) {
+  const test = useControl('record-mic-test', sound)
+  return (
+    <Button size="sm" data-cut-action="record-mic-test" busy={testing} availability={test} onClick={onTest}>
+      {testing ? 'Testing…' : 'Test microphone'}
+    </Button>
+  )
+}
+
+function MicChoice({ sound, selection, microphones, onChoose }: {
+  sound: GreyConditions
+  selection: MicrophoneSelection
+  microphones: PublicMicrophone[]
+  onChoose: (value: string) => void
+}) {
+  const choice = useControl('record-microphone-choice', sound)
+  return (
+    <div className="rec__mic-input-device">
+      <Select
+        label="Input"
+        inline
+        size="sm"
+        fit="widest"
+        value={selection.mode === 'selected' ? '__selected__' : 'system_default'}
+        options={[
+          { value: 'system_default', label: 'System Default' },
+          ...(selection.mode === 'selected' ? [{ value: '__selected__', label: selection.label ?? 'Selected microphone unavailable' }] : []),
+          ...microphones.map((microphone) => ({ value: microphone.token, label: microphone.label })),
+        ]}
+        availability={choice}
+        data-cut-rec-mic-selection={selection.mode}
+        data-cut-action="record-microphone-choice"
+        onChange={(value) => { if (value !== '__selected__') onChoose(value) }}
+      />
+    </div>
+  )
+}
+
 /** Public Record control: tokens + sanitized labels only, never native identity. */
-export function MicInputControl({ audio, disabled, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
+export function MicInputControl({ audio, disabled = false, lock, onStopRecording, onOpenPrivacySettings = () => openPermissionSettings('microphone'), otherTestRunning = false, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
   const [state, setState] = useState<TestState>({ kind: 'idle' })
   const [microphones, setMicrophones] = useState<PublicMicrophone[]>([])
   const [selection, setSelection] = useState<MicrophoneSelection>({ mode: 'system_default', status: 'ready' })
   const [blocked, setBlocked] = useState<MicrophoneBlocked | null>(null)
+  const [privacyLine, setPrivacyLine] = useState<string | null>(null)
   const requestId = useRef(0)
   const previousAudio = useRef(audio)
 
@@ -147,7 +210,6 @@ export function MicInputControl({ audio, disabled, idle, refreshSequence, onAudi
 
   const result = state.kind === 'result' ? state.result : undefined
   const peak = result?.peak_dbfs
-  const meter = meterPercent(peak)
   const blockedNote = state.kind === 'idle' ? microphoneProblemText(blocked) : null
   const statusKind = selection.status === 'unavailable'
     ? 'unavailable'
@@ -157,48 +219,61 @@ export function MicInputControl({ audio, disabled, idle, refreshSequence, onAudi
         : result?.live && typeof peak === 'number' ? peak > -60 ? 'signal' : 'quiet'
           : result?.supported === false ? 'unavailable' : 'idle'
 
+  const testing = state.kind === 'testing'
+  // A missing microphone permission: the step that opens the system's privacy page, at the sentence that names the problem.
+  const permissionMissing = Boolean(blocked && /denied|restricted/.test(blocked.reason ?? ''))
+  const openPrivacy = async () => {
+    const reply = await onOpenPrivacySettings()
+    // 'opened' means the system accepted the request, not that anything changed: the readiness is read again as after any change.
+    setPrivacyLine(reply.status === 'opened'
+      ? 'The privacy settings are open. Allow ShellX Cut to use the microphone, then test again.'
+      : `${reply.cause} ${reply.suggested_action}`)
+    await refreshSelection()
+  }
+  // Today's flag also covers this control's own test: that is the button's busy state, not a reason to grey.
+  const legacyBusy = disabled && !testing
+  const config = configLockConditions(lock, legacyBusy)
+  const sound = soundLockConditions(lock, otherTestRunning, legacyBusy)
+
   return (
     <div className="rec__mic-input" data-cut-rec-mic-input={statusKind}>
-      <label className="rec__toggle rec__toggle--mic" data-cut-rec-audio-toggle>
-        <input type="checkbox" data-cut-rec-audio-toggle-input checked={audio} disabled={disabled} onChange={(event) => onAudioChange(event.target.checked)} />
-        Capture microphone audio
-      </label>
+      <AvailabilityGroup id="record-mic" blocked="grey" conditions={config} onNext={lock === 'recording' ? onStopRecording : undefined} linePlace="end">
+      <div data-cut-rec-audio-toggle>
+        <MicSwitch config={config} audio={audio} onAudioChange={onAudioChange} />
+      </div>
       {audio && (
         <div className="rec__mic-input-detail">
           <div className="rec__mic-input-head">
-            <button type="button" className="rec__export-btn rec__export-btn--small rec__export-btn--ghost" data-cut-action="record-mic-test" disabled={disabled || state.kind === 'testing'} onClick={() => void testMicrophone()}>
-              {state.kind === 'testing' ? 'Testing…' : 'Test microphone'}
-            </button>
+            <MicTestButton sound={sound} testing={testing} onTest={() => void testMicrophone()} />
             <Availability rule="record.microphone-choice" replacement={<span className="rec__mic-input-device">System default microphone</span>}>
-            <label className="rec__mic-input-device">
-              Input
-              <select
-                data-cut-rec-mic-selection={selection.mode}
-                data-cut-action="record-microphone-choice"
-                disabled={disabled}
-                value={selection.mode === 'selected' ? '__selected__' : 'system_default'}
-                onChange={(event) => {
-                  if (event.target.value !== '__selected__') void changeSelection(event.target.value)
-                }}
-              >
-                <option value="system_default">System Default</option>
-                {selection.mode === 'selected' && <option value="__selected__">{selection.label ?? 'Selected microphone unavailable'}</option>}
-                {microphones.map((microphone) => <option key={microphone.token} value={microphone.token}>{microphone.label}</option>)}
-              </select>
-            </label>
+            <MicChoice sound={sound} selection={selection} microphones={microphones} onChoose={(value) => void changeSelection(value)} />
             </Availability>
           </div>
-          <div className="rec__mic-meter" data-cut-rec-mic-meter={typeof peak === 'number' ? 'measured' : 'none'} role="meter" aria-label="Microphone test peak" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter} aria-valuetext={typeof peak === 'number' ? `${peak} dBFS peak from the last test` : 'No measurable signal'}>
-            <span className="rec__mic-meter-fill" style={{ width: `${meter}%` }} />
+          <div data-cut-rec-mic-meter={typeof peak === 'number' ? 'measured' : 'none'}>
+            {/* The test reports dBFS; the shared Meter takes dBFS, so the reading goes in as it is. */}
+            <Meter
+              orientation="horizontal"
+              size="sm"
+              label="Microphone test level"
+              level={typeof peak === 'number' ? peak : -Infinity}
+              valueText={typeof peak === 'number' ? `${peak} dBFS peak from the last test` : 'No measurable signal'}
+            />
           </div>
           <p className="rec__mic-status" data-cut-rec-mic-status={statusKind} data-cut-rec-mic-blocked={blocked?.reason ?? 'none'} aria-live="polite">{selection.status === 'unavailable' ? 'Selected microphone is unavailable. Start is blocked until you choose another input or System Default.' : recordingNotice(blockedNote ?? statusFor(state), 'The microphone is unavailable. Check its connection and system permissions, then test again.')}</p>
+          {permissionMissing && (
+            <div className="rec__mic-privacy">
+              <Button size="sm" data-cut-action="record-mic-privacy-settings" data-cut-rec-permission-settings="microphone" onClick={() => void openPrivacy()}>Open privacy settings</Button>
+              {privacyLine && <Notice tone="info" className="rec__source-note" data-cut-rec-permission-settings-result>{privacyLine}</Notice>}
+            </div>
+          )}
           <Availability rule="record.microphone-choice">
-            <p className="rec__source-note" data-cut-rec-mic-identity-boundary>
+            <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-mic-identity-boundary>
               Choose the microphone you want to record. If it is missing, reconnect it and refresh the sources.
-            </p>
+            </Notice>
           </Availability>
         </div>
       )}
+      </AvailabilityGroup>
     </div>
   )
 }

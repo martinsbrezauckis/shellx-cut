@@ -8,6 +8,7 @@ import test from 'node:test'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
+import { openStripTab } from './lib/openStripTab.mjs'
 
 for (const eventBeforeAppRead of [false, true]) {
 test(`mounted App settles failed reconnect work and fences older Doctor reads behind events (${eventBeforeAppRead ? 'panel starts first' : 'App starts first'})`, async t => {
@@ -54,6 +55,8 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
       send(data) {
         const message = JSON.parse(data)
         if (message.type === 'ui_state') window.__cutUiState = message.state
+        // The engine answers a ui_hello with ui_registered; the page treats its events socket as open only after that answer.
+        if (message.type === 'ui_hello') queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'ui_registered', desktop: false }) }))
       }
       close() {}
     }
@@ -108,7 +111,8 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
   await page.goto(new URL('/__app_lifecycle__', server.resolvedUrls.local[0]).href)
   await (await waitFor(projectRequests, 1)).abort('failed') // transport failure on first resync
   await page.waitForTimeout(50)
-  await page.evaluate(() => window.__cutWs.onopen())
+  // A reconnect: the events socket closes and the page opens a new one (it is "open" again only after the engine's ui_registered answer).
+  await page.evaluate(() => window.__cutWs.onclose())
   await (await waitFor(projectRequests, 2)).fulfill(noProject)
   const initialVerify = await waitFor(verifyRequests, 1)
   if (!eventBeforeAppRead) {
@@ -130,7 +134,7 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
   await page.waitForTimeout(75)
   assert.equal(await page.locator('[data-cut-wizard]').getAttribute('data-cut-env-scanned-at'), 'new-event')
 
-  await page.evaluate(() => window.__cutWs.onopen())
+  await page.evaluate(() => window.__cutWs.onclose())
   await (await waitFor(projectRequests, 3)).fulfill(noProject)
   await (await waitFor(verifyRequests, 2)).abort('failed')
   await (await waitFor(doctorRequests, 2 + doctorOffset)).fulfill({ status: 200, contentType: 'application/json', body: '{bad json' })
@@ -155,34 +159,42 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
   await page.evaluate(() => window.__cutWs.onmessage({ data: JSON.stringify({ type: 'project_changed', open: true }) }))
   await reply(await waitFor(projectRequests, 5), project('Project A'))
   await page.locator('[data-cut-project]').filter({ hasText: 'Project A' }).waitFor()
-  await page.evaluate(() => window.__cutWs.onopen())
+  await page.evaluate(() => window.__cutWs.onclose())
   await reply(await waitFor(projectRequests, 6), project('Project A'))
   const oldVerify = await waitFor(verifyRequests, 3)
+  await waitFor(verifyRequests, 4) // Project A's switch read and its reconnect read are both out
   await page.keyboard.press('Control+z')
   const projectAUndo = await waitFor(navRequests, 3)
   await page.keyboard.press('Control+y')
 
+  const verifyBeforeSwitchToB = verifyRequests.length
   await page.evaluate(() => window.__cutWs.onmessage({ data: JSON.stringify({ type: 'project_changed', open: true }) }))
   const obsoleteSwitch = await waitFor(projectRequests, 7)
   await page.evaluate(() => window.__cutWs.onmessage({ data: JSON.stringify({ type: 'project_changed', open: true }) }))
   await reply(obsoleteSwitch, project('Project Obsolete'))
   await reply(await waitFor(projectRequests, 8), project('Project B'))
   await page.locator('[data-cut-project]').filter({ hasText: 'Project B' }).waitFor()
+  // The switch itself reads the project's saved receipts again (the obsolete switch
+  // before it was superseded and reads nothing): the first new request is Project B's.
+  const switchRead = await waitFor(verifyRequests, verifyBeforeSwitchToB + 1)
   await projectAUndo.abort('failed')
   await reply(oldVerify, receipt('old-project-receipt'))
+  await reply(switchRead, receipt('switch-receipt'))
   await page.waitForTimeout(75)
   assert.match(await page.locator('[data-cut-project]').textContent(), /Project B/)
   assert.doesNotMatch(await page.locator('[data-cut-project]').textContent(), /Obsolete/)
   assert.equal(navRequests.length, 3, 'Project A queued redo cannot run in Project B')
   assert.equal((await page.evaluate(() => window.__cutFeedback)).length, 1, 'Project A failure cannot show feedback in Project B')
 
-  await page.evaluate(() => window.__cutWs.onopen())
+  const verifyBeforeReconnect = verifyRequests.length
+  await page.evaluate(() => window.__cutWs.onclose())
   await reply(await waitFor(projectRequests, 9), project('Project B'))
-  await reply(await waitFor(verifyRequests, 4), receipt('new-project-receipt'))
+  await reply(await waitFor(verifyRequests, verifyBeforeReconnect + 1), receipt('new-project-receipt'))
   await reply(await waitFor(doctorRequests, 3 + doctorOffset), doctor('ok', 'recovered-read'))
   await page.keyboard.press('r')
-  await page.locator('[data-cut-review-tab="receipts"]').click()
+  await openStripTab(page, '[data-cut-review-tab="receipts"]')
   await page.locator('[data-cut-receipt="new-project-receipt"]').waitFor()
+  await page.locator('[data-cut-receipt="switch-receipt"]').waitFor()
   assert.equal(await page.locator('[data-cut-receipt="old-project-receipt"]').count(), 0)
 
   holdNextOps = true
@@ -193,7 +205,7 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
   await reply(await waitFor(projectRequests, 11), project('Project D'))
   await page.locator('[data-cut-project]').filter({ hasText: 'Project D' }).waitFor()
   await reply(staleHistory, { ops: [{ op_id: 'op_000001', verb: 'old.project', ts: '2026-10-10T10:00:00Z', args: {} }], has_more: false })
-  await page.locator('[data-cut-review-tab="ops"]').click()
+  await openStripTab(page, '[data-cut-review-tab="ops"]')
   await page.waitForTimeout(75)
   assert.doesNotMatch(await page.locator('[data-cut-panel="review"]').textContent(), /old\.project/)
 
@@ -225,13 +237,14 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
   assert.deepEqual(await waitFor(downloadRequests, 1), { tool: 'ffmpeg', accept_license: true })
   await page.locator('[data-cut-environment-refresh]').click()
   const pendingDoctor = await waitFor(doctorRequests, 5 + doctorOffset)
-  await page.evaluate(() => window.__cutWs.onopen())
+  await page.evaluate(() => window.__cutWs.onclose())
   const pendingUnmount = await waitFor(projectRequests, 12)
+  const verifyBeforeUnmount = verifyRequests.length
   await page.evaluate(() => window.__cutUnmount())
   await reply(pendingUnmount, project('Project After Unmount'))
   await reply(pendingDoctor, doctor('missing', 'after-unmount'))
   await page.waitForTimeout(75)
-  assert.equal(verifyRequests.length, 4, 'unmounted project pull cannot start receipt recovery')
+  assert.equal(verifyRequests.length, verifyBeforeUnmount, 'unmounted project pull cannot start receipt recovery')
   assert.deepEqual(await page.evaluate(() => window.__cutUnhandled), [])
   assert.deepEqual(pageErrors, [])
 })
@@ -267,7 +280,11 @@ test('shared setup reads keep newer reports and leave post-event refreshes fresh
       static OPEN = 1
       readyState = 1
       constructor() { window.__cutWs = this; queueMicrotask(() => this.onopen?.()) }
-      send() {}
+      send(data) {
+        const message = JSON.parse(data)
+        // The engine answers a ui_hello with ui_registered; the page treats its events socket as open only after that answer.
+        if (message.type === 'ui_hello') queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'ui_registered', desktop: false }) }))
+      }
       close() {}
     }
     window.__scanTimes = []
@@ -377,6 +394,8 @@ test('project switch completion preserves later workspace and panel choices', { 
       send(data) {
         const message = JSON.parse(data)
         if (message.type === 'ui_state') window.__cutUiState = message.state
+        // The engine answers a ui_hello with ui_registered; the page treats its events socket as open only after that answer.
+        if (message.type === 'ui_hello') queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'ui_registered', desktop: false }) }))
       }
       close() {}
     }

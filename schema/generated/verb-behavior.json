@@ -939,7 +939,7 @@
         "idempotency": "request_key",
         "replayability": "replayable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "reversible",
         "facets": []
@@ -1107,7 +1107,7 @@
         "idempotency": "not_applicable",
         "replayability": "not_applicable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "none",
         "facets": []
@@ -1506,7 +1506,7 @@
         "idempotency": "natural",
         "replayability": "not_applicable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "none",
         "facets": []
@@ -5420,7 +5420,7 @@
         "idempotency": "none",
         "replayability": "not_applicable",
         "async_job": "none",
-        "ui_exposure": "human",
+        "ui_exposure": "agent_only",
         "agent_chat": "deny",
         "risk": "external",
         "facets": []
@@ -5736,6 +5736,69 @@
         "replayability": "not_replayable",
         "async_job": "none",
         "ui_exposure": "agent_only",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.theme",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_theme",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.keymap",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_keymap",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.update",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": true,
+          "process": false,
+          "network": true,
+          "ui": true
+        },
+        "dispatch": "ui_update",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "human",
         "agent_chat": "deny",
         "risk": "reversible",
         "facets": []

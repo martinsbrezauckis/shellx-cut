@@ -1,0 +1,221 @@
+/* overlays.css -- the overlays family of the shared components: Menu and Context menu (ds-menu), Popover (ds-pop),
+   Dialog (ds-dialog), Drawer (ds-drawer), Command palette (ds-cmdk), Highlight (ds-hl), the close button (ds-close) and
+   the scrims they sit on (ds-scrim). Tooltip is in base.css, Toast in feedback.css.
+   Owned by the overlays lane only. Builds on base.css: .ds-focusable (focus ring), .ds-greyable (greyed paint), the
+   .ds-layer classes (z-order, the gap and window margin the placement reads), .ds-sr-only. Hover and pressed rules are
+   written  .ds-x:hover:not([aria-disabled="true"])  so the greyed paint is never overridden. Tokens only: the few raw
+   lengths are the component widths of the design contract (dialog 400 / 560 / 760, drawer 420 / 520, palette 600,
+   popover 240 / 280 / 360, menu 192 to 360) that no token names.
+   A label that does not fit is CUT with an ellipsis and its full text is the element's title (menu items, close buttons'
+   tooltips); a reason or a description WRAPS. Nothing leaves its box: every surface limits its own height to the window
+   and scrolls inside. */
+
+/* The close button is the controls family's IconButton (overlays/CloseButton.tsx): no rules of its own. */
+
+/* ---------- scrims: the dark layer behind a dialog, a drawer, the palette ---------- */
+.ds-scrim { box-sizing: border-box; width: 100%; height: 100%; display: flex; background: var(--scrim); }
+.ds-scrim--center { align-items: center; justify-content: center; padding: var(--space-4); }
+.ds-scrim--top { align-items: flex-start; justify-content: center; padding: 13vh var(--space-4) var(--space-4); }
+.ds-scrim--drawer { top: var(--topbar-h); height: calc(100% - var(--topbar-h)); justify-content: flex-end; align-items: stretch; }
+/* a docked drawer: nothing behind it is covered or blocked */
+.ds-scrim--passive { background: transparent; pointer-events: none; }
+.ds-scrim--passive > * { pointer-events: auto; }
+/* a popover's modal backdrop: it only catches the press that closes it */
+.ds-scrim--clear { background: transparent; }
+
+/* ---------- menu and context menu ---------- */
+.ds-menu {
+  box-sizing: border-box; display: flex; flex-direction: column; gap: 0;
+  --ds-float-margin: var(--space-2);
+  min-width: 192px; max-width: min(360px, calc(100vw - 2 * var(--ds-float-margin)));
+  padding: var(--space-1);
+  background: var(--float); color: var(--ink); border: 1px solid var(--hairline-2); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+/* A menu taller than the window scrolls inside (the placement holds it in the window). The cut edge shows a soft shadow where more rows follow: a
+   shadow behind the scrolling rows (`scroll`) that two covers moving WITH the rows (`local`) hide at the very top and bottom, so each shows only
+   while there is more in that direction. Nothing is drawn on a menu that fits. */
+.ds-menu {
+  background-color: var(--float);
+  background-image:
+    linear-gradient(to bottom, var(--float) 30%, transparent),
+    linear-gradient(to top, var(--float) 30%, transparent),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink) 28%, transparent), transparent),
+    linear-gradient(to top, color-mix(in srgb, var(--ink) 28%, transparent), transparent);
+  background-repeat: no-repeat;
+  background-position: top, bottom, top, bottom;
+  background-size: 100% var(--space-5), 100% var(--space-5), 100% var(--space-3), 100% var(--space-3);
+  background-attachment: local, local, scroll, scroll;
+}
+/* The menu's own box takes the focus when it opens (by the pointer, or when it has no item): it must not draw the browser's focus ring around the
+   whole menu. The highlighted ITEM shows where the keyboard is (.ds-menu__item:focus below), as in every desktop menu. */
+.ds-menu:focus, .ds-menu:focus-visible { outline: none; box-shadow: var(--shadow-pop); }
+/* a context menu opens with its corner ON the pointer: no gap */
+.ds-menu--context { --ds-float-offset: 0px; }
+.ds-menu__backdrop { width: 100%; height: 100%; background: transparent; }
+
+.ds-menu__item {
+  box-sizing: border-box; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5) var(--space-2);
+  width: 100%; min-height: var(--control-md); margin: 0; padding: var(--space-1) var(--space-3);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink);
+  font: var(--type-control); text-align: start; cursor: pointer; transition: var(--transition-control);
+}
+.ds-menu--sm .ds-menu__item { min-height: var(--control-sm); }
+.ds-menu__item:hover:not([aria-disabled="true"]), .ds-menu__item:focus, .ds-menu__item[aria-expanded="true"] { background: var(--surface-3); }
+.ds-menu__item:active:not([aria-disabled="true"]) { background: var(--surface-4); }
+.ds-menu__item[aria-checked="true"] { color: var(--cut-ink); }
+.ds-menu__item--danger { color: var(--err); }
+/* an item with a reason line is two lines: the rows around it get the same breathing room two single rows would (one token), and it never shrinks below its content in a capped group */
+.ds-menu__item { flex: none; }
+.ds-menu__item--reason { padding-block: var(--space-2); }
+.ds-menu__item--danger:hover:not([aria-disabled="true"]) { background: var(--err-bg); }
+/* a greyed item keeps its place; its reason is its second line; a refused Enter or click stresses that line */
+.ds-menu__item[data-ds-explained="true"] { background: var(--amber-bg); }
+.ds-menu__item[data-ds-explained="true"] .ds-reason--menu { color: var(--ink); }
+
+.ds-menu__mark, .ds-menu__icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--icon-md); color: var(--ink-2); }
+.ds-menu__mark { color: var(--cut-ink); }
+.ds-menu__dot { width: var(--space-2); height: var(--space-2); }
+.ds-menu__item--danger .ds-menu__icon { color: var(--err); }
+.ds-menu__item[aria-disabled="true"] .ds-menu__icon, .ds-menu__item[aria-disabled="true"] .ds-menu__mark { color: var(--disabled-ink); }
+.ds-menu__text { display: flex; flex-direction: column; gap: var(--space-0_5); flex: 1 1 calc(var(--space-7) * 2); min-width: var(--space-7); } /* the label keeps a few characters even beside a long shortcut */
+.ds-menu__section-group { display: flex; flex-direction: column; }
+/* the one reason of a section: the shared Reason line, set in the menu's own rhythm */
+.ds-menu .ds-reason--menu-section { margin: var(--space-1) var(--space-1_5); padding: var(--space-1_5) var(--space-2); }
+.ds-menu__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-menu__text .ds-reason--menu { white-space: normal; overflow-wrap: anywhere; }
+/* the key cap itself is the controls family's Kbd; these rules only place it */
+/* The key caps stay on the label's line, whatever their number: the menu grows to its max width first, then the label is cut with an ellipsis
+   (its full text is the item's tooltip and, being real text, its accessible name). Never wrapped under the label. */
+.ds-menu__key { flex: none; margin-inline-start: auto; }
+.ds-menu__item[aria-disabled="true"] .ds-kbd { color: var(--disabled-ink); background: transparent; }
+.ds-menu__chevron { flex: none; color: var(--ink-3); }
+
+.ds-menu__sep { flex: none; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--hairline-2); }
+.ds-menu__section {
+  flex: none; padding: var(--space-2) var(--space-3) var(--space-1);
+  font: var(--type-caption-strong); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--ink-3); user-select: none;
+}
+.ds-menu__row { flex: none; padding: var(--space-1) var(--space-3) var(--space-2); }
+/* an inline group: its items sit under its row, indented, and scroll inside when there are many */
+.ds-menu__group {
+  display: flex; flex-direction: column; flex: 0 0 auto;
+  max-height: calc(var(--control-md) * 6); overflow-y: auto; overscroll-behavior: contain;
+  margin: var(--space-0_5) 0 var(--space-1) var(--space-3); border-inline-start: 2px solid var(--hairline-2);
+}
+
+/* ---------- popover ---------- */
+.ds-pop {
+  box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-3);
+  --ds-float-margin: var(--space-2);
+  width: 280px; max-width: calc(100vw - 2 * var(--ds-float-margin)); max-height: calc(100vh - 2 * var(--ds-float-margin)); overflow: auto;
+  padding: var(--space-3);
+  background: var(--float); color: var(--ink); border: 1px solid var(--hairline-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop);
+}
+.ds-pop--sm { width: 240px; }
+.ds-pop--lg { width: 360px; }
+.ds-pop--at { --ds-float-offset: 0px; }
+.ds-pop--centered { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.ds-pop__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.ds-pop__title { flex: 1 1 auto; min-width: 0; margin: 0; font: var(--type-control-strong); overflow-wrap: anywhere; }
+.ds-pop__description { margin: calc(var(--space-2) * -1) 0 0; font: var(--type-caption); color: var(--ink-3); }
+.ds-pop__body { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; font: var(--type-ui); color: var(--ink-2); }
+.ds-pop__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+
+/* ---------- dialog ---------- */
+.ds-dialog {
+  box-sizing: border-box; display: flex; flex-direction: column;
+  width: 560px; max-width: 100%; max-height: 100%; min-height: 0;
+  background: var(--float); color: var(--ink); border: 1px solid var(--hairline-2); border-radius: var(--radius-xl); box-shadow: var(--shadow-modal);
+  animation: ds-dialog-in var(--motion-modal) var(--ease-out) both;
+}
+.ds-dialog--sm { width: 400px; }
+.ds-dialog--lg { width: 760px; }
+.ds-dialog__head { flex: none; display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-2) var(--space-5); }
+.ds-dialog__title { flex: 1 1 auto; min-width: 0; margin: 0; font: var(--type-title); overflow-wrap: anywhere; }
+.ds-dialog__body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-2) var(--space-5) var(--space-4); font: var(--type-ui); color: var(--ink-2); }
+.ds-dialog__description { margin: 0; }
+.ds-dialog__foot { flex: none; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); border-top: 1px solid var(--hairline); }
+.ds-dialog__meta, .ds-dialog__status { margin-inline-end: auto; font: var(--type-caption); color: var(--ink-3); }
+.ds-dialog__status { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--ink-2); transition: var(--transition-control); }
+.ds-dialog__status[data-ds-explained="true"] { background: var(--amber-bg); color: var(--ink); }
+.ds-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+@keyframes ds-dialog-in { from { transform: translateY(var(--space-2)); } to { transform: translateY(0); } }
+
+/* ---------- drawer ---------- */
+.ds-drawer {
+  box-sizing: border-box; display: flex; flex-direction: column;
+  width: min(420px, 100%); height: 100%; min-height: 0;
+  background: var(--surface); color: var(--ink); border-inline-start: 1px solid var(--hairline-2); box-shadow: var(--shadow-modal);
+  animation: ds-drawer-in var(--motion-panel) var(--ease-ios) both;
+}
+.ds-drawer--lg { width: min(520px, 100%); }
+.ds-drawer__head { flex: none; display: flex; align-items: flex-start; gap: var(--space-2); min-height: var(--panelhead-h); padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4); border-bottom: 1px solid var(--hairline); }
+.ds-drawer__heading { flex: 1 1 auto; min-width: 0; align-self: center; }
+.ds-drawer__title { margin: 0; font: var(--type-title); overflow-wrap: anywhere; }
+.ds-drawer__description { margin: var(--space-0_5) 0 0; font: var(--type-caption); color: var(--ink-3); }
+.ds-drawer__head-actions { flex: none; display: flex; align-items: center; gap: var(--space-2); }
+.ds-drawer__body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
+.ds-drawer__foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--hairline); background: var(--surface); }
+@keyframes ds-drawer-in { from { transform: translateX(var(--space-3)); } to { transform: translateX(0); } }
+
+/* ---------- command palette: the menu item's grammar in a combobox ---------- */
+.ds-cmdk {
+  box-sizing: border-box; display: flex; flex-direction: column; width: 600px; max-width: 100%; max-height: 56vh; overflow: hidden;
+  background: var(--float); color: var(--ink); border: 1px solid var(--hairline-2); border-radius: var(--radius-xl); box-shadow: var(--shadow-modal);
+}
+.ds-cmdk__input-row { flex: none; display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-lg); padding: var(--space-1) var(--space-4); border-bottom: 1px solid var(--hairline); }
+.ds-cmdk__search { color: var(--ink-3); }
+.ds-cmdk__input { flex: 1 1 auto; min-width: 0; height: var(--control-md); padding: 0; border: 0; background: transparent; color: var(--ink); font: var(--type-body); }
+.ds-cmdk__input::placeholder { color: var(--ink-3); }
+.ds-cmdk__list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1); overscroll-behavior: contain; }
+.ds-cmdk__row { box-sizing: border-box; display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm); color: var(--ink); font: var(--type-control); cursor: pointer; }
+.ds-cmdk__row[data-active="true"] { background: var(--cut-dim); }
+.ds-cmdk__row[data-ds-explained="true"] { background: var(--amber-bg); }
+.ds-cmdk__icon { display: inline-flex; flex: none; color: var(--ink-3); }
+.ds-cmdk__row[data-active="true"] .ds-cmdk__icon { color: var(--cut-ink); }
+.ds-cmdk__row[aria-disabled="true"] .ds-cmdk__icon { color: var(--disabled-ink); }
+.ds-cmdk__main { display: flex; flex-direction: column; gap: var(--space-0_5); flex: 1 1 auto; min-width: 0; }
+.ds-cmdk__label { min-width: 0; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-cmdk__description { min-width: 0; font: var(--type-caption); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-cmdk__row[data-active="true"] .ds-cmdk__description { color: var(--ink-2); }
+.ds-cmdk__main .ds-reason--menu { white-space: normal; overflow-wrap: anywhere; }
+.ds-cmdk__meta { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.ds-cmdk__group { font: var(--type-mono-micro-strong); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--ink-3); }
+.ds-cmdk__key { flex: none; }
+.ds-cmdk__row[aria-disabled="true"] .ds-kbd { color: var(--disabled-ink); background: transparent; }
+.ds-cmdk__empty { padding: var(--space-6) var(--space-4); text-align: center; font: var(--type-ui); color: var(--ink-3); }
+.ds-cmdk__foot { flex: none; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--hairline); font: var(--type-caption); color: var(--ink-3); }
+
+/* ---------- highlight: the guide overlay (lets every press through; only the chip's close button takes one) ---------- */
+.ds-hl { width: 100%; height: 100%; pointer-events: none; }
+.ds-hl__ring {
+  position: fixed; box-sizing: border-box; border: var(--focus-width) solid var(--cut); border-radius: var(--radius-md); pointer-events: none;
+  box-shadow: 0 0 0 var(--space-0_5) var(--cut-glow), 0 0 var(--space-3) var(--space-0_5) var(--cut-glow);
+  animation: ds-hl-pulse var(--pulse-duration) ease-in-out infinite;
+}
+@keyframes ds-hl-pulse {
+  0%, 100% { box-shadow: 0 0 0 var(--space-0_5) var(--cut-glow), 0 0 var(--space-3) var(--space-0_5) var(--cut-glow); }
+  50% { box-shadow: 0 0 0 var(--space-1) var(--cut-glow), 0 0 var(--space-4) var(--space-1) var(--cut-glow); }
+}
+.ds-hl__chip {
+  position: fixed; box-sizing: border-box; display: flex; align-items: flex-start; gap: var(--space-2); max-width: min(300px, calc(100vw - 2 * var(--space-2)));
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--float); color: var(--ink); border: 1px solid var(--cut); border-inline-start: var(--space-1) solid var(--cut); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop); pointer-events: auto; animation: ds-hl-chip-in var(--motion-base) var(--ease-out) both;
+}
+.ds-hl--missing .ds-hl__chip { top: 50%; left: 50%; transform: translate(-50%, -50%); animation: none; }
+.ds-hl__copy { flex: 1 1 auto; min-width: 0; }
+.ds-hl__label { font: var(--type-control-strong); overflow-wrap: anywhere; }
+.ds-hl__description { margin-top: var(--space-0_5); font: var(--type-caption); color: var(--ink-3); overflow-wrap: anywhere; }
+.ds-hl__close { order: 2; }
+/* the component sheet draws the guide inside a box: the same ring and chip, placed in that box */
+.ds-hl--inline { position: relative; width: 100%; height: calc(var(--control-lg) * 4); overflow: hidden; }
+.ds-hl--inline .ds-hl__ring, .ds-hl--inline .ds-hl__chip { position: absolute; }
+@keyframes ds-hl-chip-in { from { transform: translateY(var(--space-1)); } to { transform: translateY(0); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-dialog, .ds-drawer, .ds-hl__chip { animation: none; }
+  .ds-hl__ring { animation: none; }
+}

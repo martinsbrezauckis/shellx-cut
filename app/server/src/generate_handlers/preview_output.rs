@@ -26,9 +26,9 @@ pub(super) fn copy_motion_preview(
         std::fs::copy(source, &target).map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                "copy Motion preview into served frames dir",
+                "Could not save the Motion preview",
                 e.to_string(),
-            )
+            ).with_suggested_action("Check disk space and write access to the project folder, then request the preview again.")
         })?;
     }
     Ok(target)

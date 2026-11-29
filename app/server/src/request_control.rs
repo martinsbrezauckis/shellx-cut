@@ -97,8 +97,9 @@ fn take_string(object: &mut Map<String, Value>, key: &str) -> Result<Option<Stri
         Some(_) => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{key} must be a string"),
-            "the shared mutation-control schema requires a JSON string",
-        )),
+            format!("{key} is not a string"),
+        )
+        .with_suggested_action(format!("Pass {key} as a string and try again."))),
     }
 }
 

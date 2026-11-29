@@ -79,7 +79,7 @@
     {
       "name": "transcript.cut_words",
       "domain": "transcript",
-      "description": "Ripple-cut audio+video for a word index range [start_idx, end_idx] (inclusive). Cuts at word boundaries, NEVER inside a word — boundaries padded to word edges ±40ms. By default the span is cut everywhere the asset appears on the timeline (all clips). Pass `clip` (a clip id, e.g. from transcript.timeline) to scope the cut to THAT clip's timeline window AND its linked audio clip only — the SELECTED-CLIP workflow, so trimming a word in one reused clip does not also cut the asset's other clips.",
+      "description": "Ripple-cut audio+video for a word index range [start_idx, end_idx] (inclusive). Cuts at word boundaries, NEVER inside a word — boundaries padded to word edges ±40ms. By default the span is cut everywhere the asset appears on the timeline (all clips). Pass `clip` (a clip id, e.g. from transcript.timeline) to scope the cut to THAT clip's timeline window AND its linked audio clip only — the SELECTED-CLIP workflow, so trimming a word in one reused clip does not also cut the asset's other clips. A ripple is refused while it would move clips on a locked track.",
       "args": {
         "type": "object",
         "required": [

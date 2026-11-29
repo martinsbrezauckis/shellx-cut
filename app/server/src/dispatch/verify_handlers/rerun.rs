@@ -84,8 +84,9 @@ pub(crate) async fn retry_verify_rerun(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no job '{source_job_id}'"),
-            "select a job returned by jobs.list",
+            "this job id is absent from the current jobs list",
         )
+        .with_suggested_action("Call jobs.list and choose the verify.rerun job you want to retry.")
     })?;
     if record.kind != "verify-rerun" {
         return Err(retry_conflict(

@@ -26,9 +26,10 @@ impl ProjectStore {
         validate_snapshot(&snapshot, manifest_path).map_err(|message| {
             CutError::new(
                 codes::INVALID_ARGS,
-                "portable project snapshot is invalid",
+                "The project copy cannot be opened",
                 message,
             )
+            .with_suggested_action("Create the project copy again from the original project, or restore a trusted earlier copy.")
         })?;
         let rec = OpRecord {
             op_id: self.log.next_id()?,
@@ -175,5 +176,6 @@ mod tests {
             .record_portable_snapshot(snapshot, "package.manifest.json", Actor::system())
             .unwrap_err();
         assert_eq!(error.code, codes::INVALID_ARGS);
+        assert_eq!(error.suggested_action.as_deref(), Some("Create the project copy again from the original project, or restore a trusted earlier copy."));
     }
 }

@@ -1,10 +1,14 @@
 import { useMemo, type MouseEvent } from 'react'
+import { Button } from '../../ds/controls'
 import type { WordSpan } from '../../lib/client'
 import type { CutSpan } from '../Review/shared'
 import { cutWordsByIndex } from './cutWordProjection'
+import { Hint } from '../../components/Hint'
 
 interface AssetWordsProps {
   assetId: string
+  /** The file name a person knows this source by; the id stays in data-cut-*. */
+  assetLabel?: string
   words: WordSpan[]
   cuts: CutSpan[]
   /** Non-destructive mute ranges (SOURCE ms, union across the asset's audio
@@ -32,6 +36,7 @@ const inRange = (idx: number, r: [number, number] | null) => !!r && idx >= r[0] 
 
 export default function AssetWords({
   assetId,
+  assetLabel,
   words,
   cuts,
   muted,
@@ -72,7 +77,7 @@ export default function AssetWords({
       .filter(Boolean)
       .join(' ')
     return (
-      <span
+      <Hint
         key={w.idx}
         className={cls}
         data-cut-action="word"
@@ -81,7 +86,7 @@ export default function AssetWords({
         data-cut-word={`${assetId}:${w.idx}`}
         {...(isMuted ? { 'data-cut-word-muted': `${assetId}:${w.idx}` } : {})}
         {...(isIgnored ? { 'data-cut-word-ignored': `${assetId}:${w.idx}` } : {})}
-        title={
+        tip={
           isIgnored
             ? 'ignored for captions/reels — select and Unignore to restore'
             : isMuted
@@ -98,14 +103,14 @@ export default function AssetWords({
         }}
       >
         {w.word}{' '}
-      </span>
+      </Hint>
     )
   }
 
   if (words.length === 0) {
     return (
       <div className="tx__asset" data-cut-transcript={assetId}>
-        <div className="tx__asset-header">{assetId}</div>
+        <Hint as="div" describe={false} className="tx__asset-header" tip={assetId}>{assetLabel || assetId}</Hint>
         <p className="tx__flow tx__flow--empty" data-cut-transcript-empty={assetId}>
           No speech was found in this clip.
         </p>
@@ -115,19 +120,21 @@ export default function AssetWords({
 
   return (
     <div className="tx__asset" data-cut-transcript={assetId}>
-      <div className="tx__asset-header">{assetId}</div>
+      <Hint as="div" describe={false} className="tx__asset-header" tip={assetId}>{assetLabel || assetId}</Hint>
       <p className="tx__flow">
         {groups.map((g, i) =>
           g.op ? (
-            <span
+            <Hint
               key={`${g.op.opId}-${i}`}
               className="tx-removed"
               data-op-id={g.op.opId}
               data-cut-removed={g.op.opId}
-              title={g.op.rationale ? `${g.op.opId} — ${g.op.rationale}` : g.op.opId}
+              tip={g.op.rationale ? `${g.op.opId} — ${g.op.rationale}` : g.op.opId}
             >
               {g.words.map((w) => renderWord(w, true))}
-              <button
+              <Button
+                variant="quiet"
+                size="sm"
                 className="tx-restore"
                 data-cut-action="restore"
                 data-cut-op={g.op.opId}
@@ -135,8 +142,8 @@ export default function AssetWords({
                 onClick={() => onRestore(g.op!.opId)}
               >
                 Restore
-              </button>
-            </span>
+              </Button>
+            </Hint>
           ) : (
             g.words.map((w) => renderWord(w, false))
           ),

@@ -1,11 +1,17 @@
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import type { DoctorCard } from '../../lib/doctor'
+
+export function matteDoctorFailureText(error: { message?: string | null; suggested_action?: string | null } | null | undefined): string {
+  return messageWithNextStep(error, 'Could not check background removal. Try again.')
+}
 
 type ProbeState = 'probing' | 'error' | 'absent' | 'ready'
 
 /** Own this drawer's Doctor reads, including late replies after a project switch. */
 export function useMatteDoctor(projectOrigin: string | null) {
+  const [probeError, setProbeError] = useState<string | null>(null)
   const [readState, setReadState] = useState<ProbeState>('probing')
   const [readPremiumCard, setPremiumCard] = useState<DoctorCard | null>(null)
   const [docHint, setDocHint] = useState<string | null>(null)
@@ -29,6 +35,7 @@ export function useMatteDoctor(projectOrigin: string | null) {
       const reply = await callVerb('system.doctor', refresh ? { refresh: true } : {})
       if (!current()) return
       if (!reply.ok) {
+        setProbeError(matteDoctorFailureText(reply.error))
         setPremiumCard(null)
         setResultOwner({ origin, generation })
         setReadState('error')
@@ -38,17 +45,20 @@ export function useMatteDoctor(projectOrigin: string | null) {
       const matte = cards.find((card) => card.id === 'matte')
       const premium = cards.find((card) => card.id === 'matte_premium')
       if (!matte) {
+        setProbeError('Background removal was not included in the check. Check again.')
         setPremiumCard(null)
         setResultOwner({ origin, generation })
         setReadState('error')
         return
       }
+      setProbeError(null)
       setPremiumCard(premium ?? null)
       setDocHint(matte.hint ?? null)
       setResultOwner({ origin, generation })
       setReadState(matte.status === 'ok' ? 'ready' : 'absent')
-    } catch {
+    } catch (error) {
       if (!current()) return
+      setProbeError(error instanceof Error ? matteDoctorFailureText(error) : 'Could not check background removal. Check the connection and try again.')
       setPremiumCard(null)
       setResultOwner({ origin, generation })
       setReadState('error')
@@ -71,6 +81,7 @@ export function useMatteDoctor(projectOrigin: string | null) {
     premiumReady: resultCurrent && readPremiumCard?.status === 'ok',
     premiumCard: resultCurrent ? readPremiumCard : null,
     docHint: resultCurrent ? docHint : null,
+    probeError: resultCurrent ? probeError : null,
     probe,
     currentScope,
   }

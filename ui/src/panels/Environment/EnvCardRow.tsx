@@ -1,4 +1,7 @@
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { useState } from 'react'
+import { useSettingsCardArrival } from './useSettingsCardArrival'
+import { displayMediaPath } from '../../lib/mediaPath'
 import { callVerb } from '../../lib/client'
 import {
   cardLabel,
@@ -17,8 +20,12 @@ import {
   unavailableFeatures,
   type DoctorCard,
 } from '../../lib/doctor'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
 import { pickFfmpeg } from '../../lib/tauri'
+import { Badge, Button } from '../../ds/controls'
+import { Card, Disclosure, FactList } from '../../ds/containers'
+import { Notice, Progress } from '../../ds/feedback'
+import { personSafeHint } from './settingsModel'
 import { encoderSizeRows, softwareExportHint } from './gpuHint'
 import FfmpegSetupGuide, { FfmpegDownloadConsent } from './FfmpegSetupGuide'
 import NeededFor from './NeededFor'
@@ -26,7 +33,9 @@ import type { RequirementTool } from '../../lib/doctor'
 import { ServiceRuntimeActions, ServiceRuntimeDetail } from './ServiceRuntime'
 import { SttModelControl } from './SttModelControl'
 import { useEnvironmentSetupJob } from './useEnvironmentSetupJob'
-
+export function ffmpegFailureText(error: { message?: string | null; suggested_action?: string | null } | null | undefined): string {
+  return messageWithNextStep(error, 'Could not change the video tool.')
+}
 /** Status -> display token (label + color class). Fixed family semantics. */
 function statusChip(card: DoctorCard): { label: string; cls: string } {
   const status = environmentCardStatus(card)
@@ -42,6 +51,9 @@ function statusChip(card: DoctorCard): { label: string; cls: string } {
       : card.details?.hardware_available === true
         ? { label: 'Needs attention', cls: 'env-st--degraded' }
         : { label: 'Ready', cls: 'env-st--ok' }
+  }
+  if (card.id === 'matte_premium' && card.details?.installed !== true && premiumMatteAvailability(card) === 'hardware-unavailable') {
+    return { label: 'Not supported on this system', cls: 'env-st--unknown' }
   }
   if (status === 'unknown') {
     return card.kind === 'service'
@@ -60,7 +72,6 @@ function statusChip(card: DoctorCard): { label: string; cls: string } {
         : { label: 'Needs setup', cls: 'env-st--missing' }
   }
 }
-
 function compactFact(card: DoctorCard): string | null {
   if (card.id === 'gpu-encode' && card.details?.ffmpeg_missing === true) return null
   if (card.id === 'gpu-encode') {
@@ -131,8 +142,7 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
   const rows: Array<[string, string]> = []
   if (card.version) rows.push(['Version', card.version])
   if (card.source && card.source !== 'missing') rows.push(['Source', card.source])
-  const tier = card.kind === 'perception' ? String(card.details?.tier ?? '') : ''
-  if (tier) rows.push(['Tier', tier])
+  if (card.kind === 'perception' && card.details?.tier) rows.push(['Tier', String(card.details.tier)])
   if (card.kind === 'service') {
     if (card.details?.model != null) rows.push(['Model', String(card.details.model)])
     rows.push(['Runner', card.details?.runner_available ? 'available' : 'not found'])
@@ -140,7 +150,7 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
     rows.push(['Secret', card.details?.secret_set ? 'set' : 'none'])
   }
   if (card.id === 'perception') {
-    if (card.details?.python != null) rows.push(['Runtime', String(card.details.python)])
+    if (card.details?.python != null) rows.push(['Runtime', displayMediaPath(String(card.details.python))])
     if (card.details?.stt_model != null) rows.push(['Model', String(card.details.stt_model)])
   }
   // Why this build is the one in use (details.selection, set by the engine).
@@ -152,30 +162,34 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
     rows.push(['Uninstalling ShellX Cut', 'keeps it (it belongs to Windows)'])
   }
   if (card.id === 'gpu-encode') {
-    if (card.details?.override_setting != null) rows.push(['Selected ffmpeg', String(card.details.override_setting)])
-    if (card.details?.resolved != null) rows.push(['Resolved ffmpeg', String(card.details.resolved)])
+    if (card.details?.override_setting != null) rows.push(['Selected ffmpeg', displayMediaPath(String(card.details.override_setting))])
+    if (card.details?.resolved != null) rows.push(['Resolved ffmpeg', displayMediaPath(String(card.details.resolved))])
     if (typeof card.details?.hardware_detail === 'string') rows.push(['ffmpeg said', card.details.hardware_detail])
     rows.push(...encoderSizeRows(card.details))
   }
-  if (card.hint) rows.push(['Diagnostic hint', card.hint])
+  const hint = personSafeHint(card)
+  if (hint) rows.push(['Diagnostic hint', hint])
   return rows
 }
 
 function AdvancedDetails({ card, rows }: { card: DoctorCard; rows: Array<[string, string]> }) {
   if (rows.length === 0) return null
   return (
-    <details className="env-advanced" data-cut-env-advanced={card.id}>
-      <summary className="env-advanced-summary" data-cut-env-advanced-toggle={card.id}>Advanced details</summary>
-      <dl className="env-advanced-list">
-        {rows.map(([k, v]) => (
-          <div className="env-advanced-row" key={`${k}:${v}`}>
-            <dt>{k}</dt>
-            <dd title={v}>{v}</dd>
-          </div>
-        ))}
-      </dl>
-    </details>
+    <Disclosure
+      variant="details"
+      keepMounted
+      title="Advanced details"
+      className="env-advanced"
+      data-cut-env-advanced-toggle={card.id}
+      containerProps={{ 'data-cut-env-advanced': card.id }}
+    >
+      <FactList className="env-advanced-list" data-cut-env-advanced-list={card.id} items={rows.map(([k, v]) => ({ key: `${k}:${v}`, label: k, value: v, mono: true }))} />
+    </Disclosure>
   )
+}
+
+const BADGE_STATUS: Record<string, 'success' | 'review' | 'error' | 'neutral'> = {
+  'env-st--ok': 'success', 'env-st--degraded': 'review', 'env-st--missing': 'error', 'env-st--unknown': 'neutral',
 }
 
 export default function EnvCardRow({
@@ -193,10 +207,15 @@ export default function EnvCardRow({
   requirements?: RequirementTool[]
 }) {
   const { title, role } = cardLabel(card)
+  const rowRef = useSettingsCardArrival<HTMLElement>(card.id, title, role)
   const presentationStatus = environmentCardStatus(card)
   const chip = statusChip(card)
   const gpuSoftwareOnly = card.id === 'gpu-encode' && card.details?.hardware_available !== true
-  const { job, runJob } = useEnvironmentSetupJob(onChanged)
+  const setupKind = card.id === 'matte' || card.id === 'matte_premium' ? 'setup_matte' : card.id === 'perception' ? 'setup_perception' : undefined
+  const { job, runJob } = useEnvironmentSetupJob(onChanged, setupKind)
+  const setupAction = `environment-setup-${card.id}`
+  const setupAnswer = useControl(setupAction, { 'operation.running': job.busy })
+  const setupAvailability = setupAnswer.state === 'ready' ? setupAnswer : { ...setupAnswer, reason: job.err ?? setupAnswer.reason }
   const overrideSetting =
     card.id === 'gpu-encode' ? ((card.details?.override_setting as string | null) ?? null) : null
   const chosenMissing = card.id === 'gpu-encode' && card.details?.chosen_missing === true
@@ -207,25 +226,25 @@ export default function EnvCardRow({
   const fact = compactFact(card)
   const hint = compactHint(card)
   const details = advancedRows(card)
-
   const setFfmpeg = async (path: string | null) => {
     setFfBusy(true); setFfNote(null)
-    const r = await callVerb('system.set_ffmpeg', { path })
-    setFfBusy(false)
-    if (!r.ok) { setFfNote(r.error?.message ?? 'Could not change the video tool.'); return }
-    if (path && (r.result as { restart_required?: boolean })?.restart_required) {
-      setFfNote('Set — restart ShellX Cut to apply.')
-    }
-    onChanged()
+    try {
+      const r = await callVerb('system.set_ffmpeg', { path })
+      if (!r.ok) { setFfNote(ffmpegFailureText(r.error)); return }
+      if (path && (r.result as { restart_required?: boolean })?.restart_required) {
+        setFfNote('Set — restart ShellX Cut to apply.')
+      }
+      onChanged()
+    } catch {
+      setFfNote('Could not reach the program. Check the connection and try again.')
+    } finally { setFfBusy(false) }
   }
-
   const chooser = useAvailability('shell.desktop')
   const onChangeFfmpeg = async () => {
     if (chooser.state === 'absent') { setFfNote(availabilitySentence('shell.desktop')); return }
     const p = await pickFfmpeg()
     if (p) await setFfmpeg(p)
   }
-
   const onDownload = () =>
     void runJob(() => fetchTool(card.id === 'vc-runtime' ? 'vc-runtime' : 'ffmpeg'), 'could not start the download')
   const onSetupPerception = () =>
@@ -235,86 +254,83 @@ export default function EnvCardRow({
       () => setupMatte(card.id === 'matte_premium' ? 'matanyone' : 'rvm'),
       'could not start background-removal setup',
     )
-  const openServiceSetup = (_id: string) => setServiceSetupOpen(true)
-
+  const openServiceSetup = () => setServiceSetupOpen(true)
+  const cardStatus = ({ ok: 'ok', degraded: 'review', missing: 'error' } as Record<string, 'ok' | 'review' | 'error'>)[presentationStatus]
   return (
-    <div
+    <Card
+      ref={rowRef}
+      tabIndex={-1}
+      variant={cardStatus ? 'status' : 'standard'}
+      status={cardStatus}
       className={`env-row env-row--${gpuSoftwareOnly ? 'unknown' : presentationStatus}`}
       data-cut-env-card={card.id}
       data-cut-env-status={presentationStatus}
-    >
-      <span className={`env-st ${chip.cls}`} data-cut-env-statuschip={presentationStatus}>
-        {chip.label}
-      </span>
-
-      <div className="env-row-id">
-        <span className="env-row-title" data-cut-env-title={card.id}>{title}</span>
-        {role && <span className="env-row-role">{role}</span>}
-      </div>
-
-      <div className="env-row-facts">
-        {fact && <span className="env-fact env-fact--summary" data-cut-env-fact>{fact}</span>}
-      </div>
-
+      title={<span className="env-row-title" data-cut-env-title={card.id}>{title}</span>}
+      badge={<Badge status={BADGE_STATUS[chip.cls.replace(/^env-st /, '')] ?? 'neutral'} data-cut-env-statuschip={presentationStatus}>{chip.label}</Badge>}
+      actions={(
       <div className="env-row-action">
         <ServiceRuntimeActions
           card={card}
           busy={job.busy}
           onOpenSetup={openServiceSetup}
         />
-        {!job.busy && hasFetchAction(card, os, arch) && (
-          <button
-            className="env-btn env-btn--primary env-btn--sm"
+        {hasFetchAction(card, os, arch) && (
+          <Button
+            size="sm"
+            data-cut-action={setupAction}
             data-cut-env-download={card.id}
+            availability={setupAvailability}
             onClick={onDownload}
-            title={
+            tooltip={
               card.id === 'vc-runtime'
                 ? "Download Microsoft's installer from Microsoft and run it (Windows asks for administrator permission)"
                 : offer ? `Download FFmpeg from ${offer.publisher}` : 'Download verified video-processing tools'
             }
           >
             {card.id === 'vc-runtime' ? 'Install' : 'Download'}
-          </button>
+          </Button>
         )}
-        {!job.busy && hasSetupAction(card) && (
-          <button
-            className="env-btn env-btn--primary env-btn--sm"
+        {hasSetupAction(card) && (
+          <Button
+            size="sm"
+            data-cut-action={setupAction}
             data-cut-env-setup-perception={card.id}
+            availability={setupAvailability}
+            tooltip="Install captions and transcription tools (takes a few minutes)"
             onClick={onSetupPerception}
-              title="Install captions and transcription tools (takes a few minutes)"
-            >
+          >
             Install captions
-          </button>
+          </Button>
         )}
-        {!job.busy && (hasMatteSetupAction(card) || (card.id === 'matte_premium' && card.details?.setup_supported === false)) && (
-          <button
-            className="env-btn env-btn--primary env-btn--sm"
+        {hasMatteSetupAction(card) && (
+          <Button
+            size="sm"
+            data-cut-action={setupAction}
             data-cut-env-setup-matte={card.id}
-            disabled={card.details?.setup_supported === false} onClick={onSetupMatte}
-            title={card.details?.setup_supported === false ? card.hint :
-              card.id === 'matte_premium'
-                ? 'Install premium background removal (NVIDIA GPU; models: 141 MB + 323 MB + 323 MB, plus several GB for tools; non-commercial license)'
-                : 'Install standard background removal (~14 MB, runs on your device)'
-            }
+            availability={setupAvailability}
+            onClick={onSetupMatte}
+            tooltip={card.id === 'matte_premium'
+              ? 'Install premium background removal (NVIDIA GPU; models: 141 MB + 323 MB + 323 MB, plus several GB for tools; non-commercial license)'
+              : 'Install standard background removal (~14 MB, runs on your device)'}
           >
             {card.id === 'matte_premium' ? 'Install premium' : 'Install (~14 MB)'}
-          </button>
+          </Button>
         )}
         {!job.busy && card.kind !== 'service' && presentationStatus === 'unknown' && (
-          <button
-            className="env-btn env-btn--sm"
+          <Button
+            size="sm"
             data-cut-env-rescan={card.id}
             onClick={onChanged}
-            title={
-              card.kind === 'service'
-                ? 'Re-check whether this optional service is reachable (start it, or set its endpoint, then re-scan)'
-                : "Re-check this dependency — the last check timed out, so it couldn't be verified"
-            }
+            tooltip="Re-check this dependency — the last check timed out, so it couldn't be verified"
           >
             Re-scan
-          </button>
+          </Button>
         )}
       </div>
+      )}
+    >
+      {role && <span className="env-row-role">{role}</span>}
+      {fact && <div className="env-row-facts"><span className="env-fact env-fact--summary" data-cut-env-fact>{fact}</span></div>}
 
       <ServiceRuntimeDetail
         card={card}
@@ -328,19 +344,18 @@ export default function EnvCardRow({
       {hint || job.busy || job.err || details.length > 0 ? (
         <div className="env-row-detail">
           {hint && !job.busy && !job.err && (
-            <div className="env-card-hint" data-cut-env-hint>{hint}</div>
+            <Notice tone="info" form="inline" className="env-card-hint" data-cut-env-hint>{hint}</Notice>
           )}
           {job.busy && (
-            <div className="env-card-progress" data-cut-env-progress={job.pct ?? 0}>
-              <div className="env-progress-track">
-                <div className="env-progress-fill" style={{ width: `${job.pct ?? 0}%` }} />
-              </div>
-              <span className="env-progress-label">
-                {job.msg ? `${job.msg} · ${job.pct ?? 0}%` : `${job.pct ?? 0}%`}
-              </span>
-            </div>
+            <Progress
+              wrapLabel
+              className="env-card-progress"
+              data-cut-env-progress={job.pct ?? 0}
+              value={job.pct ?? 0}
+              label={job.msg ?? 'Installing'}
+            />
           )}
-          {job.err && <div className="env-card-err" data-cut-env-error>{job.err}</div>}
+          {job.err && <Notice tone="error" form="inline" className="env-card-err" data-cut-env-error>{job.err}</Notice>}
           <AdvancedDetails card={card} rows={details} />
         </div>
       ) : null}
@@ -351,21 +366,18 @@ export default function EnvCardRow({
           <div className="env-ff-note">{card.details.about}</div>
         </div>
       )}
-
       {needsManualFfmpegSetup(card) && (() => {
         const guide = ffmpegSetupGuide(card)
         return guide ? <FfmpegSetupGuide guide={guide} onChanged={onChanged} otherWays={!!offer} /> : null
       })()}
 
       <SttModelControl card={card} onChanged={onChanged} />
-
       {card.id === 'gpu-encode' && (
         <div className="env-row-detail env-ff" data-cut-env-ffmpeg-control>
           {typeof card.details?.enable_help === 'string' && (
-            <details className="env-disclosure" data-cut-env-gpu-help>
-              <summary className="env-disclosure-summary" data-cut-env-gpu-help-toggle>How to enable faster exports</summary>
+            <Disclosure variant="details" title="How to enable faster exports" data-cut-env-gpu-help-toggle containerProps={{ 'data-cut-env-gpu-help': '' }}>
               <p className="env-disclosure-body">{String(card.details.enable_help)}</p>
-            </details>
+            </Disclosure>
           )}
           <div className="env-ff-row">
             <span className="env-ff-label">
@@ -373,13 +385,13 @@ export default function EnvCardRow({
             </span>
             {(!overrideSetting || chosenMissing) && (
               <Availability rule="shell.desktop">
-                <button className="env-btn env-btn--sm" data-cut-action="settings-video-tool-change" data-cut-env-ffmpeg-change
-                  onClick={() => void onChangeFfmpeg()} disabled={ffBusy}
-                  title="Choose a different video-processing tool">Choose tool…</button>
+                <Button size="sm" data-cut-action="settings-video-tool-change" data-cut-env-ffmpeg-change
+                  busy={ffBusy} onClick={() => void onChangeFfmpeg()}
+                  tooltip="Choose a different video-processing tool">Choose tool…</Button>
               </Availability>
             )}
             {overrideSetting && (
-              <button className="env-btn env-btn--sm" data-cut-env-ffmpeg-auto onClick={() => void setFfmpeg(null)} disabled={ffBusy}>Use automatic</button>
+              <Button size="sm" data-cut-env-ffmpeg-auto busy={ffBusy} onClick={() => void setFfmpeg(null)}>Use automatic</Button>
             )}
           </div>
           {ffNote && <div className="env-ff-note" data-cut-env-ffmpeg-note>{ffNote}</div>}
@@ -395,6 +407,6 @@ export default function EnvCardRow({
           </div>
         </div>
       )}
-    </div>
+    </Card>
   )
 }

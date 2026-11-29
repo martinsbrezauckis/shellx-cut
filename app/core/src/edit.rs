@@ -227,6 +227,9 @@ pub fn split_pinned(
             codes::INVALID_ARGS,
             "cannot split a caption track",
             "caption clips are managed via captions.* verbs",
+        )
+        .with_suggested_action(
+            "call captions.set_range to change a caption's timing; use edit.split on a media track",
         ));
     }
     let mut cursor: u64 = 0;
@@ -318,6 +321,9 @@ pub fn split_pinned(
                     format!("position {at_ms}ms is inside a gap on '{track}'"),
                     "gaps have no content to split",
                 )
+                .with_suggested_action(
+                    "move at_ms onto a media clip on this track, then call edit.split again",
+                )
                 .with_at_ms(at_ms)),
                 Clip::Caption(_) => Err(caption_on_non_caption_track(track)),
             };
@@ -375,8 +381,9 @@ pub fn ripple_delete_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("range_ms [{a}, {b}) is empty or inverted"),
-            "range start must be strictly less than range end",
-        ));
+            "the selected range begins at or after its end",
+        )
+        .with_suggested_action("pass range_ms with a start before its end to edit.ripple_delete"));
     }
     // Cursor into pinned_split_clips: each surviving-both-halves split consumes
     // the next pinned id (replay path) or allocates positionally (live path).
@@ -611,8 +618,9 @@ pub fn trim(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("trim would make clip '{clip_id}' empty ([{new_in}, {new_out}))"),
-                    "src_in_ms must be strictly less than src_out_ms",
+                    "the requested source in point is at or after the out point",
                 )
+                .with_suggested_action("pass src_in_ms before src_out_ms to edit.trim so the clip keeps source content")
                 .with_clip(clip_id));
             }
             crate::keyframe_window::trim_in(c, new_in);
@@ -625,6 +633,9 @@ pub fn trim(
                 codes::INVALID_ARGS,
                 format!("'{clip_id}' is not a media clip"),
                 "trim adjusts media source ranges; captions are edited via captions.* verbs",
+            )
+            .with_suggested_action(
+                "select a media clip for edit.trim, or use captions.set_range for a caption",
             )
             .with_clip(clip_id))
         }
@@ -643,6 +654,9 @@ pub fn trim(
                 codes::INVALID_ARGS,
                 format!("src_out_ms {new_out} exceeds asset duration {d}ms"),
                 format!("asset '{asset}' is only {d}ms long"),
+            )
+            .with_suggested_action(
+                "reduce src_out_ms in edit.trim to at most this asset's duration",
             )
             .with_clip(clip_id));
         }
@@ -714,6 +728,9 @@ pub fn speed(project: &mut Project, clip_id: &str, factor: f64) -> Result<Vec<Op
                 format!("'{clip_id}' is not a media clip"),
                 "edit.speed retimes media clips; gaps and captions have no source to stretch",
             )
+            .with_suggested_action(
+                "select a video or audio media clip from project.state for edit.speed",
+            )
             .with_clip(clip_id))
         }
     };
@@ -768,6 +785,9 @@ pub fn speed_ramp(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
             "edit.speed_ramp retimes media clips; gaps and captions have no source to remap",
+        )
+        .with_suggested_action(
+            "select a video or audio media clip from project.state for edit.speed_ramp",
         )
         .with_clip(clip_id));
     };
@@ -939,8 +959,9 @@ pub fn move_clip_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "caption clips cannot be moved with edit.move",
-            "caption clips carry absolute ranges; use captions.* verbs",
+            "caption clips use absolute timeline ranges",
         )
+        .with_suggested_action("call captions.set_range to move a caption clip")
         .with_clip(clip_id));
     }
     if from_kind != to_kind {
@@ -949,6 +970,7 @@ pub fn move_clip_pinned(
             format!("cannot move a {from_kind:?} clip onto {to_kind:?} track '{to_track}'"),
             "source and destination track kinds must match",
         )
+        .with_suggested_action("choose a destination track of the same kind from project.state, then call edit.move again")
         .with_clip(clip_id));
     }
     // Remove from source + gap-fill its slot so later clips keep position.
@@ -1073,7 +1095,7 @@ pub fn insert_pinned(
         CutError::new(
             codes::NOT_FOUND,
             format!("no asset '{asset}'"),
-            "asset id must come from media.import",
+            "this asset id is absent from the open project",
         )
         .with_suggested_action("call media.import first, or project.state to list assets")
     })?;
@@ -1088,8 +1110,9 @@ pub fn insert_pinned(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("src_range_ms [{i}, {o}) is empty or inverted"),
-                "range start must be strictly less than range end",
-            ))
+                "the source range begins at or after its end",
+            )
+            .with_suggested_action("pass src_range_ms with a start before its end to edit.insert"))
         }
         None => {
             let d = probed_duration_ms.ok_or_else(|| {
@@ -1111,6 +1134,9 @@ pub fn insert_pinned(
                 codes::INVALID_ARGS,
                 format!("src_out_ms {s_out} exceeds asset duration {d}ms"),
                 format!("asset '{asset}' is only {d}ms long"),
+            )
+            .with_suggested_action(
+                "reduce src_range_ms end in edit.insert to at most this asset's duration",
             ));
         }
     }
@@ -1121,7 +1147,7 @@ pub fn insert_pinned(
                 codes::INVALID_ARGS,
                 "cannot insert media on a caption track",
                 "caption clips are created via captions.* verbs",
-            ))
+            ).with_suggested_action("pass a video or audio track id to edit.insert, or call captions.add_text for a caption"))
         }
         Some(_) => {}
     }
@@ -1445,8 +1471,9 @@ pub fn duplicate_pinned(
         CutError::new(
             codes::NOT_FOUND,
             format!("no clip '{clip_id}' on the timeline"),
-            "clip must be an existing clip id (project.state lists clips)",
+            "the clip id does not match a clip on this timeline",
         )
+        .with_suggested_action("get a clip id from project.state, then pass it to edit.duplicate")
         .with_clip(clip_id)
     })?;
     let track_id = track_id.to_string();
@@ -1458,8 +1485,9 @@ pub fn duplicate_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("clip '{clip_id}' is a caption clip"),
-            "caption clips are managed via captions.* verbs, not edit.duplicate",
+            "edit.duplicate only copies video and audio clips",
         )
+        .with_suggested_action("use captions.add_text to create another caption clip")
         .with_clip(clip_id));
     }
 
@@ -1473,7 +1501,10 @@ pub fn duplicate_pinned(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("clip '{clip_id}' is not a media clip"),
-                "edit.duplicate copies a media (video/audio) clip",
+                "this clip has no video or audio source to copy",
+            )
+            .with_suggested_action(
+                "choose a video or audio clip id from project.state for edit.duplicate",
             )
             .with_clip(clip_id));
         };
@@ -1579,8 +1610,9 @@ pub fn nest_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "edit.nest needs at least one clip",
-            "pass clips:[...] — the clips to collapse into a compound clip / nest",
-        ));
+            "the selected clip list is empty",
+        )
+        .with_suggested_action("pass a non-empty clips list to edit.nest"));
     }
     // Locate every clip; they must be unique and all on the SAME track.
     let mut seen = std::collections::BTreeSet::new();
@@ -1591,15 +1623,19 @@ pub fn nest_pinned(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("clip '{cid}' is listed twice"),
-                "each clip may appear once in a nest selection",
+                "the clips list contains the same id more than once",
             )
+            .with_suggested_action("remove the repeated id from edit.nest clips")
             .with_clip(cid));
         }
         let (tid, idx) = project.find_clip(cid).ok_or_else(|| {
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no clip '{cid}' on the timeline"),
-                "clips must be existing clip ids (project.state lists clips)",
+                "the clip id does not match a clip on this timeline",
+            )
+            .with_suggested_action(
+                "get the current clip ids from project.state and update edit.nest clips",
             )
             .with_clip(cid)
         })?;
@@ -1609,7 +1645,10 @@ pub fn nest_pinned(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("clips span two tracks ('{t}' and '{tid}')"),
-                    "a nest collapses a contiguous run on ONE track; nest each track separately",
+                    "a nest contains clips from one track only",
+                )
+                .with_suggested_action(
+                    "call edit.nest separately for a contiguous run on each track",
                 )
                 .with_clip(cid));
             }
@@ -1626,8 +1665,9 @@ pub fn nest_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "cannot nest caption clips",
-            "captions are managed via captions.* verbs, not edit.nest",
-        ));
+            "edit.nest only combines video or audio clips",
+        )
+        .with_suggested_action("select a contiguous run on a video or audio track for edit.nest"));
     }
     // Require a CONTIGUOUS run of adjacent indices (last-first+1 == count).
     located.sort_unstable();
@@ -1637,7 +1677,10 @@ pub fn nest_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "the selected clips are not contiguous on the track",
-            "a nest collapses ADJACENT clips with nothing between them; select a contiguous run",
+            "other clips or gaps lie between the selected clips",
+        )
+        .with_suggested_action(
+            "select adjacent media clips with nothing between them, then call edit.nest",
         ));
     }
     // Every clip in the run must be a MEDIA clip (no gap/caption) and not already a
@@ -1650,8 +1693,9 @@ pub fn nest_pinned(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         format!("clip '{}' is already a nest", m.id),
-                        "v1 does not support nesting a nest inside another nest",
+                        "a nested clip cannot be placed inside another nest",
                     )
+                    .with_suggested_action("select the original video or audio clips for edit.nest")
                     .with_clip(&m.id));
                 }
                 Clip::Media(_) => {}
@@ -1659,15 +1703,19 @@ pub fn nest_pinned(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         "the selected run contains a gap",
-                        "select a contiguous run of MEDIA clips with no gap between them",
+                        "a gap separates the selected clips",
+                    )
+                    .with_suggested_action(
+                        "select a contiguous run of media clips with no gap for edit.nest",
                     ));
                 }
                 Clip::Caption(_) => {
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         "the selected run contains a caption clip",
-                        "nest media clips only",
-                    ));
+                        "the selected run includes a caption clip",
+                    )
+                    .with_suggested_action("select only video or audio clips for edit.nest"));
                 }
             }
         }
@@ -1802,7 +1850,10 @@ pub fn replace(
         return Err(CutError::new(
             codes::NOT_FOUND,
             format!("no asset '{new_asset}'"),
-            "edit.replace swaps a clip onto a REGISTERED asset; import it first",
+            "the replacement media is not in this project",
+        )
+        .with_suggested_action(
+            "call media.import for the replacement file, then pass its asset id to edit.replace",
         )
         .with_clip(clip_id));
     }
@@ -1819,8 +1870,9 @@ pub fn replace(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("clip '{clip_id}' is a caption clip"),
-            "caption clips are managed via captions.* verbs, not edit.replace",
+            "edit.replace only changes a video or audio clip's source",
         )
+        .with_suggested_action("choose a video or audio clip id for edit.replace")
         .with_clip(clip_id));
     }
     // The slot to preserve = the target's CURRENT realized timeline span.
@@ -1833,8 +1885,9 @@ pub fn replace(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("clip '{clip_id}' has a zero-length timeline slot"),
-            "there is no slot to fill",
+            "the clip occupies no time on the timeline",
         )
+        .with_suggested_action("choose a clip with a positive timeline duration for edit.replace")
         .with_clip(clip_id));
     }
     let src_in = src_in.unwrap_or(0);
@@ -1854,19 +1907,20 @@ pub fn replace(
         (None, None) => {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
-                format!("asset '{new_asset}' has no probe and no source_out_ms was given"),
-                "the replacement source's available length is unknown",
+                "The replacement file's length is unknown. Wait for it to finish loading, check that it is available, or choose another video or audio file.",
+                "The replacement file has no known length.",
             )
             .with_clip(clip_id)
-            .with_suggested_action("run media.probe on the asset, or pass source_out_ms"));
+            .with_suggested_action("Wait for the file to finish loading, check that it is available, or choose another video or audio file. For a still picture, specify its desired length with source_out_ms."));
         }
     };
     if src_in >= cap {
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("source window [{src_in}, {cap}) is empty (source_in_ms is past the available source)"),
-            "source_in_ms must be strictly less than the source's available end",
+            "source_in_ms is at or beyond the source's available end",
         )
+        .with_suggested_action("set source_in_ms before the asset's available end in edit.replace")
         .with_clip(clip_id));
     }
     // 3-point fill: take exactly enough source to fill the slot at normal speed,
@@ -1883,8 +1937,9 @@ pub fn replace(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("clip '{clip_id}' is not a media clip"),
-                "edit.replace swaps a media (video/audio) clip's source",
+                "this clip has no video or audio source to replace",
             )
+            .with_suggested_action("choose a video or audio clip id for edit.replace")
             .with_clip(clip_id));
         };
         let old_asset = c.asset.clone();
@@ -1965,7 +2020,10 @@ pub fn fit_to_fill_pinned(
         CutError::new(
             codes::NOT_FOUND,
             format!("no asset '{asset}'"),
-            "edit.fit_to_fill fills a slot from a REGISTERED asset; import it first",
+            "the source media is not in this project",
+        )
+        .with_suggested_action(
+            "call media.import for the source file, then pass its asset id to edit.fit_to_fill",
         )
     })?;
     let probed_duration_ms = asset_record
@@ -1977,7 +2035,10 @@ pub fn fit_to_fill_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("source window [{src_in}, {src_out}) is empty or inverted"),
-            "source range start must be strictly less than its end",
+            "the source window begins at or after its end",
+        )
+        .with_suggested_action(
+            "pass a source window with src_in before src_out to edit.fit_to_fill",
         ));
     }
     if let Some(d) = probed_duration_ms {
@@ -1994,8 +2055,9 @@ pub fn fit_to_fill_pinned(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "fit_to_fill slot duration is zero",
-            "the slot to fill must be a positive number of ms",
+            "slot_ms is zero",
         )
+        .with_suggested_action("pass a positive slot_ms to edit.fit_to_fill")
         .with_at_ms(at_ms));
     }
     match project.track(track_id).map(|t| t.kind) {
@@ -2004,8 +2066,9 @@ pub fn fit_to_fill_pinned(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "cannot fit_to_fill onto a caption track",
-                "caption clips are created via captions.* verbs",
-            ))
+                "the target track holds captions rather than video or audio",
+            )
+            .with_suggested_action("choose a video or audio track_id for edit.fit_to_fill"))
         }
         Some(_) => {}
     }
@@ -2137,7 +2200,10 @@ pub fn gain(project: &mut Project, target: GainTarget, db: f64) -> Result<Vec<Op
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("clip '{id}' is not on an audio track"),
-                    "the audio render graph reads audio-track clips only; target the linked audio clip from project.state",
+                    "the clip is on a track that does not contribute to the audio mix",
+                )
+                .with_suggested_action(
+                    "find the linked audio clip in project.state and pass its id to edit.gain",
                 )
                 .with_clip(&id));
             }
@@ -2158,8 +2224,9 @@ pub fn gain(project: &mut Project, target: GainTarget, db: f64) -> Result<Vec<Op
                 _ => Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("'{id}' is not a media clip"),
-                    "gain applies to media clips or whole tracks",
+                    "the selected clip has no audio source to adjust",
                 )
+                .with_suggested_action("choose an audio clip id or audio track id for edit.gain")
                 .with_clip(&id)),
             }
         }
@@ -2187,10 +2254,11 @@ fn audio_track_mut<'a>(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("track '{track_id}' is not an audio track"),
-            format!(
-                "{action} changes the audio mix, which reads TrackKind::Audio only; target the linked audio track from project.state"
-            ),
-        ));
+            "the selected track does not contribute to the audio mix",
+        )
+        .with_suggested_action(format!(
+            "choose an audio track id from project.state for edit.{action}"
+        )));
     }
     Ok(track)
 }
@@ -2230,7 +2298,8 @@ pub fn fade(
             codes::INVALID_ARGS,
             "edit.fade needs at least one of in_ms|out_ms",
             "neither was given — there is nothing to set",
-        ));
+        )
+        .with_suggested_action("pass in_ms, out_ms, or both to edit.fade"));
     }
     // Resolve target clips: [(clip_id, set_in?, set_out?)].
     let assignments: Vec<(String, Option<u64>, Option<u64>)> = match &target {
@@ -2251,8 +2320,9 @@ pub fn fade(
                 return Err(CutError::new(
                     codes::NOT_FOUND,
                     format!("track '{track_id}' has no media clips to fade"),
-                    "the track form fades the first clip in and the last clip out",
-                ));
+                    "the track has no video or audio clip to fade",
+                )
+                .with_suggested_action("add a media clip to this track, then call edit.fade"));
             };
             if first == last {
                 vec![(first.clone(), in_ms, out_ms)]
@@ -2297,8 +2367,9 @@ pub fn fade(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     "caption clips cannot be faded with edit.fade",
-                    "caption styling is captions.set_style territory",
+                    "caption clips have no video or audio fade",
                 )
+                .with_suggested_action("use captions.set_style to change the caption appearance")
                 .with_clip(&clip_id))
             }
             _ => {}
@@ -2312,8 +2383,9 @@ pub fn fade(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("'{clip_id}' is not a media clip"),
-                "fades apply to media clips (gaps are already silence/black)",
+                "the selected clip has no video or audio to fade",
             )
+            .with_suggested_action("choose a video or audio clip id for edit.fade")
             .with_clip(&clip_id));
         };
         let dur = Clip::Media(c.clone()).timeline_duration_ms();
@@ -2345,814 +2417,11 @@ pub fn fade(
     Ok(effects)
 }
 
-/// Set (or clear) a clip's overlay geometry (verb `edit.transform`).
-/// Normalized values (types.rs ClipTransform): x/y = top-left as a fraction
-/// of frame width/height, scale = overlay width as a fraction of frame width
-/// (height proportional). Identity (0, 0, 1) CLEARS the transform. Applies
-/// to media clips on VIDEO tracks; the renderer reads it for clips on
-/// overlay tracks (any video track after the first non-empty one). On the base track the
-/// renderer places/scales the clip over black and applies opacity against black.
-pub fn transform(
-    project: &mut Project,
-    clip_id: &str,
-    t: crate::types::ClipTransform,
-) -> Result<Vec<OpEffect>, CutError> {
-    t.validate_shape()?;
-    if !(t.scale > 0.0 && t.scale <= 1.0) {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("scale must be in (0, 1], got {}", t.scale),
-            "scale is the overlay's width as a fraction of the frame; >1 zoom is out of scope for compositing v1",
-        ));
-    }
-    if !(0.0..=1.0).contains(&t.x) || !(0.0..=1.0).contains(&t.y) {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("x/y must be within [0, 1], got ({}, {})", t.x, t.y),
-            "positions are normalized to the frame; partially-offscreen placement is out of scope for compositing v1, so out-of-range x/y are rejected",
-        ));
-    }
-    if !(0.0..=1.0).contains(&t.opacity) {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("opacity must be within [0, 1], got {}", t.opacity),
-            "opacity is the overlay's alpha — 1 = fully opaque, 0 = invisible",
-        ));
-    }
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    t.validate_shape_track(project, &track_id)?;
-    crate::recording::camera::hand_place(project, clip_id, &t);
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    if track.kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "transform positions/scales video pixels — audio/caption clips have none",
-        )
-        .with_clip(clip_id));
-    }
-    match &mut track.clips[idx] {
-        Clip::Media(c) => {
-            let old = c.transform.clone();
-            let new = if t.is_identity() { None } else { Some(t) };
-            c.transform = new.clone();
-            Ok(vec![fx(
-                Some(&track_id),
-                json!({"clip": clip_id, "old_transform": old, "new_transform": new, "shape": new.as_ref().map(|t| t.shape).unwrap_or_default()}),
-            )])
-        }
-        _ => Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "transform applies to media clips",
-        )
-        .with_clip(clip_id)),
-    }
-}
-
-/// Set (or clear) a clip's SOURCE crop rectangle (verb `edit.crop`). Values are
-/// source pixels (types.rs ClipCrop):
-/// `crop` is the rectangle of source frame to KEEP. The canonical use is
-/// removing a baked-in letterbox/pillarbox detected as the import's
-/// `content_bbox` perception fact (an OBS canvas/window mismatch bakes black
-/// bands into the source pixels — the editor must crop them off before the
-/// frame is conformed, or they ship in the render).
-///
-/// COMPOSE ORDER: crop happens in SOURCE space, BEFORE conform/transform
-/// (render.rs documents + implements this). A crop on the BASE track removes
-/// the bands and the conform scale/pads the cropped picture to fill the
-/// project frame; a crop on an overlay clip crops the source before the PiP
-/// transform places it.
-///
-/// VALIDATION: when the asset is probed, the crop must lie fully inside the
-/// source geometry (x+w ≤ width, y+h ≤ height) — an out-of-bounds crop is a
-/// hard error (ffmpeg would clamp silently and the receipt could not reason
-/// about it). An identity crop (origin + full source size) CLEARS the crop
-/// (stored as None) so the no-op replays byte-identically. Applies to media
-/// clips on video tracks only (audio/caption clips have no pixels).
-pub fn crop(
-    project: &mut Project,
-    clip_id: &str,
-    rect: crate::types::ClipCrop,
-) -> Result<Vec<OpEffect>, CutError> {
-    if rect.w == 0 || rect.h == 0 {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("crop w/h must be > 0, got {}x{}", rect.w, rect.h),
-            "a zero-size crop would keep no pixels",
-        )
-        .with_clip(clip_id));
-    }
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "crop selects source pixels — audio/caption clips have none",
-        )
-        .with_clip(clip_id));
-    }
-    // Look up the source geometry from the clip's asset probe (when probed)
-    // to bounds-check and to recognise an identity (full-frame) crop.
-    let asset_id = match &project.track(&track_id).unwrap().clips[idx] {
-        Clip::Media(c) => c.asset.clone(),
-        _ => {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                format!("'{clip_id}' is not a media clip"),
-                "crop applies to media clips",
-            )
-            .with_clip(clip_id))
-        }
-    };
-    let src_geom: Option<(u32, u32)> = project
-        .assets
-        .get(&asset_id)
-        .and_then(|a| a.probe.as_ref())
-        .and_then(|p| {
-            let w = p.get("width").and_then(|v| v.as_u64())? as u32;
-            let h = p.get("height").and_then(|v| v.as_u64())? as u32;
-            Some((w, h))
-        });
-    if let Some((sw, sh)) = src_geom {
-        let out_of_bounds = rect.x.checked_add(rect.w).is_none_or(|right| right > sw)
-            || rect.y.checked_add(rect.h).is_none_or(|bottom| bottom > sh);
-        if out_of_bounds {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                format!(
-                    "crop {}x{}+{}+{} exceeds source geometry {sw}x{sh}",
-                    rect.w, rect.h, rect.x, rect.y
-                ),
-                "the crop rectangle must lie fully inside the source frame",
-            )
-            .with_clip(clip_id)
-            .with_suggested_action(
-                "use the asset's content_bbox perception fact, or a sub-rectangle of the source",
-            ));
-        }
-    }
-    // Identity crop (full source frame) clears — but only when we KNOW the
-    // source size; without a probe an origin crop of any size is kept as-is
-    // (we cannot prove it is full-frame, and replay must be deterministic).
-    let new = match src_geom {
-        Some((sw, sh)) if rect.is_full_frame(sw, sh) => None,
-        _ => Some(rect),
-    };
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        unreachable!("media clip confirmed above");
-    };
-    let old = c.crop.clone();
-    c.crop = new.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_crop": old, "new_crop": new}),
-    )])
-}
-
-/// Set the color grade on a media clip (verb `edit.grade`). Stores a
-/// `ClipGrade` (parametric eq contrast/brightness/saturation/gamma + optional
-/// white-balance temperature + optional `.cube` LUT path). An IDENTITY grade
-/// clears it to None (renders byte-identical to ungraded — so re-applying the
-/// defaults is the "remove grade" gesture). Grade is a color operation on
-/// pixels — audio/caption clips are refused. The LUT path (if any) is stored
-/// verbatim; its existence/extension is validated at the DISPATCH layer (live
-/// only), so replay stays filesystem-independent.
-pub fn grade(
-    project: &mut Project,
-    clip_id: &str,
-    grade: crate::types::ClipGrade,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "grade is a color operation on video — audio/caption clips have no pixels",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "grade applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    // Identity → None: no filter is emitted and the clip renders byte-identical
-    // to ungraded (this is also how a grade is cleared — pass the defaults).
-    let new = if grade.is_identity() {
-        None
-    } else {
-        Some(grade)
-    };
-    let old = c.grade.clone();
-    c.grade = new.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_grade": old, "new_grade": new}),
-    )])
-}
-
-/// Set a LAYERED color-grade STACK on a media clip (verb `edit.grade_stack`). Stores a
-/// `Vec<ClipGrade>` applied IN ORDER by the renderer (layer N grades layer N-1's output)
-/// — a serial grading node-stack workflow, vs the single grade `edit.grade`
-/// stores. The stack is the AUTHORITY when present: the single `grade` field is cleared
-/// (set None) so the renderer reads only the stack.
-///
-/// Identity layers are dropped (each would emit no filter — exactly as `edit.grade`
-/// collapses an identity grade to None), so an empty / all-identity `grades` clears BOTH
-/// the stack and the single grade → the clip renders byte-identical to ungraded. A
-/// SINGLE non-identity layer is stored as a one-element stack that emits the EXACT same
-/// filter chain as the equivalent `edit.grade`, so it renders byte-identical to a plain
-/// per-clip grade. Color op on pixels — audio/caption clips are refused. Pure replay
-/// (clip fields only; no filesystem/network touch). Any `.cube` LUT path inside a layer
-/// is stored verbatim and fenced (existence/extension) at the DISPATCH layer, like
-/// `edit.grade`.
-pub fn grade_stack(
-    project: &mut Project,
-    clip_id: &str,
-    grades: Vec<crate::types::ClipGrade>,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "grade is a color operation on video — audio/caption clips have no pixels",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "grade applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    // Drop identity layers: each emits no filter, so keeping them would only bloat the
-    // stored stack. An empty result == the clip is fully ungraded (byte-identical).
-    let stack: Vec<crate::types::ClipGrade> =
-        grades.into_iter().filter(|g| !g.is_identity()).collect();
-    let old_stack = c.grade_stack.clone();
-    let old_grade = c.grade.clone();
-    c.grade_stack = stack.clone();
-    // The stack supersedes the single grade — clear it so the renderer reads ONLY the
-    // stack (and an empty stack leaves the clip ungraded, byte-identical to never-graded).
-    c.grade = None;
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({
-            "clip": clip_id,
-            "old_grade": old_grade,
-            "old_grade_stack": old_stack,
-            "new_grade_stack": stack,
-        }),
-    )])
-}
-
-/// Add a GEOMETRIC POWER WINDOW to a media clip (verb `edit.grade_window`), REMOVE one by
-/// index, or CLEAR all windows. A power window grades ONLY a REGION of the frame — the
-/// geometric grade-window, the region-scoped-grade gap vs `edit.grade`'s whole-frame look. `window` = a
-/// [`crate::types::WindowShape`] region (rect/ellipse/polygon, reusing the `edit.add_mask`
-/// geometry vocabulary); `grade` = the SAME [`crate::types::ClipGrade`] params `edit.grade`
-/// takes, applied INSIDE the region (outside is untouched).
-///
-/// APPEND semantics: each call PUSHES one window onto `MediaClip::grade_windows`, so
-/// windows STACK (the renderer composites them in order — e.g. warm a face in one window,
-/// cool the background in another). `remove_index = Some(i)` removes exactly one window;
-/// `window = None` with no removal (verb `enabled:false`) CLEARS every window on the clip
-/// (the `edit.add_mask` clear idiom). An IDENTITY grade is refused (a
-/// window that grades nothing is a no-op — pass real grade params, or clear). Geometric
-/// region only — HSL/luma QUALIFIERS (key by colour) are a documented follow-up.
-///
-/// v1 renders on the BASE (first) video track (the proven mask-composite path); an
-/// overlay-track clip is refused with a clear message (overlay-clip windows are a
-/// follow-up). A speed-RAMPED clip is refused (the multi-segment retime conflicts with the
-/// region composite, exactly as `edit.add_mask`). Pure replay (clip fields only; no
-/// filesystem/network touch).
-pub fn grade_window(
-    project: &mut Project,
-    clip_id: &str,
-    window: Option<crate::types::WindowShape>,
-    grade: crate::types::ClipGrade,
-    remove_index: Option<usize>,
-) -> Result<Vec<OpEffect>, CutError> {
-    use crate::types::MaskShape;
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "a power window is a color operation on video — audio/caption clips have no pixels",
-        )
-        .with_clip(clip_id));
-    }
-    // v1 SCOPE: windows render on the BASE (first) video track — the same proven
-    // region-composite path edit.add_mask uses. An overlay clip would render the window
-    // as a silent no-op, so refuse it (overlay-clip windows are a follow-up). Clearing
-    // Clearing/removing is always allowed (lets you remove windows regardless).
-    let base_video = project
-        .tracks
-        .iter()
-        .find(|t| t.kind == TrackKind::Video)
-        .map(|t| t.id.as_str());
-    if window.is_some() && remove_index.is_some() {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            "a power window append cannot also remove an existing window",
-            "pass shape + grade params to append, remove_index to remove one, or enabled:false to clear all",
-        )
-        .with_clip(clip_id));
-    }
-    if window.is_some() && base_video != Some(track_id.as_str()) {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is on an overlay video track; power windows currently render only on the BASE (first) video track"),
-            "move the clip to the base video track to add a power window (overlay-clip windows are not yet supported)",
-        )
-        .with_clip(clip_id));
-    }
-    // Validate geometry + grade BEFORE mutating (a bad window leaves state untouched).
-    if let Some(w) = &window {
-        let need = match w.shape {
-            MaskShape::Rect => "rect needs 2 points (opposite corners)",
-            MaskShape::Ellipse => "ellipse needs 2 points (centre, radii)",
-            MaskShape::Polygon => "polygon needs at least 3 points (vertices)",
-        };
-        let ok = match w.shape {
-            MaskShape::Rect | MaskShape::Ellipse => w.points.len() == 2,
-            MaskShape::Polygon => w.points.len() >= 3,
-        };
-        if !ok {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                format!(
-                    "window shape '{}' has {} points — {need}",
-                    w.shape.as_str(),
-                    w.points.len()
-                ),
-                need,
-            )
-            .with_clip(clip_id));
-        }
-        if w.feather < 0.0 || !w.feather.is_finite() {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                "window feather must be a non-negative fraction of frame height",
-                "feather 0 = hard edge; 0.02 ≈ a soft 2%-of-height edge",
-            )
-            .with_clip(clip_id));
-        }
-        // A window with an identity grade composites nothing — refuse it (the renderer
-        // would emit no grade filter, so the window would be invisible). Keeps the stored
-        // stack meaningful + the no-window render byte-identical.
-        if grade.is_identity() {
-            return Err(CutError::new(
-                codes::INVALID_ARGS,
-                "power window grade is identity (nothing to grade inside the region)",
-                "pass grade params (contrast/brightness/saturation/gamma/temperature_k/lut), or enabled:false to clear",
-            )
-            .with_clip(clip_id));
-        }
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "power windows apply to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    if window.is_some() && c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.grade_window"));
-    }
-    let old = c.grade_windows.clone();
-    match (remove_index, window) {
-        (Some(i), None) => {
-            if i >= c.grade_windows.len() {
-                return Err(CutError::new(
-                    codes::INVALID_ARGS,
-                    format!(
-                        "power window index {i} is out of range (clip has {} windows)",
-                        c.grade_windows.len()
-                    ),
-                    "refresh project state and pass a zero-based remove_index for an existing window",
-                )
-                .with_clip(clip_id));
-            }
-            c.grade_windows.remove(i);
-        }
-        // Clear ALL windows (enabled:false) — byte-identical to a never-windowed clip.
-        (None, None) => c.grade_windows.clear(),
-        // APPEND one window — windows stack, composited in order by the renderer.
-        (None, Some(w)) => c
-            .grade_windows
-            .push(crate::types::GradeWindow { window: w, grade }),
-        (Some(_), Some(_)) => unreachable!("append/remove conflict was validated above"),
-    }
-    let new = c.grade_windows.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_grade_windows": old, "new_grade_windows": new}),
-    )])
-}
-
-/// Tag (or clear) a media clip's INPUT color space (verb `edit.color_space`). Stores
-/// `input_color_space = Some(space)` so the renderer converts the source INTO the
-/// project working space (and on to output) before grade/effects; `None` clears the
-/// tag (renders byte-identical to an untagged clip — the source is then assumed
-/// already in the working space). A color operation on pixels → audio/caption clips
-/// are refused. Pure replay (just a clip field) — no filesystem/network touch.
-pub fn set_color_space(
-    project: &mut Project,
-    clip_id: &str,
-    input: Option<crate::types::ColorSpace>,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "color space tags VIDEO pixels — audio/caption clips have none",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "color space applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    let old = c.input_color_space;
-    c.input_color_space = input;
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({
-            "clip": clip_id,
-            "old_input": old.map(|s| s.as_str()),
-            "new_input": input.map(|s| s.as_str()),
-        }),
-    )])
-}
-
-/// Set (or clear) a media clip's AI background MATTE (verb `edit.matte`). `matte`
-/// = `Some(..)` stores the intent (the renderer composites the baked alpha);
-/// `None` clears it (renders byte-identical to un-matted — the "remove background
-/// removal" gesture). Matte is a pixel operation on video — audio/caption clips
-/// are refused. `mode = remove` reveals a LOWER track, so it is refused on a
-/// BASE-track clip (nothing under the canvas) exactly like chroma key; `replace`
-/// fills its own background, so it is allowed on any video clip.
-///
-/// The ALPHA itself is a content-addressed cache artifact baked at the DISPATCH
-/// layer (live-only, network) — core only stores the intent, so replay stays
-/// pure + filesystem-independent. Returns the op effect (old + new) for the
-/// receipt/undo.
-pub fn matte(
-    project: &mut Project,
-    clip_id: &str,
-    matte: Option<crate::types::ClipMatte>,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "matte cuts the subject out of VIDEO — audio/caption clips have no pixels",
-        )
-        .with_clip(clip_id));
-    }
-    // mode=remove reveals a LOWER track; the base canvas has nothing under it.
-    // (replace fills its own bg, so it is allowed on the base.)
-    if let Some(m) = &matte {
-        if m.mode == crate::types::MatteMode::Remove {
-            let is_base = project
-                .tracks
-                .iter()
-                .find(|t| t.kind == TrackKind::Video && !t.clips.is_empty())
-                .map(|t| t.id.as_str())
-                == Some(track_id.as_str());
-            if is_base {
-                return Err(CutError::new(
-                    codes::INVALID_ARGS,
-                    format!("'{clip_id}' needs a layer below it"),
-                    "matte remove drops the background to reveal a LOWER track; the base track has nothing under it",
-                )
-                .with_clip(clip_id)
-                .with_suggested_action(
-                    "place the background on the base track and this subject clip on a video track ABOVE it, then apply matte remove — or use mode=replace to fill its own background",
-                ));
-            }
-        }
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "matte applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    if c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.matte"));
-    }
-    let old = c.matte.clone();
-    c.matte = matte.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_matte": old, "new_matte": matte}),
-    )])
-}
-
-/// Set a media clip's REVERSE-playback flag (verb `edit.reverse`). When enabled
-/// the renderer plays the clip BACKWARD (`reverse` video / `areverse` audio);
-/// the timeline duration is UNCHANGED (a reversed N-frame clip is still N
-/// frames). Applies to MEDIA clips on a video OR audio track (a caption clip has
-/// no frames/samples to reverse). The clip-size RAM fence (reverse buffers the
-/// whole clip in memory) lives at the DISPATCH layer (live-only) so replay stays
-/// deterministic and filesystem-independent; core just records the flag.
-/// Returns the op effect (old + new) for the receipt/undo.
-pub fn reverse(
-    project: &mut Project,
-    clip_id: &str,
-    enabled: bool,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "reverse applies to media clips (video/audio); captions have nothing to reverse",
-        )
-        .with_clip(clip_id));
-    };
-    if c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.reverse"));
-    }
-    let old = c.reverse;
-    c.reverse = enabled;
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_reverse": old, "reverse": enabled}),
-    )])
-}
-
-/// Set (or clear) a media clip's VIDEO STABILIZATION (verb `edit.stabilize`).
-/// enabled:true smooths camera shake (the renderer runs a `vidstabdetect` analysis
-/// pre-pass + `vidstabtransform`); enabled:false clears it. `smoothing` is the
-/// look-ahead/behind window in FRAMES (clamped 1..=100; higher = steadier but more
-/// locked-down). VIDEO-track media clips only (stabilization is a picture
-/// operation). CPU-only + the detect pre-pass → opts the timeline out of the GPU
-/// fast-track. Returns the op effect (old + new) for the receipt/undo.
-pub fn stabilize(
-    project: &mut Project,
-    clip_id: &str,
-    smoothing: f64,
-    enabled: bool,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "stabilize smooths camera shake in the picture — audio/caption clips have no frame",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "stabilize applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    if c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.stabilize"));
-    }
-    let new = if enabled {
-        Some(crate::types::ClipStabilize {
-            smoothing: smoothing.clamp(1.0, 100.0),
-        })
-    } else {
-        None
-    };
-    let old = c.stabilize.clone();
-    c.stabilize = new.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_stabilize": old, "stabilize": new}),
-    )])
-}
-
-/// Set (or clear) a media clip's FREEZE-FRAME (verb `edit.freeze`). enabled:true
-/// HOLDS the single source frame at `at_ms` (offset into the clip's visible
-/// range, clamped to the last available frame) for the clip's whole timeline
-/// slot; enabled:false clears it. VIDEO-track media clips only (freezing is a
-/// picture operation — the audio plays through untouched). The timeline duration
-/// is UNCHANGED (the held frame fills the existing slot). Returns the op effect
-/// (old + new) for the receipt/undo.
-pub fn freeze(
-    project: &mut Project,
-    clip_id: &str,
-    at_ms: u64,
-    enabled: bool,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "freeze holds a picture frame — audio/caption clips have no frame to hold",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "freeze applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    if c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.freeze"));
-    }
-    let new = if enabled {
-        // Clamp the freeze point into the clip's visible source span so it always
-        // names a real frame (the renderer also clamps to the last frame).
-        let span = c.src_out_ms.saturating_sub(c.src_in_ms);
-        let clamped = at_ms.min(span.saturating_sub(1));
-        Some(crate::types::ClipFreeze { at_ms: clamped })
-    } else {
-        None
-    };
-    let old = c.freeze.clone();
-    c.freeze = new.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_freeze": old, "freeze": new}),
-    )])
-}
-
-/// Set (or clear) a media clip's Ken Burns ANIMATION (verb `edit.animate`). The
-/// resolved `anim` (from/to zoom + focal centre) is CLAMPED (zoom into [1,10],
-/// x/y into [0,1]) and stored; an identity animation (no zoom, centred at both
-/// ends) clears it (stored None → byte-identical replay). VIDEO-track media clips
-/// only. Returns the op effect (old + new) for the receipt/undo.
-pub fn animate(
-    project: &mut Project,
-    clip_id: &str,
-    anim: crate::types::ClipAnimation,
-) -> Result<Vec<OpEffect>, CutError> {
-    let (track_id, idx) = project
-        .find_clip(clip_id)
-        .map(|(tr, i)| (tr.to_string(), i))
-        .ok_or_else(|| clip_not_found(clip_id))?;
-    if project.track(&track_id).unwrap().kind != TrackKind::Video {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not on a video track"),
-            "animate pans/zooms the picture — audio/caption clips have no frame",
-        )
-        .with_clip(clip_id));
-    }
-    let track = project
-        .tracks
-        .iter_mut()
-        .find(|x| x.id == track_id)
-        .unwrap();
-    let Clip::Media(c) = &mut track.clips[idx] else {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' is not a media clip"),
-            "animate applies to media clips",
-        )
-        .with_clip(clip_id));
-    };
-    if c.speed_ramp.is_some() {
-        return Err(ramp_conflict(clip_id, "edit.animate"));
-    }
-    // Clamp both ends into valid ranges (belt-and-suspenders over the verb layer;
-    // the renderer also clamps). zoom >= 1 (zoompan requires it); x/y are fractions.
-    let clamp = |s: &crate::types::AnimState| crate::types::AnimState {
-        zoom: s.zoom.clamp(1.0, 10.0),
-        x: s.x.clamp(0.0, 1.0),
-        y: s.y.clamp(0.0, 1.0),
-    };
-    let anim = crate::types::ClipAnimation {
-        from: clamp(&anim.from),
-        to: clamp(&anim.to),
-    };
-    // Identity (no zoom, centred both ends) → None: emits nothing, byte-identical.
-    let new = if anim.is_identity() { None } else { Some(anim) };
-    // Mutually exclusive with a SCALE keyframe (both drive the same zoompan; the
-    // keyframe channel is the multi-point eased form). Reject a non-clearing animate
-    // when scale keyframes exist — the symmetric guard to edit::keyframe's. Clearing
-    // (new=None) is always allowed. Keeps the "mutually exclusive" contract honest
-    // from both directions, not just relying on the render's scale-takes-precedence.
-    if new.is_some()
-        && c.keyframes
-            .iter()
-            .any(|k| k.param == crate::types::KfParam::Scale)
-    {
-        return Err(CutError::new(
-            codes::INVALID_ARGS,
-            format!("'{clip_id}' already has a scale keyframe track; edit.animate and scale keyframes are mutually exclusive (the keyframe channel is the multi-point eased form)"),
-            "clear the scale keyframes first: edit.keyframe {clip, param:'scale', points:[]}, then set edit.animate",
-        )
-        .with_clip(clip_id));
-    }
-    let old = c.animation.clone();
-    c.animation = new.clone();
-    Ok(vec![fx(
-        Some(&track_id),
-        json!({"clip": clip_id, "old_animation": old, "animation": new}),
-    )])
-}
+mod visual;
+pub use visual::{
+    animate, crop, freeze, grade, grade_stack, grade_window, matte, reverse, set_color_space,
+    stabilize, transform,
+};
 
 mod keyframe;
 pub use keyframe::keyframe;
@@ -3178,8 +2447,9 @@ pub fn add_mask(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not on a video track"),
-            "masks scope a picture effect — audio/caption clips have no frame",
+            "the selected clip has no video frame for a mask",
         )
+        .with_suggested_action("choose a clip on the base video track for edit.add_mask")
         .with_clip(clip_id));
     }
     // v1 SCOPE: masks render on the BASE (first) video track — the region-blur /
@@ -3196,15 +2466,16 @@ pub fn add_mask(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is on an overlay video track; masks currently render only on the BASE (first) video track"),
-            "move the clip to the base video track to mask it (overlay-clip masks are not yet supported)",
+            "masks do not render on overlay video tracks",
         )
+        .with_suggested_action("move this clip to the base video track, then call edit.add_mask or edit.redact again")
         .with_clip(clip_id));
     }
     // Validate the geometry BEFORE mutating (so a bad mask leaves state untouched).
     if let Some(m) = &mask {
         let need = match m.shape {
             MaskShape::Rect => "rect needs 2 points (opposite corners)",
-            MaskShape::Ellipse => "ellipse needs 2 points (centre, radii)",
+            MaskShape::Ellipse => "ellipse needs 2 points (center, radii)",
             MaskShape::Polygon => "polygon needs at least 3 points (vertices)",
         };
         let ok = match m.shape {
@@ -3219,15 +2490,22 @@ pub fn add_mask(
                     m.shape.as_str(),
                     m.points.len()
                 ),
-                need,
+                format!(
+                    "the {} mask has an unsupported point count",
+                    m.shape.as_str()
+                ),
             )
+            .with_suggested_action(format!("pass mask points with {need} to edit.add_mask"))
             .with_clip(clip_id));
         }
         if m.feather < 0.0 || !m.feather.is_finite() {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "mask feather must be a non-negative fraction of frame height",
-                "feather 0 = hard edge; 0.02 ≈ a soft 2%-of-height edge",
+                "the feather value is negative or is not a finite number",
+            )
+            .with_suggested_action(
+                "set mask feather to a non-negative finite number in edit.add_mask",
             )
             .with_clip(clip_id));
         }
@@ -3241,8 +2519,9 @@ pub fn add_mask(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
-            "masks apply to media clips",
+            "the selected clip has no video source for a mask",
         )
+        .with_suggested_action("choose a video clip id for edit.add_mask")
         .with_clip(clip_id));
     };
     if c.speed_ramp.is_some() {
@@ -3277,8 +2556,10 @@ pub fn eq(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not on an audio track"),
-            "EQ shapes audio tone — apply it to the clip on the audio track (a video \
-             file's audio is a separate clip on its own audio track)",
+            "the selected clip is not on an audio track",
+        )
+        .with_suggested_action(
+            "find the linked audio clip in project.state and pass its id to edit.eq",
         )
         .with_clip(clip_id));
     }
@@ -3291,8 +2572,9 @@ pub fn eq(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
-            "EQ applies to media clips",
+            "the selected clip has no audio source to shape",
         )
+        .with_suggested_action("choose an audio clip id for edit.eq")
         .with_clip(clip_id));
     };
     // Clamp into sane audible ranges (belt-and-suspenders over the verb layer; the
@@ -3343,15 +2625,17 @@ pub fn set_effects(
             track_kind == TrackKind::Video
         };
         if !ok {
-            let (need, why) = if e.is_audio() {
+            let (need, why, next) = if e.is_audio() {
                 (
                     "an audio",
-                    "denoise cleans a clip's AUDIO — apply it to an audio-track clip",
+                    "the denoise effect needs audio, but this clip is on another kind of track",
+                    "choose an audio clip id for edit.effect with denoise",
                 )
             } else {
                 (
                     "a video",
-                    "visual effects need pixels — audio/caption clips have none",
+                    "this clip has no video frames for the visual effect",
+                    "choose a video clip id for edit.effect",
                 )
             };
             return Err(CutError::new(
@@ -3359,6 +2643,7 @@ pub fn set_effects(
                 format!("'{}' needs {need}-track clip", e.kind()),
                 why,
             )
+            .with_suggested_action(next)
             .with_clip(clip_id));
         }
         // SECURITY: a chroma-key color is interpolated into the ffmpeg
@@ -3370,8 +2655,9 @@ pub fn set_effects(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("invalid chroma key color '{color}'"),
-                    "color must be a color name (e.g. green) or a 0xRRGGBB hex literal",
+                    "the color is neither a supported name nor a 0xRRGGBB hex value",
                 )
+                .with_suggested_action("set the edit.effect chroma key color to a name such as green or a 0xRRGGBB value")
                 .with_clip(clip_id));
             }
         }
@@ -3406,8 +2692,9 @@ pub fn set_effects(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
-            "effects apply to media clips",
+            "the selected clip has no video or audio source for effects",
         )
+        .with_suggested_action("choose a video or audio clip id for edit.effect")
         .with_clip(clip_id));
     };
     let old = c.effects.clone();
@@ -3448,8 +2735,8 @@ pub fn crossfade(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "cannot crossfade a caption track",
-            "captions don't dissolve — use captions.* verbs",
-        ));
+            "caption tracks carry timed words rather than picture or sound to dissolve",
+        ).with_suggested_action("use captions.set_range to change caption timing, or select a video or audio track for edit.crossfade"));
     }
     // Walk the cumulative track to find the cut at `at_ms`: the clip whose end
     // is exactly at_ms (LEFT) and the clip whose start is at_ms (RIGHT).
@@ -3557,7 +2844,10 @@ pub fn crossfade(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("the cut at {at_ms}ms on '{track_id}' is not between two media clips"),
-            "a crossfade dissolves two media clips; a gap on either side has nothing to dissolve",
+            "a gap or another non-media span lies beside this cut",
+        )
+        .with_suggested_action(
+            "choose a cut directly between two video or audio clips for edit.crossfade",
         )
         .with_at_ms(at_ms));
     }
@@ -3565,7 +2855,7 @@ pub fn crossfade(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!(
-                "crossfade {duration_ms}ms exceeds a neighbour ('{left_id}' {left_dur}ms, '{right_id}' {right_dur}ms)"
+                "crossfade {duration_ms}ms exceeds a neighbor ('{left_id}' {left_dur}ms, '{right_id}' {right_dur}ms)"
             ),
             "the overlap is taken from each clip — it cannot be longer than either",
         )
@@ -3679,7 +2969,10 @@ pub fn marker_move(
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no marker '{marker_id}'"),
-                "marker ids are listed in project.state markers[]",
+                "this marker id is absent from the timeline",
+            )
+            .with_suggested_action(
+                "get a current marker id from project.state and pass it to edit.move_marker",
             )
         })?;
     let old = m.at_ms;
@@ -3709,7 +3002,10 @@ pub fn marker_update(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "edit.update_marker needs `label`, `color`, and/or `note`".to_string(),
-            "pass a new label, a color (or \"none\" to clear), a note, or a combination",
+            "no marker field was supplied to change",
+        )
+        .with_suggested_action(
+            "pass label, color, or note to edit.update_marker; use color none to clear its color",
         ));
     }
     if let Some(l) = label {
@@ -3717,8 +3013,8 @@ pub fn marker_update(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 "marker label must not be empty".to_string(),
-                "use edit.remove_marker to delete a marker",
-            ));
+                "a marker needs a non-empty label to remain on the timeline",
+            ).with_suggested_action("pass a non-empty label to edit.update_marker, or call edit.remove_marker to delete it"));
         }
     }
     if let Some(c) = color {
@@ -3726,11 +3022,12 @@ pub fn marker_update(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("unknown marker color '{c}'"),
-                format!(
-                    "valid colors: {} (or \"none\" to clear)",
-                    crate::types::MARKER_COLORS.join(", ")
-                ),
-            ));
+                "the color is outside the marker palette",
+            )
+            .with_suggested_action(format!(
+                "set edit.update_marker color to one of {}, or none to clear it",
+                crate::types::MARKER_COLORS.join(", ")
+            )));
         }
     }
     let m = project
@@ -3741,15 +3038,18 @@ pub fn marker_update(
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no marker '{marker_id}'"),
-                "marker ids are listed in project.state markers[]",
+                "this marker id is absent from the timeline",
+            )
+            .with_suggested_action(
+                "get a current marker id from project.state and pass it to edit.update_marker",
             )
         })?;
     if m.label == "beat" || m.label.starts_with("capture:") {
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("marker '{marker_id}' is a system marker ('{}')", m.label),
-            "beat/capture markers are machine-managed; add your own marker instead",
-        ));
+            "beat and capture markers are managed by the recording or music feature",
+        ).with_suggested_action("call edit.add_marker for a personal marker, then change that marker with edit.update_marker"));
     }
     let old_label = m.label.clone();
     let old_color = m.color.clone();
@@ -3800,8 +3100,9 @@ pub fn caption_set_range(
                 "range_ms [{}, {}) is empty or inverted",
                 range_ms[0], range_ms[1]
             ),
-            "range start must be strictly less than range end",
+            "the caption range begins at or after its end",
         )
+        .with_suggested_action("pass range_ms with an end after its start to captions.set_range")
         .with_clip(clip_id));
     }
     let (track_id, idx) = project
@@ -3825,8 +3126,9 @@ pub fn caption_set_range(
         _ => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a caption clip"),
-            "captions.set_range moves caption clips; use edit.move/edit.trim for media clips",
+            "this clip belongs to a media track, not a caption track",
         )
+        .with_suggested_action("call edit.move or edit.trim for this media clip, or select a caption clip for captions.set_range")
         .with_clip(clip_id)),
     }
 }
@@ -3848,8 +3150,9 @@ pub fn caption_set_text(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "caption text is empty",
-            "captions.set_text replaces a caption's words — pass non-empty text",
+            "the replacement words contain no text",
         )
+        .with_suggested_action("pass non-empty text to captions.set_text")
         .with_clip(clip_id));
     }
     let (track_id, idx) = project
@@ -3878,8 +3181,9 @@ pub fn caption_set_text(
         _ => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a caption clip"),
-            "captions.set_text edits caption clips; media clips have no editable text",
+            "the selected clip has no editable caption text",
         )
+        .with_suggested_action("choose a caption clip id from project.state for captions.set_text")
         .with_clip(clip_id)),
     }
 }
@@ -3910,7 +3214,10 @@ pub fn clip_set_asset(
         return Err(CutError::new(
             codes::NOT_FOUND,
             format!("no asset '{asset_id}'"),
-            "edit.set_asset repoints a clip at a REGISTERED asset; import it first",
+            "the replacement media is not in this project",
+        )
+        .with_suggested_action(
+            "Keep the original clip and retry title.update or shape.update; if the update still fails, contact support with this project.",
         )
         .with_clip(clip_id));
     }
@@ -3935,8 +3242,9 @@ pub fn clip_set_asset(
         _ => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
-            "edit.set_asset repoints media clips; captions/gaps have no asset",
+            "the selected clip has no replaceable media asset",
         )
+        .with_suggested_action("keep the original clip and retry title.update or shape.update; if it fails again, contact support with this project")
         .with_clip(clip_id)),
     }
 }
@@ -3960,8 +3268,9 @@ pub fn duck(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{track}' is not an audio track"),
-            "ducking lowers audio gain — it applies to audio tracks only",
-        ));
+            "the selected track does not contribute to the audio mix",
+        )
+        .with_suggested_action("choose an audio track id from project.state for edit.duck"));
     }
     for w in &windows {
         if w.range_ms[0] >= w.range_ms[1] {
@@ -3971,14 +3280,20 @@ pub fn duck(
                     "gain window [{}, {}) is empty or inverted",
                     w.range_ms[0], w.range_ms[1]
                 ),
-                "window start must be strictly less than window end",
+                "the gain window begins at or after its end",
+            )
+            .with_suggested_action(
+                "pass each edit.duck window with range_ms end after its start",
             ));
         }
         if w.db >= 0.0 {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("gain window db must be negative (got {})", w.db),
-                "ducking is a reduction; use edit.gain for static boosts",
+                "ducking lowers audio and cannot boost it",
+            )
+            .with_suggested_action(
+                "pass a negative db value to edit.duck, or call edit.gain for a static boost",
             ));
         }
     }
@@ -4008,7 +3323,10 @@ pub fn add_track(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "cannot add a caption track with edit.add_track",
-            "caption tracks are created on demand by captions.generate / captions.add_text",
+            "edit.add_track only creates video or audio tracks",
+        )
+        .with_suggested_action(
+            "call captions.add_text or captions.generate to create a caption track",
         ));
     }
     let track_id = match id {
@@ -4136,7 +3454,10 @@ pub fn remove_track(
             CutError::new(
                 codes::NOT_FOUND,
                 format!("track '{track_id}' not found"),
-                "project.state lists track ids",
+                "the track id is absent from this timeline",
+            )
+            .with_suggested_action(
+                "get a current track id from project.state and pass it to edit.remove_track",
             )
         })?;
     let kind = project.tracks[idx].kind;
@@ -4155,7 +3476,10 @@ pub fn remove_track(
                 codes::INVALID_ARGS,
                 format!("cannot remove '{track_id}' — it is the only {kind_name} track"),
                 "the timeline needs at least one video and one audio track",
-            ));
+            )
+            .with_suggested_action(format!(
+                "add another {kind_name} track with edit.add_track before removing this one"
+            )));
         }
     }
     if clip_count > 0 && !force {
@@ -4205,7 +3529,10 @@ pub fn reorder_track(
             CutError::new(
                 codes::NOT_FOUND,
                 format!("track '{track_id}' not found"),
-                "project.state lists track ids",
+                "the track id is absent from this timeline",
+            )
+            .with_suggested_action(
+                "get a current track id from project.state and pass it to edit.reorder_track",
             )
         })?;
     let kind = project.tracks[from].kind;
@@ -4254,9 +3581,9 @@ pub fn set_track_blend(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("unknown blend mode '{mode}'"),
-            "mode must be one of: normal, multiply, screen, overlay, darken, lighten, \
-             difference, addition, subtract, softlight, hardlight",
-        ));
+            "the blend mode is outside the supported set",
+        )
+        .with_suggested_action("set edit.blend mode to normal, multiply, screen, overlay, darken, lighten, difference, addition, subtract, softlight, or hardlight"));
     }
     let track = project
         .tracks
@@ -4266,15 +3593,19 @@ pub fn set_track_blend(
             CutError::new(
                 codes::NOT_FOUND,
                 format!("track '{track_id}' not found"),
-                "project.state lists track ids",
+                "the track id is absent from this timeline",
+            )
+            .with_suggested_action(
+                "get a video track id from project.state and pass it to edit.blend",
             )
         })?;
     if track.kind != TrackKind::Video {
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("track '{track_id}' is not a video track"),
-            "blend modes composite video layers — audio/caption tracks have nothing to blend",
-        ));
+            "the selected track has no video layer to blend",
+        )
+        .with_suggested_action("choose a video track id for edit.blend"));
     }
     let old = track.blend_mode.clone();
     // "normal"/empty → None (default composite); else store the mode.
@@ -4308,8 +3639,9 @@ pub fn set_track_visible(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("track '{track_id}' is an audio track — use mute instead"),
-            "visibility applies to video/caption output; audio tracks use edit.mute",
-        ));
+            "track visibility controls video and captions only",
+        )
+        .with_suggested_action("call edit.mute to silence an audio track"));
     }
     let old = track.visible;
     track.visible = on;
@@ -4411,8 +3743,9 @@ pub fn set_track_pan(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             format!("pan {pan} is out of range"),
-            "pan must be between -1.0 (full left) and 1.0 (full right); 0 = center",
-        ));
+            "pan is outside the supported range or is not a finite number",
+        )
+        .with_suggested_action("set edit.pan pan between -1.0 and 1.0; use 0 for center"));
     }
     let track = audio_track_mut(project, track_id, "pan")?;
     let old = track.pan;
@@ -4454,8 +3787,9 @@ pub fn mute_range(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "edit.mute_range needs exactly one of `range_ms`, `remove_ms`, or `clear:true`",
-            "range_ms adds a mute, remove_ms surgically unmutes an interval, clear removes all",
-        ));
+            "the request supplies zero or multiple mute operations",
+        )
+        .with_suggested_action("pass only range_ms, remove_ms, or clear:true to edit.mute_range"));
     }
     let (track_id, idx) = project
         .find_clip(clip_id)
@@ -4513,7 +3847,10 @@ pub fn mute_range(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         format!("remove range [{}, {}) is empty or inverted", r[0], r[1]),
-                        "remove_ms must be [start_ms, end_ms) with end > start (SOURCE time)",
+                        "the source mute removal range begins at or after its end",
+                    )
+                    .with_suggested_action(
+                        "pass remove_ms as [start_ms, end_ms] with end after start to edit.mute",
                     )
                     .with_clip(clip_id));
                 }
@@ -4537,7 +3874,10 @@ pub fn mute_range(
                     return Err(CutError::new(
                         codes::INVALID_ARGS,
                         format!("mute range [{}, {}) is empty or inverted", r[0], r[1]),
-                        "range_ms must be [start_ms, end_ms) with end > start (SOURCE time)",
+                        "the source mute range begins at or after its end",
+                    )
+                    .with_suggested_action(
+                        "pass range_ms as [start_ms, end_ms] with end after start to edit.mute",
                     )
                     .with_clip(clip_id));
                 }
@@ -4582,8 +3922,9 @@ pub fn mute_range(
         _ => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("'{clip_id}' is not a media clip"),
-            "mute ranges apply to media clips",
+            "the selected clip has no audio source to mute",
         )
+        .with_suggested_action("choose an audio clip id from project.state for edit.mute_range")
         .with_clip(clip_id)),
     }
 }
@@ -4614,9 +3955,9 @@ pub fn add_adjustment(
                 "adjustment range [{}, {}) is empty or inverted",
                 range_ms[0], range_ms[1]
             ),
-            "range_ms must be [start_ms, end_ms) with end > start",
+            "the adjustment range begins at or after its end",
         )
-        .with_suggested_action("pass range_ms = [start, end] in ms, end strictly after start"));
+        .with_suggested_action("pass range_ms with end after start to edit.adjustment"));
     }
     // An identity grade carries nothing; treat it as absent so "grade-or-effect"
     // means "something will actually render".
@@ -4745,7 +4086,10 @@ pub fn marker_remove(project: &mut Project, marker_id: &str) -> Result<Vec<OpEff
             CutError::new(
                 codes::NOT_FOUND,
                 format!("no marker '{marker_id}'"),
-                "marker ids are listed in project.state markers[]",
+                "this marker id is absent from the timeline",
+            )
+            .with_suggested_action(
+                "get a current marker id from project.state and pass it to edit.remove_marker",
             )
         })?;
     let removed = project.markers.remove(idx);
@@ -4769,7 +4113,7 @@ pub fn restore(
                 original.op_id, original.verb
             ),
             "the op record carries no inverse (e.g. project.checkpoint, media.import)",
-        )
+        ).with_suggested_action("choose an undoable timeline edit from project.ops, or call project.undo for the latest edit")
     })?;
     match inv.verb.as_str() {
         "edit._set_timeline" => {
@@ -4782,7 +4126,10 @@ pub fn restore(
         other => Err(CutError::new(
             codes::INVALID_ARGS,
             format!("unknown inverse verb '{other}' on op '{}'", original.op_id),
-            "this core build only understands edit._set_timeline inverses",
+            "this saved edit has an inverse format that this version cannot restore",
+        )
+        .with_suggested_action(
+            "keep the project unchanged and contact support with the project and op id",
         )),
     }
 }
@@ -4800,7 +4147,10 @@ pub(crate) fn track_not_found(id: &str) -> CutError {
     CutError::new(
         codes::NOT_FOUND,
         format!("no track '{id}'"),
-        "track ids are listed in project.state tracks[]",
+        "the track id is absent from this timeline",
+    )
+    .with_suggested_action(
+        "get a current track id from project.state and use it in the edit request",
     )
 }
 
@@ -4808,7 +4158,10 @@ pub(crate) fn clip_not_found(id: &str) -> CutError {
     CutError::new(
         codes::NOT_FOUND,
         format!("no clip '{id}'"),
-        "clip ids are listed in project.state tracks[].clips[]",
+        "the clip id is absent from this timeline",
+    )
+    .with_suggested_action(
+        "get a current clip id from project.state and use it in the edit request",
     )
     .with_clip(id)
 }

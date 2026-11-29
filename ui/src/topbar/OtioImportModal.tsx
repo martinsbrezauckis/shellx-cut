@@ -1,6 +1,11 @@
+import { displayMediaPath } from '../lib/mediaPath'
 import { Icon } from '../icons'
-import { useBlockingOverlay } from '../components/overlay/useBlockingOverlay'
+import { Button } from '../ds/controls/index'
+import { Dialog } from '../ds/overlays/index'
+import { Notice } from '../ds/feedback/index'
+import { useControl } from '../lib/availability'
 import './otio-import.css'
+import { Hint } from '../components/Hint'
 
 export interface OtioTrackPreview {
   name: string
@@ -47,72 +52,69 @@ function duration(ms: number): string {
 }
 
 export default function OtioImportModal({ preview, busy, error, onCancel, onConfirm }: OtioImportModalProps) {
-  const close = () => { if (!busy) onCancel() }
-  const overlay = useBlockingOverlay<HTMLElement>(close)
+  // The import is one call and cannot be stopped half way: Cancel and Close grey with one sentence, shown in the
+  // footer while it runs. Replace timeline is the control that started the work and shows its own busy state.
+  const leave = useControl('otio-cancel', { 'topbar.otio-importing': busy })
+  const leaveClose = useControl('otio-close', { 'topbar.otio-importing': busy })
   const format = preview.source_format
     ? `${preview.source_format.width}x${preview.source_format.height} @ ${preview.source_format.fps} fps`
     : 'Not declared'
   return (
-    <div className="otio-overlay" data-cut-otio-import onMouseDown={overlay.onScrimMouseDown}>
-      <section
-        ref={overlay.dialogRef}
-        className="otio-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Import timeline preview"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header className="otio-head">
-          <span className="otio-title"><Icon name="import" size={16} tone="brand" /> Import timeline</span>
-          <button className="otio-close" data-cut-otio-close onClick={onCancel} disabled={busy} aria-label="Close"><Icon name="close" size={16} /></button>
-        </header>
-        <div className="otio-body">
-          <div className="otio-source">
-            <strong title={preview.path}>{fileTail(preview.path)}</strong>
-            {preview.name && <span>{preview.name}</span>}
-          </div>
-          <dl className="otio-summary">
-            <div><dt>Tracks</dt><dd>{preview.track_count}</dd></div>
-            <div><dt>Clips</dt><dd>{preview.clips}</dd></div>
-            <div><dt>Gaps</dt><dd>{preview.gaps}</dd></div>
-            <div data-state={preview.media_missing > 0 ? 'warning' : 'ready'}>
-              <dt>Media</dt><dd>{preview.media_available}/{preview.media_references}</dd>
-            </div>
-          </dl>
-          <div className="otio-track-list" data-cut-otio-track-list>
-            {preview.tracks.map((track, index) => (
-              <div className="otio-track" key={`${track.kind}-${track.name}-${index}`}>
-                <Icon name={track.kind === 'audio' ? 'audioClip' : 'videoClip'} size={14} />
-                <span className="otio-track-name">{track.name || `${track.kind} ${index + 1}`}</span>
-                <span>{track.clips} clip{track.clips === 1 ? '' : 's'}</span>
-                <span>{duration(track.duration_ms)}</span>
-              </div>
-            ))}
-          </div>
-          <div className="otio-format">
-            <span>Source format</span><strong>{format}</strong>
-            <small>Current project format stays unchanged</small>
-          </div>
-          {preview.media_missing > 0 && (
-            <div className="otio-warning" data-cut-otio-missing>
-              <Icon name="warning" size={14} />
-              <span>{preview.missing_clips} offline clip{preview.missing_clips === 1 ? '' : 's'} will remain as timed gaps.</span>
-              {preview.missing_sources.length > 0 && <small>{preview.missing_sources.join(', ')}</small>}
-            </div>
-          )}
-          {error && <div className="otio-error" data-cut-otio-error><Icon name="error" size={14} /> {error}</div>}
+    <Dialog
+      title="Import timeline"
+      className="otio-modal"
+      data-cut-otio-import
+      busy={busy}
+      busyLabel={leave.state !== 'ready' ? leave.reason : undefined}
+      meta="One undoable timeline operation"
+      closeLabel="Close"
+      closeProps={{ 'data-cut-otio-close': '' }}
+      closeAvailability={busy ? leaveClose : undefined}
+      onClose={() => onCancel()}
+      footer={
+        <>
+          <Button data-cut-action="otio-cancel" data-cut-otio-cancel availability={leave} onClick={onCancel}>Cancel</Button>
+          <Button variant="primary" data-cut-otio-confirm busy={busy} onClick={onConfirm}>
+            {busy ? 'Importing' : 'Replace timeline'}
+          </Button>
+        </>
+      }
+    >
+      <div className="otio-body">
+        <div className="otio-source">
+          <Hint as="strong" tip={displayMediaPath(preview.path)}>{fileTail(preview.path)}</Hint>
+          {preview.name && <span>{preview.name}</span>}
         </div>
-        <footer className="otio-actions">
-          <span>One undoable timeline operation</span>
-          <button className="otio-btn" data-cut-otio-cancel onClick={onCancel} disabled={busy}>Cancel</button>
-          <button className="otio-btn otio-btn--primary" data-cut-otio-confirm onClick={onConfirm} disabled={busy}>
-            {busy ? <><Icon name="spinner" size={14} className="cut-spin" /> Importing</> : 'Replace timeline'}
-          </button>
-        </footer>
-      </section>
-    </div>
+        <dl className="otio-summary">
+          <div><dt>Tracks</dt><dd>{preview.track_count}</dd></div>
+          <div><dt>Clips</dt><dd>{preview.clips}</dd></div>
+          <div><dt>Gaps</dt><dd>{preview.gaps}</dd></div>
+          <div data-state={preview.media_missing > 0 ? 'warning' : 'ready'}>
+            <dt>Media</dt><dd>{preview.media_available}/{preview.media_references}</dd>
+          </div>
+        </dl>
+        <div className="otio-track-list" data-cut-otio-track-list>
+          {preview.tracks.map((track, index) => (
+            <div className="otio-track" key={`${track.kind}-${track.name}-${index}`}>
+              <Icon name={track.kind === 'audio' ? 'audioClip' : 'videoClip'} size={14} />
+              <span className="otio-track-name">{track.name || `${track.kind} ${index + 1}`}</span>
+              <span>{track.clips} clip{track.clips === 1 ? '' : 's'}</span>
+              <span>{duration(track.duration_ms)}</span>
+            </div>
+          ))}
+        </div>
+        <div className="otio-format">
+          <span>Source format</span><strong>{format}</strong>
+          <small>Current project format stays unchanged</small>
+        </div>
+        {preview.media_missing > 0 && (
+          <Notice tone="warning" live="off" data-cut-otio-missing>
+            {preview.missing_clips} offline clip{preview.missing_clips === 1 ? '' : 's'} will remain as timed gaps.
+            {preview.missing_sources.length > 0 && <small className="otio-missing-sources">{preview.missing_sources.join(', ')}</small>}
+          </Notice>
+        )}
+        {error && <Notice tone="error" live="assertive" data-cut-otio-error>{error}</Notice>}
+      </div>
+    </Dialog>
   )
 }

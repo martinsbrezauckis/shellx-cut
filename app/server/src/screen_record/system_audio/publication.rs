@@ -54,9 +54,10 @@ pub(super) fn write_timing(capture_dir: &Path, timing: &SystemAudioTiming) -> Re
     let bytes = serde_json::to_vec_pretty(timing).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            format!("could not serialize system-audio timing: {error}"),
-            "the system-audio timing sidecar could not be written",
+            "could not save the system audio timing",
+            error.to_string(),
         )
+        .with_suggested_action("Report this message to support, then start a new recording.")
     })?;
     let temporary = unique_staging_path(capture_dir)?;
     write_new_synced(&temporary, &bytes, "write partial system-audio timing")?;
@@ -99,9 +100,9 @@ fn unique_staging_path(capture_dir: &Path) -> Result<PathBuf, CutError> {
     }
     Err(CutError::new(
         error_codes::IO,
-        "could not reserve system-audio timing staging",
-        "the capture directory has no safe local staging name",
-    ))
+        "could not save the system audio timing",
+        "no unused temporary name was available in the recording folder",
+    ).with_suggested_action("Keep the recording folder and report its location to support before starting a new recording."))
 }
 
 fn write_new_synced(path: &Path, bytes: &[u8], stage: &str) -> Result<(), CutError> {
@@ -139,14 +140,17 @@ fn unsafe_path(path: &Path, stage: &str) -> CutError {
     CutError::new(
         error_codes::IO,
         format!("could not {stage}: unsafe local path {}", path.display()),
-        "check that the capture directory contains only local regular timing files",
-    )
+        "the recording folder or timing path is linked or has the wrong file type",
+    ).with_suggested_action("Keep this capture folder for inspection; after this take ends, start a new recording with screen_record.start.")
 }
 
 fn io_error(path: &Path, stage: &str, error: std::io::Error) -> CutError {
     CutError::new(
         error_codes::IO,
         format!("could not {stage} at {}: {error}", path.display()),
-        "check that the capture directory is writable, then retry recording",
+        format!("the recording folder or its timing file could not be accessed: {error}"),
+    )
+    .with_suggested_action(
+        "Restore access or free space in the recording capture folder, then start a new recording.",
     )
 }

@@ -70,17 +70,6 @@ export function runningLines(value: string | undefined): string[] {
   }
 }
 
-/** The engine listing "job_005 (render, 8% done, rendering)" with the same
- * progress the dialog shows: the live percent, "finished"/"stopped", or no
- * number when nothing current is known. ui.state reports these lines, so an
- * agent reads what the person sees, never the number from when it was asked. */
-export function liveListing(job: string, live: LiveProgress): string {
-  const stated = /,?\s*\d+% done/
-  if (!stated.test(job)) return job
-  if (live === null) return job.replace(stated, '')
-  return job.replace(/\d+% done/, typeof live === 'number' ? `${Math.round(live)}% done` : live)
-}
-
 /** `progressOf(jobId)` gives the live progress; without it the numbers the
  * engine stated when the question was asked are used. One line per job. */
 export function quitQuestionView(

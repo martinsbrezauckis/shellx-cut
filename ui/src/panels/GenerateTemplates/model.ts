@@ -89,7 +89,13 @@ export function missingRequired(manifest: GenerateTemplateManifest | null, value
 }
 
 export function fieldLabel(name: string) {
-  return name.replace(/_/g, ' ')
+  const words = name.replace(/_/g, ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** The segment and card words of a template kind ("all" -> "All"). */
+export function kindLabel(kind: string) {
+  return kind.charAt(0).toUpperCase() + kind.slice(1)
 }
 
 export function colorValue(value: unknown) {
@@ -178,4 +184,32 @@ export function templateManifestFrom(value: unknown): GenerateTemplateManifest |
 export function formatDuration(ms: number | undefined) {
   if (!Number.isFinite(ms)) return '0.0s'
   return `${((ms ?? 0) / 1000).toFixed(1)}s`
+}
+
+/** What a person reads when a request fails: the message only. The engine's code stays
+ *  available to the agent and the tests (`data-cut-error-code` on the notice). */
+export interface Failure {
+  message: string
+  code?: string
+}
+
+export function failure(message: string, code?: string | null): Failure {
+  return code ? { message, code } : { message }
+}
+
+/** The status words of a Generate result, in plain language. */
+export function statusLabel(status: string | undefined): string {
+  switch (status) {
+    case undefined:
+    case 'idle': return 'Ready'
+    case 'completed': return 'Done'
+    case 'not_run': return 'Not run'
+    case 'error': return 'Failed'
+    default: return status.charAt(0).toUpperCase() + status.slice(1).replaceAll('_', ' ')
+  }
+}
+
+/** The words of an assistant choice: the automatic choice and the three tools' names. */
+export function assistantLabel(agent: string): string {
+  return agent === 'auto' ? 'Choose automatically' : agent.charAt(0).toUpperCase() + agent.slice(1)
 }

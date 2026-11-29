@@ -6,6 +6,8 @@
 // the change the notice says the export can be started again.
 
 import { useEffect, useState } from 'react'
+import { Button } from '../ds/controls'
+import { Notice } from '../ds/feedback'
 import {
   changeProjectToEven,
   changeSizeLabel,
@@ -18,6 +20,8 @@ import { usePublishedUiNotices, type UiNotice } from '../lib/uiNotices'
 
 export interface OddProjectSizeNoticeProps {
   settings: { width?: number; height?: number } | null | undefined
+  /** Told when the banner appears or goes, so the app's banner row can open and close with it. */
+  onVisibleChange?: (visible: boolean) => void
 }
 
 /** The `ui.state.notices` entry for what this notice shows right now. */
@@ -32,7 +36,7 @@ export function oddSizeNotice(state: 'open' | 'refused' | 'done', size: OddSize)
   }
 }
 
-export default function OddProjectSizeNotice({ settings }: OddProjectSizeNoticeProps) {
+export default function OddProjectSizeNotice({ settings, onVisibleChange }: OddProjectSizeNoticeProps) {
   const size = oddProjectSize(settings)
   const key = size ? `${size.width}x${size.height}` : null
   const [dismissed, setDismissed] = useState<string | null>(null)
@@ -63,11 +67,25 @@ export default function OddProjectSizeNotice({ settings }: OddProjectSizeNoticeP
       : size && dismissed !== key ? [oddSizeNotice(refusal ? 'refused' : 'open', size)]
         : [])
 
-  if (done && !size) {
+  const shownDone = Boolean(done && !size)
+  const shownOpen = Boolean(size && dismissed !== key)
+  useEffect(() => {
+    onVisibleChange?.(shownDone || shownOpen)
+    return () => onVisibleChange?.(false)
+  }, [shownDone, shownOpen, onVisibleChange])
+
+  if (shownDone) {
     return (
-      <div className="user-action-feedback odd-size-notice" data-cut-odd-size-notice="done" role="status">
+      <Notice
+        tone="success"
+        form="banner"
+        dismissProps={{ 'data-cut-action': 'odd-size-dismiss' }}
+        data-cut-odd-size-notice="done"
+        dismissLabel="Dismiss"
+        onDismiss={() => setDone(null)}
+      >
         <span data-cut-odd-size-message>{done}</span>
-      </div>
+      </Notice>
     )
   }
   if (!size || dismissed === key) return null
@@ -92,22 +110,21 @@ export default function OddProjectSizeNotice({ settings }: OddProjectSizeNoticeP
   }
   const message = refusal ? `${refusal}.`.replace(/\.\.$/, '.') : oddSizeMessage(size)
   return (
-    <div className="user-action-feedback odd-size-notice" data-cut-odd-size-notice={refusal ? 'refused' : 'open'} role="alert">
-      <span data-cut-odd-size-message>{message}</span>
-      <span className="user-action-feedback__actions">
-        <button type="button" data-cut-action="odd-size-change" disabled={busy} onClick={() => void change()}>
+    <Notice
+      tone={refusal ? 'error' : 'warning'}
+      form="banner"
+      dismissProps={{ 'data-cut-action': 'odd-size-dismiss' }}
+      live={refusal ? 'assertive' : 'polite'}
+      data-cut-odd-size-notice={refusal ? 'refused' : 'open'}
+      actions={(
+        <Button size="sm" busy={busy ? true : undefined} data-cut-action="odd-size-change" onClick={() => void change()}>
           {busy ? 'Changing…' : changeSizeLabel(size)}
-        </button>
-        <button
-          type="button"
-          className="user-action-feedback__dismiss"
-          data-cut-action="odd-size-dismiss"
-          aria-label="Dismiss: the project size stays odd and video exports stay refused"
-          onClick={() => { setDismissed(key); setRefusal(null) }}
-        >
-          ×
-        </button>
-      </span>
-    </div>
+        </Button>
+      )}
+      onDismiss={() => { setDismissed(key); setRefusal(null) }}
+      dismissLabel="Dismiss: the project size stays odd and video exports stay refused"
+    >
+      <span data-cut-odd-size-message>{message}</span>
+    </Notice>
   )
 }

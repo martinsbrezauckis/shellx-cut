@@ -1,0 +1,360 @@
+/* app/shell.css — the app shell layout rules (moved from the old theme.css without change): grid rows,
+   columns, rails, dividers, panel chrome, status bar, floating action feedback. Layout only; every value
+   comes from tokens. The icon tone colours (`.cut-ic`) stay
+   at the end of this file, where they were in the old theme.css: ahead of the shell rules they would change
+   the cascade order. */
+
+/* ==========================================================================
+   APP SHELL LAYOUT.
+   Grid rows 54px top bar / 1fr middle / 40px status bar. Middle row = flex:
+   left column (transcript ~40% | preview ~60% split over timeline) + the
+   review rail FULL-HEIGHT right (340px default, 280–480 drag, `\` collapse).
+   Inline styles from App.tsx carry the user-dragged sizes (useLayout,
+   persisted to localStorage); the min/max rules here are the floors so
+   the spec holds even before JS clamping runs.
+   ========================================================================== */
+#root { overflow: auto; } /* Below the native minimum the app scrolls instead of clipping. */
+
+.app {
+  display: grid;
+  grid-template-rows: 54px minmax(0, 1fr) 40px;
+  height: 100%;
+  min-width: 1100px;
+  min-height: 680px;
+}
+
+/* A background F9 capture adds a compact status row above the workspace.
+   Give it its own grid track so it cannot consume the editor's middle row. */
+.app[data-cut-recording-banner="true"] {
+  grid-template-rows: 54px auto minmax(0, 1fr) 40px;
+}
+
+/* middle row: left column + (divider) + review rail. position:relative anchors
+   the comment rail's slide-over overlay (below). */
+.app__middle { display: flex; min-height: 0; min-width: 0; position: relative; }
+.app__middle--record { background: var(--surface); }
+.app__middle--record .app__main,
+.app__middle--record .app__split--record { width: 100%; }
+
+/* left column: upper split over timeline */
+.app__main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.app__split { flex: 1; display: flex; min-height: 0; min-width: 0; }
+
+.app__transcript { flex: none; min-width: 320px; display: flex; min-height: 0; }
+.app__transcript--collapsed { display: none; } /* collapse button — LeftPanel stays mounted */
+.app__preview {
+  flex: 1;
+  min-width: 480px;
+  display: flex;
+  min-height: 0;
+  container: preview-panel / inline-size;
+}
+.app__timeline { flex: none; min-height: 160px; max-height: 60%; display: flex; min-width: 0; }
+
+/* The Properties rail floats over the editor (position: absolute, see .app__rail--overlay), so the preview used to run
+   under it: the right part of the picture, the caption, the empty state and the video-tools card were hidden at 1366 px.
+   The preview now keeps clear of the rail in EVERY window width: its right margin is the room the rail takes
+   (--cut-overlay-rail-reserve, computed by app/shellColumns.ts, which also shrinks the left panel and narrows the rail when the
+   room is short: the order is written there). The reserve is 0 when no rail is open and in the one case where the center would
+   fall under its floor even so (the rail then floats over it, as before). A docked drawer hides the rail, so it reserves nothing. */
+.app:not([data-cut-drawer="mask"]) .app__middle[data-cut-overlay-rail-open='true'] .app__preview {
+  margin-right: var(--cut-overlay-rail-reserve, 0px);
+}
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle[data-cut-overlay-rail-open='true'] .app__preview { margin-right: 0; }
+
+/* A docked tool drawer (one with no scrim: Mask always; Layer and Matte opened without a clip; Title while placing
+   freely) is drawn over the right 420 px of the window, from the top bar down. The Mask drawer needs the preview as
+   its drawing surface, and none of them may cover the timeline's toolbar and zoom control: so every docked drawer
+   reserves its width in the editor row (preview AND timeline) and gives the preview the remaining space while it
+   is open. A drawer with a scrim (modal) dims and blocks the whole editor on purpose and reserves nothing.
+   The drawers are drawn in the shared layer, outside .app, so the docked state is read from the page. */
+.app[data-cut-drawer="mask"] .app__middle,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle { padding-right: 420px; }
+.app[data-cut-drawer="mask"] .app__transcript,
+.app[data-cut-drawer="mask"] .app__split > .ds-resizer--x,
+.app[data-cut-drawer="mask"] .app__side-expand--left,
+.app[data-cut-drawer="mask"] .app__side-expand--right,
+.app[data-cut-drawer="mask"] .app__comments,
+.app[data-cut-drawer="mask"] .app__rail,
+.app[data-cut-drawer="mask"] .app__middle > .ds-resizer--x,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__transcript,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__split > .ds-resizer--x,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__side-expand--left,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__side-expand--right,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__comments,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__rail,
+body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { display: none; }
+
+/* review/tools rail — pinned mode consumes layout width; overlay mode floats
+   above the editor so the timeline keeps the full middle-row width by default. */
+.app__rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+}
+.app__rail--collapsed { display: none; } /* `\` toggle — Review stays mounted */
+.app__rail--pinned { position: relative; }
+.app__rail--overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-dropdown);
+  max-width: min(480px, calc(100% - 36px));
+  border-left: 1px solid var(--hairline);
+  box-shadow: var(--shadow-rail);
+}
+/* the context Inspector docks ABOVE the Review in the rail (Edit mode).
+   It is a TABBED panel (Properties · Color · Audio) with a slim tab strip
+   above the active tab body. Taller cap (60%) than the single-Inspector 48% since
+   the Color/Audio surfaces need more room. */
+.app__inspector {
+  /* Pinned beside the editor the rail holds Tools above and Review below. Review gets the larger share
+     and a floor, so its body stays usable at 1280 x 800 and 1100 x 680 (it was about 130 px high there). */
+  flex: 0 0 38%;
+  max-height: 38%;
+  min-height: 10rem;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-bottom: 1px solid var(--hairline);
+}
+.app__inspector > section { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.app__rail--overlay .app__inspector {
+  flex: 1 1 auto;
+  max-height: none;
+  border-bottom: none;
+}
+
+/* Right-sidebar tab strip (Properties · Color · Audio). Mirrors the left
+   sidebar's lp__tabs so both rails read as the same kind of tabbed panel. */
+.app__rtab-bar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  height: var(--control-md);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.app__rtabs {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-0_5);
+  min-width: 0;
+  padding: 0 var(--space-2);
+}
+.app__rail-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  padding: 0 var(--space-2) 0 0;
+}
+/* the active tab's body fills the rest + scrolls; the embedded grade/mixer bodies
+   already scroll internally (cd-embed), so this just bounds them. */
+.app__rtab-body { flex: 1 1 auto; min-height: 0; display: flex; min-width: 0; overflow: hidden; }
+.app__rtab-body > section { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.app__loading {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: var(--fs-md);
+  background: var(--surface);
+}
+
+/* Slim re-expand strips shown in place of a collapsed side panel (left sidebar
+   or right review rail). They remain in normal flex layout so their hit areas
+   never cover preview or timeline controls. */
+.app__side-expand {
+  flex: none;
+  width: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border: none;
+  background: var(--surface);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.app__side-expand--left { border-right: 1px solid var(--hairline); }
+.app__side-expand--right {
+  border-left: 1px solid var(--hairline);
+  box-shadow: var(--shadow-rail);
+}
+.app__side-expand:hover { color: var(--ink); background: var(--surface-2); }
+.app__side-expand--has-selection {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+.app__side-expand-selection {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-round);
+  background: var(--accent);
+  color: var(--surface);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-none);
+}
+.app__side-expand-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-caps);
+  color: inherit;
+  user-select: none;
+}
+
+/* Review-comment rail — a LEFT SLIDE-OVER OVERLAY (absolute, not a layout
+   column): it floats over the left edge of the editor when open and consumes NO
+   layout width, so opening it never reflows/deforms the transcript|preview|rail
+   columns at any window size. A soft right shadow reads it as floating above. */
+.app__comments {
+  position: absolute; top: 0; left: 0; bottom: 0;
+  width: min(300px, 90%);
+  display: flex; min-height: 0;
+  z-index: var(--z-dropdown);
+  box-shadow: var(--shadow-pop);
+}
+
+.app__status { min-width: 0; }
+
+/* panels fill their layout wrappers */
+.app__comments > .panel,
+.app__transcript > .panel,
+.app__preview > .panel,
+.app__timeline > .panel,
+.app__rail > .panel { flex: 1 1 auto; min-width: 0; min-height: 14rem; }
+
+/* ----- responsive: 1100–1279px --------------------------------------------
+   The native window supports 1100px. In that band the shell fits the viewport:
+   - the top grid row relaxes to `auto` so the WRAPPED top bar (topbar.css) is
+     not clipped by the fixed 54px row;
+   - the three columns' min-widths shrink to a usable-but-tight floor so the
+   transcript|preview split and the review rail all fit without overflow,
+   keeping Render/Export AND the rail (with its `\`/`R` toggle) reachable.
+   Below the native 1100px floor, #root deliberately scrolls. */
+@media (max-width: 1279px) {
+  .app { grid-template-rows: auto minmax(0, 1fr) 40px; }
+  .app[data-cut-recording-banner="true"] { grid-template-rows: auto auto minmax(0, 1fr) 40px; }
+  .app__transcript { min-width: 260px; }
+  .app__preview { min-width: 380px; }
+  .app__rail { max-width: 320px; }
+}
+
+/* ----- panel chrome (: --bg body, hairline separators, never shadows;
+   sticky 40px header — title 11px/600 uppercase .18em --ink-3, meta in mono).
+   No per-panel border: the shell dividers ARE the hairlines between panels. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.panel__header {
+  flex: none;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+/* Placeholder content used by empty panel states. */
+.panel__placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1_5);
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  text-align: center;
+  padding: var(--space-4);
+}
+
+/* ----- status bar ---------------------------------------------------------- */
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 100%;
+  padding: 0 var(--space-3);
+  background: var(--surface);
+  border-top: 1px solid var(--hairline);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  user-select: none;
+}
+
+.statusbar__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  margin-right: var(--space-1_5);
+  vertical-align: baseline;
+}
+/* family semantics: green connected · orange working · red lost */
+.statusbar__dot--open { background: var(--green); }
+.statusbar__dot--connecting { background: var(--orange); }
+.statusbar__dot--closed { background: var(--err); }
+
+.statusbar__spacer { flex: 1; }
+
+/* ── Icon tones (see --ic-* tokens) ─────────────────────────────────────────
+   `cut-ic` is on every <Icon>. A tone sets the glyph colour (Lucide strokes use
+   currentColor); without a tone the icon takes the base floor below. The floor
+   (untoned glyphs are difficult to see in bright environments)
+   rests an untoned icon one step brighter than muted chrome TEXT (--ink-3 washes out on
+   a bright screen) — lifted to --ink-2. Tones (declared just after, same specificity →
+   they win at rest) keep toned icons on their colour; any icon inside a hovered/focused
+   control still goes full --ink (the more-specific rule below), so hover is unchanged. */
+.cut-ic { color: var(--ink-2); }
+:where(button, [role="button"], a):hover .cut-ic,
+:where(button, [role="button"]):focus-visible .cut-ic { color: var(--ink); }
+.cut-ic--brand   { color: var(--cut); }
+.cut-ic--media   { color: var(--ic-media); }
+.cut-ic--audio   { color: var(--ic-audio); }
+.cut-ic--asset   { color: var(--ic-asset); }
+.cut-ic--record  { color: var(--ic-record); }
+.cut-ic--success { color: var(--green); }
+.cut-ic--warn    { color: var(--amber); }
+.cut-ic--danger  { color: var(--err); }

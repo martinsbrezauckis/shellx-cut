@@ -21,16 +21,17 @@ fn publish_package(
                 error_codes::CONFLICT,
                 "portable package contains an unsafe member path",
                 file.package_path.clone(),
-            ));
+            )
+            .with_suggested_action("rename or remove the source with the unsafe path, then call project.package_plan again"));
         }
     }
     ensure_plain_dir(&prepared.destination)?;
     if prepared.target.exists() {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "portable package destination already exists",
-            prepared.target.display().to_string(),
-        ));
+            "A portable copy with this name already exists",
+            format!("a portable copy already exists at {}", prepared.target.display()),
+        ).with_suggested_action(format!("Choose a different copy name or remove the existing copy at {}, then make the portable copy again.", prepared.target.display())));
     }
     let stage = create_stage(&prepared.destination, &prepared.name)?;
     let result = (|| {
@@ -154,6 +155,7 @@ fn source_revision_then_publish(
             "The source project closed before its copy was saved",
             "The project copy was not saved",
         )
+        .with_suggested_action("reopen the source project, call project.package_plan again, then retry project.package_create")
     })?;
     let actual = store.log.current_revision()?;
     let same_source = store.dir == expected_source.project_dir
@@ -167,7 +169,10 @@ fn source_revision_then_publish(
         Err(CutError::new(
             error_codes::CONFLICT,
             "The source project changed before its copy was saved",
-            "The project copy was not saved; preview it again with project.package_plan",
+            "The source project no longer matches the previewed copy",
+        )
+        .with_suggested_action(
+            "Call project.package_plan again, then make the project copy from its new plan",
         ))
     }
 }

@@ -42,18 +42,44 @@ fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("could not resolve app settings: {error}"))
 }
 
+/// Where this shell makes no update request (Linux: deb/rpm packages), the
+/// preference reads as off and not applicable, and setting it is refused
+/// without touching the stored file.
+const UNSUPPORTED_REASON: &str =
+    "This app makes no update checks on Linux: it is updated through your package manager.";
+const UNSUPPORTED_SET: &str = "Automatic update checks cannot be set in the Linux app: it makes no update checks and is updated through your package manager (deb or rpm). Update ShellX Cut with your package manager.";
+
 pub(crate) fn check_on_launch(app: &tauri::AppHandle) -> bool {
-    settings_path(app)
-        .map(|path| read_check_on_launch(&path))
-        .unwrap_or(true)
+    crate::update_state::PLATFORM_SUPPORTED
+        && settings_path(app)
+            .map(|path| read_check_on_launch(&path))
+            .unwrap_or(true)
+}
+
+/// The preference as this system answers it. Windows and macOS keep their
+/// reply; an unsupported system reads as off, says so, and says why.
+fn preference_reply(supported: bool, stored: bool) -> serde_json::Value {
+    if supported {
+        serde_json::json!({
+            "schema": SETTINGS_SCHEMA,
+            "check_on_launch": stored,
+        })
+    } else {
+        serde_json::json!({
+            "schema": SETTINGS_SCHEMA,
+            "check_on_launch": false,
+            "supported": false,
+            "reason": UNSUPPORTED_REASON,
+        })
+    }
 }
 
 #[tauri::command]
 pub(crate) fn get_update_preferences(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({
-        "schema": SETTINGS_SCHEMA,
-        "check_on_launch": check_on_launch(&app),
-    }))
+    Ok(preference_reply(
+        crate::update_state::PLATFORM_SUPPORTED,
+        check_on_launch(&app),
+    ))
 }
 
 #[tauri::command]
@@ -62,6 +88,23 @@ pub(crate) fn set_update_preferences(
     check_on_launch: bool,
 ) -> Result<serde_json::Value, String> {
     let path = settings_path(&app)?;
+    store_preference(
+        crate::update_state::PLATFORM_SUPPORTED,
+        &path,
+        check_on_launch,
+    )
+}
+
+/// Save the preference; refused, with the file untouched, where this shell
+/// makes no update checks.
+fn store_preference(
+    supported: bool,
+    path: &Path,
+    check_on_launch: bool,
+) -> Result<serde_json::Value, String> {
+    if !supported {
+        return Err(UNSUPPORTED_SET.into());
+    }
     let parent = path
         .parent()
         .ok_or_else(|| "could not resolve app settings folder".to_string())?;
@@ -72,12 +115,9 @@ pub(crate) fn set_update_preferences(
         check_on_launch,
     })
     .map_err(|error| format!("could not encode update preference: {error}"))?;
-    std::fs::write(&path, bytes)
+    std::fs::write(path, bytes)
         .map_err(|error| format!("could not save update preference: {error}"))?;
-    Ok(serde_json::json!({
-        "schema": SETTINGS_SCHEMA,
-        "check_on_launch": read_check_on_launch(&path),
-    }))
+    Ok(preference_reply(true, read_check_on_launch(path)))
 }
 
 #[cfg(test)]
@@ -105,5 +145,62 @@ mod tests {
         assert!(parse_check_on_launch(
             br#"{"schema":"shellx-cut/update-preferences/0","check_on_launch":false}"#
         ));
+    }
+
+    #[test]
+    fn without_update_checks_the_preference_reads_off_and_cannot_be_set() {
+        // A stored "on" (for example copied from another system) reads as off.
+        let reply = preference_reply(false, true);
+        assert_eq!(reply["check_on_launch"], false);
+        assert_eq!(reply["supported"], false);
+        assert!(reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("package manager"));
+        let dir = scratch("unsupported");
+        let path = dir.join(SETTINGS_FILE);
+        let stored = br#"{"schema":"shellx-cut/update-preferences/1","check_on_launch":true}"#;
+        std::fs::write(&path, stored).unwrap();
+        for value in [true, false] {
+            let error = store_preference(false, &path, value).unwrap_err();
+            assert!(
+                error.contains("cannot be set") && error.contains("package manager"),
+                "{error}"
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                stored,
+                "the stored file stays as it was"
+            );
+        }
+        assert!(store_preference(false, &dir.join("absent.json"), true).is_err());
+        assert!(!dir.join("absent.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn where_updates_are_supported_the_preference_is_unchanged() {
+        let reply = preference_reply(true, false);
+        assert_eq!(
+            reply,
+            serde_json::json!({"schema": SETTINGS_SCHEMA, "check_on_launch": false})
+        );
+        let dir = scratch("supported");
+        let path = dir.join("config").join(SETTINGS_FILE);
+        for value in [false, true] {
+            let saved = store_preference(true, &path, value).unwrap();
+            assert_eq!(saved["check_on_launch"], value);
+            assert!(saved.get("supported").is_none());
+            assert_eq!(read_check_on_launch(&path), value);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("scut-update-pref-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

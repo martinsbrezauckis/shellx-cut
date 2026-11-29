@@ -42,11 +42,15 @@ pub(crate) async fn post_measurement(
             "no project open",
             "the project closed before cache cleanup could be remeasured",
         )
+        .with_suggested_action(
+            "Reopen the project and preview its editing cache to see what remains.",
+        )
     })?;
     if store.dir != plan.project_dir {
         return Err(cache_error(
             "cache purge plan is no longer valid",
             "the open project changed before cache cleanup could be remeasured",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let ledger = read_ledger(&plan.project_dir)?;
@@ -213,6 +217,7 @@ pub(crate) fn derived_after(
                 cache_error(
                     "cache purge accounting is no longer valid",
                     "confirmed removals exceed the strict preview inventory",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?,
         bytes: plan
@@ -223,6 +228,7 @@ pub(crate) fn derived_after(
                 cache_error(
                     "cache purge accounting is no longer valid",
                     "confirmed removed bytes exceed the strict preview inventory",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?,
     })

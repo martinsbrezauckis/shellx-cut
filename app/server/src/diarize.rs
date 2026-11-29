@@ -135,8 +135,8 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the open project changed before diarization started",
-            "retry media.diarize against the current project",
-        ));
+            "a different project became active before the speaker check began",
+        ).with_suggested_action("Open the intended project, then call media.diarize again for an asset in that project."));
     }
     let (src, hash) = crate::dispatch::asset_info(state, &a.asset).await?;
 
@@ -238,9 +238,9 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
                         &job.job_id,
                         CutError::new(
                             error_codes::IO,
-                            "could not serialize diarization receipt",
+                            "Could not save speaker identification results",
                             e.to_string(),
-                        ),
+                        ).with_suggested_action(format!("Report the failure with job id {}.", job.job_id)),
                     );
                     return;
                 }
@@ -251,9 +251,9 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
                     &job.job_id,
                     CutError::new(
                         error_codes::IO,
-                        "could not persist diarization receipt",
+                        "Could not save speaker identification results",
                         format!("{}: {e}", receipt_path.display()),
-                    ),
+                    ).with_suggested_action("Check disk space and project folder write access, then identify speakers again."),
                 );
                 return;
             }
@@ -424,16 +424,16 @@ pub async fn run_diarize(
             Some(ProcessTermination::Cancelled(reason)) => {
                 return Err(CutError::new(
                     "job_cancelled",
-                    format!("speaker diarization cancelled ({})", reason.label()),
-                    "the owning background job stopped this external worker",
-                ))
+                    format!("speaker diarization canceled ({})", reason.label()),
+                    "the background job stopped before speaker identification finished",
+                ).with_suggested_action("Start speaker identification again if its result is still needed."))
             }
             None => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("the diarize runner errored: {error}"),
-                "speaker diarization failed",
-            ))
+                "Speaker identification failed",
+                format!("the speaker identification process stopped: {error}"),
+            ).with_suggested_action("Check the speaker identification service and try again."))
             }
         }
     };
@@ -452,8 +452,14 @@ pub async fn run_diarize(
     parse_receipt(&stdout).ok_or_else(|| {
         CutError::new(
             error_codes::SIDECAR,
-            "the diarize runner returned no JSON receipt",
-            format!("got: {}", stdout.trim()),
+            "Speaker identification returned no readable result",
+            format!(
+                "the response contained no readable result: {}",
+                stdout.trim()
+            ),
+        )
+        .with_suggested_action(
+            "Try identifying speakers again; report the failure if it continues.",
         )
     })
 }
@@ -479,9 +485,9 @@ fn classify_runner_failure(status: Option<i32>, stderr: &str, endpoint: &str) ->
         Some(RUNNER_EXIT_AUDIO_TOO_LONG) => CutError::new(
             error_codes::INVALID_ARGS,
             detail,
-            "the asset's audio is longer than one speaker-labelling run accepts",
+            "the asset's audio is longer than one speaker-labeling run accepts",
         )
-        .with_suggested_action("Trim or split the asset and run speaker labelling on the parts."),
+        .with_suggested_action("Trim or split the asset and run speaker labeling on the parts."),
         Some(RUNNER_EXIT_NO_USABLE_AUDIO) => CutError::new(
             error_codes::INVALID_ARGS,
             detail,
@@ -579,11 +585,14 @@ fn require_live_receipts_dir(receipts: &Path) -> Result<(), CutError> {
     }
     Err(CutError::new(
         error_codes::IO,
-        "could not persist diarization because the project is no longer open",
+        "Could not save speaker identification results",
         format!(
-            "the project receipts directory no longer exists: {}",
+            "the project results folder is missing or is not a plain folder: {}",
             receipts.display()
         ),
+    )
+    .with_suggested_action(
+        "Reopen the project and identify speakers again if the result is still needed.",
     ))
 }
 
@@ -600,7 +609,11 @@ mod tests {
         std::fs::create_dir(&outside).unwrap();
         let receipts = dir.path().join("receipts");
         std::os::unix::fs::symlink(&outside, &receipts).unwrap();
-        assert!(require_live_receipts_dir(&receipts).is_err());
+        let error = require_live_receipts_dir(&receipts).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Reopen the project and identify speakers again if the result is still needed.")
+        );
         assert!(require_live_receipts_dir(&outside).is_ok());
     }
 
@@ -665,7 +678,7 @@ mod tests {
 
     #[test]
     fn an_asset_without_readable_audio_is_refused_with_its_own_action() {
-        let msg = "this asset has no audio that can be read; speaker labelling needs an asset with speech.\n";
+        let msg = "this asset has no audio that can be read; speaker labeling needs an asset with speech.\n";
         let e = classify_runner_failure(Some(4), msg, "http://127.0.0.1:9002");
         assert_eq!(e.code, error_codes::INVALID_ARGS);
         assert_eq!(e.message, msg.trim());

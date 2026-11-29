@@ -61,11 +61,11 @@ impl PathFence {
         let project_dir = project_dir.canonicalize().map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                format!(
-                    "project dir {} cannot be canonicalized",
-                    project_dir.display()
-                ),
+                format!("Project folder {} cannot be opened", project_dir.display()),
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Restore access to the project folder, then open the project again.",
             )
         })?;
         Ok(Self {
@@ -79,9 +79,10 @@ impl PathFence {
         let root = root.canonicalize().map_err(|e| {
             CutError::new(
                 error_codes::IO,
-                format!("outputs dir {} cannot be canonicalized", root.display()),
+                format!("Output folder {} cannot be opened", root.display()),
                 e.to_string(),
             )
+            .with_suggested_action("Choose an existing output folder that this account can access.")
         })?;
         self.extra_roots.push(root);
         Ok(self)
@@ -144,7 +145,10 @@ impl PathFence {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("output path {} has no file name", absolute.display()),
-                    "a directory cannot be a render/export target",
+                    "the chosen output path does not name a file",
+                )
+                .with_suggested_action(
+                    "Choose an output folder and provide a file name for the export.",
                 )
             })?
             .to_owned();
@@ -191,13 +195,16 @@ impl PathFence {
             CutError::new(
                 &error.code,
                 format!(
-                    "output path {} is not a plain file (symlink/reparse/hardlink refused)",
+                    "output path {} is a link or is not a regular file",
                     canonical.display()
                 ),
                 format!(
-                    "symlink, reparse and hardlink targets are refused: {}",
+                    "the chosen output is not a regular unlinked file: {}",
                     error.cause
                 ),
+            )
+            .with_suggested_action(
+                "Choose a different file name for the export in an accessible folder.",
             )
         })?;
 
@@ -346,7 +353,11 @@ mod tests {
             return;
         }
         let err = fence.fence_output_path(&link).unwrap_err();
-        assert!(err.message.contains("symlink"));
+        assert!(err.message.contains("link"));
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Choose a different file name for the export in an accessible folder.")
+        );
     }
 
     #[test]

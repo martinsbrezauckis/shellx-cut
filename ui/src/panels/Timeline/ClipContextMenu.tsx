@@ -1,8 +1,10 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type { Project } from '../../lib/client'
 import { useOfflineMedia } from '../../app/OfflineMediaContext'
-import ContextMenuFrame from '../../components/ContextMenuFrame'
+import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
+import { useAvailability } from '../../lib/availability'
+import { useControl } from '../../lib/availability/Greying'
 import { linkedSiblings, sourceFrameMatch, type LaidItem } from './layout'
 import GeneratedOverlayContextMenu from './GeneratedOverlayContextMenu'
 import {
@@ -12,7 +14,14 @@ import {
   clipContextMenuContract,
   isContiguousRun,
 } from './ClipContextMenuModel'
-import { AudioSection, ClipboardSection, SourceSection, SpeedSection, TransitionsSection } from './ClipContextMenuSections'
+import {
+  audioEntries, clipboardEntries, pictureEntries, sourceEntries, speedEntries, transitionEntries,
+} from './ClipContextMenuSections'
+import {
+  conditionsOf, firstRule, linkedPartnerRule, matchFrameRule, menuTargets, nestRule, otherSourceRule, revealFileRule, revealRule,
+  speedRampRule, splitPointRule, trimPointRule,
+} from './clipMenuFacts'
+import { menuKey } from './menuKeys'
 import { openMatchedSource, sourceRevealActions } from './sourceRevealActions'
 
 export type ClipMenuState = { x: number; y: number; itemId: string; atMs: number }
@@ -51,300 +60,233 @@ interface ClipContextMenuProps {
   replaceClipSource: (itemId: string, asset: string) => void
   fitToFillAdjacent: (itemId: string, asset: string) => void | Promise<void>
   nestSelection: () => void | Promise<void>
+  /** Duplicate clip (`edit.duplicate`). Absent until the timeline registers it: the row is not drawn. */
+  duplicateItem?: (itemId: string) => void | Promise<void>
 }
 
-export default function ClipContextMenu({
-  menu,
-  project,
-  allItems,
-  playheadMs = 0,
-  selectedClipIds,
-  assetPick,
-  setAssetPick,
-  clipboardHasContent,
-  onClose,
-  onCopyClip,
-  onCutClip,
-  onPasteAttributes,
-  onOpenTrim,
-  onSelect,
-  onSeek,
-  removeItemById,
-  splitItemAt,
-  fadeItem,
-  trimItemTo,
-  reverseItem,
-  freezeItem,
-  stabilizeItem,
-  speedItem,
-  crossfadeAdjacent,
-  muteItem,
-  cleanVoiceItem,
-  blurFacesItem,
-  detachAudioItem,
-  splitEditItem,
-  replaceClipSource,
-  fitToFillAdjacent,
-  nestSelection,
-}: ClipContextMenuProps) {
-  const { offlineAssetIds } = useOfflineMedia()
+const icon = (name: Parameters<typeof Icon>[0]['name']) => <Icon name={name} size={14} />
+
+/** The clip menu: built FOR the clip that was right-clicked (GREYING.md P3, form i). A kind it never applies to is not drawn;
+ * the clipboard family and the rows that apply but cannot run now are greyed with their reason. A clip inside the selection
+ * opens the menu for the whole selection (the Layer maps each action onto every selected clip). */
+export default function ClipContextMenu(props: ClipContextMenuProps) {
+  const { menu, allItems, onClose, onSelect, onSeek, removeItemById, splitItemAt } = props
   const it = allItems.find((i) => i.id === menu.itemId)
   if (!it) return null
-  const contract = clipContextMenuContract(it, project, allItems)
+  const contract = clipContextMenuContract(it, allItems)
   if (contract.surface === 'none') return null
   if (contract.contentClass === 'title' || contract.contentClass === 'shape') {
     return <GeneratedOverlayContextMenu
       item={it}
       menu={menu}
+      playheadMs={props.playheadMs}
       onClose={onClose}
       onSelect={onSelect}
       removeItemById={removeItemById}
       splitItemAt={splitItemAt}
     />
   }
-  const isCaption = contract.surface === 'caption'
-  const isAudio = contract.contentClass === 'audio'
+  if (contract.surface === 'caption') {
+    return <ContextMenu
+      at={{ x: menu.x, y: menu.y }}
+      label="Caption menu"
+      items={[
+      { label: 'Edit text & style…', icon: icon('captions'), 'data-cut-ctx': 'caption-edit', title: 'Edit this caption’s text and style in the Inspector', onSelect: () => onSelect([menu.itemId]) },
+      { label: 'Seek to caption', icon: icon('marker'), 'data-cut-ctx': 'caption-seek', title: 'Move the playhead to the start of this caption', onSelect: () => onSeek(it.startMs) },
+      { type: 'separator' },
+      { label: 'Remove caption', icon: icon('rippleDelete'), shortcut: menuKey('Delete'), danger: true, 'data-cut-ctx': 'remove', onSelect: () => { void removeItemById(menu.itemId, true) } },
+    ]}
+      onClose={() => onClose()}
+      data-cut-clip-menu=""
+      data-cut-clip-kind="caption"
+      data-cut-context-clip={menu.itemId}
+    />
+  }
+  return <MediaClipMenu {...props} it={it} />
+}
+
+function MediaClipMenu({
+  menu, project, allItems, playheadMs = 0, selectedClipIds, assetPick, setAssetPick, clipboardHasContent, onClose, onCopyClip, onCutClip,
+  onPasteAttributes, onOpenTrim, removeItemById, splitItemAt, fadeItem, trimItemTo, reverseItem, freezeItem, stabilizeItem,
+  speedItem, crossfadeAdjacent, muteItem, cleanVoiceItem, blurFacesItem, detachAudioItem, splitEditItem, replaceClipSource,
+  fitToFillAdjacent, nestSelection, duplicateItem, it,
+}: ClipContextMenuProps & { it: LaidItem }) {
+  const { offlineAssetIds } = useOfflineMedia()
+  const desktop = useAvailability('shell.desktop')
+  const contract = clipContextMenuContract(it, allItems)
+  const tracks = project?.tracks ?? []
   const cutMs = menu.atMs
-  const insideSpan = cutMs > it.startMs && cutMs < it.startMs + it.durMs
-  const canMedia = contract.isMedia
-  // J/L remains deliberately LAID/EDL-keyed (unlike edit.crossfade). Its
-  // class gate is contract-owned; only this operation's own seam lookup uses
-  // rendered coordinates.
+  const isAudio = contract.contentClass === 'audio'
+
+  // Facts, once, for every row.
+  const targets = menuTargets(menu.itemId, selectedClipIds, allItems)
+  const linked = firstRule(targets.map((target) => linkedPartnerRule(target, allItems, tracks)))
   const hasVideoSeam = contract.allowsSplitEdit && allItems.some((a) =>
     a.trackId === it.trackId && a.kind === 'video' && a.id !== it.id &&
     (a.startMs === it.startMs + it.durMs || a.startMs + a.durMs === it.startMs),
   )
-  const showSpeed = contract.allowsSpeedEdits
-  const showFreeze = contract.allowsFreeze
-  const showPicture = contract.allowsPictureTools
-  const showStabilize = contract.allowsStabilize
-  const showAudioGrp = contract.hasTimelineAudio || contract.detachAudio.visibility === 'visible'
-  const showPrivacy = contract.allowsPrivacyTools
-  // Remove propagates to the EXACT linked audio counterpart (removeItemById →
-  // linkedSiblings, the c68b449c linked-A/V rule; ambiguous matches refuse).
-  // Compute the same fact here so the Remove tooltips DISCLOSE the propagation
-  // truthfully — exactly when it will actually happen.
   const removesLinkedAudio = contract.contentClass === 'video' && linkedSiblings(it, allItems).length === 1
   const sourceAssets = Object.entries(project?.assets ?? {}).filter(([id, asset]) => {
-    if (id === it?.asset) return false
+    if (id === it.asset) return false
     const mediaKind = assetMediaKind(asset)
-    if (!isAudio) return mediaKind === 'video' || mediaKind === 'image' || mediaKind === 'other'
-    if (isAudio) return mediaKind === 'audio' || mediaKind === 'other'
-    return false
+    return isAudio ? mediaKind === 'audio' || mediaKind === 'other' : mediaKind === 'video' || mediaKind === 'image' || mediaKind === 'other'
   })
-  const canReplace = canMedia && sourceAssets.length > 0
-  const fitSlot = it ? adjacentGapSlot(it, allItems) : null
-  const canFit = !!fitSlot && sourceAssets.length > 0
+  const fitSlot = adjacentGapSlot(it, allItems)
   const nestSel = allItems.filter((i) => selectedClipIds.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'))
-  const canNest = isContiguousRun(nestSel, allItems)
-  const mappedFrame = contract.isFootage
-    ? sourceFrameMatch(project, playheadMs, { clipId: it.id })
-    : null
-  const matchFrame = mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
-    ? { source: null, reason: 'Relink this source before matching a frame' }
-    : mappedFrame
-  const { sourceAssetId, sourceRevealReason, sourceFileDisabledReason, revealInSurface, revealSourceFile } = sourceRevealActions({
+  const nest = nestRule(nestSel.length, isContiguousRun(nestSel, allItems))
+  const mappedFrame = contract.isFootage ? sourceFrameMatch(project, playheadMs, { clipId: it.id }) : null
+  const frameOffline = !!mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
+  const { sourceAssetId, sourceOffline, revealInSurface, revealSourceFile } = sourceRevealActions({
     allowsSourceEdits: contract.allowsSourceEdits,
     clipAssetId: it.asset,
     isRegistered: !!it.asset && !!project?.assets[it.asset],
     offline: !!it.asset && offlineAssetIds.has(it.asset),
     onClose,
   })
-  const openMatchFrame = () => openMatchedSource(matchFrame, onClose)
+  const subject = { streams: { audio: (it.asset ? project?.assets?.[it.asset]?.probe as { has_audio?: boolean } | undefined : undefined)?.has_audio } }
+  const detachAvailability = useAvailability('editing.detach-audio', subject)
+  const showDetach = contract.detachAudio.visibility === 'visible' && detachAvailability.state !== 'absent'
+  const showAudio = contract.hasTimelineAudio || showDetach
+  const ramp = contract.allowsSpeedEdits ? firstRule(targets.map((target) => speedRampRule(project, target))) : null
+  const soundInside = showAudio && !contract.hasTimelineAudio ? 'timeline.detach-audio-first' : null
 
-  if (isCaption) {
-    return <ContextMenuFrame x={menu.x} y={menu.y} menuId="data-cut-clip-menu" backdropId="data-cut-ctx-backdrop" menuAttributes={{ 'data-cut-clip-kind': 'caption', 'data-cut-context-clip': menu.itemId }} ariaLabel="Caption menu" onClose={onClose}>
-          <span className="tl-ctx__label" aria-hidden="true">Caption</span>
-          <button className="tl-ctx__item" data-cut-ctx="caption-edit" role="menuitem"
-            title="Edit this caption’s text & style in the Inspector"
-            onClick={() => { onSelect([menu.itemId]); onClose() }}>
-            <Icon name="captions" size={14} /> Edit text &amp; style…
-          </button>
-          <button className="tl-ctx__item" data-cut-ctx="caption-seek" role="menuitem"
-            title="Move the playhead to the start of this caption"
-            onClick={() => { if (it) onSeek(it.startMs); onClose() }}>
-            <Icon name="marker" size={14} /> Seek to caption
-          </button>
-          <span className="tl-ctx__sep" aria-hidden="true" />
-          <button className="tl-ctx__item tl-ctx__item--danger" data-cut-ctx="remove" role="menuitem"
-            onClick={() => { void removeItemById(menu.itemId, true); onClose() }}>
-            <Icon name="rippleDelete" size={14} /> Remove caption <kbd className="tl-ctx__kbd">Del</kbd>
-          </button>
-    </ContextMenuFrame>
+  // One answer per greyable row. A row that is not drawn passes no condition (so the agent never lists a control that is not on screen).
+  const answers = {
+    cut: useControl('clip-menu-cut', conditionsOf(linked)),
+    pasteAttributes: useControl('clip-menu-paste-attributes', conditionsOf(clipboardHasContent ? null : 'timeline.clipboard-empty')),
+    duplicate: useControl('clip-menu-duplicate', duplicateItem ? conditionsOf(linked) : {}),
+    split: useControl('clip-menu-split', conditionsOf(splitPointRule(it, cutMs, playheadMs), linked)),
+    trimStart: useControl('clip-menu-trim-start', conditionsOf(trimPointRule(it, cutMs), linked)),
+    trimEnd: useControl('clip-menu-trim-end', conditionsOf(trimPointRule(it, cutMs), linked)),
+    remove: useControl('clip-menu-remove', conditionsOf(linked)),
+    removeGap: useControl('clip-menu-remove-gap', conditionsOf(linked)),
+    half: useControl('clip-menu-speed-half', conditionsOf(ramp)),
+    normal: useControl('clip-menu-speed-normal', conditionsOf(ramp)),
+    double: useControl('clip-menu-speed-double', conditionsOf(ramp)),
+    addTransition: useControl('clip-menu-add-transition', contract.addTransition.code === 'no-neighbour' ? conditionsOf('timeline.transition-needs-neighbour') : {}),
+    gain: useControl('clip-menu-gain', conditionsOf(soundInside)),
+    mute: useControl('clip-menu-mute', conditionsOf(soundInside)),
+    cleanVoice: useControl('clip-menu-clean-voice', conditionsOf(soundInside)),
+    matchFrame: useControl('match-frame', conditionsOf(matchFrameRule(mappedFrame, frameOffline))),
+    revealProject: useControl('reveal-source-project', conditionsOf(contract.allowsSourceEdits ? revealRule(sourceAssetId) : null)),
+    revealLibrary: useControl('reveal-source-library', conditionsOf(contract.allowsSourceEdits ? revealRule(sourceAssetId) : null)),
+    revealFile: useControl('reveal-source-file', conditionsOf(contract.allowsSourceEdits && desktop.state !== 'absent' ? revealFileRule(sourceAssetId, sourceOffline) : null)),
+    replace: useControl('clip-menu-replace', conditionsOf(contract.allowsSourceEdits ? otherSourceRule(sourceAssets.length) : null)),
+    fit: useControl('clip-menu-fit-to-fill', conditionsOf(contract.allowsSourceEdits && fitSlot ? otherSourceRule(sourceAssets.length) : null)),
+    nest: useControl('clip-menu-nest', conditionsOf(contract.allowsSourceEdits ? nest.rule : null)),
   }
 
-  return (
-      <ContextMenuFrame
-        x={menu.x}
-        y={menu.y}
-        menuId="data-cut-clip-menu"
-        backdropId="data-cut-ctx-backdrop"
-        menuAttributes={{ 'data-cut-clip-kind': contract.contentClass }}
-        ariaLabel={`${contract.contentClass} clip menu`}
-        onClose={onClose}
-      >
-        <ClipboardSection
-          canMedia={canMedia}
-          clipboardHasContent={clipboardHasContent}
-          itemId={menu.itemId}
-          selectedClipIds={selectedClipIds}
-          onCopyClip={onCopyClip}
-          onCutClip={onCutClip}
-          onPasteAttributes={onPasteAttributes}
-          onClose={onClose}
-        />
-
-        <span className="tl-ctx__sep" aria-hidden="true" />
-        <span className="tl-ctx__label" aria-hidden="true">Edit</span>
-        <button className="tl-ctx__item" data-cut-ctx="split" role="menuitem"
-          title="Split this clip at the click point (S)"
-          onClick={() => { splitItemAt(menu.itemId, menu.atMs); onClose() }}>
-          <Icon name="split" size={14} /> Split here <kbd className="tl-ctx__kbd">S</kbd>
-        </button>
-        {/* J/L cuts stagger PICTURE vs SOUND at a seam — meaningless for
-            title/shape renders (no audio stream), so they are class-filtered
-            on top of the (deliberately laid, split_edit EDL-keyed) seam test. */}
-        {contract.allowsSplitEdit && hasVideoSeam && (
-          <>
-            <button className="tl-ctx__item" data-cut-ctx="split-edit-j" role="menuitem"
-              title="J-cut — start the next scene's audio before its picture. The audio must be detached at the cut."
-              onClick={() => { void splitEditItem(menu.itemId, 'j'); onClose() }}>
-              <Icon name="crossfade" size={14} /> J-cut (audio leads)
-            </button>
-            <button className="tl-ctx__item" data-cut-ctx="split-edit-l" role="menuitem"
-              title="L-cut — continue this scene's audio after its picture cuts away. The audio must be detached at the cut."
-              onClick={() => { void splitEditItem(menu.itemId, 'l'); onClose() }}>
-              <Icon name="crossfade" size={14} /> L-cut (audio lags)
-            </button>
-          </>
-        )}
-
-        <span className="tl-ctx__sep" aria-hidden="true" />
-        <span className="tl-ctx__label" aria-hidden="true">Trim</span>
-        <button className="tl-ctx__item" data-cut-ctx="trim-tools" role="menuitem"
-          disabled={!canMedia}
-          title={canMedia ? 'Slip / slide / roll — frame-accurate trim steppers (pro trim tools)' : 'Trim tools work on a video or audio clip'}
-          onClick={() => { onOpenTrim(menu.itemId, menu.x, menu.y); onClose() }}>
-          <Icon name="split" size={14} /> Trim (slip / slide / roll)…
-        </button>
-        <button className="tl-ctx__item" data-cut-ctx="trim-start" role="menuitem"
-          disabled={!insideSpan}
-          title={!insideSpan ? 'Right-click inside the clip to choose a trim point' : 'Remove everything before the click point'}
-          onClick={() => { trimItemTo(menu.itemId, 'start', menu.atMs); onClose() }}>
-          <Icon name="collapseLeft" size={14} /> Trim start to here
-        </button>
-        <button className="tl-ctx__item" data-cut-ctx="trim-end" role="menuitem"
-          disabled={!insideSpan}
-          title={!insideSpan ? 'Right-click inside the clip to choose a trim point' : 'Remove everything after the click point'}
-          onClick={() => { trimItemTo(menu.itemId, 'end', menu.atMs); onClose() }}>
-          <Icon name="collapseRight" size={14} /> Trim end to here
-        </button>
-
-        <span className="tl-ctx__sep" aria-hidden="true" />
-        <span className="tl-ctx__label" aria-hidden="true">Delete</span>
-        {/* Both Remove paths propagate to the exact linked audio counterpart
-            (removeItemById) — the tooltip discloses that whenever it will
-            happen, the same trust-story pattern the rest of the app uses. */}
-        <button className="tl-ctx__item tl-ctx__item--danger" data-cut-ctx="remove" role="menuitem"
-          title={removesLinkedAudio
-            ? 'Remove this clip AND its linked audio, closing the gap (Del)'
-            : 'Remove this clip and close the gap (Del)'}
-          onClick={() => { void removeItemById(menu.itemId, true); onClose() }}>
-          <Icon name="rippleDelete" size={14} /> Remove clip <kbd className="tl-ctx__kbd">Del</kbd>
-        </button>
-        <button className="tl-ctx__item" data-cut-ctx="remove-gap" role="menuitem"
-          title={removesLinkedAudio
-            ? 'Remove this clip AND its linked audio, keeping the gap (⌥Del)'
-            : 'Remove this clip but keep the gap (⌥Del)'}
-          onClick={() => { void removeItemById(menu.itemId, false); onClose() }}>
-          <Icon name="liftDelete" size={14} /> Remove, keep gap <kbd className="tl-ctx__kbd">⌥Del</kbd>
-        </button>
-
-        <SourceSection
-          allowsSourceEdits={contract.allowsSourceEdits}
-          canMedia={canMedia}
-          canReplace={canReplace}
-          canFit={canFit}
-          canNest={canNest}
-          nestCount={nestSel.length}
-          fitDurationMs={fitSlot?.duration_ms ?? null}
-          matchFrame={matchFrame}
-          sourceAssetId={sourceAssetId}
-          sourceRevealReason={sourceRevealReason}
-          sourceFileDisabledReason={sourceFileDisabledReason}
-          itemId={menu.itemId}
-          sourceAssets={sourceAssets}
-          assetPick={assetPick}
-          setAssetPick={setAssetPick}
-          onReplace={replaceClipSource}
-          onFit={fitToFillAdjacent}
-          onNest={nestSelection}
-          onMatchFrame={openMatchFrame}
-          onRevealInProject={() => revealInSurface('project')}
-          onRevealInLibrary={() => revealInSurface('library')}
-          onRevealSourceFile={revealSourceFile}
-          onClose={onClose}
-        />
-
-        {showSpeed && <SpeedSection
-          current={it.speed ?? 1}
-          canFreeze={showFreeze}
-          onSpeed={(factor) => speedItem(menu.itemId, factor)}
-          onReverse={() => reverseItem(menu.itemId)}
-          onFreeze={() => freezeItem(menu.itemId)}
-          onClose={onClose}
-        />}
-
-        {showPicture && (
-          <>
-            <span className="tl-ctx__sep" aria-hidden="true" />
-            <span className="tl-ctx__label" aria-hidden="true">Picture</span>
-            {contract.allowsColorAndCrop && (
-              <button className="tl-ctx__item" data-cut-ctx="color-grade" role="menuitem"
-                title="Open the Color tab to grade this clip"
-                onClick={() => { onSelect([menu.itemId]); document.dispatchEvent(new CustomEvent('cut:open-grade')); onClose() }}>
-                <Icon name="grade" size={14} /> Color grade…
-              </button>
-            )}
-            <button className="tl-ctx__item" data-cut-ctx="transform" role="menuitem"
-              title="Open Transform / Layer for position, scale, and opacity"
-              onClick={() => { onSelect([menu.itemId]); document.dispatchEvent(new CustomEvent('cut:open-layer')); onClose() }}>
-              <Icon name="transform" size={14} /> Transform / crop…
-            </button>
-            {showStabilize && (
-              <button className="tl-ctx__item" data-cut-ctx="stabilize" role="menuitem"
-                title="Smooth out camera shake"
-                onClick={() => { stabilizeItem(menu.itemId); onClose() }}>
-                <Icon name="sliders" size={14} /> Stabilize
-              </button>
-            )}
-            {showPrivacy && (
-              <button className="tl-ctx__item" data-cut-ctx="blur-faces" role="menuitem"
-                title="Detect and blur every face at the cursor frame"
-                onClick={() => { blurFacesItem(menu.itemId, menu.atMs); onClose() }}>
-                <Icon name="redact" size={14} /> Blur faces
-              </button>
-            )}
-          </>
-        )}
-
-        <TransitionsSection
-          transition={contract.addTransition}
-          canMedia={canMedia}
-          onTransition={() => crossfadeAdjacent(menu.itemId)}
-          onFade={(which) => fadeItem(menu.itemId, which)}
-          onClose={onClose}
-        />
-        {showAudioGrp && <AudioSection sourceHasAudio={(it.asset ? project?.assets?.[it.asset]?.probe as { has_audio?: boolean } | undefined : undefined)?.has_audio}
-          hasTimelineAudio={contract.hasTimelineAudio}
-          detachAudio={contract.detachAudio}
-          onDetach={() => detachAudioItem(menu.itemId)}
-          onGain={() => { onSelect([menu.itemId]); document.dispatchEvent(new CustomEvent('cut:open-drawer', { detail: 'mixer' })) }}
-          onMute={() => muteItem(menu.itemId)}
-          onCleanVoice={() => cleanVoiceItem(menu.itemId)}
-          onClose={onClose}
-        />}
-
-      </ContextMenuFrame>
-  )
+  const openPanel = (event: string, detail?: unknown) => document.dispatchEvent(new CustomEvent(event, detail === undefined ? undefined : { detail }))
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label={`${contract.contentClass[0].toUpperCase()}${contract.contentClass.slice(1)} clip menu`}
+    size="sm"
+    items={[
+    ...clipboardEntries({
+      answers,
+      onCopy: () => { onCopyClip(menu.itemId) },
+      onCut: () => onCutClip(menu.itemId),
+      onPasteAttributes: () => onPasteAttributes(selectedClipIds.includes(menu.itemId) ? selectedClipIds : [menu.itemId]),
+      onDuplicate: duplicateItem ? () => { void duplicateItem(menu.itemId) } : undefined,
+    }),
+    { type: 'separator' },
+    {
+      label: 'Split here', icon: icon('razor'), shortcut: menuKey('S'), 'data-cut-ctx': 'split', 'data-cut-action': 'clip-menu-split', availability: answers.split,
+      title: 'Split this clip at the click point', onSelect: () => splitItemAt(menu.itemId, menu.atMs),
+    },
+    // J/L cuts stagger PICTURE vs SOUND at a seam: meaningless for title/shape renders, class-filtered, drawn only where a video cut touches this clip.
+    hasVideoSeam && {
+      label: 'J-cut (audio leads)', icon: icon('crossfade'), 'data-cut-ctx': 'split-edit-j',
+      title: 'J-cut: start the next scene’s audio before its picture. The audio must be detached at the cut.', onSelect: () => { void splitEditItem(menu.itemId, 'j') },
+    },
+    hasVideoSeam && {
+      label: 'L-cut (audio lags)', icon: icon('crossfade'), 'data-cut-ctx': 'split-edit-l',
+      title: 'L-cut: continue this scene’s audio after its picture cuts away. The audio must be detached at the cut.', onSelect: () => { void splitEditItem(menu.itemId, 'l') },
+    },
+    { type: 'separator' },
+    { label: 'Trim (slip / slide / roll)…', icon: icon('sliders'), 'data-cut-ctx': 'trim-tools', title: 'Slip, slide or roll: frame-accurate trim steppers (pro trim tools)', onSelect: () => onOpenTrim(menu.itemId, menu.x, menu.y) },
+    {
+      label: 'Trim start to here', icon: icon('collapseLeft'), 'data-cut-ctx': 'trim-start', 'data-cut-action': 'clip-menu-trim-start', availability: answers.trimStart,
+      title: 'Remove everything before the click point', onSelect: () => trimItemTo(menu.itemId, 'start', menu.atMs),
+    },
+    {
+      label: 'Trim end to here', icon: icon('collapseRight'), 'data-cut-ctx': 'trim-end', 'data-cut-action': 'clip-menu-trim-end', availability: answers.trimEnd,
+      title: 'Remove everything after the click point', onSelect: () => trimItemTo(menu.itemId, 'end', menu.atMs),
+    },
+    { type: 'separator' },
+    ...(contract.allowsSpeedEdits ? speedEntries({
+      current: it.speed ?? 1,
+      canFreeze: contract.allowsFreeze,
+      ramp: { half: answers.half, normal: answers.normal, double: answers.double, custom: ramp },
+      onSpeed: (factor) => speedItem(menu.itemId, factor),
+      onReverse: () => reverseItem(menu.itemId),
+      onFreeze: () => freezeItem(menu.itemId),
+      onClose,
+    }) : []),
+    ...pictureEntries({
+      allowsPictureTools: contract.allowsPictureTools,
+      allowsColorAndCrop: contract.allowsColorAndCrop,
+      showStabilize: contract.allowsStabilize,
+      showPrivacy: contract.allowsPrivacyTools,
+      onGrade: () => openPanel('cut:open-grade'),
+      onTransform: () => openPanel('cut:open-layer'),
+      onStabilize: () => stabilizeItem(menu.itemId),
+      onBlurFaces: () => blurFacesItem(menu.itemId, menu.atMs),
+    }),
+    ...transitionEntries({
+      transition: contract.addTransition,
+      answers,
+      onTransition: () => crossfadeAdjacent(menu.itemId),
+      onFade: (which) => fadeItem(menu.itemId, which),
+    }),
+    ...audioEntries({
+      show: showAudio,
+      showDetach,
+      detachIds: { 'data-cut-action': 'menu-detach-audio' },
+      hasTimelineAudio: contract.hasTimelineAudio,
+      answers,
+      onDetach: () => { void detachAudioItem(menu.itemId) },
+      onGain: () => openPanel('cut:open-drawer', 'mixer'),
+      onMute: () => muteItem(menu.itemId),
+      onCleanVoice: () => cleanVoiceItem(menu.itemId),
+    }),
+    ...sourceEntries({
+      allowsSourceEdits: contract.allowsSourceEdits,
+      showMatchFrame: !!mappedFrame,
+      showRevealFile: desktop.state !== 'absent',
+      showFit: !!fitSlot,
+      showNest: nest.drawn,
+      nestCount: nestSel.length,
+      fitDurationMs: fitSlot?.duration_ms ?? null,
+      sourceAssets,
+      assetPick,
+      setAssetPick,
+      answers,
+      matchFrame: mappedFrame,
+      ids: { matchFrame: { 'data-cut-action': 'match-frame', availability: answers.matchFrame }, replaceAsset: { 'data-cut-ctx-replace-asset': '' }, fitAsset: { 'data-cut-ctx-fit-asset': '' } },
+      itemId: menu.itemId,
+      onMatchFrame: () => openMatchedSource(mappedFrame, onClose),
+      onRevealInProject: () => revealInSurface('project'),
+      onRevealInLibrary: () => revealInSurface('library'),
+      onRevealSourceFile: revealSourceFile,
+      onReplace: replaceClipSource,
+      onFit: fitToFillAdjacent,
+      onNest: nestSelection,
+    }),
+    { type: 'separator' },
+    {
+      label: 'Remove clip', icon: icon('rippleDelete'), shortcut: menuKey('Delete'), danger: true, 'data-cut-ctx': 'remove', 'data-cut-action': 'clip-menu-remove', availability: answers.remove,
+      title: removesLinkedAudio ? 'Remove this clip and its linked audio, closing the gap' : 'Remove this clip and close the gap',
+      onSelect: () => { void removeItemById(menu.itemId, true) },
+    },
+    {
+      label: 'Remove, keep gap', icon: icon('liftDelete'), shortcut: menuKey('Alt+Delete'), 'data-cut-ctx': 'remove-gap', 'data-cut-action': 'clip-menu-remove-gap', availability: answers.removeGap,
+      title: removesLinkedAudio ? 'Remove this clip and its linked audio, keeping the gap' : 'Remove this clip but keep the gap',
+      onSelect: () => { void removeItemById(menu.itemId, false) },
+    },
+  ]}
+    onClose={() => onClose()}
+    data-cut-clip-menu=""
+    data-cut-clip-kind={contract.contentClass}
+  />
 }

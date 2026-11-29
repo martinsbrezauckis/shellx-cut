@@ -139,7 +139,10 @@ fn shared_report_is_not_loaded() {
     std::fs::write(&outside, other_report("sha256:other-video")).unwrap();
     std::fs::hard_link(&outside, temp.path().join("a1.perception.json")).unwrap();
 
-    assert!(load_report(temp.path(), "a1").is_err());
+    let error = load_report(temp.path(), "a1").unwrap_err();
+    let action = error.suggested_action.as_deref().unwrap();
+    assert!(action.contains("Another program may be using this file"));
+    assert!(action.contains("try again"));
 }
 
 fn assert_transcript_replaced_name(words: &Path, outside: &Path) {

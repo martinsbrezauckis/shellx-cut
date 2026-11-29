@@ -199,5 +199,9 @@ fn projection_wav_open_refuses_a_link_before_hashing_or_copying() {
     std::fs::write(&target, b"outside selected WAV").unwrap();
     symlink(&target, &linked).unwrap();
 
-    assert!(open_local(&linked).is_err());
+    let error = open_local(&linked).unwrap_err();
+    assert!(error
+        .suggested_action
+        .unwrap()
+        .contains("restore its original audio"));
 }

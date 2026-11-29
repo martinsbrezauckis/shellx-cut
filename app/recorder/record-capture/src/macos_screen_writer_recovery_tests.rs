@@ -43,7 +43,9 @@ fn native_writer_child_stops_during_open_segment() {
     let mut checkpoints = Checkpoints::open(Some(&config)).unwrap().unwrap();
     let (first_sequence, first_reserved) = checkpoints.begin(0).unwrap();
     let first_stage = PrivateStaging::create(root, "writer-first", "segment.mp4").unwrap();
+    eprintln!("creating first synthetic video writer");
     let first = NativeSegment::new(first_stage.path(), 256, 144, 30).unwrap();
+    eprintln!("writing first synthetic segment");
     let base = clock_now_ns();
     let pts = |n: u32| base + i64::from(n) * 1_000_000_000 / 30;
     for n in 0..30 {
@@ -69,6 +71,7 @@ fn native_writer_child_stops_during_open_segment() {
     // writer is still active when the parent kills this process.
     let (_second_sequence, _second_reserved) = checkpoints.begin(1_000).unwrap();
     let second_stage = PrivateStaging::create(root, "writer-second", "segment.mp4").unwrap();
+    eprintln!("creating second synthetic video writer");
     let second = NativeSegment::new(second_stage.path(), 256, 144, 30).unwrap();
     for n in 30..40 {
         second.append(&frame(pts(n), 30, n)).unwrap();
@@ -92,7 +95,10 @@ fn killed_native_writer_recovers_only_its_durable_prefix() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // VideoToolbox can take longer than 30 seconds to detach a prior encoder
+    // in a macOS VM. Keep a bounded wait, and retain the child's progress in
+    // the failure message if the platform still cannot open the writer.
+    let deadline = Instant::now() + Duration::from_secs(180);
     while !dir.path().join("writer-ready").is_file() {
         if let Some(status) = child.try_wait().unwrap() {
             let output = child.wait_with_output().unwrap();

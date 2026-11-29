@@ -115,7 +115,7 @@ where
         // Each replace attempt receives a new file with fully synced bytes.
         // Never reuse a temporary after a sharing violation: it might have
         // been observed or delayed by a Windows scanner/indexer.
-        let mut temporary = NamedTempFile::new_in(parent)?;
+        let mut temporary = super::owned_temp::temporary_in(parent)?;
         temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         before_replace(temporary.path())?;
@@ -151,7 +151,7 @@ where
                     );
                     return Err(io::Error::new(
                         cleanup_error.kind(),
-                        "job record temporary cleanup failed",
+                        format!("job record temporary cleanup failed: {cleanup_error}; promotion failed: {error}"),
                     ));
                 }
 

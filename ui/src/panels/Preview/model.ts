@@ -1,4 +1,5 @@
-import { sourceUrl, type Project } from '../../lib/client'
+import type { CSSProperties } from 'react'
+import { sourceUrl, type ClipTransform, type Project } from '../../lib/client'
 import { scopeMediaUrl } from '../../lib/mediaScope'
 import { baseVideoTrackId } from '../../lib/layerStack'
 import { sourceMsAtTimelinePosition } from '../../lib/mediaTime'
@@ -24,6 +25,14 @@ export type ActiveVideo = {
   reverse: boolean
   freezeAtMs?: number
   trackId: string
+  transform?: ClipTransform
+}
+
+/** Place the conformed base frame using the same normalized size and position as export. */
+export function baseTransformStyle(t?: ClipTransform): CSSProperties {
+  if (!t) return {}
+  return { left: `${t.x * 100}%`, top: `${t.y * 100}%`, right: 'auto', bottom: 'auto',
+    width: `${t.scale * 100}%`, height: `${t.scale * 100}%`, opacity: t.opacity ?? 1 }
 }
 
 /** Frozen and reverse video are driven by the timeline seek clock. */
@@ -96,9 +105,17 @@ export function activeVideo(project: Project | null, atMs: number, failed: Set<s
       const speed = it.speed && it.speed > 0 ? it.speed : 1
       const reverse = !!it.reverse
       const srcMs = sourceMsAtTimelinePosition({ startMs: it.startMs, srcInMs, srcOutMs, speed, reverse, freezeAtMs: it.freezeAtMs }, atMs)
-      const placement = { clipId: it.id, startMs: it.startMs, srcInMs, srcOutMs, durMs: it.durMs, speed, reverse, freezeAtMs: it.freezeAtMs, trackId: track.id }
+      const placement = { clipId: it.id, startMs: it.startMs, srcInMs, srcOutMs, durMs: it.durMs, speed, reverse, freezeAtMs: it.freezeAtMs, trackId: track.id, transform: it.transform }
+      // Editing proxies are 16:9 and already contain bars around other source
+      // shapes. In a non-16:9 project, fitting that proxy would add bars again.
+      // Use the original there; if it cannot decode, the composed frame takes over.
+      const probe = asset?.probe as { width?: number; height?: number } | undefined
+      const sourceWidth = probe?.width, sourceHeight = probe?.height
+      const projectWidth = project.settings?.width, projectHeight = project.settings?.height
+      const sourceHasBars = !!sourceWidth && !!sourceHeight && Math.abs(sourceWidth / sourceHeight - 16 / 9) >= 0.01
+      const projectIsWide = !projectWidth || !projectHeight || Math.abs(projectWidth / projectHeight - 16 / 9) < 0.01
       // A proxy address the media-address guard refuses ('') plays the source.
-      const proxied = asset?.proxy ? scopeMediaUrl(asset.proxy) : ''
+      const proxied = asset?.proxy && (!sourceHasBars || projectIsWide) ? scopeMediaUrl(asset.proxy) : ''
       if (proxied) return { src: proxied, srcMs, kind: 'proxy', assetId: it.asset, ...placement }
       if (asset && !failed.has(it.asset)) return { src: sourceUrl(it.asset), srcMs, kind: 'source', assetId: it.asset, ...placement }
       return null

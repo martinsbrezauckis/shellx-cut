@@ -16,8 +16,9 @@ pub(super) fn video_duration_arg(source: &Path) -> Result<String, CutError> {
             CutError::new(
                 error_codes::FFMPEG,
                 "raw source video has no measurable duration",
-                "cannot bound the mixed recording audio to its source video",
+                "the recorded video has no readable positive duration",
             )
+            .with_suggested_action("Keep the original recording and check that its video file can be played before retrying.")
         })?;
     Ok(format!(
         "{}.{:03}",
@@ -133,8 +134,9 @@ pub(crate) fn mux_raw_sources(
             return Err(CutError::new(
                 error_codes::FFMPEG,
                 format!("raw mux failed: {last}"),
-                "ffmpeg combine of the raw recording's sound sources failed",
-            ));
+                "the raw recording's sound sources could not be combined",
+            )
+            .with_suggested_action("call screen_record.pending for the original take; recover it or retry screen_record.polish after checking its audio files"));
         }
         Ok(())
     })?;

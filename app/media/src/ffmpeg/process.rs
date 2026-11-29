@@ -3,7 +3,6 @@
 //! boundary. Every render child shares its deadline and cancellation signal;
 //! the owner reaps the direct child and closes its owned tree before a job can
 //! report a terminal result.
-
 mod activity;
 mod child;
 mod control;
@@ -15,7 +14,6 @@ mod stall;
 mod tests;
 mod tool_missing;
 mod tree;
-
 use child::{exit_error, spawn_error, ManagedChild};
 pub(crate) use control::bounded_current_control;
 use cut_core::{error_codes, CutError};
@@ -28,7 +26,6 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
 const PROCESS_POLL: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_millis(250);
 // After tree cleanup, tolerate scheduler delay but still bound externally held pipes.
@@ -36,7 +33,6 @@ const PIPE_CLOSE_GRACE: Duration = Duration::from_secs(5);
 const OUTPUT_CAP_BYTES: usize = 512 * 1024;
 const INPUT_CAP_BYTES: usize = 1024 * 1024;
 const DEFAULT_FOREGROUND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-
 /// One deadline and cancellation probe shared by every external child in one
 /// operation. It lives in `cut-media`, so server jobs, renders, and bounded
 /// foreground helpers agree on the ownership boundary without a crate cycle.
@@ -47,7 +43,6 @@ pub struct RenderProcessControl {
     output_cap_bytes: usize,
     stall_after: Option<Duration>, // no work for this long ends a render (`stall`)
 }
-
 /// Generic name for the same cross-platform owner when a caller is not a
 /// final render (for example a foreground perception or archive helper).
 pub type OwnedProcessControl = RenderProcessControl;
@@ -82,9 +77,10 @@ impl RenderProcessControl {
         if (self.cancelled)() {
             return Err(CutError::new(
                 error_codes::RENDER_CANCELLED,
-                "render cancelled",
-                format!("{context}: the owning job requested cancellation"),
-            ));
+                "render canceled",
+                format!("{context}: the job was canceled"),
+            )
+            .with_suggested_action("Start the job again when you are ready."));
         }
         if Instant::now() >= self.deadline {
             return Err(CutError::new(
@@ -223,11 +219,14 @@ pub fn run_owned_command_with_input(
     if input.len() > INPUT_CAP_BYTES {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "owned command stdin request is too large",
+            "The requested media task is too large",
             format!(
                 "{context}: {} bytes exceeds {INPUT_CAP_BYTES} byte limit",
                 input.len()
             ),
+        )
+        .with_suggested_action(
+            "Reduce the size of the request or split it into smaller tasks, then try again.",
         ));
     }
     command

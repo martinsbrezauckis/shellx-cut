@@ -1,0 +1,195 @@
+/* feedback.css -- the feedback family of the shared components: Notice, Toast, Progress (the Spinner is in base.css), JobRow,
+   Meter, Empty state, Loading and skeleton. Owned by the feedback lane only (ui/src/ds/feedback). Build on base.css:
+   .ds-focusable (focus ring), .ds-greyable (greyed paint of Cancel), the .ds-layer classes (z-order), .ds-sr-only.
+   Tokens only. The buttons drawn here (Cancel, a toast's step, the dismiss) wear the classes of the controls family
+   (.ds-btn, .ds-iconbtn): this file only places them. */
+
+/* ---------- notice ----------
+   Stripe + icon + words + steps + dismiss. Wraps: the steps go under the words when the row is too narrow. */
+.ds-notice {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3);
+  box-sizing: border-box; min-width: 0; max-width: 100%;
+  padding: var(--space-3); border: 1px solid var(--hairline-2); border-left-width: calc(var(--space-1) - 1px);
+  border-radius: var(--radius-md); background: var(--surface-2); color: var(--ink); font: var(--type-control);
+}
+.ds-notice__icon { order: 0; display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: var(--icon-md); min-height: var(--icon-md); color: var(--ink-3); }
+.ds-notice__body { order: 1; flex: 1 1 calc(var(--space-7) * 3); min-width: 0; display: flex; flex-direction: column; gap: var(--space-0_5); overflow-wrap: anywhere; }
+.ds-notice__title { font: var(--type-control-strong); color: var(--ink); }
+.ds-notice__text { font: var(--type-control); font-weight: var(--fw-regular); color: var(--ink-2); }
+.ds-notice__actions { order: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); flex: none; max-width: 100%; }
+.ds-notice__dismiss { order: 3; flex: none; }
+.ds-notice__dot { width: var(--space-2); height: var(--space-2); border-radius: var(--radius-round); background: var(--rec); }
+
+/* tones: the tint, the stripe and the icon colour. The words stay --ink / --ink-2 (contrast verified in the design document). */
+.ds-notice--neutral { background: var(--surface-2); border-left-color: var(--border); }
+.ds-notice--neutral .ds-notice__icon { color: var(--ink-3); }
+.ds-notice--info { background: var(--cut-dim); border-left-color: var(--cut); }
+.ds-notice--info .ds-notice__icon { color: var(--cut-ink); }
+.ds-notice--success { background: var(--green-bg); border-color: var(--green-line); border-left-color: var(--green); }
+.ds-notice--success .ds-notice__icon { color: var(--green); }
+.ds-notice--warning { background: var(--amber-bg); border-color: var(--amber-line); border-left-color: var(--amber); }
+.ds-notice--warning .ds-notice__icon { color: var(--amber); }
+.ds-notice--running { background: var(--orange-bg); border-color: var(--orange-line); border-left-color: var(--orange); }
+.ds-notice--running .ds-notice__icon { color: var(--orange); }
+.ds-notice--error { background: var(--err-bg); border-color: var(--err-line); border-left-color: var(--err); }
+.ds-notice--error .ds-notice__icon { color: var(--err); }
+.ds-notice--live { background: var(--surface-2); border-left-color: var(--border); }
+
+/* forms */
+.ds-notice--compact { flex-wrap: nowrap; align-items: center; padding: var(--space-1_5) var(--space-3); gap: var(--space-2); }
+.ds-notice--compact .ds-notice__body { flex-direction: row; align-items: baseline; gap: var(--space-2); flex-basis: auto; }
+.ds-notice--banner { border-radius: 0; border-width: 0 0 1px; border-left-width: calc(var(--space-1) - 1px); width: 100%; }
+/* panel: stacked, for a narrow rail or panel: icon and words on top, the steps under them, aligned with the words */
+.ds-notice--panel { padding: var(--space-3); }
+.ds-notice--panel .ds-notice__body { flex-basis: 0; }
+.ds-notice--panel .ds-notice__dismiss { order: 2; }
+.ds-notice--panel .ds-notice__actions { order: 3; flex: 1 1 100%; padding-inline-start: calc(var(--icon-md) + var(--space-3)); }
+/* one line: the words end in an ellipsis (the whole text is its title); the top bar's note at 1280 and 1100 px */
+.ds-notice--truncate { flex-wrap: nowrap; align-items: center; }
+.ds-notice--truncate .ds-notice__body { flex-basis: 0; flex-direction: row; align-items: baseline; gap: var(--space-2); }
+.ds-notice--truncate .ds-notice__title, .ds-notice--truncate .ds-notice__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-notice--truncate .ds-notice__title { flex: none; max-width: 50%; }
+.ds-notice--truncate .ds-notice__text { flex: 1 1 auto; }
+
+/* ---------- toast ---------- */
+.ds-toast-stack {
+  left: auto; top: auto; right: var(--space-4); bottom: calc(var(--statusbar-h) + var(--space-3));
+  width: min(calc(var(--space-7) * 9 + var(--space-2)), calc(100vw - 2 * var(--space-4)));
+  display: flex; flex-direction: column; gap: var(--space-2); pointer-events: none;
+}
+/* Notices that were already on screen when a modal dialog opened: under its scrim (ds/feedback/toastLayers.ts). */
+.ds-layer.ds-toast-stack--behind { z-index: calc(var(--z-scrim) - 1); }
+.ds-toast-slot { pointer-events: auto; min-width: 0; animation: ds-toast-in var(--motion-base) var(--ease-out); }
+.ds-toast { width: 100%; box-shadow: var(--shadow-pop); background: var(--float); }
+/* a tinted toast: the tint over the opaque float surface, so what is behind never shows through */
+.ds-toast.ds-notice--info { background: linear-gradient(var(--cut-dim), var(--cut-dim)), var(--float); }
+.ds-toast.ds-notice--success { background: linear-gradient(var(--green-bg), var(--green-bg)), var(--float); }
+.ds-toast.ds-notice--warning { background: linear-gradient(var(--amber-bg), var(--amber-bg)), var(--float); }
+.ds-toast.ds-notice--error { background: linear-gradient(var(--err-bg), var(--err-bg)), var(--float); }
+.ds-toast__count { color: var(--ink-3); font: var(--type-mono); white-space: nowrap; }
+.ds-toast-more {
+  align-self: flex-end; pointer-events: auto; padding: var(--space-0_5) var(--space-2); border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-pill); background: var(--float); color: var(--ink-2); font: var(--type-caption); box-shadow: var(--shadow-pop);
+}
+@keyframes ds-toast-in { from { transform: translateY(var(--space-2)); } to { transform: translateY(0); } }
+
+/* ---------- progress, job row ---------- */
+.ds-progress { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.ds-progress__head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; font: var(--type-caption); color: var(--ink-2); }
+.ds-progress__words { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--space-2); }
+.ds-progress__label { flex: 0 1 auto; min-width: 0; font: var(--type-caption-strong); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-progress--wrap-label .ds-progress__label { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.ds-progress__phase { flex: 1 1 0; min-width: 0; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-progress__percent { flex: none; font: var(--type-mono); color: var(--ink); }
+.ds-progress__cancel { flex: none; margin-inline-start: auto; }
+.ds-progress__bar { position: relative; height: var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-4); overflow: hidden; }
+.ds-progress--sm .ds-progress__bar { height: var(--space-1); }
+.ds-progress--lg .ds-progress__bar { height: var(--space-2); }
+.ds-progress__fill { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--orange); transition: width var(--motion-base) var(--ease-out); }
+.ds-progress--done .ds-progress__fill { background: var(--green); }
+.ds-progress--failed .ds-progress__fill { background: var(--err); }
+.ds-progress--queued .ds-progress__fill { background: var(--ink-4); }
+.ds-progress--info .ds-progress__fill { background: var(--cut); }
+.ds-progress--indeterminate .ds-progress__fill { width: 35%; animation: ds-indet var(--loop-duration) var(--ease-out) infinite; }
+@keyframes ds-indet { 0% { left: -35%; } 100% { left: 100%; } }
+
+.ds-job {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-3);
+  box-sizing: border-box; min-width: 0; padding: var(--space-3); border: 1px solid var(--hairline-2); border-radius: var(--radius-md); background: var(--surface-2);
+}
+.ds-job__icon { display: inline-flex; color: var(--ink-3); }
+.ds-job--running .ds-job__icon { color: var(--orange); }
+.ds-job__glyph--done { color: var(--green); }
+.ds-job__glyph--failed { color: var(--err); }
+.ds-job__title { min-width: 0; font: var(--type-control-strong); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-job__phase { grid-column: 2; min-width: 0; font: var(--type-caption); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-job__percent { grid-column: 3; font: var(--type-mono); color: var(--ink); }
+.ds-job > .ds-progress { grid-column: 1 / -1; }
+
+/* ---------- meter ---------- */
+.ds-meter { display: inline-grid; align-items: start; gap: var(--space-1) var(--space-1_5); }
+.ds-meter [hidden] { display: none; }
+.ds-meter__track { position: relative; box-sizing: border-box; border: 1px solid transparent; border-radius: var(--radius-xs); background: var(--surface-4); overflow: hidden; }
+.ds-meter--clipped .ds-meter__track { border-color: var(--err); }
+/* vertical: the bar and its scale side by side, the readout and the clip word under them */
+.ds-meter--v { grid-template-columns: auto auto; justify-items: start; }
+.ds-meter--v > .ds-meter__readout, .ds-meter--v > .ds-meter__clip { grid-column: 1 / -1; }
+.ds-meter--v.ds-meter--sm .ds-meter__clip { display: none; } /* too slim for the word: the outline and the spoken value carry it */
+.ds-meter--v .ds-meter__track { width: var(--space-2); height: calc(var(--space-7) * 2); }
+.ds-meter--v.ds-meter--sm .ds-meter__track { width: var(--space-1_5); height: var(--control-xs); }
+.ds-meter--h { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+.ds-meter--h .ds-meter__track { width: 100%; min-width: calc(var(--space-7) * 2); height: var(--space-2); }
+.ds-meter--h.ds-meter--sm .ds-meter__track { height: var(--space-1_5); }
+.ds-meter__zone, .ds-meter__mask, .ds-meter__peak { position: absolute; }
+.ds-meter--v .ds-meter__zone, .ds-meter--v .ds-meter__mask { left: 0; right: 0; }
+.ds-meter--h .ds-meter__zone, .ds-meter--h .ds-meter__mask { top: 0; bottom: 0; }
+.ds-meter__zone--green { background: var(--green); }
+.ds-meter__zone--amber { background: var(--amber); }
+.ds-meter__zone--red { background: var(--err); }
+.ds-meter__mask { background: var(--surface-4); }
+.ds-meter__peak { background: var(--ink); }
+.ds-meter--v .ds-meter__peak { left: 0; right: 0; height: var(--focus-width); transform: translateY(50%); }
+.ds-meter--h .ds-meter__peak { top: 0; bottom: 0; width: var(--focus-width); transform: translateX(-50%); }
+.ds-meter__scale { position: relative; font: var(--type-mono-micro); color: var(--ink-3); }
+.ds-meter--v .ds-meter__scale { width: var(--space-5); align-self: stretch; }
+.ds-meter--h .ds-meter__scale { height: var(--space-3); width: 100%; }
+.ds-meter__tick { position: absolute; white-space: nowrap; }
+.ds-meter--v .ds-meter__tick { left: 0; transform: translateY(50%); }
+.ds-meter--h .ds-meter__tick { top: 0; transform: translateX(-50%); }
+.ds-meter__readout { font: var(--type-mono); color: var(--ink-2); white-space: nowrap; }
+.ds-meter__clip { justify-self: start; padding: var(--space-0_5) var(--space-1); border-radius: var(--radius-xs); background: var(--err-fill); color: var(--on-fill); font: var(--type-micro); white-space: nowrap; }
+
+/* ---------- empty state ---------- */
+.ds-empty {
+  display: flex; flex-direction: column; flex: 1 1 auto; box-sizing: border-box; width: 100%; height: 100%; min-width: 0; min-height: 0; max-height: 100%;
+  overflow: auto; padding: var(--space-5) var(--space-4); color: var(--ink-2);
+}
+.ds-empty--backed { background: var(--surface); }
+/* auto margins centre the body when there is room and let it start at the top when there is not */
+.ds-empty__body { margin: auto; max-width: 100%; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); text-align: center; }
+.ds-empty__icon { display: inline-flex; color: var(--ink-3); }
+.ds-empty__icon > .ds-icon { width: var(--space-6); height: var(--space-6); }
+.ds-empty__words { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.ds-empty__title { font: var(--type-title); color: var(--ink); overflow-wrap: anywhere; }
+.ds-empty__text { max-width: 36ch; font: var(--type-control); font-weight: var(--fw-regular); color: var(--ink-3); overflow-wrap: anywhere; }
+.ds-empty__detail { max-width: 36ch; font: var(--type-caption); color: var(--ink-3); overflow-wrap: anywhere; }
+.ds-empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-2); max-width: 100%; }
+.ds-empty--error .ds-empty__title { color: var(--err); }
+.ds-empty--error .ds-empty__icon { color: var(--err); }
+/* rail: a narrow column */
+.ds-empty--rail { padding: var(--space-4) var(--space-3); }
+.ds-empty--rail .ds-empty__body { width: 100%; }
+.ds-empty--rail .ds-empty__icon > .ds-icon { width: var(--space-5); height: var(--space-5); }
+.ds-empty--rail .ds-empty__actions { flex-direction: column; align-items: stretch; align-self: stretch; }
+.ds-empty--rail .ds-empty__actions > * { width: 100%; justify-content: center; }
+/* lane: one row, the sentence takes two lines at most */
+.ds-empty--lane { overflow: hidden; padding: var(--space-1) var(--space-3); }
+.ds-empty--lane .ds-empty__body { flex-direction: row; align-items: center; gap: var(--space-3); min-width: 0; text-align: start; }
+.ds-empty--lane .ds-empty__icon > .ds-icon { width: var(--icon-lg); height: var(--icon-lg); }
+.ds-empty--lane .ds-empty__words { align-items: flex-start; flex: 1 1 auto; }
+.ds-empty--lane .ds-empty__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font: var(--type-caption); color: var(--ink-2); max-width: none; }
+.ds-empty--lane .ds-empty__actions { flex: none; flex-wrap: nowrap; margin-top: 0; }
+/* the starting action of a one-row lane is a small button: a 32 px one would not fit the 40 px row with its padding */
+.ds-empty--lane .ds-empty__actions .ds-btn { height: var(--control-sm); }
+
+/* ---------- loading and skeleton ---------- */
+.ds-loading { display: flex; align-items: center; justify-content: center; gap: var(--space-2); box-sizing: border-box; min-width: 0; padding: var(--space-5); font: var(--type-control); color: var(--ink-2); }
+.ds-loading--sm { padding: var(--space-2); font: var(--type-caption); }
+.ds-loading--lg { padding: var(--space-6); font: var(--type-ui); }
+.ds-loading__text { min-width: 0; overflow-wrap: anywhere; }
+.ds-skeleton { display: block; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--surface-3), var(--surface-4), var(--surface-3)); background-size: 200% 100%; animation: ds-shimmer var(--loop-duration) linear infinite; }
+.ds-skeleton--line { width: 100%; height: var(--space-3); }
+.ds-skeleton--block { width: 100%; height: var(--control-md); }
+.ds-skeleton--circle { width: var(--control-md); height: var(--control-md); border-radius: var(--radius-round); }
+.ds-skeleton-rows { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.ds-skeleton-rows--xs .ds-skeleton-rows__row { height: var(--control-xs); }
+.ds-skeleton-rows--sm .ds-skeleton-rows__row { height: var(--control-sm); }
+.ds-skeleton-rows--md .ds-skeleton-rows__row { height: var(--control-md); }
+.ds-skeleton-rows--lg .ds-skeleton-rows__row { height: var(--control-lg); }
+@keyframes ds-shimmer { to { background-position: -200% 0; } }
+
+/* ---------- reduced motion: the moving parts stand still, the words carry the state ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .ds-skeleton, .ds-progress--indeterminate .ds-progress__fill, .ds-toast-slot { animation: none; }
+  .ds-progress--indeterminate .ds-progress__fill { width: 100%; opacity: var(--opacity-disabled); }
+}

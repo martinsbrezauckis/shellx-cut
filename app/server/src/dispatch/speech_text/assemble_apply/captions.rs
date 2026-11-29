@@ -3,7 +3,6 @@
 use super::super::captions::caption_cues_from_timeline_words;
 use super::super::*;
 use super::binding::ASSEMBLE_CAPTION_TRACK_ID;
-use super::planning::locked_track_error;
 
 pub(super) fn append_short_captions(
     project: &cut_core::Project,
@@ -36,12 +35,11 @@ pub(super) fn append_short_captions(
         return Err(CutError::new(
             error_codes::CONFLICT,
             format!("track '{ASSEMBLE_CAPTION_TRACK_ID}' is not a caption track"),
-            "rename or remove the conflicting track before applying short captions",
-        ));
+            "a track reserved for short captions has another track type",
+        )
+        .with_suggested_action("Rename or remove that track, then apply short captions again."));
     }
-    if track.locked {
-        return Err(locked_track_error(ASSEMBLE_CAPTION_TRACK_ID));
-    }
+    cut_core::locked_track::require_unlocked(track)?;
     let first_id = track
         .clips
         .iter()
@@ -53,7 +51,10 @@ pub(super) fn append_short_captions(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "the reviewed short ranges contain no captionable words",
-            "review a short plan whose transcript has timed words before applying it",
+            "the selected transcript words produce no timed caption cues",
+        )
+        .with_suggested_action(
+            "Review a short plan using transcript words with valid timing, then apply it.",
         ));
     }
     let ids = cues.iter().map(|cue| cue.id.clone()).collect();
@@ -79,8 +80,8 @@ pub(super) fn added_clip_id(effects: &[OpEffect], track: &str) -> Result<String,
         .ok_or_else(|| {
             CutError::new(
                 error_codes::JOB_FAILED,
-                "Assemble could not prove an inserted clip id",
-                format!("the core insert result on track '{track}' had no added_clip effect"),
-            )
+                format!("Assemble could not identify the inserted clip on track '{track}'"),
+                format!("the insert result for track '{track}' did not identify its new clip"),
+            ).with_suggested_action(format!("Report this failed Assemble insertion for track '{track}'; the inserted clip cannot be verified."))
         })
 }

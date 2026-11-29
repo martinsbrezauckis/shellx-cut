@@ -291,9 +291,10 @@ fn validate_grid_frames(grid: &FrameGridStitchPlan) -> Result<(), CutError> {
 fn stage_error(error: CutError) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
-        "cannot execute pause-session legacy projection",
-        format!("assemble exact pause-session source stage: {error}"),
+        "the paused recording could not be prepared",
+        format!("the recorded video parts could not be joined: {error}"),
     )
+    .with_suggested_action("Keep the recording files and call screen_record.pending to check recovery options; report this message to support if recovery fails.")
 }
 
 fn invalid(detail: impl Into<String>) -> CutError {

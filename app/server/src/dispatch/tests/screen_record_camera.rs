@@ -3,6 +3,77 @@ include!("screen_record_camera_timeline.rs");
 include!("screen_record_camera_live.rs");
 include!("screen_record_camera_edits.rs");
 
+fn camera_polish_one_undo_case(raw: bool) {
+    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            use sha2::{Digest, Sha256};
+            let temp = tempfile::tempdir().unwrap();
+            let state = AppState::new();
+            let project_dir = temp.path().join("undo-camera.cutproj");
+            let created = dispatch(&state, "project.create", json!({"name":"undo-camera", "dir":project_dir}), test_actor()).await;
+            assert!(created.ok, "{:?}", created.error);
+            let capture_dir = crate::screen_record::screen_record_cache_dir(&project_dir).unwrap().join("cap_undo_camera");
+            std::fs::create_dir_all(capture_dir.join("camera")).unwrap();
+            let screen = capture_dir.join("source.mp4");
+            let camera = capture_dir.join("camera/camera.mp4");
+            for (path, source) in [(&screen, "color=c=green:size=320x240:rate=30:duration=3"), (&camera, "color=c=red:size=320x240:rate=30:duration=1")] {
+                let status = std::process::Command::new("ffmpeg").args(["-nostats", "-loglevel", "error", "-f", "lavfi", "-i", source, "-pix_fmt", "yuv420p", "-y"]).arg(path).status().unwrap();
+                assert!(status.success());
+            }
+            let hash = format!("{:x}", Sha256::digest(std::fs::read(&camera).unwrap()));
+            std::fs::write(capture_dir.join("project.json"), serde_json::to_vec(&json!({
+                "source_video": screen.display().to_string(),
+                "camera_artifact": {"schema":"shellx-record/camera-artifact/1", "capture_id":"cap_undo_camera", "artifact_id":"camera_undo", "video":"camera/camera.mp4", "clock":{"first_frame_offset_ms":500,"end_frame_offset_ms":1500}, "media":{"width":320,"height":240,"fps_num":30,"fps_den":1,"frame_count":30,"duration_ms":1000,"sha256":hash}, "terminal_state":"complete"}
+            })).unwrap()).unwrap();
+            let plan = capture_dir.join("plan.json");
+            std::fs::write(&plan, serde_json::to_vec(&record_core::EditPlan::empty(320, 240, 3000, 30.0)).unwrap()).unwrap();
+            if !raw { std::fs::write(capture_dir.join("events.json"), b"[]").unwrap(); }
+            let history_before = state.project.read().await.as_ref().unwrap().undo_history.len();
+            let polished = dispatch(&state, "screen_record.polish", json!({"source":screen, "plan":plan, "raw":raw}), test_actor()).await;
+            assert!(polished.ok, "{:?}", polished.error);
+            let result = polished.result.unwrap();
+            let screen_clip = result["clip_id"].as_str().unwrap();
+            let camera_asset = result["camera_asset_id"].as_str().unwrap();
+            let camera_track = result["camera_track_id"].as_str().unwrap();
+            let camera_clip = result["camera_clip_id"].as_str().unwrap();
+            for _ in 0..1200 {
+                if state.jobs.list().iter().all(|job| !matches!(job.state, crate::jobs::JobState::Queued | crate::jobs::JobState::Running)) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(state.jobs.list().iter().all(|job| !matches!(job.state, crate::jobs::JobState::Queued | crate::jobs::JobState::Running)), "recording jobs did not finish");
+            let original = std::fs::read(project_dir.join("project.json")).unwrap();
+            let undo = dispatch(&state, "project.undo", json!({}), test_actor()).await;
+            assert!(undo.ok, "{:?}", undo.error);
+            let first = {
+                let guard = state.project.read().await;
+                let project = &guard.as_ref().unwrap().project;
+                (project.find_clip(screen_clip).is_some(), project.assets.contains_key(camera_asset), project.track(camera_track).is_some(), project.find_clip(camera_clip).is_some())
+            };
+            assert_eq!(first, (false, true, false, false), "one undo must remove the whole recording while retaining its media in Assets");
+            assert_eq!(state.project.read().await.as_ref().unwrap().undo_history.len(), history_before + 1, "recording must be one history step");
+            assert!(screen.exists() && camera.exists(), "undo must retain recording media");
+            let redo = dispatch(&state, "project.redo", json!({}), test_actor()).await;
+            assert!(redo.ok, "{:?}", redo.error);
+            assert_eq!(std::fs::read(project_dir.join("project.json")).unwrap(), original, "redo must restore the recording project");
+        });
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn screen_record_camera_polish_one_undo_removes_camera_addition() {
+    camera_polish_one_undo_case(true);
+}
+
+#[test]
+fn screen_record_camera_normal_polish_one_undo_removes_camera_addition() {
+    camera_polish_one_undo_case(false);
+}
+
+#[test]
+fn recording_with_camera_is_one_undo_step() {
+    camera_polish_one_undo_case(false);
+}
+
 fn camera_test_rgb(path: &std::path::Path, at: f64) -> Vec<u8> {
     let mut command = std::process::Command::new("ffmpeg");
     command.args(["-v", "error", "-threads", "1"]);

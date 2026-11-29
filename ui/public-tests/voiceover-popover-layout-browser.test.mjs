@@ -48,7 +48,7 @@ async function openFixture(t, viewport, bottom = false) {
 async function bottomPlacement(page, label) {
   const record = page.locator('[data-cut-action="voiceover-record"]')
   await record.waitFor({ state: 'visible' })
-  await page.waitForFunction(() => !document.querySelector('[data-cut-action="voiceover-record"]').disabled)
+  await page.waitForFunction(() => document.querySelector('[data-cut-action="voiceover-record"]').getAttribute('aria-disabled') !== 'true')
   // Let resize/scroll and ResizeObserver placement settle before measuring.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   const observed = await record.evaluate(button => {
@@ -57,9 +57,10 @@ async function bottomPlacement(page, label) {
     const p = popup.getBoundingClientRect()
     const b = button.getBoundingClientRect()
     const inside = r => r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+    const inset = 6 // the shared button has rounded corners: probe inside the curve
     const points = [[b.left + b.width / 2, b.top + b.height / 2],
-      [b.left + 3, b.top + 3], [b.right - 3, b.top + 3],
-      [b.left + 3, b.bottom - 3], [b.right - 3, b.bottom - 3]]
+      [b.left + inset, b.top + inset], [b.right - inset, b.top + inset],
+      [b.left + inset, b.bottom - inset], [b.right - inset, b.bottom - inset]]
     return { popup: p.toJSON(), button: b.toJSON(), trigger: trigger.toJSON(),
       popupInside: inside(p), buttonInside: inside(b),
       uncovered: points.map(([x, y]) => document.elementFromPoint(x, y)?.closest('button') === button),

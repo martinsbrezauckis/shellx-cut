@@ -21,23 +21,31 @@ import { scopeMediaUrl } from '../../lib/mediaScope'
 import { placeLinkedAV, planAssetInsertAtPlayhead } from '../../lib/placement'
 import { ASSET_DRAG_DROP } from '../../lib/dnd'
 import { useAssetCardDrag, type AssetCardDragItem } from '../../lib/useAssetCardDrag'
-import { libraryIdFromAssetHash, mediaBasename } from '../../lib/mediaPath'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { displayMediaPath, libraryIdFromAssetHash, mediaBasename } from '../../lib/mediaPath'
+import { Availability, availabilitySentence, greyAnswer, useAvailability, useControl } from '../../lib/availability'
+import { greyedPart } from '../../lib/availability/greyRules'
+import { Button, IconButton, Switch, Badge } from '../../ds/controls'
+import { Select, TextField } from '../../ds/inputs'
+import { EmptyState, Notice, toast } from '../../ds/feedback'
+import { Disclosure, List, Panel, Row } from '../../ds/containers'
 import { confirmAction, pickMedia } from '../../lib/tauri'
 import { getGenerateProxies, setGenerateProxies } from '../../lib/proxyPref'
 import { openCutManual } from '../../lib/manual'
 import { publishUserActionFailure, TOOL_MISSING } from '../../lib/userActionFeedback'
 import type { DoctorReport } from '../../lib/doctor'
 import { Icon } from '../../icons'
+import { OPEN_SURFACE_EVENT } from '../../ds/base'
 import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import type { SourceNavigationState } from '../../app/useSourceNavigationController'
 import { libraryMembershipBatches } from './libraryMembership'
+import { importResultSentence } from './importResultSentence'
 import { assetReadiness, mediaCapabilitiesFromDoctor, summarizeMediaReadiness, type MediaReadinessAsset } from './mediaReadiness'
 import SourceMonitor, { type SourceMonitorAsset } from './SourceMonitor'
 import AssetContextMenu, { type AssetContextMenuState } from './AssetContextMenu'
 import BulkRelinkPanel from './BulkRelinkPanel'
 import { useSmartBins, type SmartBinRow } from './useSmartBins'
 import './assets.css'
+import { Hint, HintBadge } from '../../components/Hint'
 
 export interface AssetsProps {
   project: Project | null
@@ -80,6 +88,20 @@ interface AssetRow {
 const IMAGE_DEFAULT_MS = 3000
 const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
 const LARGE_MIN_DIMENSION = 2160
+
+type FilterChoice = 'all' | 'video' | 'audio' | 'image' | 'unused' | 'large' | 'missing' | 'recent' | 'attention'
+/** Every old filter id stays reachable: it is carried by its entry of the one filter list. */
+const FILTER_CHOICES = [
+  { value: 'all', label: 'All', props: { 'data-cut-asset-kind-filter': 'all' } },
+  { value: 'video', label: 'Video', props: { 'data-cut-asset-kind-filter': 'video' } },
+  { value: 'audio', label: 'Audio', props: { 'data-cut-asset-kind-filter': 'audio' } },
+  { value: 'image', label: 'Image', props: { 'data-cut-asset-kind-filter': 'image' } },
+  { value: 'unused', label: 'Unused', title: 'Only assets not used by any timeline clip', props: { 'data-cut-asset-unused-filter': '' } },
+  { value: 'large', label: '4K+', title: 'Only high-resolution clips, including 4K phone and camera footage', props: { 'data-cut-asset-resolution-filter': '' } },
+  { value: 'missing', label: 'Missing', title: 'Only missing source files that need relinking', props: { 'data-cut-asset-offline-filter': '' } },
+  { value: 'recent', label: 'Recent', title: 'Only files modified in the last 30 days', props: { 'data-cut-asset-recent-filter': '' } },
+  { value: 'attention', label: 'Needs action', title: 'Only clips that need an action, such as relink or proxy attention', props: { 'data-cut-asset-attention-filter': '' } },
+] as const
 
 function sourceMonitorRequest(value: unknown): { asset: string; atMs: number } | null {
   if (typeof value !== 'object' || value === null) return null
@@ -156,11 +178,11 @@ function AssetThumb({ assetId, kind, film }: { assetId: string; kind?: string; f
   }
   const x = stripW ? -frac * Math.max(0, stripW - THUMB_W) : 0
   return (
-    <span
+    <Hint
       className="assets__thumb"
       data-cut-asset-thumb={assetId}
       data-cut-thumb-frac={frac.toFixed(2)}
-      title="Hover to scrub through the clip"
+      tip="Hover to scrub through the clip"
       onMouseMove={(e) => {
         const r = e.currentTarget.getBoundingClientRect()
         setFrac(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)))
@@ -177,8 +199,13 @@ function AssetThumb({ assetId, kind, film }: { assetId: string; kind?: string; f
 
 export default function Assets({ project, projectScope, doctor, playheadMs, onProjectChanged, sourceNavigation }: AssetsProps) {
   const importAvailability = useAvailability('shell.desktop')
-  const [busy, setBusy] = useState<string | null>(null) // assetId currently inserting
-  const [note, setNote] = useState<string | null>(null)
+  // One busy state per action: `importing` is the long import job; `busy` is the asset a short add or remove runs on.
+  const [importing, setImporting] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  /** A result sentence, shown as a toast (the old grey note under the list). */
+  const say = useCallback((text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    toast.show({ tone, text, attrs: { text: { 'data-cut-asset-note': true } } })
+  }, [])
   const [sourceMonitorId, setSourceMonitorId] = useState<string | null>(null)
   const [sourceMonitorAtMs, setSourceMonitorAtMs] = useState(0)
   const sourceMonitorOpenTimer = useRef<number | null>(null)
@@ -217,6 +244,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     offlineAssetIds: offline,
     modifiedMs,
     checking: offlineChecking,
+    healthKnown,
     refresh: refreshOfflineNow,
     relinkAsset,
     relinkingAssetId,
@@ -256,14 +284,14 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       const row = assetRows.find((asset) => asset.id === request.asset)
       if (!row || (row.probe.kind !== 'video' && row.probe.kind !== 'audio' && row.probe.kind !== 'image')) return
       if (offline.has(row.id)) {
-        setNote(`Cannot open "${mediaBasename(row.path)}": source file is offline`)
+        say('Relink this source first.')
         return
       }
       openSourceMonitor(row.id, request.atMs)
     }
     document.addEventListener('cut:open-source-monitor', openFromSearch)
     return () => document.removeEventListener('cut:open-source-monitor', openFromSearch)
-  }, [assetRows, offline, openSourceMonitor])
+  }, [assetRows, offline, openSourceMonitor, say])
 
   // assetId → number of timeline clips referencing it (re-use indicator).
   const usage = useMemo(() => {
@@ -333,14 +361,12 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       rationale: 'user: save Assets filter as smart bin',
     })
     if (!binLiveRef.current || binIntentRef.current.projectScope !== intent.projectScope || binIntentRef.current.originDigest !== intent.originDigest) return
-    setNote(r.ok ? `Saved bin "${name}"` : `Save failed: ${r.error?.message ?? 'error'}`)
+    if (r.ok) say(`Saved bin "${name}".`, 'success')
+    else say('The bin could not be saved. Try again.', 'error')
     if (r.ok) {
       setActiveBin(name)
       await reloadBins()
     }
-    setTimeout(() => {
-      if (binLiveRef.current && binIntentRef.current.projectScope === intent.projectScope && binIntentRef.current.originDigest === intent.originDigest) setNote(null)
-    }, 3500)
   }
 
   const deleteBin = async (name: string) => {
@@ -349,8 +375,8 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       removeBinLocal(name)
       if (activeBin === name) applyBin(null)
     }
-    setNote(r.ok ? `Deleted bin "${name}"` : `Delete failed: ${r.error?.message ?? 'error'}`)
-    setTimeout(() => setNote(null), 3500)
+    if (r.ok) say(`Deleted bin "${name}".`, 'success')
+    else say('The bin could not be deleted. Try again.', 'error')
   }
 
   const readinessRows = useMemo<MediaReadinessAsset[]>(() => (
@@ -451,7 +477,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     if (!revealedAssetId) return
     const exists = assetRows.some((asset) => asset.id === revealedAssetId)
     if (!exists) {
-      setNote('This source is no longer registered in Project Assets')
+      say('This source is no longer in the project.')
       return
     }
     setFilterText('')
@@ -462,8 +488,8 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     setFilterRecent(false)
     setFilterNeedsAction(false)
     setActiveBin(null)
-    setNote('Revealed the registered source in Project Assets')
-  }, [assetRows, revealedAssetId, sourceNavigation?.nonce])
+    say('Showing the source you chose.')
+  }, [assetRows, revealedAssetId, sourceNavigation?.nonce, say])
 
   useEffect(() => {
     if (!revealedAssetId || !items.some((asset) => asset.id === revealedAssetId)) return
@@ -482,10 +508,10 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
   const importPaths = async (paths: string[]) => {
     const list = paths.map((p) => p.trim()).filter(Boolean)
     if (!list.length) return
-    setBusy('import')
+    setImporting(true)
     let imported = 0
     let libraryMisses = 0
-    let firstErr: string | null = null
+    const refused: { message?: string; suggested_action?: string }[] = []
     for (const path of list) {
       const r = await callVerb('media.import', { path, proxy: getGenerateProxies(), rationale: 'user import from Assets' })
       if (r.ok) {
@@ -506,42 +532,33 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
           } else {
             libraryMisses++
           }
-          await placeImported(res.asset_id, res.job_id)
         }
       } else {
-        if (!firstErr) firstErr = r.error?.message ?? r.error?.code ?? 'import failed'
         if (r.error?.code === TOOL_MISSING) {
-          // Same refusal for every file: say it once, with the setup button.
           publishUserActionFailure('media.import', r, 'Import failed')
           break
         }
+        refused.push({ message: r.error?.message || `Could not import ${mediaBasename(path)}.`, suggested_action: r.error?.suggested_action })
       }
     }
-    setBusy(null)
-    setNote(imported > 0
-      ? `Imported ${imported} file${imported === 1 ? '' : 's'}${libraryMisses ? `; ${libraryMisses} not added to Library` : ''}`
-      : `Import failed: ${firstErr ?? 'error'}`)
-    setTimeout(() => setNote(null), 3500)
+    setImporting(false)
+    const sentence = importResultSentence(imported, refused, libraryMisses)
+    if (sentence) say(sentence, refused.length ? 'error' : 'success')
   }
 
   /** Browse for media with the native OS picker (desktop). */
   const browseImport = async () => {
     if (importAvailability.state === 'absent') {
-      setNote(availabilitySentence('shell.desktop'))
-      setTimeout(() => setNote(null), 3500)
+      say(availabilitySentence('shell.desktop'))
       return
     }
     const paths = await pickMedia()
     if (paths.length) await importPaths(paths)
   }
 
-  // Subsequent imports are no longer auto-placed. The
-  // user decides each clip's placement by DROPPING it or via the Insert button.
-  // The FIRST import still becomes the timeline (engine auto-place); the rest
-  // wait in the Assets tray.
-  const placeImported = async (_assetId: string, _jobId?: string) => {
-    /* intentionally a no-op — imports wait in Assets for an explicit drop/Insert */
-  }
+  // Imports are not auto-placed by this panel: the person places each clip by
+  // dropping it or with the Insert button. The FIRST import still becomes the
+  // timeline (engine auto-place); the rest wait in the Assets tray.
 
   /** Add an asset to the base timeline at the playhead. Video-with-audio is
    *  placed as a linked video/audio pair so preview and export stay audible.
@@ -550,7 +567,6 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
   const insertAtPlayhead = async (assetId: string, probe: ProbeView) => {
     if (busy) return
     setBusy(assetId)
-    setNote(null)
     const kind = probe.kind ?? 'video'
     const plan = planAssetInsertAtPlayhead({
       asset: assetId,
@@ -564,8 +580,8 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     })
     setBusy(null)
     const where = res.audioLinked ? `${res.videoTrack} + ${res.audioTrack}` : (res.videoTrack ?? res.audioTrack ?? '')
-    setNote(res.ok ? `Inserted on ${where || 'the base timeline'}` : `Add failed: ${res.error ?? 'error'}`)
-    setTimeout(() => setNote(null), 3500)
+    if (res.ok) say(`Added on ${where || 'the base timeline'}.`, 'success')
+    else say('The clip could not be added. Try again.', 'error')
   }
 
   /** Remove an asset from the project (media.remove). SAFE: if any timeline clip
@@ -575,11 +591,8 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
    *  undoable (re-import to restore) → a confirm gate. */
   const removeAsset = async (assetId: string, name: string, used: number) => {
     if (busy) return
-    if (used > 0) {
-      setNote(`"${name}" is used by ${used} clip${used === 1 ? '' : 's'} — delete them from the timeline first.`)
-      setTimeout(() => setNote(null), 4500)
-      return
-    }
+    // Defence only: the Remove controls are grey while clips use the asset.
+    if (used > 0) return
     if (
       !await confirmAction(
         `Remove "${name}" from this project?\n\n` +
@@ -592,178 +605,153 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     setBusy(assetId)
     const r = await callVerb('media.remove', { asset: assetId, rationale: 'user: remove asset from project (Assets tray)' })
     setBusy(null)
-    setNote(r.ok ? `Removed "${name}" — source file kept` : `Remove failed: ${r.error?.message ?? r.error?.code ?? 'error'}`)
-    setTimeout(() => setNote(null), 3500)
+    if (r.ok) say(`Removed "${name}". The source file is kept.`, 'success')
+    else say('The media could not be removed. Try again.', 'error')
   }
 
   const hasProject = !!project
   const hasAssets = items.length > 0
   const assetMenuRow = assetMenu ? assetRows.find((asset) => asset.id === assetMenu.assetId) ?? null : null
   const assetMenuUsed = assetMenuRow ? usage.get(assetMenuRow.id) ?? 0 : 0
+  // The one filter choice shows exactly one of the old toggles; applying a saved bin may combine several: the first one found is shown.
+  const filterChoice: FilterChoice = filterKind || (filterUnused ? 'unused' : filterLarge ? 'large' : filterOffline ? 'missing' : filterRecent ? 'recent' : filterNeedsAction ? 'attention' : 'all')
+  const chooseFilter = (value: FilterChoice) => {
+    setFilterKind(value === 'video' || value === 'audio' || value === 'image' ? value : '')
+    setFilterUnused(value === 'unused')
+    setFilterLarge(value === 'large')
+    setFilterOffline(value === 'missing')
+    setFilterRecent(value === 'recent')
+    setFilterNeedsAction(value === 'attention')
+    setActiveBin(null)
+  }
+  const anyFilter = !!(filterText || filterKind || filterUnused || filterLarge || filterOffline || filterRecent)
+  const clearFilters = () => {
+    setFilterText(''); setFilterKind(''); setFilterUnused(false); setFilterLarge(false)
+    setFilterOffline(false); setFilterRecent(false); setFilterNeedsAction(false); setActiveBin(null)
+  }
+  const openProjects = () => document.dispatchEvent(new CustomEvent(OPEN_SURFACE_EVENT, { detail: { id: 'projects' } }))
+  const header = (
+    <>
+      <Switch
+        label="Proxies"
+        data-cut-proxy-toggle
+        checked={proxiesOn}
+        tooltip="Generate the editing proxy on import. Turn it off for heavy files so they import at once: editing then uses the source, final render quality is the same, and smooth playback waits for a proxy."
+        onChange={(e) => {
+          setProxiesOn(e.target.checked)
+          setGenerateProxies(e.target.checked)
+        }}
+      />
+      <Availability rule="shell.desktop">
+        <Button
+          size="sm"
+          className="assets__import"
+          data-cut-action="import-asset"
+          busy={importing}
+          tooltip="Browse for a video, audio, or image; also keep it in your Library"
+          onClick={() => void browseImport()}
+        >
+          {importing ? 'Importing' : '+ Import'}
+        </Button>
+      </Availability>
+      {/* Generated-media placement: Generate has its own Library-adjacent tab; this is a shortcut. */}
+      <Button
+        size="sm"
+        className="assets__generate"
+        data-cut-action="generate-asset"
+        icon={<Icon name="effect" size={14} tone="brand" />}
+        tooltip="Create an image or short video from a prompt with your chosen local agent"
+        onClick={() => document.dispatchEvent(new CustomEvent('cut:open-generate', { detail: { tab: 'media' } }))}
+      >
+        Generate
+      </Button>
+    </>
+  )
+  const title = (
+    <>
+      Assets
+      <span className="assets__count" data-cut-asset-count={items.length}>
+        {items.length === assetCount
+          ? `${items.length} item${items.length === 1 ? '' : 's'}`
+          : `${items.length} of ${assetCount}`}
+      </span>
+    </>
+  )
+
+  // The thing this panel works on is missing: one sentence and the way to begin, no controls.
+  const noProject = (
+    <EmptyState
+      data-cut-assets-no-project
+      group="assets-project"
+      answer={greyedPart(greyAnswer({ 'project.none': true })) ?? undefined}
+      action={<Button variant="secondary" data-cut-action="assets-open-projects" onClick={openProjects}>Open Projects</Button>}
+    />
+  )
 
   return (
     <>
-    <section className="panel assets" data-panel="assets" data-cut-panel="assets">
-      <div className="panel__header assets__header">
-        <span>Assets <small className="assets__scope">this project</small></span>
-        <span className="assets__count" data-cut-asset-count={items.length}>
-          {items.length === assetCount
-            ? `${items.length} item${items.length === 1 ? '' : 's'}`
-            : `${items.length} of ${assetCount}`}
-        </span>
-        <span className="assets__header-spacer" />
-        <label
-          className="assets__proxytoggle"
-          title="Generate the editing proxy on import. Turn OFF for HEAVY files (large FHD / multi-GB raw) so they import instantly — editing uses the source (final render quality is unaffected); smooth proxy playback is unavailable until a proxy exists."
-        >
-          <input
-            type="checkbox"
-            data-cut-proxy-toggle
-            checked={proxiesOn}
-            onChange={(e) => {
-              setProxiesOn(e.target.checked)
-              setGenerateProxies(e.target.checked)
-            }}
-          />
-          Proxies
-        </label>
-        <Availability rule="shell.desktop">
-          <button
-            className="assets__import"
-            data-cut-action="import-asset"
-            disabled={!hasProject || busy === 'import'}
-            onClick={() => void browseImport()}
-            title="Browse for a video, audio, or image; also keep it in your Library"
-          >
-            {busy === 'import' ? 'Importing…' : '+ Import'}
-          </button>
-        </Availability>
-        {/* Generated-media placement: Generate has its own Library-adjacent tab; this is a shortcut. */}
-        <button
-          className="assets__generate"
-          data-cut-action="generate-asset"
-          disabled={!hasProject}
-          onClick={() => document.dispatchEvent(new CustomEvent('cut:open-generate', { detail: { tab: 'media' } }))}
-          title="Create an image or short video from a prompt with your chosen local agent"
-        >
-          <Icon name="effect" size={14} tone="brand" /> Generate
-        </button>
-      </div>
-
+    <Panel
+      title={hasProject ? title : 'Assets'}
+      variant="flush"
+      actions={hasProject ? header : undefined}
+      replacement={hasProject ? undefined : noProject}
+      className="assets"
+      data-panel="assets"
+      data-cut-panel="assets"
+      bodyClassName="assets__body"
+    >
+      {/* The filter row and the saved bins belong to the project (a failed bin read must show with no media too). */}
       {hasProject && (
         <div className="assets__filters" data-cut-asset-filters>
-          <input
+          <TextField
+            variant="search"
+            size="sm"
             className="assets__filter-input"
             data-cut-asset-filter
+            aria-label="Filter by name"
             placeholder="filter by name…"
             value={filterText}
             onChange={(e) => { setFilterText(e.target.value); setActiveBin(null) }}
+            onClear={() => { setFilterText(''); setActiveBin(null) }}
+            clearProps={{ 'data-cut-action': 'asset-filter-clear' } as never}
           />
-          <span className="assets__kind-chips" role="group" aria-label="Kind filter">
-            {(['', 'video', 'audio', 'image'] as const).map((k) => (
-              <button
-                key={k || 'all'}
-                type="button"
-                className={`assets__chip${filterKind === k ? ' assets__chip--on' : ''}`}
-                aria-pressed={filterKind === k}
-                data-cut-asset-kind-filter={k || 'all'}
-                onClick={() => { setFilterKind(k); setActiveBin(null) }}
-              >
-                {k || 'all'}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`assets__chip${filterUnused ? ' assets__chip--on' : ''}`}
-              aria-pressed={filterUnused}
-              data-cut-asset-unused-filter
-              title="Only assets not used by any timeline clip"
-              onClick={() => { setFilterUnused((v) => !v); setActiveBin(null) }}
-            >
-              unused
-            </button>
-            <button
-              type="button"
-              className={`assets__chip${filterLarge ? ' assets__chip--on' : ''}`}
-              aria-pressed={filterLarge}
-              data-cut-asset-resolution-filter
-              title="Only high-resolution clips, including 4K phone and camera footage"
-              onClick={() => { setFilterLarge((v) => !v); setActiveBin(null) }}
-            >
-              4K+
-            </button>
-            <button
-              type="button"
-              className={`assets__chip${filterOffline ? ' assets__chip--on' : ''}`}
-              aria-pressed={filterOffline}
-              data-cut-asset-offline-filter
-              title="Only missing source files that need relinking"
-              onClick={() => { setFilterOffline((v) => !v); setActiveBin(null) }}
-            >
-              missing
-            </button>
-            <button
-              type="button"
-              className={`assets__chip${filterRecent ? ' assets__chip--on' : ''}`}
-              aria-pressed={filterRecent}
-              data-cut-asset-recent-filter
-              title="Only files modified in the last 30 days"
-              onClick={() => { setFilterRecent((v) => !v); setActiveBin(null) }}
-            >
-              recent
-            </button>
-            <button
-              type="button"
-              className={`assets__chip${filterNeedsAction ? ' assets__chip--on assets__chip--attention' : ''}`}
-              aria-pressed={filterNeedsAction}
-              data-cut-asset-attention-filter
-              title="Only clips that need a user action, such as relink or proxy attention"
-              onClick={() => { setFilterNeedsAction((v) => !v); setActiveBin(null) }}
-            >
-              needs action
-            </button>
-          </span>
-          {(filterText || filterKind || filterUnused || filterLarge || filterOffline || filterRecent) && (
-            <button
-              type="button"
-              className="assets__chip assets__chip--save"
-              data-cut-action="bin-save"
-              title="Save the current filter as a smart bin; membership stays live"
-              onClick={() => void saveBin()}
-            >
-              ★ save bin
-            </button>
+          {/* ONE filter control on the search row (like the bins of the large editors); Clear filters is the way out of an empty result. */}
+          <Select
+            size="sm"
+            fit="widest"
+            className="assets__filter-choice"
+            data-cut-action="asset-filter-choice"
+            data-cut-asset-filter-choice
+            aria-label="Show"
+            value={filterChoice}
+            options={FILTER_CHOICES}
+            onChange={(value) => chooseFilter(value)}
+          />
+          {/* Save bin belongs to an active filter: it is not drawn until there is one. */}
+          {anyFilter && (
+            <Button size="sm" variant="quiet" data-cut-action="bin-save" tooltip="Save the current filter as a smart bin; membership stays live" onClick={() => void saveBin()}>★ save bin</Button>
           )}
           {binStatus === 'unavailable' && (
-            <span className="assets__bin-unavailable" data-cut-bin-unavailable role="status">
-              Smart bins unavailable{bins.length ? '; showing last loaded bins' : ''}.
-              <button type="button" data-cut-action="bin-retry" onClick={() => void reloadBins()}>Retry loading</button>
-            </span>
+            <Notice tone="warning" form="inline" data-cut-bin-unavailable actions={<Button size="sm" data-cut-action="bin-retry" onClick={() => void reloadBins()}>Try again</Button>}>
+              Smart bins could not be loaded.
+            </Notice>
           )}
           {bins.length > 0 && (
             <span className="assets__bins" role="group" aria-label="Smart bins" data-cut-bins={bins.length}>
               {bins.map((b) => (
                 <span key={b.name} className={`assets__bin${activeBin === b.name ? ' assets__bin--on' : ''}`} data-cut-bin={b.name} {...(activeBin === b.name ? { 'data-cut-bin-active': b.name } : {})}>
-                  <button
-                    type="button"
-                    className="assets__bin-btn"
+                  <Button
+                    size="sm" variant="quiet" className="assets__chip"
+                    pressed={activeBin === b.name}
                     data-cut-bin-open={b.name}
-                    title={`Smart bin — ${binCriteriaLabel(b)}`}
+                    tooltip={`Smart bin — ${binCriteriaLabel(b)}`}
                     onClick={() => applyBin(activeBin === b.name ? null : b)}
                   >
                     {b.name} <span className="assets__bin-count" data-cut-bin-count={b.match_count}>{b.match_count}</span>
-                  </button>
+                  </Button>
+                  {/* The delete handle belongs to the chosen bin only. */}
                   {activeBin === b.name && (
-                    <button
-                      type="button"
-                      className="assets__bin-del"
-                      data-cut-action="bin-delete"
-                      data-cut-bin-delete={b.name}
-                      title="Delete this smart bin (assets are untouched)"
-                      onClick={() => void deleteBin(b.name)}
-                    >
-                      ×
-                    </button>
+                    <IconButton size="xs" label={`Delete smart bin ${b.name}`} tooltip="Delete this smart bin (assets are untouched)" icon={<Icon name="close" size={14} />} data-cut-action="bin-delete" data-cut-bin-delete={b.name} onClick={() => void deleteBin(b.name)} />
                   )}
                 </span>
               ))}
@@ -773,283 +761,102 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       )}
       {hasProject && (
         <Availability rule="shell.desktop">
-        <button
-          type="button"
-          className="assets__timeline-import"
-          data-cut-import-otio
-          data-cut-action="import-otio"
-          onClick={() => document.dispatchEvent(new CustomEvent('cut:import-otio'))}
-          title="Import an OpenTimelineIO .otio file and preview it before replacing this timeline"
-        >
-          <Icon name="import" size={14} /> Import timeline (.otio)
-        </button>
+          <Button
+            size="sm"
+            variant="quiet"
+            block
+            className="assets__timeline-import"
+            data-cut-import-otio
+            data-cut-action="import-otio"
+            icon={<Icon name="import" size={14} />}
+            tooltip="Import an OpenTimelineIO .otio file and preview it before replacing this timeline"
+            onClick={() => document.dispatchEvent(new CustomEvent('cut:import-otio'))}
+          >
+            Import timeline (.otio)
+          </Button>
         </Availability>
       )}
       {hasProject && assetCount > 0 && (
-        <section
-          className={`assets__health assets__health--${mediaHealth.level}`}
-          data-cut-media-health
-          data-cut-media-health-status={mediaHealth.level}
-          data-cut-media-health-offline-count={mediaHealth.offline}
-          data-cut-media-health-checking={offlineChecking ? 'true' : 'false'}
-          title={mediaHealth.hint}
-        >
-          <div className="assets__health-main">
-            <span className="assets__health-dot" aria-hidden="true" />
-            <div className="assets__health-copy">
-              <strong data-cut-media-health-title>{mediaHealth.title}</strong>
-              <span data-cut-media-health-hint>{mediaHealth.hint}</span>
-            </div>
-          </div>
-          <div className="assets__health-actions">
-            {firstOfflineRow && (
-              <button
-                type="button"
-                className="assets__health-btn assets__health-btn--primary"
-                data-cut-media-health-relink-first={firstOfflineRow.id}
-                disabled={busy === firstOfflineRow.id || relinkingAssetId === firstOfflineRow.id}
-                onClick={() => void relinkAsset(firstOfflineRow.id)}
-                title="Browse to the moved source file"
-              >
-                {relinkingAssetId === firstOfflineRow.id ? '…' : 'Relink'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="assets__health-btn"
-              data-cut-media-health-proxies
-              data-cut-media-health-proxies-on={proxiesOn ? 'true' : 'false'}
-              onClick={() => {
-                const next = !proxiesOn
-                setProxiesOn(next)
-                setGenerateProxies(next)
-              }}
-              title={proxiesOn ? 'Turn off proxy generation for future imports' : 'Turn on proxy generation for future imports'}
-            >
-              {proxiesOn ? 'Proxies on' : 'Turn on proxies'}
-            </button>
-            <button
-              type="button"
-              className="assets__health-btn"
-              data-cut-media-health-refresh
-              onClick={() => void refreshOfflineNow()}
-              title="Check whether source files are still available"
-            >
-              Refresh
-            </button>
-            <button
-              type="button"
-              className="assets__health-btn assets__health-btn--ghost"
-              data-cut-media-health-manual
-              onClick={() => openCutManual('cut.left.media_health')}
-              title="Open the Media Health manual section"
-            >
-              ?
-            </button>
-          </div>
-          <div className="assets__health-dimensions" role="list" aria-label="Media readiness">
-            {mediaDimensions.map(([key, label, dimension]) => (
-              <div
-                key={key}
-                role="listitem"
-                className={`assets__health-dimension assets__health-dimension--${dimension.state}`}
-                data-cut-informational="true"
-                data-cut-media-health-dimension={key}
-                data-cut-media-health-dimension-state={dimension.state}
-                aria-label={`${label}: ${dimension.value}. ${dimension.detail}`}
-                title={dimension.detail}
-              >
-                <span>{label}</span>
-                <strong>{dimension.value}</strong>
-              </div>
-            ))}
-          </div>
-          {mediaHealth.offline > 0 && (
-            <BulkRelinkPanel
-              key={`${projectScope}:${project?.project_revision ?? ''}`}
-              offlineCount={mediaHealth.offline}
-              scopeKey={`${projectScope}:${project?.project_revision ?? ''}`}
-              onProjectChanged={onProjectChanged}
-              onRefresh={refreshOfflineNow}
-              onReviewIndividually={(assetId) => { void relinkAsset(assetId) }}
-            />
-          )}
-          <details className="assets__health-advanced" data-cut-media-health-advanced>
-            <summary data-cut-media-health-advanced-toggle>Advanced</summary>
-            <dl>
-              <div><dt>Assets</dt><dd>{mediaHealth.total}</dd></div>
-              <div><dt>Videos</dt><dd>{mediaHealth.videos}</dd></div>
-              <div><dt>Missing</dt><dd>{mediaHealth.offline}{mediaHealth.usedOffline > 0 ? ` (${mediaHealth.usedOffline} on timeline)` : ''}</dd></div>
-              <div><dt>Source playback</dt><dd>{mediaHealth.sourceOnly}</dd></div>
-              <div><dt>Large source clips</dt><dd>{mediaHealth.heavySource}</dd></div>
-              <div><dt>Proxy ready</dt><dd>{mediaHealth.proxyReady}</dd></div>
-              <div><dt>Needs action</dt><dd>{mediaHealth.needsAction}</dd></div>
-              <div><dt>Filmstrips pending</dt><dd>{mediaHealth.filmstripMissing}</dd></div>
-              <div><dt>Analysis</dt><dd>{mediaHealth.analysis}</dd></div>
-            </dl>
-          </details>
-        </section>
+        <MediaHealthStrip
+          mediaHealth={mediaHealth}
+          mediaDimensions={mediaDimensions}
+          offlineChecking={offlineChecking}
+          healthKnown={healthKnown}
+          firstOfflineRow={firstOfflineRow}
+          relinkingAssetId={relinkingAssetId}
+          relinkAsset={relinkAsset}
+          refreshOfflineNow={refreshOfflineNow}
+          projectScope={projectScope}
+          revision={project?.project_revision ?? ''}
+          onProjectChanged={onProjectChanged}
+        />
       )}
-      <div className="panel__body assets__body">
-        {!hasProject && <div className="assets__empty">Open or create a project in the Projects tab to begin.</div>}
-        {hasProject && assetCount === 0 && (
-          <Availability
-            rule="shell.desktop"
-            replacement={<div className="assets__empty" data-cut-import-desktop-note>Importing files needs the desktop app.</div>}
-          >
-            <button
-              type="button"
-              className="assets__empty assets__empty--cta"
-              data-cut-import-cta
-              data-cut-action="import-cta"
-              onClick={() => void browseImport()}
-            >
-              ⬑ Import media — browse for files; clips appear here, drag them onto the timeline.
-            </button>
-          </Availability>
-        )}
-        {hasProject && assetCount > 0 && !hasAssets && (
-          <div className="assets__empty" data-cut-asset-filter-empty>
-            No assets match the current filter{activeBin ? ` (bin "${activeBin}")` : ''}.
-          </div>
-        )}
-        {note && <div className="assets__note" data-cut-asset-note>{note}</div>}
-        {hasAssets && (
-          <ul className="assets__list">
-            {items.map(({ id, path, film, probe }) => {
-              const used = usage.get(id) ?? 0
-              const dims = probe.width && probe.height ? `${probe.width}×${probe.height}` : null
-              const isOffline = offline.has(id)
-              const readiness = readinessById.get(id)
-              const libraryId = libraryIdFromAssetHash(project?.assets[id]?.hash)
-              const inLibrary = !!libraryId && libraryIds.has(libraryId)
-              return (
-                <li
-                  key={id}
-                  className={`assets__card${id === revealedAssetId ? ' assets__card--selected' : ''}${isOffline ? ' assets__card--offline' : ''}${readiness?.needsAction ? ' assets__card--attention' : ''}`}
-                  data-cut-asset-card={id}
-                  {...(id === revealedAssetId ? { 'data-cut-asset-selected': id } : {})}
-                  data-cut-asset-kind={probe.kind ?? 'video'}
-                  data-cut-asset-readiness={readiness?.level}
-                  {...(isOffline ? { 'data-cut-asset-offline': id } : {})}
-                  {...(readiness?.needsAction ? { 'data-cut-asset-needs-action': id } : {})}
-                  onPointerDown={(e) => startPointerDrag(e, { asset: id, kind: probe.kind ?? 'video', name: mediaBasename(path) })}
-                  onMouseDown={(e) => startMouseDrag(e, { asset: id, kind: probe.kind ?? 'video', name: mediaBasename(path) })}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    setAssetMenu({ x: event.clientX, y: event.clientY, assetId: id })
-                  }}
-                  onDragStart={preventNativeDrag}
-                  tabIndex={id === revealedAssetId ? -1 : undefined}
-                  title={
-                    isOffline
-                      ? `${path}\nSOURCE FILE MISSING — renders will fail. Relink to its new location.`
-                      : `${path}\n${readiness?.hint ?? 'Drag onto the timeline, or use Add at playhead.'}\nDrag onto the timeline, or use Add at playhead.`
-                  }
-                >
-                  <AssetThumb assetId={id} kind={probe.kind} film={film} />
-                  <span className="assets__meta">
-                    <span className="assets__name" title={mediaBasename(path)}>{mediaBasename(path)}</span>
-                    <span className="assets__sub">
-                      {isOffline && <span className="assets__offline" title={`Source file missing: ${path}`}>offline</span>}
-                      <span className="assets__kind">{probe.kind ?? 'video'}</span>
-                      <span className="assets__dot">·</span>
-                      <span className="assets__dur">{shortDur(probe.duration_ms)}</span>
-                      {dims && <><span className="assets__dot">·</span><span className="assets__dims">{dims}</span></>}
-                      {used > 0 && <span className="assets__used" title={`${used} clip${used === 1 ? '' : 's'} on the timeline`}>on timeline ×{used}</span>}
-                      {inLibrary && <span className="assets__library-badge" data-cut-asset-in-library title="This source is also available in the cross-project Library">In Library</span>}
-                      {readiness?.badges.map((badge) => (
-                        <span
-                          key={badge.label}
-                          className={`assets__readiness-badge assets__readiness-badge--${badge.tone}`}
-                          data-cut-asset-readiness-badge={badge.label}
-                          title={badge.title}
-                        >
-                          {badge.label}
-                        </span>
-                      ))}
-                    </span>
-                  </span>
-                  {isOffline && (
-                    <button
-                      className="assets__relink"
-                      data-cut-action="relink-asset"
-                      data-cut-asset-relink={id}
-                      disabled={busy === id || relinkingAssetId === id}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => void relinkAsset(id)}
-                      title="The source file is missing — browse to its new location. Same file keeps editing media; different file regenerates it."
-                    >
-                      {busy === id || relinkingAssetId === id ? '…' : 'Relink…'}
-                    </button>
-                  )}
-                  {(probe.kind === 'video' || probe.kind === 'audio' || probe.kind === 'image') && !isOffline && (
-                    <button
-                      type="button"
-                      className="assets__source-monitor"
-                      data-cut-action="open-source-monitor"
-                      data-cut-source-monitor-open={id}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => openSourceMonitor(id)}
-                      title="Open in Source monitor"
-                      aria-label={`Open ${mediaBasename(path)} in Source monitor`}
-                    >
-                      <Icon name="screenPlay" size={14} />
-                    </button>
-                  )}
-                  <button
-                    className="assets__insert"
-                    data-cut-action="insert-asset"
-                    disabled={busy === id}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => void insertAtPlayhead(id, probe)}
-                    title="Adds the asset on the base timeline at the playhead. Drag to overwrite; Alt-drag to insert. Drop on an overlay lane to place video on top."
-                  >
-                    {busy === id ? '…' : 'Add at playhead'}
-                  </button>
-                  <button
-                    type="button"
-                    className="assets__menu"
-                    data-cut-asset-menu-button={id}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(event) => {
-                      const rect = event.currentTarget.getBoundingClientRect()
-                      setAssetMenu({ x: rect.right, y: rect.bottom + 2, assetId: id })
-                    }}
-                    title={`More actions for ${mediaBasename(path)}`}
-                    aria-label={`More actions for ${mediaBasename(path)}`}
-                    aria-haspopup="menu"
-                  >
-                    <Icon name="moreH" size={14} />
-                  </button>
-                  <button
-                    className="assets__remove"
-                    data-cut-action="remove-asset"
-                    data-cut-asset-remove={id}
-                    disabled={busy === id}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => void removeAsset(id, mediaBasename(path), used)}
-                    title={
-                      used > 0
-                        ? `Used by ${used} clip${used === 1 ? '' : 's'} — delete those first, then remove`
-                        : 'Remove from project (deletes proxy/thumbnails; keeps the source file)'
-                    }
-                    aria-label={`Remove ${mediaBasename(path)} from project`}
-                  >
-                    🗑
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {hasAssets && (
-          <p className="assets__hint" data-cut-asset-hint>
-            Drag to overwrite; Alt-drag to insert. Drop on an overlay lane to place on top.
-          </p>
-        )}
-      </div>
-    </section>
+      {hasProject && assetCount === 0 && (
+        <Availability
+          rule="shell.desktop"
+          replacement={<EmptyState data-cut-import-desktop-note text="Importing files needs the desktop app." />}
+        >
+          <EmptyState
+            data-cut-import-cta-place
+            answer={greyedPart(greyAnswer({ 'project.no-media': true })) ?? undefined}
+            action={<Button variant="secondary" data-cut-action="import-cta" data-cut-import-cta onClick={() => void browseImport()}>Import media</Button>}
+          />
+        </Availability>
+      )}
+      {hasProject && assetCount > 0 && !hasAssets && (
+        <EmptyState
+          data-cut-asset-filter-empty
+          text="Nothing matches these filters."
+          action={<Button data-cut-action="asset-filters-clear" onClick={clearFilters}>Clear filters</Button>}
+        />
+      )}
+      {hasAssets && (
+        <List label="Assets" className="assets__list">
+          {items.map(({ id, path, film, probe }) => {
+            const used = usage.get(id) ?? 0
+            const libraryId = libraryIdFromAssetHash(project?.assets[id]?.hash)
+            return (
+              <AssetCard
+                key={id}
+                id={id}
+                path={path}
+                film={film}
+                probe={probe}
+                used={used}
+                isOffline={offline.has(id)}
+                readiness={healthKnown || offline.has(id) ? readinessById.get(id) : undefined}
+                inLibrary={!!libraryId && libraryIds.has(libraryId)}
+                selected={id === revealedAssetId}
+                importing={importing}
+                busy={busy === id}
+                relinking={relinkingAssetId === id}
+                onPointerDown={(e) => startPointerDrag(e, { asset: id, kind: probe.kind ?? 'video', name: mediaBasename(path) })}
+                onMouseDown={(e) => startMouseDrag(e, { asset: id, kind: probe.kind ?? 'video', name: mediaBasename(path) })}
+                onDragStart={preventNativeDrag}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  if (importing) { say(availabilitySentence('operation.running')); return }
+                  setAssetMenu({ x: event.clientX, y: event.clientY, assetId: id })
+                }}
+                onMenuButton={(rect) => {
+                  if (importing) { say(availabilitySentence('operation.running')); return }
+                  setAssetMenu({ x: rect.right, y: rect.bottom + 2, assetId: id })
+                }}
+                onOpenSource={() => openSourceMonitor(id)}
+                onInsert={() => void insertAtPlayhead(id, probe)}
+                onRelink={() => void relinkAsset(id)}
+                onRemove={() => void removeAsset(id, mediaBasename(path), used)}
+              />
+            )
+          })}
+        </List>
+      )}
+      {hasAssets && (
+        <p className="assets__hint" data-cut-asset-hint>
+          Drag to overwrite; Alt-drag to insert. Drop on an overlay lane to place on top.
+        </p>
+      )}
+    </Panel>
     {assetMenu && (
       <AssetContextMenu
         menu={assetMenu}
@@ -1060,7 +867,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
           offline: offline.has(assetMenuRow.id),
           used: assetMenuUsed,
         }}
-        busy={busy !== null || relinkingAssetId === assetMenuRow?.id}
+        importing={importing}
         onOpenSource={(assetId) => openSourceMonitor(assetId)}
         onAddAtPlayhead={(assetId) => {
           const asset = assetRows.find((candidate) => candidate.id === assetId)
@@ -1094,5 +901,260 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       />
     )}
     </>
+  )
+}
+
+interface AssetCardProps {
+  id: string
+  path: string
+  film?: string
+  probe: ProbeView
+  used: number
+  isOffline: boolean
+  readiness: ReturnType<typeof assetReadiness> | undefined
+  inLibrary: boolean
+  selected: boolean
+  importing: boolean
+  busy: boolean
+  relinking: boolean
+  onPointerDown: (e: React.PointerEvent<HTMLElement>) => void
+  onMouseDown: (e: React.MouseEvent<HTMLElement>) => void
+  onDragStart: (e: React.DragEvent<HTMLElement>) => void
+  onContextMenu: (e: React.MouseEvent<HTMLElement>) => void
+  onMenuButton: (rect: DOMRect) => void
+  onOpenSource: () => void
+  onInsert: () => void
+  onRelink: () => void
+  onRemove: () => void
+}
+
+/** One asset card: a Row with its own buttons. A missing source can still be added (the timeline shows an
+ * offline clip); Open in Source Monitor is not drawn for it, Relink is. */
+function AssetCard(props: AssetCardProps) {
+  const { id, path, film, probe, used, isOffline, readiness, inLibrary, selected, importing, busy, relinking } = props
+  const dims = probe.width && probe.height ? `${probe.width}×${probe.height}` : null
+  const name = mediaBasename(path)
+  const stop = (e: React.PointerEvent) => e.stopPropagation()
+  const add = useControl('insert-asset', { 'operation.running': importing })
+  const remove = useControl('remove-asset', { 'operation.running': importing, 'library.assets-in-use': used > 0 })
+  const canOpen = (probe.kind === 'video' || probe.kind === 'audio' || probe.kind === 'image') && !isOffline
+  return (
+    <Row
+      rowKey={id}
+      role="group"
+      className={`assets__card${isOffline ? ' assets__card--offline' : ''}${readiness?.needsAction ? ' assets__card--attention' : ''}`}
+      data-cut-asset-card={id}
+      {...(selected ? { 'data-cut-asset-selected': id } : {})}
+      data-cut-asset-kind={probe.kind ?? 'video'}
+      data-cut-asset-readiness={readiness?.level}
+      {...(isOffline ? { 'data-cut-asset-offline': id } : {})}
+      {...(readiness?.needsAction ? { 'data-cut-asset-needs-action': id } : {})}
+      selected={selected}
+      tabIndex={selected ? -1 : undefined}
+      onPointerDown={props.onPointerDown}
+      onMouseDown={props.onMouseDown}
+      onContextMenu={props.onContextMenu}
+      onDragStart={props.onDragStart}
+      tooltip={isOffline
+        ? `${displayMediaPath(path)}\nThe source file is missing: renders will fail until you relink it.`
+        : `${displayMediaPath(path)}\n${readiness?.hint ?? 'Drag onto the timeline, or use Add at playhead.'}\nDrag onto the timeline, or use Add at playhead.`}
+      leading={<AssetThumb assetId={id} kind={probe.kind} film={film} />}
+      primary={<Hint describe={false} className="assets__name" tip={name}>{name}</Hint>}
+      secondary={(
+        <span className="assets__sub">
+          {isOffline && <Badge status="error" className="assets__offline">offline</Badge>}
+          <span className="assets__kind">{probe.kind ?? 'video'}</span>
+          <span className="assets__dot">·</span>
+          <span className="assets__dur">{shortDur(probe.duration_ms)}</span>
+          {dims && <><span className="assets__dot">·</span><span className="assets__dims">{dims}</span></>}
+          {used > 0 && <Hint className="assets__used" tip={`${used} clip${used === 1 ? '' : 's'} on the timeline`}>on timeline ×{used}</Hint>}
+          {inLibrary && <Badge className="assets__library-badge" data-cut-asset-in-library>In Library</Badge>}
+          {readiness?.badges.map((badge) => (
+            <HintBadge
+              key={badge.label}
+              status={badge.tone === 'bad' ? 'error' : badge.tone === 'warn' ? 'review' : badge.tone === 'good' ? 'success' : 'neutral'}
+              data-cut-asset-readiness-badge={badge.label}
+              tip={badge.title}
+            >
+              {badge.label}
+            </HintBadge>
+          ))}
+        </span>
+      )}
+      actions={(
+        <>
+          {isOffline && (
+            <Button size="sm" data-cut-action="relink-asset" data-cut-asset-relink={id} busy={relinking} tooltip="The source file is missing: browse to its new location. The same file keeps editing media; a different file makes it again." onPointerDown={stop} onClick={props.onRelink}>Relink…</Button>
+          )}
+          {canOpen && (
+            <IconButton size="sm" label={`Open ${name} in Source monitor`} tooltip="Open in Source monitor" icon={<Icon name="screenPlay" size={14} />} data-cut-action="open-source-monitor" data-cut-source-monitor-open={id} onPointerDown={stop} onClick={props.onOpenSource} />
+          )}
+          <Button size="sm" data-cut-action="insert-asset" availability={add} busy={busy ? 'quiet' : false} tooltip="Adds the asset on the base timeline at the playhead. Drag to overwrite; Alt-drag to insert. Drop on an overlay lane to place video on top." onPointerDown={stop} onClick={props.onInsert}>Add at playhead</Button>
+          <IconButton size="sm" label={`More actions for ${name}`} icon={<Icon name="moreH" size={14} />} data-cut-asset-menu-button={id} aria-haspopup="menu" onPointerDown={stop} onClick={(event) => props.onMenuButton(event.currentTarget.getBoundingClientRect())} />
+          <IconButton size="sm" label={`Remove ${name} from project`} icon={<Icon name="trash" size={14} />} availability={remove} tooltip="Remove from project (deletes proxy and thumbnails; keeps the source file)" data-cut-action="remove-asset" data-cut-asset-remove={id} onPointerDown={stop} onClick={props.onRemove} />
+        </>
+      )}
+    />
+  )
+}
+
+interface MediaHealthStripProps {
+  mediaHealth: ReturnType<typeof summarizeMediaReadiness>
+  mediaDimensions: readonly (readonly [string, string, { state: string; value: string; detail: string }])[]
+  offlineChecking: boolean
+  healthKnown: boolean
+  firstOfflineRow: AssetRow | null
+  relinkingAssetId: string | null
+  relinkAsset: (assetId: string) => unknown
+  refreshOfflineNow: () => Promise<void>
+  projectScope: number
+  revision: string
+  onProjectChanged?: () => void | Promise<void>
+}
+
+/** One line of summary; the six readiness tiles, the counts and the recovery sit under Details, which opens by
+ * itself when a source is missing. Relink (the first missing source) is never hidden. */
+function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healthKnown, firstOfflineRow, relinkingAssetId, relinkAsset, refreshOfflineNow, projectScope, revision, onProjectChanged }: MediaHealthStripProps) {
+  const [open, setOpen] = useState(mediaHealth.offline > 0)
+  const missing = mediaHealth.offline
+  useEffect(() => { if (missing > 0) setOpen(true) }, [missing])
+  if (!healthKnown) return (
+    <section className="assets__health" data-cut-media-health data-cut-media-health-checking={offlineChecking ? 'true' : 'false'}>
+      <strong data-cut-media-health-title>{offlineChecking ? 'Checking source files' : 'Source files have not been checked'}</strong>
+      {!offlineChecking && <Button size="sm" data-cut-media-health-refresh onClick={() => void refreshOfflineNow()}>Check sources</Button>}
+    </section>
+  )
+  // One line while everything is fine; it takes room (hint, Relink) only when something needs attention.
+  const attention = mediaHealth.offline > 0 || mediaHealth.needsAction > 0 || mediaHealth.heavySource > 0
+  return (
+    <section
+      className={`assets__health assets__health--${mediaHealth.level}`}
+      data-cut-media-health
+      data-cut-media-health-status={mediaHealth.level}
+      data-cut-media-health-offline-count={mediaHealth.offline}
+      data-cut-media-health-checking={offlineChecking ? 'true' : 'false'}
+    >
+      {attention ? (
+        <>
+      <div className="assets__health-main">
+        <span className="assets__health-dot" aria-hidden="true" />
+        <div className="assets__health-copy">
+          <strong data-cut-media-health-title>{mediaHealth.title}</strong>
+          <span data-cut-media-health-hint>{mediaHealth.hint}</span>
+        </div>
+        {firstOfflineRow && (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-cut-media-health-relink-first={firstOfflineRow.id}
+            busy={relinkingAssetId === firstOfflineRow.id}
+            tooltip="Browse to the moved source file"
+            onClick={() => void relinkAsset(firstOfflineRow.id)}
+          >
+            Relink
+          </Button>
+        )}
+      </div>
+      <Disclosure variant="details" title="Details" open={open} onOpenChange={setOpen} data-cut-media-health-advanced-toggle containerProps={{ 'data-cut-media-health-advanced': true }}>
+        <div className="assets__health-actions">
+          <Button size="sm" data-cut-media-health-refresh busy={offlineChecking} tooltip="Check whether source files are still there" onClick={() => void refreshOfflineNow()}>{offlineChecking ? 'Checking' : 'Refresh'}</Button>
+          <Button size="sm" variant="quiet" data-cut-media-health-manual aria-label="About media health" tooltip="Open the Media Health manual section" onClick={() => openCutManual('cut.left.media_health')}>?</Button>
+        </div>
+        <div className="assets__health-dimensions" role="list" aria-label="Media readiness">
+          {mediaDimensions.map(([key, label, dimension]) => (
+            <Hint as="div" describe={false}
+              key={key}
+              role="listitem"
+              className={`assets__health-dimension assets__health-dimension--${dimension.state}`}
+              data-cut-informational="true"
+              data-cut-media-health-dimension={key}
+              data-cut-media-health-dimension-state={dimension.state}
+              aria-label={`${label}: ${dimension.value}. ${dimension.detail}`}
+              tip={dimension.detail}
+            >
+              <span>{label}</span>
+              <strong>{dimension.value}</strong>
+            </Hint>
+          ))}
+        </div>
+        {mediaHealth.offline > 0 && (
+          <BulkRelinkPanel
+            key={`${projectScope}:${revision}`}
+            offlineCount={mediaHealth.offline}
+            scopeKey={`${projectScope}:${revision}`}
+            onProjectChanged={onProjectChanged}
+            onRefresh={refreshOfflineNow}
+            onReviewIndividually={(assetId) => { void relinkAsset(assetId) }}
+          />
+        )}
+        <dl className="assets__health-counts">
+          <div><dt>Assets</dt><dd>{mediaHealth.total}</dd></div>
+          <div><dt>Videos</dt><dd>{mediaHealth.videos}</dd></div>
+          <div><dt>Missing</dt><dd>{mediaHealth.offline}{mediaHealth.usedOffline > 0 ? ` (${mediaHealth.usedOffline} on timeline)` : ''}</dd></div>
+          <div><dt>Source playback</dt><dd>{mediaHealth.sourceOnly}</dd></div>
+          <div><dt>Large source clips</dt><dd>{mediaHealth.heavySource}</dd></div>
+          <div><dt>Proxy ready</dt><dd>{mediaHealth.proxyReady}</dd></div>
+          <div><dt>Needs action</dt><dd>{mediaHealth.needsAction}</dd></div>
+          <div><dt>Filmstrips pending</dt><dd>{mediaHealth.filmstripMissing}</dd></div>
+          <div><dt>Analysis</dt><dd>{mediaHealth.analysis}</dd></div>
+        </dl>
+      </Disclosure>
+        </>
+      ) : (
+        <Disclosure
+          variant="details"
+          keepMounted
+          title={<span className="assets__health-line"><span className="assets__health-dot" aria-hidden="true" /><strong data-cut-media-health-title>{mediaHealth.title}</strong></span>}
+          open={open}
+          onOpenChange={setOpen}
+          data-cut-media-health-advanced-toggle
+          containerProps={{ 'data-cut-media-health-advanced': true }}
+        >
+          <p className="assets__health-hint"><span data-cut-media-health-hint>{mediaHealth.hint}</span></p>
+        <div className="assets__health-actions">
+          <Button size="sm" data-cut-media-health-refresh busy={offlineChecking} tooltip="Check whether source files are still there" onClick={() => void refreshOfflineNow()}>{offlineChecking ? 'Checking' : 'Refresh'}</Button>
+          <Button size="sm" variant="quiet" data-cut-media-health-manual aria-label="About media health" tooltip="Open the Media Health manual section" onClick={() => openCutManual('cut.left.media_health')}>?</Button>
+        </div>
+        <div className="assets__health-dimensions" role="list" aria-label="Media readiness">
+          {mediaDimensions.map(([key, label, dimension]) => (
+            <Hint as="div" describe={false}
+              key={key}
+              role="listitem"
+              className={`assets__health-dimension assets__health-dimension--${dimension.state}`}
+              data-cut-informational="true"
+              data-cut-media-health-dimension={key}
+              data-cut-media-health-dimension-state={dimension.state}
+              aria-label={`${label}: ${dimension.value}. ${dimension.detail}`}
+              tip={dimension.detail}
+            >
+              <span>{label}</span>
+              <strong>{dimension.value}</strong>
+            </Hint>
+          ))}
+        </div>
+        {mediaHealth.offline > 0 && (
+          <BulkRelinkPanel
+            key={`${projectScope}:${revision}`}
+            offlineCount={mediaHealth.offline}
+            scopeKey={`${projectScope}:${revision}`}
+            onProjectChanged={onProjectChanged}
+            onRefresh={refreshOfflineNow}
+            onReviewIndividually={(assetId) => { void relinkAsset(assetId) }}
+          />
+        )}
+        <dl className="assets__health-counts">
+          <div><dt>Assets</dt><dd>{mediaHealth.total}</dd></div>
+          <div><dt>Videos</dt><dd>{mediaHealth.videos}</dd></div>
+          <div><dt>Missing</dt><dd>{mediaHealth.offline}{mediaHealth.usedOffline > 0 ? ` (${mediaHealth.usedOffline} on timeline)` : ''}</dd></div>
+          <div><dt>Source playback</dt><dd>{mediaHealth.sourceOnly}</dd></div>
+          <div><dt>Large source clips</dt><dd>{mediaHealth.heavySource}</dd></div>
+          <div><dt>Proxy ready</dt><dd>{mediaHealth.proxyReady}</dd></div>
+          <div><dt>Needs action</dt><dd>{mediaHealth.needsAction}</dd></div>
+          <div><dt>Filmstrips pending</dt><dd>{mediaHealth.filmstripMissing}</dd></div>
+          <div><dt>Analysis</dt><dd>{mediaHealth.analysis}</dd></div>
+        </dl>
+      </Disclosure>
+      )}
+    </section>
   )
 }

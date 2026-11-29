@@ -11,23 +11,26 @@ export const THIRD_PARTY_NOTICES_URL = `${API_BASE}/api/third-party-notices`
 
 export type ThirdPartyNoticesResult = { ok: true; text: string } | { ok: false; message: string }
 
+// One plain sentence for every load failure: a person is not shown a status number or a network error text.
+const NOTICES_NOT_LOADED = 'The notices could not be loaded. Try again, or read THIRD-PARTY-NOTICES.txt next to the installed app or in the public repository.'
+
 export async function loadThirdPartyNotices(
   fetcher: (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }> = (url) => fetch(url),
 ): Promise<ThirdPartyNoticesResult> {
   let response
   try {
     response = await fetcher(THIRD_PARTY_NOTICES_URL)
-  } catch (error) {
+  } catch {
     return {
       ok: false,
-      message: `The engine did not answer the notices request (${error instanceof Error ? error.message : 'network error'}). The same text is in THIRD-PARTY-NOTICES.txt next to the installed app and in the public repository.`,
+      message: NOTICES_NOT_LOADED,
     }
   }
   const body = await response.text().catch(() => '')
   if (!response.ok) {
     return {
       ok: false,
-      message: body.trim() || `The engine answered ${response.status} for the third-party notices. The same text is in THIRD-PARTY-NOTICES.txt next to the installed app and in the public repository.`,
+      message: body.trim() || NOTICES_NOT_LOADED,
     }
   }
   if (!body.trim()) return { ok: false, message: 'The third-party notices file is empty. Reinstall ShellX Cut, or read THIRD-PARTY-NOTICES.txt in the public repository.' }

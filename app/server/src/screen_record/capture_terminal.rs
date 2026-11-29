@@ -43,8 +43,11 @@ pub(crate) fn publish_failure(
     let bytes = serde_json::to_vec_pretty(&terminal).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "could not serialize capture terminal failure",
+            "could not save the recording failure",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Report this message and the recording id to support, then start a new recording.",
         )
     })?;
     record_recovery::CaptureRoot::for_project(project_dir)
@@ -70,9 +73,10 @@ pub(crate) fn read_failure(
         Err(error) => {
             return Err(CutError::new(
                 error_codes::IO,
-                "could not inspect capture terminal failure",
+                "could not inspect the recording failure",
                 error.to_string(),
-            ))
+            )
+            .with_suggested_action("Check access to the recording folder, then try again."))
         }
         Ok(metadata) => metadata,
     };
@@ -81,33 +85,43 @@ pub(crate) fn read_failure(
     {
         return Err(CutError::new(
             error_codes::IO,
-            "capture terminal failure is not a local regular file",
-            "terminal capture evidence cannot be a link, reparse point, or non-regular file",
+            "the recording failure file cannot be read safely",
+            "the recording failure file is a link or is not a regular file",
+        )
+        .with_suggested_action(
+            "Keep the recording folder and report its id to support before trying again.",
         ));
     }
     if metadata.len() > MAX_TERMINAL_BYTES {
         return Err(CutError::new(
             error_codes::IO,
-            "capture terminal failure is too large",
+            "the recording failure file is too large",
             format!(
                 "{} has {} bytes (limit: {MAX_TERMINAL_BYTES})",
                 path.display(),
                 metadata.len()
             ),
+        )
+        .with_suggested_action(
+            "Keep the named file and report it to support before trying again.",
         ));
     }
     let bytes = std::fs::read(&path).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "could not read capture terminal failure",
+            "could not read the recording failure",
             error.to_string(),
         )
+        .with_suggested_action("Check access to the recording folder, then try again.")
     })?;
     let terminal: CaptureTerminal = serde_json::from_slice(&bytes).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "capture terminal failure is malformed",
+            "the recording failure file is damaged",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Keep the recording folder and report its id to support before trying again.",
         )
     })?;
     validate(&terminal)?;
@@ -118,8 +132,11 @@ fn validate(terminal: &CaptureTerminal) -> Result<(), CutError> {
     if terminal.schema != TERMINAL_SCHEMA || terminal.state != TerminalState::Failed {
         return Err(CutError::new(
             error_codes::IO,
-            "capture terminal failure has an unsupported state",
-            "terminal capture evidence must use the current failed schema",
+            "the recording failure file cannot be understood",
+            "the saved recording failure has an unsupported format or state",
+        )
+        .with_suggested_action(
+            "Keep the recording folder and report its id to support before trying again.",
         ));
     }
     if terminal.error.code.trim().is_empty()
@@ -128,8 +145,11 @@ fn validate(terminal: &CaptureTerminal) -> Result<(), CutError> {
     {
         return Err(CutError::new(
             error_codes::IO,
-            "capture terminal failure is incomplete",
-            "terminal capture evidence requires typed code, message, and cause",
+            "the recording failure file is incomplete",
+            "the saved failure is missing its code, message, or cause",
+        )
+        .with_suggested_action(
+            "Keep the recording folder and report its id to support before trying again.",
         ));
     }
     Ok(())
@@ -138,7 +158,8 @@ fn validate(terminal: &CaptureTerminal) -> Result<(), CutError> {
 fn projection_error(stage: &str, error: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not {stage}: {error}"),
-        "the terminal capture failure must remain inside the local capture directory",
+        "could not access the recording failure",
+        format!("{stage}: {error}"),
     )
+    .with_suggested_action("Keep the recording folder, check access to it, and report the recording id to support if the problem persists.")
 }

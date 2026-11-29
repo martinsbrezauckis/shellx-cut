@@ -3,14 +3,12 @@
 //! Snapshots are never journal truth. Each records the exact chained identity
 //! hash of its log prefix and a checksum of its materialized project; a failed
 //! read or validation simply falls back to replaying `ops.jsonl`.
-
 use super::*;
 use crate::ops::JournalView;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
 use std::cell::Cell;
-
 const SNAPSHOT_SCHEMA: &str = "shellx-cut/history-snapshot/1";
 pub(super) const SNAPSHOT_INTERVAL: usize = 4_096;
 const MAX_SNAPSHOTS: usize = 8;
@@ -19,7 +17,6 @@ const MAX_SNAPSHOTS: usize = 8;
 const MAX_SNAPSHOT_SCAN_ENTRIES: usize = 256;
 const MAX_SNAPSHOT_REPLAY_BYTES: u64 = 512 * 1024 * 1024;
 const SNAPSHOT_DIR: &str = ".history-snapshots";
-
 #[derive(Debug, Serialize, Deserialize)]
 struct Snapshot {
     schema: String,
@@ -77,11 +74,14 @@ pub(super) fn rebuild(
     if prefix_len > ops.len() {
         return Err(CutError::new(
             codes::INVALID_ARGS,
-            "requested replay prefix exceeds the operation journal",
+            "The requested project history is unavailable",
             format!(
-                "requested {prefix_len} records from a {}-record journal",
+                "the request needs {prefix_len} history entries but the project has {}",
                 ops.len()
             ),
+        )
+        .with_suggested_action(
+            "Reopen the project and try again; if the problem persists, report this message.",
         ));
     }
     let (snapshot, rejected_snapshot) = nearest_verified_snapshot(dir, prefix_len, journal)?;
@@ -266,8 +266,11 @@ fn checked_snapshot_dir(dir: &Path, create: bool) -> Result<Option<PathBuf>, Cut
     {
         return Err(CutError::new(
             codes::INVALID_ARGS,
-            "project snapshot cache is not a plain directory",
-            format!("refusing linked snapshot directory {}", root.display()),
+            "The project history folder cannot be used",
+            format!("{} is a link or is not a regular folder", root.display()),
+        )
+        .with_suggested_action(
+            "Restore a regular local folder at the reported path, then reopen the project.",
         ));
     }
     Ok(Some(root))

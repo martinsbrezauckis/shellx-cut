@@ -1,19 +1,16 @@
 use super::*;
 use crate::screen_record::clip_markers as take_markers;
 use std::io::Read;
-
 mod camera_foundation;
+mod landing;
 mod stop_files;
 mod stop_job;
 mod stop_log;
 mod stop_outcome;
-
-pub(super) use stop_job::screen_record_stop;
-
 use stop_files::{
     capture_marker_duration, capture_started_unix_ms, local_regular_file_nonempty, unix_ms_now,
 };
-
+pub(super) use stop_job::screen_record_stop;
 #[derive(serde::Deserialize)]
 #[allow(dead_code)] // `rationale` is operator metadata only.
 struct StopArgs {
@@ -26,13 +23,11 @@ struct StopArgs {
     rationale: Option<String>,
     reason: Option<String>,
 }
-
 // ---------------------------------------------------------------------------
 // screen_record.* — integrated Cut recorder orchestration. Low-level recorder
 // calls live in screen_record.rs; polish/export orchestration lives here because
 // it needs the verb dispatcher.
 // ---------------------------------------------------------------------------
-
 /// screen_record.stop{capture_id, autoedit?, rationale?} — finalize a capture
 /// started by `screen_record.start` and surface its artifacts.
 ///
@@ -77,12 +72,10 @@ async fn screen_record_stop_complete(
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
     const MAX_RECORDING_PROJECT_JSON_BYTES: u64 = 4 * 1024 * 1024;
-
     let a: StopArgs = parse_args(args)?;
     let app_exit = stop_outcome::app_exit(a.reason.as_deref())?;
     let (_project, _edl, dir, _at) = snapshot(state).await?;
     crate::screen_record::recovery::validate_capture_id(&a.capture_id)?;
-
     // 1. Resolve the capture dir through the local component-safe anchor.
     let out_dir = crate::screen_record::existing_capture_dir(&dir, &a.capture_id)?;
     let Some(out_dir) = out_dir else {
@@ -93,7 +86,6 @@ async fn screen_record_stop_complete(
         )
         .with_suggested_action("pass a capture_id returned by screen_record.start"));
     };
-
     // SIGNAL the running capture to stop EARLY before we poll for the finalized
     // project.json. For an OPEN-ENDED capture this is what actually ends the recording
     // (the backend's poll loop sees the flag and finalizes); for a duration-bounded
@@ -101,13 +93,11 @@ async fn screen_record_stop_complete(
     // restarted and lost the in-memory flag — the file poll below still recovers a
     // capture that finalized on its own deadline.
     let _signalled = crate::screen_record::stop_capture(&a.capture_id);
-
     // 2. Legacy markers may name a project_path, but marker metadata never
     // selects a file to read. The capture-owned local project name is fixed.
     let marker = crate::screen_record::capture_file(&dir, &a.capture_id, ".capture.json")?;
     let marker_duration = capture_marker_duration(&marker)?;
     let project_path = crate::screen_record::capture_file(&dir, &a.capture_id, "project.json")?;
-
     // 3. POLL for project.json to exist + be non-empty. Finalization has real
     //    proportional work (sparse checkpoint transcodes) plus audio teardown, so
     //    a fixed 30s open-ended wait produced a false failure on valid 4K captures.
@@ -164,11 +154,9 @@ async fn screen_record_stop_complete(
             "verify the capture actually started (screen_record.doctor) and the desktop granted ScreenCast consent — for unattended capture the recorder must persist a ScreenCast restore token (PersistMode::ExplicitlyRevoked)",
         ));
     }
-
     // The take is now saved in the project's recording folder, whatever the
     // optional steps below do.
     crate::screen_record::pending_recordings::after_stop_saved(&a.capture_id, app_exit);
-
     // 4. Parse the RecordingProject; pull source_video, audio, and the events track.
     let project_file = std::fs::File::open(&project_path).map_err(|e| {
         CutError::new(
@@ -177,7 +165,10 @@ async fn screen_record_stop_complete(
                 "could not read the capture project {}: {e}",
                 project_path.display()
             ),
-            "reading <capture_id>/project.json failed",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Check access to the named file, then call screen_record.stop again.",
         )
     })?;
     let mut proj_bytes = Vec::new();
@@ -191,7 +182,10 @@ async fn screen_record_stop_complete(
                     "could not read the capture project {}: {e}",
                     project_path.display()
                 ),
-                "reading <capture_id>/project.json failed",
+                e.to_string(),
+            )
+            .with_suggested_action(
+                "Check access to the named file, then call screen_record.stop again.",
             )
         })?;
     if proj_bytes.len() as u64 > MAX_RECORDING_PROJECT_JSON_BYTES {
@@ -212,8 +206,9 @@ async fn screen_record_stop_complete(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("capture project.json is not valid JSON: {e}"),
-            format!("malformed RecordingProject at {}", project_path.display()),
+            format!("the recording information file at {} is invalid", project_path.display()),
         )
+        .with_suggested_action("Keep the recording folder and restore its information file from a matching backup, or make a new recording.")
     })?;
     if !proj.is_object() {
         return Err(CutError::new(
@@ -297,7 +292,6 @@ async fn screen_record_stop_complete(
     let webcam = artifacts.webcam.clone();
     let camera_artifact = artifacts.camera.as_ref().map(|camera| &camera.artifact);
     let events = proj.get("events").cloned().unwrap_or(Value::Null);
-
     // Count clicks/cursor samples straight off the parsed arrays (lengths, not data).
     let clicks = events
         .get("clicks")
@@ -336,8 +330,9 @@ async fn screen_record_stop_complete(
         CutError::new(
             error_codes::IO,
             format!("could not write {}: {e}", events_path.display()),
-            "writing <capture_id>/events.json failed",
+            e.to_string(),
         )
+        .with_suggested_action("Check access and free space in the recording folder, then call screen_record.stop again.")
     })?;
     let events_path_s = events_path.display().to_string();
 
@@ -465,14 +460,18 @@ pub(super) fn screen_record_polish_subverb_error(step: &str, res: &VerbResult) -
         CutError::new(
             error_codes::JOB_FAILED,
             format!("{step} failed"),
-            "sub-verb returned ok:false without an error payload",
+            "the recording edit failed without reporting a reason",
+        )
+        .with_suggested_action(
+            "Report this message to support, then try screen_record.polish again.",
         )
     });
     let mut err = CutError::new(
         &inner.code,
         format!("{step} failed"),
-        format!("{}: {}", inner.message, inner.cause),
-    );
+        format!("{}; {}", inner.message, inner.cause),
+    )
+    .with_suggested_action("Try screen_record.polish again after correcting the reported problem.");
     err.clip_id = inner.clip_id;
     err.at_ms = inner.at_ms;
     err.suggested_action = inner.suggested_action.or_else(|| {
@@ -483,25 +482,24 @@ pub(super) fn screen_record_polish_subverb_error(step: &str, res: &VerbResult) -
 
 /// screen_record.polish{source, plan, track?, at_ms?, rationale?} bakes the
 /// recorder's polished MP4 (source + EditPlan → zoom/
-/// speed/cursor polish) and drop it onto the timeline. An ORCHESTRATOR (mirrors
-/// assemble.broll / import.otio): records NO op of its own — it wraps the work in
-/// an auto-checkpoint and dispatches media.import + edit.add_track + edit.insert
-/// as real, replay-safe ops.
+/// speed/cursor polish) and drop it onto the timeline. It wraps the work in an
+/// auto-checkpoint and lands the whole recording as ONE replayable history step.
 ///
 /// Pipeline:
 ///   1. CONTENT-ADDRESSED BAKE (the matte pattern): key = `hash_file(source) +
 ///      "_" + <16-hex of the plan bytes>`; baked mp4 =
 ///      `<cutproj>/cache/screen_record/<key>.mp4`. If it exists → `cached:true`,
 ///      skip; else render through the integrated recorder crates (bake-on-demand).
-///   2. media.import{path: baked} → asset_id + job_id; poll jobs.status until
-///      done/failed (≤60×300ms, like assemble.broll) so the asset is insert-ready.
-///   3. ensure the target track exists (default `"v1"`; an explicit `track` that's
-///      absent is created as a video track), then edit.insert{asset, track, at_ms
-///      (default 0), ripple:false}.
+///   2. `landing`: register the baked file, the camera video and the system
+///      sound in Assets without placing them and wait for their probes; then
+///      stage the screen clip (a first import becomes the timeline; otherwise
+///      `track` (default `"v1"`, created when absent) at `at_ms` (default 0)),
+///      its clip markers, the camera, the take link and the system sound, and
+///      commit them as one `edit.insert` record named "Recording added".
 ///
-/// Returns: `{clip_id, asset_id, baked: <path>, cached: bool}`. Requires an open
-/// project. Errors: NOT_FOUND / FFMPEG from the bake; any sub-verb failure is
-/// returned as that sub-verb's envelope (and the auto-checkpoint lets it revert).
+/// Returns: `{clip_id, asset_id, baked: <path>, cached: bool, ...}`. Requires an
+/// open project. Errors: NOT_FOUND / FFMPEG from the bake; a failed landing
+/// commits no timeline change and says where the recording's files are.
 pub(super) async fn screen_record_polish(
     state: &AppState,
     args: Value,
@@ -550,8 +548,9 @@ pub(super) async fn screen_record_polish(
         CutError::new(
             error_codes::IO,
             "recording source has no parent directory",
-            "the recording source must remain inside a project-local directory",
+            "the recording source has no parent folder",
         )
+        .with_suggested_action("Restore the recording source inside the project, then call screen_record.polish again.")
     })?;
     // CameraArtifact@1 is discovered only beside this already-contained screen
     // source. It remains absent for legacy/screen-only recordings, so this does
@@ -622,7 +621,7 @@ pub(super) async fn screen_record_polish(
     }
     let (cm_n, cm_note) = take_markers::for_polish(source_dir, &source, &baked, &plan_path, raw);
 
-    // Auto-checkpoint: the whole polish (import + insert) reverts in one step.
+    // Auto-checkpoint: "Restore this point" goes back to before the recording.
     let cp = Box::pin(dispatch(
         state,
         "project.checkpoint",
@@ -634,359 +633,58 @@ pub(super) async fn screen_record_polish(
         return Ok(cp);
     }
 
-    // 2. media.import the baked mp4 → asset_id + job_id; wait for the chain.
-    let imp = Box::pin(dispatch(
-        state,
-        "media.import",
-        json!({"path": baked_s, "rationale": "auto: screen_record.polish baked recording"}),
-        actor.clone(),
-    ))
-    .await;
-    if !imp.ok {
-        return Ok(imp);
-    }
-    let asset_id = imp
-        .result
-        .as_ref()
-        .and_then(|r| r["asset_id"].as_str())
-        .map(String::from)
-        .unwrap_or_default();
-    if let Some(job) = imp.result.as_ref().and_then(|r| r["job_id"].as_str()) {
-        let job = job.to_string();
-        for _ in 0..60 {
-            let js = Box::pin(dispatch(
-                state,
-                "jobs.status",
-                json!({"job_id": job}),
-                actor.clone(),
-            ))
-            .await;
-            let st = js
-                .result
-                .as_ref()
-                .and_then(|r| r["state"].as_str())
-                .unwrap_or("");
-            if st == "done" || st == "failed" {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        }
-    }
-
-    // 3. Place the baked clip EXACTLY ONCE. `media.import` AUTO-PLACES the
-    //    first clip into an empty timeline ("first import becomes the timeline") — so
-    //    a fresh recording's import already put the clip on v1@0 full-length. Doing our
-    //    own `edit.insert` on top of that produced a DUPLICATE: a second clip appended
-    //    side-by-side (the recording played twice) and a timeline TWICE the true length
-    //    (playback ran past the content into the duplicated tail = the "black screen").
-    //    Fix: if the import already placed this asset, ADOPT that clip; otherwise (the
-    //    timeline already had content, so no auto-place) insert it explicitly.
-    let track_id = a.track.clone().unwrap_or_else(|| "v1".to_string());
-    let at_ms = a.at_ms.unwrap_or(0);
-    let auto_placed = {
-        let guard = state.project.read().await;
-        guard.as_ref().and_then(|s| {
-            s.project
-                .tracks
-                .iter()
-                .flat_map(|t| t.clips.iter())
-                .find_map(|c| match c {
-                    cut_core::Clip::Media(m) if m.asset == asset_id => Some(m.id.clone()),
-                    _ => None,
-                })
-        })
-    };
-    let clip_id = if let Some(cid) = auto_placed {
-        // Already on the timeline via media.import auto-place — do NOT insert again.
-        Some(cid)
-    } else {
-        // Timeline already had content → no auto-place → place it ourselves.
-        let exists = {
-            let guard = state.project.read().await;
-            guard
-                .as_ref()
-                .map(|s| s.project.tracks.iter().any(|t| t.id == track_id))
-                .unwrap_or(false)
-        };
-        if !exists {
-            let at = Box::pin(dispatch(
-                state,
-                "edit.add_track",
-                json!({"kind": "video", "id": track_id, "rationale": "auto: screen_record.polish target track"}),
-                actor.clone(),
-            ))
-            .await;
-            if !at.ok {
-                return Ok(at);
-            }
-        }
-        let ires = Box::pin(dispatch(
-            state,
-            "edit.insert",
-            json!({
-                "asset": asset_id,
-                "track": track_id,
-                "at_ms": at_ms,
-                "ripple": false,
-                "rationale": a.rationale.clone().unwrap_or_else(|| "auto: screen_record.polish insert".to_string()),
-            }),
-            actor.clone(),
-        ))
-        .await;
-        if !ires.ok {
-            return Ok(ires);
-        }
-        ires.result
-            .as_ref()
-            .and_then(|r| r["clip_id"].as_str())
-            .map(String::from)
-    };
-
-    let camera_placement = camera_foundation::place_camera_artifact(
+    // 2. Register and probe the files, then land the whole recording (screen,
+    //    sound, clip markers, camera, take link, system sound) as ONE history
+    //    step under the project write lock: see `landing`.
+    let landed = landing::land(
         state,
         &actor,
-        clip_id.as_deref(),
-        &asset_id,
-        camera_artifact
-            .as_ref()
-            .map(|camera| (camera.video_path.as_path(), &camera.artifact)),
-        separate,
-        camera_look.as_ref(),
+        &dir,
+        landing::LandingInput {
+            source: &source,
+            capture_dir: source_dir,
+            baked: &baked,
+            plan_path: &plan_path,
+            raw,
+            track: a.track.clone(),
+            at_ms: a.at_ms.unwrap_or(0),
+            rationale: a.rationale.clone(),
+            camera: camera_artifact
+                .as_ref()
+                .map(|camera| (camera.video_path.as_path(), &camera.artifact)),
+            separate,
+            camera_look: camera_look.as_ref(),
+            system_wav: system_wav.as_deref(),
+        },
     )
-    .await?;
-
-    // Persist editable zoom provenance for NEW polished recordings only.
-    if !raw {
-        crate::screen_record::take_edit::link_polished(
-            state,
-            &dir,
-            &source,
-            &plan_path,
-            &asset_id,
-            camera_placement.clip_id.clone(),
-            camera_placement.asset_id.clone(),
-            camera_artifact
-                .as_ref()
-                .map(|camera| serde_json::to_value(&camera.artifact))
-                .transpose()?,
-            camera_look.clone(),
-            actor.clone(),
-        )
-        .await?;
-        rc::remember_polish(&dir, polish_take_id.as_deref(), &source, &baked, cached)?;
-    }
-
-    // Place the recording's DESKTOP/SYSTEM audio (captured to <capture>/system.wav by
-    // screen_record.start{system_audio:true}) on its OWN audio track, so the game/app sound
-    // and the mic are independently mixable. (The video's muxed mic already lands on its own
-    // track via the linked-A/V import.) Best-effort: no system.wav → mic-only, as before.
-    let mut system_clip_id: Option<String> = None;
-    let mut system_warnings = Vec::<String>::new();
-    if let Some(sys_wav) = system_wav.as_deref() {
-        let timing = crate::screen_record::system_audio::read_timing(source_dir)?;
-        if timing
-            .as_ref()
-            .is_some_and(|timing| timing.first_packet_offset_ms.is_none())
-        {
-            system_warnings.push(
-                "system audio delivered no proven packets; no system-audio clip was inserted"
-                    .into(),
-            );
-        } else {
-            let simp = Box::pin(dispatch(
-                state,
-                "media.import",
-                json!({"path": sys_wav.display().to_string(), "rationale": "auto: screen_record.polish system audio"}),
-                actor.clone(),
-            ))
-            .await;
-            if let Some(err) = screen_record_polish_subverb_error("system audio import", &simp) {
-                return Err(err);
-            } else if let Some(sys_asset) = simp
-                .result
-                .as_ref()
-                .and_then(|r| r["asset_id"].as_str())
-                .map(String::from)
-            {
-                // Wait for the import to finish probing (duration) — edit.insert needs it,
-                // same as the video import above.
-                if let Some(job) = simp.result.as_ref().and_then(|r| r["job_id"].as_str()) {
-                    let job = job.to_string();
-                    let mut failed: Option<String> = None;
-                    for _ in 0..60 {
-                        let js = Box::pin(dispatch(
-                            state,
-                            "jobs.status",
-                            json!({"job_id": job}),
-                            actor.clone(),
-                        ))
-                        .await;
-                        let st = js
-                            .result
-                            .as_ref()
-                            .and_then(|r| r["state"].as_str())
-                            .unwrap_or("");
-                        if st == "done" || st == "failed" {
-                            if st == "failed" {
-                                failed = Some(
-                                    js.result
-                                        .as_ref()
-                                        .and_then(|r| r.get("error"))
-                                        .map(|e| {
-                                            let msg = e
-                                                .get("message")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or("job failed");
-                                            let cause = e
-                                                .get("cause")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or("");
-                                            if cause.is_empty() {
-                                                msg.to_string()
-                                            } else {
-                                                format!("{msg}: {cause}")
-                                            }
-                                        })
-                                        .unwrap_or_else(|| {
-                                            "system audio import job failed".to_string()
-                                        }),
-                                );
-                            }
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    }
-                    if let Some(cause) = failed {
-                        return Err(CutError::new(
-                            error_codes::JOB_FAILED,
-                            "system audio import job failed",
-                            cause,
-                        )
-                        .with_suggested_action(
-                            "check system.wav is readable audio, then retry screen_record.polish",
-                        ));
-                    }
-                }
-                let placement = {
-                    let guard = state.project.read().await;
-                    guard.as_ref().map(|s| {
-                        let video_duration_ms = clip_id.as_ref().and_then(|cid| {
-                            s.project
-                                .tracks
-                                .iter()
-                                .flat_map(|track| track.clips.iter())
-                                .find_map(|clip| match clip {
-                                    cut_core::Clip::Media(media) if &media.id == cid => {
-                                        Some(media.src_out_ms.saturating_sub(media.src_in_ms))
-                                    }
-                                    _ => None,
-                                })
-                        });
-                        let system_duration_ms = s
-                            .project
-                            .assets
-                            .get(&sys_asset)
-                            .and_then(|asset| asset.probe.as_ref())
-                            .and_then(|probe| probe.get("duration_ms"))
-                            .and_then(|duration| duration.as_u64());
-                        crate::screen_record::system_audio::plan_placement(
-                            at_ms,
-                            video_duration_ms,
-                            system_duration_ms,
-                            timing.as_ref(),
-                        )
-                    })
-                }
-                .unwrap_or_else(|| {
-                    crate::screen_record::system_audio::SystemAudioPlacement::Skip {
-                        warning: "no open project remained while placing system audio".into(),
-                    }
-                });
-                let placement = match placement {
-                    crate::screen_record::system_audio::SystemAudioPlacement::Insert {
-                        at_ms,
-                        source_duration_ms,
-                    } => Some((at_ms, source_duration_ms)),
-                    crate::screen_record::system_audio::SystemAudioPlacement::Skip { warning } => {
-                        system_warnings.push(warning);
-                        None
-                    }
-                };
-                if let Some((system_at_ms, source_duration_ms)) = placement {
-                    // A dedicated "System" audio track (create if absent), placed at the
-                    // first real system packet and clipped to the remaining video span.
-                    let strack = "a_system".to_string();
-                    let sexists = {
-                        let guard = state.project.read().await;
-                        guard
-                            .as_ref()
-                            .map(|s| s.project.tracks.iter().any(|t| t.id == strack))
-                            .unwrap_or(false)
-                    };
-                    if !sexists {
-                        let added = Box::pin(dispatch(
-                        state,
-                        "edit.add_track",
-                        json!({"kind": "audio", "id": strack, "rationale": "auto: screen_record.polish system-audio track"}),
-                        actor.clone(),
-                    ))
-                    .await;
-                        if let Some(err) = screen_record_polish_subverb_error(
-                            "system audio track creation",
-                            &added,
-                        ) {
-                            return Err(err);
-                        }
-                    }
-                    let sins_args = json!({
-                        "asset": sys_asset,
-                        "track": strack,
-                        "at_ms": system_at_ms,
-                        "ripple": false,
-                        "src_range_ms": [0, source_duration_ms],
-                        "rationale": "auto: screen_record.polish system audio",
-                    });
-                    let sins =
-                        Box::pin(dispatch(state, "edit.insert", sins_args, actor.clone())).await;
-                    if let Some(err) =
-                        screen_record_polish_subverb_error("system audio insert", &sins)
-                    {
-                        return Err(err);
-                    }
-                    system_clip_id = sins
-                        .result
-                        .as_ref()
-                        .and_then(|r| r["clip_id"].as_str())
-                        .map(String::from);
-                }
-            } else {
-                return Err(CutError::new(
-                    error_codes::JOB_FAILED,
-                    "system audio import returned no asset id",
-                    "media.import succeeded but did not return result.asset_id",
-                )
-                .with_suggested_action(
-                    "retry screen_record.polish; if it repeats, inspect media.import for the system.wav",
-                ));
-            }
+    .await;
+    let landed = match landed {
+        Ok(landed) => landed,
+        Err(error) => {
+            polish.placed(Err(error.clone())).await;
+            return Err(error);
         }
+    };
+    if !raw {
+        rc::remember_polish(&dir, polish_take_id.as_deref(), &source, &baked, cached)?;
     }
 
     stop_outcome::note_added_to_timeline(&source);
     let reply = json!({
         "placed": true,
         "job_id": polish.job_id,
-        "clip_id": clip_id,
-        "asset_id": asset_id,
+        "clip_id": landed.clip_id,
+        "asset_id": landed.asset_id,
         "camera_look": camera_look,
         "camera_note": camera_note,
         "camera_artifact_id": camera_artifact.as_ref().map(|camera| &camera.artifact.artifact_id),
-        "camera_asset_id": camera_placement.asset_id,
-        "camera_clip_id": camera_placement.clip_id,
-        "camera_track_id": camera_placement.track_id,
+        "camera_asset_id": landed.camera.asset_id,
+        "camera_clip_id": landed.camera.clip_id,
+        "camera_track_id": landed.camera.track_id,
         "camera_first_frame_offset_ms": camera_artifact.as_ref().map(|camera| camera.artifact.clock.first_frame_offset_ms),
-        "system_clip_id": system_clip_id,
-        "system_warnings": system_warnings,
+        "system_clip_id": landed.system_clip_id,
+        "system_warnings": landed.system_warnings,
+        "format": landed.format,
         "baked": baked,
         "cached": cached,
         "clip_markers_added": cm_n,

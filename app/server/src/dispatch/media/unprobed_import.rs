@@ -31,11 +31,7 @@ pub(super) async fn undo_unprobed_import(
                 .assets
                 .get(asset_id)
                 .is_some_and(|asset| asset.probe.is_none())
-            && !store
-                .project
-                .all_sequence_tracks()
-                .flat_map(|track| &track.clips)
-                .any(|clip| matches!(clip, cut_core::Clip::Media(m) if m.asset == asset_id));
+            && cut_core::asset_references::references(&store.project, asset_id).is_empty();
         if !untouched {
             return false;
         }

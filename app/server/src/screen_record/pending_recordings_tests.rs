@@ -203,8 +203,24 @@ fn an_early_stop_leftover_is_never_offered() {
     let id = capture_id();
     let (_project, capture) = project_with_capture(&id, 400_000);
     assert!(has_recoverable_media(&capture));
-    mark_nothing_recorded(&capture);
+    assert_eq!(mark_nothing_recorded(&capture), None);
     assert!(!has_recoverable_media(&capture));
+}
+
+/// When the marker cannot be written the failure says so, with what to do,
+/// instead of letting a restart list the empty recording again unexplained.
+#[test]
+fn an_unsaved_nothing_recorded_marker_is_reported() {
+    let id = capture_id();
+    let (_project, capture) = project_with_capture(&id, 400_000);
+    // A folder holds the marker's name, so the write fails on every system.
+    std::fs::create_dir(capture.join(NOTHING_RECORDED_MARKER)).unwrap();
+    let note = mark_nothing_recorded(&capture).expect("a failed write must be reported");
+    assert!(
+        note.contains("nothing was recorded could not be saved"),
+        "{note}"
+    );
+    assert!(note.contains("pending_dismiss"), "names the action: {note}");
 }
 
 #[test]

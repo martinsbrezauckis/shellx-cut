@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ShellX Cut",
-  "version": "0.6.122",
+  "version": "0.6.200",
   "identifier": "lv.shellx.cut",
   "build": {
     "frontendDist": "../fallback"
@@ -29,8 +29,8 @@
     "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Video",
-    "shortDescription": "ShellX Cut — agent-first video editor (desktop)",
-    "longDescription": "ShellX Cut is an agent-first video editor: every mutation goes through a verb, every verb emits an operation record, and renders ship with measured receipts. This native desktop build wraps the cutd engine (REST + WS + MCP on 127.0.0.1) in a Tauri 2 window — the UI stays a pure API client, and the full debug/agent surface of a headless `cutd serve` is preserved unchanged. Media verbs shell out to ffmpeg/ffprobe; transcription/perception need the Python sidecar — both are honest runtime dependencies reported per-verb, never silent failures.",
+    "shortDescription": "ShellX Cut — agent-native video editor (desktop)",
+    "longDescription": "ShellX Cut is an agent-native video editor: every mutation goes through a verb, every verb emits an operation record, and renders ship with measured receipts. This native desktop build wraps the cutd engine (REST + WS + MCP on 127.0.0.1) in a Tauri 2 window — the UI stays a pure API client, and the full debug/agent surface of a headless `cutd serve` is preserved unchanged. Media verbs shell out to ffmpeg/ffprobe; transcription/perception need the Python sidecar — both are honest runtime dependencies reported per-verb, never silent failures.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

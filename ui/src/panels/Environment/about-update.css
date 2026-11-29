@@ -7,24 +7,24 @@
 /* Update surface (installed shell only — About.tsx renders it when the
    bridge answers; browser builds show prose only). */
 .env-about-updates {
-  margin-top: 10px;
-  padding: 9px 11px;
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button, 10px);
+  border-radius: var(--radius-md);
   background: var(--surface);
 }
-.env-about-status { margin: 0; font: var(--fs-ui-xs) var(--sans); line-height: 1.45; color: var(--ink-2); }
-.env-about-status--ok { color: var(--green-soft); }
-.env-about-status--action { color: var(--ink); font-weight: 600; }
+.env-about-status { margin: 0; font: var(--type-caption); color: var(--ink-2); }
+.env-about-status--ok { color: var(--green); }
+.env-about-status--action { color: var(--ink); font-weight: var(--fw-semibold); }
 .env-about-status--error { color: var(--err); }
-.env-about-status--muted { color: var(--ink-4); }
+.env-about-status--muted { color: var(--ink-3); }
 /* Inline failure fragment appended to an otherwise-positive status line
    (e.g. update still available, but the last install attempt failed). */
-.env-about-status-error { color: var(--err); font-weight: 400; }
+.env-about-status-error { color: var(--err); font-weight: var(--fw-regular); }
 .env-about-checked {
-  margin: 4px 0 0;
-  font: var(--fs-mono-xs) var(--mono);
+  margin: var(--space-1) 0 0;
+  font: var(--type-mono-micro);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-4);
+  color: var(--ink-3);
 }
-.env-about-update-actions { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
+.env-about-update-actions { margin-top: var(--space-2); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }

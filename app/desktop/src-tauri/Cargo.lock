@@ -693,7 +693,7 @@ checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 
 [[package]]
 name = "cut-native-runtime-context"
-version = "0.6.122"
+version = "0.6.200"
 dependencies = [
  "serde",
  "serde_json",
@@ -3575,15 +3575,17 @@ dependencies = [
 
 [[package]]
 name = "shellx-cut"
-version = "0.6.122"
+version = "0.6.200"
 dependencies = [
  "base64 0.22.1",
+ "cairo-rs",
  "cc",
  "cut-native-runtime-context",
  "getrandom 0.3.4",
  "gio",
  "libc",
  "minisign-verify 0.2.5",
+ "png 0.17.16",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -3598,6 +3600,10 @@ dependencies = [
  "tauri-plugin-wdio",
  "tauri-plugin-wdio-webdriver",
  "tokio",
+ "webkit2gtk",
+ "webview2-com 0.39.1",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

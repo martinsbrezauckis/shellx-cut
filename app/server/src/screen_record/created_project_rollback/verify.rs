@@ -18,13 +18,23 @@ pub(super) fn capture_created_baseline(
     ),
     CutError,
 > {
-    let io_err = |msg: &str, e: std::io::Error| CutError::new(error_codes::IO, msg, e.to_string());
+    let io_err = |msg: &str, e: std::io::Error| {
+        CutError::new(error_codes::IO, msg, e.to_string()).with_suggested_action(
+            "check that the projects folder is accessible; keep the new project folder and contact support if the problem persists",
+        )
+    };
     let proj_dir = pinned::open_child_dir_nofollow(root_dir, project_dir_name)
         .map_err(|e| io_err("cannot pin newly created recording project", e))?;
-    let creation_op = store
-        .log
-        .current_revision()?
-        .ok_or_else(|| CutError::new(error_codes::IO, "created project missing baseline op", ""))?;
+    let creation_op = store.log.current_revision()?.ok_or_else(|| {
+        CutError::new(
+            error_codes::IO,
+            "created project missing baseline op",
+            "the new project has no recorded creation step",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
+        )
+    })?;
     let mut ops_file = pinned::open_child_file_nofollow(&proj_dir, "ops.jsonl")
         .map_err(|e| io_err("cannot pin created project journal", e))?;
     verify_ops_file(&mut ops_file, &creation_op)?;
@@ -42,8 +52,8 @@ pub(super) fn capture_created_baseline(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "newly created subfolder was not empty",
-                sub,
-            ));
+                format!("the {sub} folder contains unexpected items"),
+            ).with_suggested_action("keep the new project folder and review its contents before starting another recording"));
         }
         subs.push((sub, dir.identity));
     }
@@ -65,7 +75,10 @@ pub(super) fn capture_created_baseline(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "newly created project directory contents changed during creation",
-            "",
+            "the new project folder contains unexpected or missing items",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
         ));
     }
     Ok((
@@ -85,6 +98,9 @@ pub(super) fn pick_unique_project_name(root_dir: &pinned::PinnedDir) -> Result<S
                 "cannot inspect projects root",
                 e.to_string(),
             )
+            .with_suggested_action(
+                "check access to the projects folder, then start the recording again",
+            )
         })?
         .into_iter()
         .map(|s| s.to_ascii_lowercase())
@@ -96,6 +112,9 @@ pub(super) fn pick_unique_project_name(root_dir: &pinned::PinnedDir) -> Result<S
                 error_codes::IO,
                 "cannot generate project name suffix",
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "restart Cut and start the recording again; report the error if it persists",
             )
         })?;
         let name = format!(
@@ -111,6 +130,9 @@ pub(super) fn pick_unique_project_name(root_dir: &pinned::PinnedDir) -> Result<S
         error_codes::CONFLICT,
         "could not pick an unused fallback recording project name",
         "existing project folders collided",
+    )
+    .with_suggested_action(
+        "open or create a project first, then start the recording in that project",
     ))
 }
 
@@ -118,10 +140,22 @@ pub(super) fn verify_ops_file(
     file: &mut pinned::PinnedFile,
     expected_op: &str,
 ) -> Result<(), CutError> {
-    let bytes = pinned::read_pinned_file_bounded(file, MAX_METADATA_BYTES)
-        .map_err(|e| CutError::new(error_codes::IO, "cannot read ops.jsonl", e.to_string()))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| CutError::new(error_codes::CONFLICT, "ops.jsonl is not UTF-8", ""))?;
+    let bytes = pinned::read_pinned_file_bounded(file, MAX_METADATA_BYTES).map_err(|e| {
+        CutError::new(error_codes::IO, "cannot read ops.jsonl", e.to_string())
+            .with_suggested_action(
+                "keep the new project folder and contact support if its history cannot be read",
+            )
+    })?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        CutError::new(
+            error_codes::CONFLICT,
+            "ops.jsonl is not UTF-8",
+            "the new project history could not be read as text",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
+        )
+    })?;
     let ops: Vec<OpRecord> = text
         .lines()
         .map(serde_json::from_str)
@@ -130,29 +164,50 @@ pub(super) fn verify_ops_file(
             CutError::new(
                 error_codes::CONFLICT,
                 "ops.jsonl changed from fallback baseline",
-                "",
+                "the new project history could not be read",
+            )
+            .with_suggested_action(
+                "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
             )
         })?;
     if ops.len() != 1 || ops[0].verb != "project.create" || ops[0].op_id != expected_op {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "fallback project journal changed",
-            "",
+            "the new project history no longer contains only its creation step",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
         ));
     }
     Ok(())
 }
 
 pub(super) fn verify_project_json_file(file: &mut pinned::PinnedFile) -> Result<(), CutError> {
-    let bytes = pinned::read_pinned_file_bounded(file, MAX_METADATA_BYTES)
-        .map_err(|e| CutError::new(error_codes::IO, "cannot read project.json", e.to_string()))?;
-    let project: Project = serde_json::from_slice(&bytes)
-        .map_err(|_| CutError::new(error_codes::CONFLICT, "project.json changed", ""))?;
+    let bytes = pinned::read_pinned_file_bounded(file, MAX_METADATA_BYTES).map_err(|e| {
+        CutError::new(error_codes::IO, "cannot read project.json", e.to_string())
+            .with_suggested_action(
+                "keep the new project folder and contact support if it cannot be opened",
+            )
+    })?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(|_| {
+        CutError::new(
+            error_codes::CONFLICT,
+            "project.json changed",
+            "the new project file could not be read",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
+        )
+    })?;
     if !project.assets.is_empty() {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "fallback project gained assets",
-            "",
+            "media was added to the new project",
+        )
+        .with_suggested_action(
+            "check created_project_outcome in the Start result; keep the remaining project folder and contact support if it cannot be opened",
         ));
     }
     Ok(())

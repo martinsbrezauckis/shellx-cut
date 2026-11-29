@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Icon } from '../icons'
+import { IconButton } from '../ds/controls'
+import { publishUserActionMessage } from '../lib/userActionFeedback'
 import { callVerb, exportUrl } from '../lib/client'
 import { trackAuditionExportError } from './trackAuditionModel'
-import './trackAudition.css'
 
 type AuditionState = 'idle' | 'busy' | 'playing' | 'error'
 type AuditionSurface = 'timeline' | 'mixer'
@@ -14,13 +15,13 @@ interface ActiveAudition {
 
 let activeAudition: ActiveAudition | null = null
 
+/** What a person reads when a track cannot be heard; the engine's own words stay out of it. */
+const PLAYBACK_BLOCKED = 'Playback was blocked. Click Listen again to retry.'
+const PLAYBACK_FAILED = 'This track could not be played. Try again.'
+const PREPARE_FAILED = 'This track could not be prepared for listening. Try again.'
+
 function playbackErrorMessage(error: unknown): string {
-  if (error instanceof DOMException && error.name === 'NotAllowedError') {
-    return 'Playback was blocked. Click Listen again to retry the ready track.'
-  }
-  return error instanceof Error && error.message
-    ? `Could not play this track: ${error.message}`
-    : 'Could not play this track.'
+  return error instanceof DOMException && error.name === 'NotAllowedError' ? PLAYBACK_BLOCKED : PLAYBACK_FAILED
 }
 
 export function TrackAuditionButton({
@@ -66,6 +67,9 @@ export function TrackAuditionButton({
     clearActive()
     setState('error')
     setError(message)
+    // Never hover-only: the sentence is also a message. A blocked playback is a refusal (neutral, leaves by itself);
+    // a failure stays until dismissed.
+    publishUserActionMessage(message, { source: 'track-listen', code: message === PLAYBACK_BLOCKED ? 'not_now' : 'track_listen_failed' })
   }, [clearActive])
 
   const playReady = useCallback(async (request: number) => {
@@ -78,7 +82,7 @@ export function TrackAuditionButton({
       setState('idle')
       setError(null)
     }
-    audio.onerror = () => fail('The rendered track audio could not be loaded.', request, true)
+    audio.onerror = () => fail(PLAYBACK_FAILED, request, true)
     try {
       await audio.play()
       if (!mountedRef.current || request !== requestRef.current) {
@@ -120,9 +124,8 @@ export function TrackAuditionButton({
         rationale: `${surface} per-track listen`,
       })
       if (!mountedRef.current || request !== requestRef.current || activeAudition?.token !== tokenRef.current) return
-      const exportError = trackAuditionExportError(result)
-      if (exportError) {
-        fail(exportError, request, true)
+      if (trackAuditionExportError(result)) {
+        fail(PREPARE_FAILED, request, true)
         return
       }
       const path = (result.result as { path: string }).path
@@ -134,10 +137,8 @@ export function TrackAuditionButton({
       audio.src = url
       await playReady(request)
     } catch (exportError) {
-      const message = exportError instanceof Error && exportError.message
-        ? `Could not render this track: ${exportError.message}`
-        : 'Could not render this track for listening.'
-      fail(message, request, true)
+      void exportError
+      fail(PREPARE_FAILED, request, true)
     }
   }, [fail, playReady, revisionKey, state, stop, surface, trackId])
 
@@ -177,36 +178,28 @@ export function TrackAuditionButton({
   const title = state === 'playing'
     ? `Stop listening to ${trackId}`
     : state === 'busy'
-      ? `Preparing ${trackId} for listening`
+      ? 'Preparing this track.'
       : error || `Listen to ${trackId} only`
-  const className = surface === 'mixer'
-    ? `mx-btn mx-btn--listen${state === 'playing' ? ' mx-btn--on' : ''}${state === 'error' ? ' mx-btn--error' : ''}`
-    : `tl-listen${state === 'playing' ? ' tl-listen--on' : ''}${state === 'error' ? ' tl-listen--error' : ''}`
-
+  // The accessible name says what the button does now; the tooltip is the same short sentence.
   return (
     <>
-      <button
-        type="button"
-        className={className}
+      <IconButton
+        size="xs"
+        variant="quiet"
+        className={`track-audition track-audition--${surface}`}
         data-cut-action="track-listen"
         data-cut-listen-track={surface === 'timeline' ? trackId : undefined}
         data-cut-mixer-listen={surface === 'mixer' ? trackId : undefined}
         data-cut-audition-state={state}
         data-cut-audition-error={error || undefined}
-        aria-label={title}
-        aria-pressed={state === 'playing'}
-        aria-busy={state === 'busy'}
-        disabled={state === 'busy'}
-        title={title}
+        label={title}
+        tooltip={title}
+        pressed={state === 'playing'}
+        busy={state === 'busy' ? true : undefined}
         onMouseDown={surface === 'timeline' ? (event) => event.stopPropagation() : undefined}
         onClick={() => void toggle()}
-      >
-        <Icon
-          name={state === 'error' ? 'warning' : state === 'busy' ? 'spinner' : state === 'playing' ? 'stop' : 'play'}
-          size={14}
-          className={state === 'busy' ? 'track-audition__spinner' : undefined}
-        />
-      </button>
+        icon={<Icon name={state === 'error' ? 'warning' : state === 'playing' ? 'stop' : 'play'} size={14} />}
+      />
       <audio ref={audioRef} hidden preload="none" />
     </>
   )

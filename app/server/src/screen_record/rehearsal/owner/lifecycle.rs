@@ -153,15 +153,17 @@ pub(crate) fn finish_take(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the rehearsal was discarded before playback became ready",
-            "the caller or a new recording request cancelled the disposable take",
-        ));
+            "the caller or a new recording request canceled the disposable take",
+        )
+        .with_suggested_action("Start a new rehearsal when you are ready to preview it."));
     }
     if !matches!(&owner.state, TakeState::Running { handle: current, .. } if current == handle) {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the rehearsal playback session was replaced",
             "a newer rehearsal session became active before this take completed",
-        ));
+        )
+        .with_suggested_action("Use the newer rehearsal, or start another rehearsal when ready."));
     }
     owner.state = TakeState::Ready(ReadyTake {
         handle: handle.to_owned(),
@@ -312,6 +314,9 @@ pub(crate) fn discard(
                 error_codes::INVALID_ARGS,
                 "rehearsal playback handle is invalid",
                 "the handle is not a server-issued opaque rehearsal capability",
+            )
+            .with_suggested_action(
+                "Pass the playback_handle returned by screen_record.rehearsal_start.",
             ));
         }
     }
@@ -332,7 +337,7 @@ pub(crate) fn discard(
                 error_codes::NOT_FOUND,
                 "rehearsal playback is no longer available",
                 "the opaque handle does not name the current disposable rehearsal",
-            ));
+            ).with_suggested_action("Use the playback_handle returned by the current rehearsal, or start a new rehearsal."));
         }
     }
     let handle = current.or(handle);

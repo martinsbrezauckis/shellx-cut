@@ -1,5 +1,4 @@
 import type { Track } from '../../lib/client'
-import type { ContextMenuActionState } from './ClipContextMenuModel'
 import type { LaidItem } from './layout'
 import { SPEED_FACTOR_MAX, SPEED_FACTOR_MIN } from './speedFactor'
 
@@ -23,9 +22,12 @@ interface TimelinePointerEnvironment {
   userAgent?: string
 }
 
-const hidden = (reason: string): ContextMenuActionState => ({ visibility: 'hidden', enabled: false, reason })
-const disabled = (reason: string): ContextMenuActionState => ({ visibility: 'visible', enabled: false, reason })
-const enabled = (reason: string): ContextMenuActionState => ({ visibility: 'visible', enabled: true, reason })
+/** Codes only: the sentences are greying rules (grey/timeline.ts). */
+export type SurfaceMenuCode = 'track-locked' | 'clipboard-empty' | 'kind-differs' | 'speed-range' | 'base-track' | 'no-track'
+export interface SurfaceActionState { visibility: 'visible' | 'hidden'; enabled: boolean; code: SurfaceMenuCode | null }
+const hidden = (code: SurfaceMenuCode): SurfaceActionState => ({ visibility: 'hidden', enabled: false, code })
+const disabled = (code: SurfaceMenuCode): SurfaceActionState => ({ visibility: 'visible', enabled: false, code })
+const enabled = (): SurfaceActionState => ({ visibility: 'visible', enabled: true, code: null })
 
 /** Browser and automation context-menu events must provide finite viewport
  * coordinates before they reach DOM hit-testing or timeline conversion. */
@@ -112,25 +114,25 @@ export function resolveTimelineContextTarget(args: {
 /** Gap fill can only use the exact clipboard source still present on a
  * same-kind unlocked track. The engine computes the final fit; this state makes
  * its published 0.25–4× prerequisite visible before dispatch. */
-export function gapFillState(gap: LaidItem, track: Track | null, source: LaidItem | null): ContextMenuActionState {
-  if (!track || track.locked) return disabled('Unlock this track before filling its gap')
-  if (!source) return disabled('Copy a media clip that is still on the timeline first')
+export function gapFillState(gap: LaidItem, track: Track | null, source: LaidItem | null): SurfaceActionState {
+  if (!track || track.locked) return disabled('track-locked')
+  if (!source) return disabled('clipboard-empty')
   if ((source.kind !== 'video' && source.kind !== 'audio') || source.kind !== track.kind) {
-    return disabled(`A copied ${track.kind} clip is required for this ${track.kind} gap`)
+    return disabled('kind-differs')
   }
   const sourceSpan = (source.srcOutMs ?? 0) - (source.srcInMs ?? 0)
   const factor = sourceSpan / gap.durMs
   if (!Number.isFinite(factor) || factor < SPEED_FACTOR_MIN || factor > SPEED_FACTOR_MAX) {
-    return disabled(`This source would need ${factor.toFixed(2)}×; Fit to fill supports ${SPEED_FACTOR_MIN}×–${SPEED_FACTOR_MAX}×`)
+    return disabled('speed-range')
   }
-  return enabled(`Fit this copied clip into the ${Math.round(gap.durMs)}ms gap at ${factor.toFixed(2)}×`)
+  return enabled()
 }
 
-export function removeTrackState(track: Track | null, tracks: Track[]): ContextMenuActionState {
-  if (!track) return hidden('Track is no longer available')
+export function removeTrackState(track: Track | null, tracks: Track[]): SurfaceActionState {
+  if (!track) return hidden('no-track')
   const baseVideo = tracks.find((candidate) => candidate.kind === 'video')?.id
   const baseAudio = tracks.find((candidate) => candidate.kind === 'audio')?.id
   return track.id === baseVideo || track.id === baseAudio
-    ? disabled('The base video and audio tracks cannot be removed')
-    : enabled(`Remove track ${track.id} after confirmation`)
+    ? disabled('base-track')
+    : enabled()
 }

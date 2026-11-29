@@ -12,6 +12,8 @@ use cut_media::ffmpeg::{
 
 use super::types::VerifiedPauseProjectionSource;
 
+const KEEP_VIDEO: &str = "Keep the recording files and restore the original video from backup, or report this message to support.";
+
 pub(super) fn verify(
     ffprobe: &str,
     path: &Path,
@@ -43,11 +45,17 @@ pub(super) fn verify(
         }),
     )?;
     if !output.status.success() || !output.stderr.is_empty() {
-        return Err(invalid("source presentation timestamp probe failed"));
+        return Err(invalid(
+            "the recording video's timing could not be read",
+            KEEP_VIDEO,
+        ));
     }
-    let state = state
-        .lock()
-        .map_err(|_| invalid("source timestamp observer failed"))?;
+    let state = state.lock().map_err(|_| {
+        invalid(
+            "the video timing check stopped unexpectedly",
+            "Report this message to support, then try recovery again.",
+        )
+    })?;
     state.finish(source.decoded_video_frames(), source.duration_ms())
 }
 
@@ -73,22 +81,22 @@ impl SourceTiming {
         // Scalar rows are far smaller than the owned reader's 16-KiB line cap.
         // Reject long rows so truncated lines cannot masquerade as valid facts.
         if line.len() > 96 {
-            self.error = Some("source timestamp record is oversized");
+            self.error = Some("a video timing entry is too large");
             return;
         }
         if let Some(value) = line.strip_prefix("frame|best_effort_timestamp=") {
             // ffprobe adds one empty field for an unrequested side-data entry.
             let value = value.strip_suffix('|').unwrap_or(value);
             let Some(pts) = value.parse::<i64>().ok().filter(|pts| *pts >= 0) else {
-                self.error = Some("source frame has missing or negative presentation time");
+                self.error = Some("a video frame has a missing or negative time");
                 return;
             };
             if self.previous.is_some_and(|previous| pts <= previous) {
-                self.error = Some("source presentation times are duplicate or nonmonotonic");
+                self.error = Some("video frame times are repeated or out of order");
                 return;
             }
             let Some(count) = self.count.checked_add(1) else {
-                self.error = Some("source timestamp count overflowed");
+                self.error = Some("the number of video frame times exceeds the supported range");
                 return;
             };
             self.count = count;
@@ -96,7 +104,7 @@ impl SourceTiming {
             self.previous = Some(pts);
         } else if let Some(value) = line.strip_prefix("stream|time_base=") {
             if self.time_base.is_some() {
-                self.error = Some("source has multiple presentation time bases");
+                self.error = Some("the video has more than one time scale");
                 return;
             }
             self.time_base = value
@@ -104,53 +112,58 @@ impl SourceTiming {
                 .and_then(|(num, den)| Some((num.parse::<u64>().ok()?, den.parse::<u64>().ok()?)))
                 .filter(|(num, den)| *num > 0 && *den > 0);
             if self.time_base.is_none() {
-                self.error = Some("source has no positive rational time base");
+                self.error = Some("the video has no usable time scale");
             }
         } else {
-            self.error =
-                Some("source timestamp evidence is malformed or missing a presentation time");
+            self.error = Some("video timing information is damaged or missing a frame time");
         }
     }
 
     fn finish(&self, frames: u64, duration_ms: u64) -> Result<(), CutError> {
         if let Some(error) = self.error {
-            return Err(invalid(error));
+            return Err(invalid(error, KEEP_VIDEO));
         }
         if self.count != frames || frames == 0 {
             return Err(invalid(
-                "source timestamp count differs from verified decoded frames",
+                "the number of frame times differs from the number of video frames",
+                KEEP_VIDEO,
             ));
         }
         let (num, den) = self
             .time_base
-            .ok_or_else(|| invalid("source has no positive rational time base"))?;
+            .ok_or_else(|| invalid("the recording video has no usable time scale", KEEP_VIDEO))?;
         let (Some(first), Some(last)) = (self.first, self.previous) else {
-            return Err(invalid("source presentation timestamps are missing"));
+            return Err(invalid(
+                "the recording video's frame times are missing",
+                KEEP_VIDEO,
+            ));
         };
         // The journal rounds duration to ms. Admit only that inherent half-ms
         // rounding interval; the requested output rate never enters this check.
         let elapsed = u128::from((last - first) as u64)
             .checked_mul(u128::from(num))
             .and_then(|ticks| ticks.checked_mul(2000))
-            .ok_or_else(|| invalid("source timestamp arithmetic overflowed"))?;
+            .ok_or_else(|| invalid("the video timing exceeds the supported range", KEEP_VIDEO))?;
         let bound = (u128::from(duration_ms) * 2 + 1)
             .checked_mul(u128::from(den))
-            .ok_or_else(|| invalid("source timestamp arithmetic overflowed"))?;
+            .ok_or_else(|| invalid("the video timing exceeds the supported range", KEEP_VIDEO))?;
         if elapsed >= bound {
             return Err(invalid(
-                "source presentation time exceeds its sealed media duration",
+                "a video frame time exceeds the recorded video duration",
+                KEEP_VIDEO,
             ));
         }
         Ok(())
     }
 }
 
-fn invalid(cause: &str) -> CutError {
+fn invalid(cause: &str, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
-        "cannot admit pause source timing",
+        "the paused recording's video timing could not be verified",
         cause,
     )
+    .with_suggested_action(action)
 }
 
 #[cfg(test)]
@@ -175,7 +188,11 @@ mod tests {
         ];
         let valid = timing(&lines);
         assert!(valid.finish(5, 200).is_ok());
-        assert!(valid.finish(4, 200).is_err());
+        let error = valid.finish(4, 200).unwrap_err();
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("Keep the recording files"));
         assert!(valid.finish(5, 100).is_err());
         for bad in [
             "stream|time_base=0/600",

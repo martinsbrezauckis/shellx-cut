@@ -30,7 +30,7 @@ mod python_missing;
 mod python_missing_tests;
 mod real_python;
 /// True when `candidate` really runs as Python 3 (a bounded version probe).
-pub use real_python::runs_as_python;
+pub use real_python::{python_for_source_tests, runs_as_python};
 #[cfg(test)]
 mod report_files_tests;
 mod runtime_cache;
@@ -763,26 +763,31 @@ fn run_instruments_recorded(
     let mut report: PerceptionReport = serde_json::from_str(stdout.trim()).map_err(|e| {
         CutError::new(
             error_codes::SIDECAR,
-            "sidecar emitted invalid PerceptionReport JSON",
+            "The analysis result could not be read",
             format!(
                 "{e}; first 200 chars: {}",
                 stdout.chars().take(200).collect::<String>()
             ),
         )
+        .with_suggested_action(
+            "Run the analysis again; if the result still cannot be read, report this message.",
+        )
     })?;
     if report.schema != PERCEPTION_SCHEMA {
         return Err(CutError::new(
             error_codes::SIDECAR,
-            "sidecar emitted wrong schema",
-            format!("found '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
-        ));
+            "The analysis result is from an unsupported version",
+            format!("the result version is '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
+        )
+        .with_suggested_action("Run the analysis again; if the problem persists, repair captions with system.setup_perception.") );
     }
     if report.asset_hash != asset_hash {
         return Err(CutError::new(
             error_codes::SIDECAR,
-            "sidecar echoed a different asset_hash",
-            format!("sent '{asset_hash}', got '{}'", report.asset_hash),
-        ));
+            "The analysis result belongs to a different file",
+            format!("the requested file identity is '{asset_hash}', but the result names '{}'", report.asset_hash),
+        )
+        .with_suggested_action("Run media.perception again for the selected file; report this message if the identities still differ."));
     }
     report.runtime_context = runtime_context;
     report.analysis_attempt = Some(attempts.finish(None));
@@ -822,12 +827,13 @@ fn require_live_receipts_dir(receipts_dir: &Path) -> Result<(), CutError> {
     }
     Err(CutError::new(
         error_codes::IO,
-        "project receipt directory disappeared before analysis completed",
+        "The project folder changed before analysis finished",
         format!(
-            "{} is no longer an existing directory; the project may have been deleted",
+            "{} is missing or is no longer a regular folder",
             receipts_dir.display()
         ),
-    ))
+    )
+    .with_suggested_action("Reopen the project and run the analysis again."))
 }
 
 /// Spawn the Python perception sidecar with a JSON `request` on stdin, return its
@@ -1127,7 +1133,7 @@ fn transcript_or_empty(report: PerceptionReport, asset_id: &str) -> Result<Trans
             error_codes::SIDECAR,
             "sidecar ran but produced no transcript",
             "words instrument was requested (and reported as run) yet 'words' is missing from the report",
-        )),
+        ).with_suggested_action("run media.perception again for this asset; if words are still missing, repair captions with system.setup_perception")),
     }
 }
 
@@ -1149,9 +1155,10 @@ pub fn load_report(
     let not_plain = || {
         CutError::new(
             error_codes::SIDECAR,
-            "perception report is not a plain file",
-            path.display().to_string(),
+            "The analysis result cannot be read",
+            format!("{} is a link or is not a regular file", path.display()),
         )
+        .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, check the reported path.")
     };
     match plain_file_state(&path) {
         PlainFileState::Missing => return Ok(None),
@@ -1168,9 +1175,10 @@ pub fn load_report(
         BoundedCacheRead::Oversized => {
             return Err(CutError::new(
                 error_codes::SIDECAR,
-                "perception report exceeds its byte limit",
-                path.display().to_string(),
-            ))
+                "The analysis result is too large to read",
+                format!("the result at {} exceeds the supported size", path.display()),
+            )
+            .with_suggested_action("Run media.perception again for this file; report this message if the result is still too large."))
         }
         BoundedCacheRead::Unavailable => return Err(not_plain()),
     };
@@ -1182,10 +1190,10 @@ pub fn load_report(
         return Err(CutError::new(
             error_codes::SIDECAR,
             format!("perception schema mismatch in {}", path.display()),
-            format!(
-                "found '{}', expected '{PERCEPTION_SCHEMA}' — re-run media.perception",
-                report.schema
-            ),
+            format!("found '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
+        )
+        .with_suggested_action(
+            "call media.perception again for this asset to create a current report",
         ));
     }
     Ok(Some(report))
@@ -1269,7 +1277,14 @@ mod tests {
         let error = require_live_receipts_dir(&receipts)
             .expect_err("a deleted project must reject late receipt persistence");
         assert_eq!(error.code, error_codes::IO);
-        assert!(error.message.contains("disappeared"), "{error:?}");
+        assert_eq!(
+            error.message,
+            "The project folder changed before analysis finished"
+        );
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Reopen the project and run the analysis again.")
+        );
         assert!(
             !project.exists(),
             "the persistence guard must not recreate the deleted .cutproj"

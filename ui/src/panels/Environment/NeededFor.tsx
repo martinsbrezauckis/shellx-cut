@@ -3,6 +3,7 @@
 // the same registry the engine's refusals and the agent documents use).
 
 import type { DoctorReport, RequirementTool } from '../../lib/doctor'
+import { Hint } from '../../components/Hint'
 
 /** Requirement entries a doctor card reports the state of. */
 export function toolsForCard(report: Pick<DoctorReport, 'requirements'>, cardId: string): RequirementTool[] {
@@ -31,10 +32,10 @@ export default function NeededFor({ cardId, tools }: { cardId: string; tools: Re
   return (
     <div className="env-card-needed" data-cut-env-needed-for={cardId}>
       {needed.length > 0 && (
-        <span title={needed.join(', ')} data-cut-env-needed-list>Needed for: {list(needed)}.</span>
+        <Hint tip={needed.join(', ')} data-cut-env-needed-list>Needed for: {list(needed)}.</Hint>
       )}
       {improves.length > 0 && (
-        <span title={improves.join(', ')} data-cut-env-improves-list> Makes better: {list(improves)}.</span>
+        <Hint tip={improves.join(', ')} data-cut-env-improves-list> Makes better: {list(improves)}.</Hint>
       )}
     </div>
   )

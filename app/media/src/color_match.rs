@@ -87,11 +87,14 @@ impl ChannelStats {
         if buf.is_empty() || !buf.len().is_multiple_of(3) {
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                "sampled frame had no decodable rgb24 pixels",
+                "The selected frame could not be read",
                 format!(
-                    "rgb24 buffer length {} is empty or not a multiple of 3",
+                    "the frame data has {} bytes and does not contain complete color pixels",
                     buf.len()
                 ),
+            )
+            .with_suggested_action(
+                "Choose another frame from a readable video clip and try color matching again.",
             ));
         }
         let n = (buf.len() / 3) as f64;
@@ -175,7 +178,7 @@ fn decode_sample_rgb24(asset_path: &Path, at_s: f64) -> Result<Vec<u8>, CutError
         "rawvideo",
         "-",
     ]);
-    let out = run_bounded_command(&mut command, "sample colour frame")?;
+    let out = run_bounded_command(&mut command, "sample color frame")?;
     if !out.status.success() {
         return Err(CutError::new(
             error_codes::FFMPEG,
@@ -659,7 +662,11 @@ mod tests {
     #[test]
     fn rgb24_rejects_bad_buffer() {
         assert!(ChannelStats::from_rgb24(&[1, 2]).is_err());
-        assert!(ChannelStats::from_rgb24(&[]).is_err());
+        let error = ChannelStats::from_rgb24(&[]).unwrap_err();
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Choose another frame from a readable video clip and try color matching again.")
+        );
     }
 
     // ───────────────────────── auto-balance (reference-free) ───────────────

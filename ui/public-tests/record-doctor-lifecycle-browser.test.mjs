@@ -99,7 +99,7 @@ test('mounted Record keeps failed explicit setup closed against stale Doctor adv
     state: 'unavailable', scope: 'focused_only', backend: 'native_global_shortcut', enabled: false, can_enable: false,
     reason: 'Global F9 could not be registered: HotKey already registered. Another program may already use F9. F9 still works while ShellX Cut is focused.' } }))
   await page.locator('[data-cut-rec-hotkey-notice]').waitFor({ timeout: 10_000 })
-  assert.match(await page.locator('[data-cut-rec-hotkey-notice]').innerText(), /could not be registered.*another program/i)
+  assert.match(await page.locator('[data-cut-rec-hotkey-notice]').innerText(), /Another program already uses F9\..*restart ShellX Cut.*F9 still works while the ShellX Cut window is focused/i)
   await page.evaluate(() => window.__hotkeyEvent({ payload: { schema: 'shellx-cut/record-hotkey-capability@1',
     state: 'registered', scope: 'global', backend: 'native_global_shortcut', enabled: true, can_enable: false, reason: null } }))
   await page.waitForFunction(() => !document.querySelector('[data-cut-rec-hotkey-notice]'))
@@ -151,7 +151,9 @@ test('mounted Record keeps failed explicit setup closed against stale Doctor adv
   await page.locator('[data-test-project-b]').click()
   assert.equal(await page.locator('[data-test-origin]').textContent(), 'origin-B')
   assert.equal(await start.isDisabled(), true, 'same-name origin switch waits for its own Doctor read')
-  assert.equal(await page.locator('[data-cut-studio-camera-available]').first().getAttribute('data-cut-studio-camera-available'), 'false')
+  // A new project starts with no camera list: while its Doctor read is pending the tab says it is looking (no stale device, no switches).
+  await page.getByText('Looking for cameras', { exact: true }).first().waitFor()
+  assert.equal(await page.locator('[data-cut-rec-camera-toggle]').count(), 0)
   assert.equal(await page.locator('[data-cut-rec-source-kind-button="window"]').count(), 0)
   const currentProject = await next(10)
   await reply(oldProject, doctor)

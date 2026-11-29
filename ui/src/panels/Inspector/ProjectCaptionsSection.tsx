@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, AvailabilityGroup, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { textTraits } from '../../ds/base'
+import { Select, TextField } from '../../ds/inputs'
+import { failureText } from './inspectorFeedback'
 import { callVerb, type CaptionStyle, type Project } from '../../lib/client'
 import { pickSubtitle } from '../../lib/tauri'
 import {
@@ -11,6 +15,7 @@ import {
 } from './model'
 import CaptionBulkSection from './CaptionBulkSection'
 import './caption-presets.css'
+import { Hint } from '../../components/Hint'
 
 interface ProjectCaptionsSectionProps {
   project: Project | null
@@ -56,13 +61,9 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
   )
   const translateTranscriptAsset = transcribedAssetIds[0] ?? ''
   const hasTranscript = translateTranscriptAsset !== ''
-  const transcriptTitle = hasTranscript
-    ? `Translate transcript for ${translateTranscriptAsset}${transcribedAssetIds.length > 1 ? ' (first transcribed asset)' : ''}`
-    : 'Transcribe a clip first — there is no transcript to translate'
-
   const addCaptionText = async () => {
     const text = capText.trim()
-    if (!text) { setCapNote('Type some caption text first'); return }
+    if (!text) { setCapNote('Type the caption text first.'); return }
     const start = Math.max(0, Math.round(playheadMs))
     const r = await callVerb('captions.add_text', {
       text,
@@ -72,10 +73,10 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
     })
     if (r.ok) {
       setCapText('')
-      setCapNote(`Added caption at ${(start / 1000).toFixed(1)}s (${capPos})`)
+      setCapNote(`Added a caption at ${(start / 1000).toFixed(1)} s.`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setCapNote(r.error?.message ?? r.error?.code ?? 'could not add caption')
+      setCapNote(failureText(r, 'The caption could not be added. Try again.'))
     }
     setTimeout(() => setCapNote(null), 4000)
   }
@@ -86,7 +87,7 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
       style: { font: 'Inter', size: capSize, color: capColor, pos: capPos },
       rationale: 'inspector: set caption style',
     })
-    setCapNote(r.ok ? `Style set (${capSize}px ${capColor})` : (r.error?.message ?? 'could not set style'))
+    setCapNote(r.ok ? `Style set (${capSize} px, ${capColor}).` : failureText(r, 'The style could not be set. Try again.'))
     setTimeout(() => setCapNote(null), 4000)
   }
 
@@ -102,7 +103,7 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
       const r = await callVerb('captions.list_styles', {}, signal)
       if (!signal?.aborted && r.ok) setLooks((r.result as { presets?: typeof looks })?.presets ?? [])
     } catch {
-      if (!signal?.aborted) setCapNote('Could not load caption styles')
+      if (!signal?.aborted) setCapNote('The caption styles could not be loaded. Try again.')
     }
   }
   useEffect(() => {
@@ -121,7 +122,7 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
       style: { font: 'Inter', size: capSize, color: capColor, pos: capPos },
       rationale: 'inspector: save caption look',
     })
-    setCapNote(r.ok ? `Saved look "${name}"` : (r.error?.message ?? 'could not save look'))
+    setCapNote(r.ok ? `Saved the look "${name}".` : failureText(r, 'The look could not be saved. Try again.'))
     if (r.ok) {
       setLookName('')
       void reloadLooks()
@@ -134,10 +135,10 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
     const r = await callVerb('captions.apply_style', { name: lookPick, rationale: 'inspector: apply caption look' })
     if (r.ok) {
       const refs = (r.result as { refs_updated?: string[] })?.refs_updated ?? []
-      setCapNote(`Applied "${lookPick}" to ${refs.length} style${refs.length === 1 ? '' : 's'}`)
+      setCapNote(`Applied the look "${lookPick}" to ${refs.length} style${refs.length === 1 ? '' : 's'}.`)
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setCapNote(r.error?.message ?? r.error?.code ?? 'could not apply look')
+      setCapNote(failureText(r, 'The look could not be applied. Try again.'))
     }
     setTimeout(() => setCapNote(null), 4000)
   }
@@ -153,10 +154,10 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
     const r = await callVerb('captions.import', { path, rationale: 'inspector: import subtitle file' })
     if (r.ok) {
       const n = (r.result as { caption_count?: number } | undefined)?.caption_count
-      setCapNote(typeof n === 'number' ? `Imported ${n} captions` : 'Captions imported')
+      setCapNote(typeof n === 'number' ? `Imported ${n} captions.` : 'Captions imported.')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setCapNote(r.error?.message ?? r.error?.code ?? 'could not import captions')
+      setCapNote(failureText(r, 'Captions could not be imported. Try again.'))
     }
     setTimeout(() => setCapNote(null), 4000)
   }
@@ -164,15 +165,15 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
   const translateCaptions = async () => {
     if (transBusy) return
     setTransBusy('captions')
-    setTransNote(`Translating captions to ${transTargetLang}…`)
+    setTransNote('Translating captions…')
     const r = await callVerb('captions.translate', { target_lang: transTargetLang, mode: 'track', position: 'top', rationale: 'inspector: translate captions' })
     setTransBusy('')
     if (r.ok) {
       const n = (r.result as { cues_translated?: number } | undefined)?.cues_translated
-      setTransNote(typeof n === 'number' ? `Translated ${n} cue${n === 1 ? '' : 's'} → ${transTargetLang}` : `Captions translated to ${transTargetLang}`)
+      setTransNote(typeof n === 'number' ? `Translated ${n} caption${n === 1 ? '' : 's'}.` : 'Captions translated.')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setTransNote(`Could not translate captions: ${r.error?.message ?? r.error?.code ?? 'unknown error'}`)
+      setTransNote(failureText(r, 'Captions could not be translated. Try again.'))
     }
     setTimeout(() => setTransNote(null), 8000)
   }
@@ -180,188 +181,177 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
   const translateTranscript = async () => {
     if (transBusy) return
     if (!transcribedAssetIds.length) {
-      setTransNote('Could not translate transcript: transcribe a clip first')
+      setTransNote('Transcribe a clip first.')
       setTimeout(() => setTransNote(null), 8000)
       return
     }
     setTransBusy('transcript')
-    setTransNote(`Translating transcript to ${transTargetLang}…`)
-    let lastError = 'unknown error'
+    setTransNote('Translating the transcript…')
+    let lastError = 'The transcript could not be translated. Try again.'
     for (const asset of transcribedAssetIds) {
       const r = await callVerb('transcript.translate', { asset, target_lang: transTargetLang, rationale: 'inspector: translate transcript' })
       if (r.ok) {
         setTransBusy('')
         const n = (r.result as { segments_translated?: number } | undefined)?.segments_translated
-        setTransNote(typeof n === 'number' ? `Translated ${n} segment${n === 1 ? '' : 's'} → ${transTargetLang}` : `Transcript translated to ${transTargetLang}`)
+        setTransNote(typeof n === 'number' ? `Translated ${n} segment${n === 1 ? '' : 's'}.` : 'Transcript translated.')
         setTimeout(() => setTransNote(null), 8000)
         return
       }
-      lastError = r.error?.message ?? r.error?.code ?? 'unknown error'
-      if (!/(has no words|nothing to translate|silent footage|0-word transcript)/i.test(lastError)) break
+      lastError = failureText(r, 'The transcript could not be translated. Try again.')
+      if (!/(has no words|nothing to translate|silent footage|0-word transcript)/i.test(r.error?.message ?? '')) break
+      lastError = 'This transcript has no words to translate.'
     }
     setTransBusy('')
-    setTransNote(`Could not translate transcript: ${lastError}`)
+    setTransNote(lastError)
     setTimeout(() => setTransNote(null), 8000)
   }
+
+  const addAnswer = useControl('caption-add', { 'field.required-missing': !capText.trim() })
+  const saveLookAnswer = useControl('caption-style-save', { 'field.required-missing': !lookName.trim() })
+  const applyLookAnswer = useControl('caption-style-apply', { 'inspector.pick-caption-look': !lookPick })
+  const translateCaptionsAnswer = useControl('translate-captions', {
+    'operation.running': transBusy === 'transcript',
+    'inspector.no-captions': !hasCaptionSource,
+  })
+  const translateTranscriptAnswer = useControl('translate-transcript', {
+    'operation.running': transBusy === 'captions',
+    'transcript.none': !hasTranscript,
+  })
+
+  // With no project the Inspector says so once ("Open or create a project first."): nothing of this section is drawn.
+  if (!project) return null
 
   return (
     <div className="insp__group" data-cut-inspector-group="captions">
       <div className="insp__group-title">Captions</div>
       <div className="insp__field">
-        <input
-          type="text"
-          className="insp__text"
+        <TextField prose
           data-cut-caption-text
+          aria-label="Caption text"
           placeholder="Caption text…"
           value={capText}
-          disabled={!project}
           onChange={(e) => setCapText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') void addCaptionText() }}
         />
       </div>
       <div className="insp__row">
-        <select
-          className="insp__select"
+        <Select
           data-cut-caption-position
+          aria-label="Where the caption card sits"
           value={capPos}
-          disabled={!project}
-          title="Where the caption card sits"
-          onChange={(e) => setCapPos(captionPositionFromInput(e.target.value, capPos))}
-        >
-          {CAPTION_POSITIONS.map(({ pos, label }) => (<option key={pos} value={pos}>{label}</option>))}
-        </select>
-        <button
-          type="button"
-          className="insp__btn"
+          options={CAPTION_POSITIONS.map(({ pos, label }) => ({ value: pos, label }))}
+          onChange={(value) => setCapPos(captionPositionFromInput(value, capPos))}
+        />
+        <Button
           data-cut-caption-add
-          disabled={!project || !capText.trim()}
-          title="Place this text as a caption card at the playhead"
+          data-cut-action="caption-add"
+          tooltip="Place this text as a caption card at the playhead"
+          availability={addAnswer}
           onClick={() => void addCaptionText()}
-        >Add caption at playhead</button>
+        >Add caption at playhead</Button>
       </div>
       <Availability rule="shell.desktop">
         <div className="insp__row">
-          <button
-            type="button"
-            className="insp__btn"
+          <Button
             data-cut-action="caption-import"
             data-cut-caption-import
-            disabled={!project}
-            title="Import an existing SRT, VTT, or ASS subtitle file as caption clips"
+            tooltip="Import an existing SRT, VTT or ASS subtitle file as caption clips"
             onClick={() => void importCaptions()}
-          >Import captions (SRT/VTT)…</button>
+          >Import captions (SRT/VTT)…</Button>
         </div>
       </Availability>
       <CaptionBulkSection project={project} onSeek={onSeek} />
       <div className="insp__group-title insp__group-title--sub">Style</div>
       <div className="insp__row">
-        <label className="insp__inline" title="Caption text color">
-          <input type="color" data-cut-caption-color value={capColor} disabled={!project}
+        <Hint as="label" className="insp__inline" tip="Caption text color">
+          <input type="color" data-cut-caption-color aria-label="Caption text color" value={capColor}
             onChange={(e) => setCaptionColor(e.target.value)} />
-        </label>
+        </Hint>
         <div className="insp__caption-presets" role="group" aria-label="Caption color presets">
           {CAPTION_COLOR_PRESETS.map(({ name, value }) => (
-            <button key={value} type="button" className="insp__caption-preset"
+            <Hint as="button" key={value} type="button" className="insp__caption-preset"
               data-cut-action="caption-color" value={value}
               aria-label={`${name} caption color`} aria-pressed={capColor === value}
-              title={`${name} caption color`} style={{ backgroundColor: value }}
-              disabled={!project} onClick={() => setCaptionColor(value)} />
+              tip={`${name} caption color`} style={{ backgroundColor: value }}
+              onClick={() => setCaptionColor(value)} />
           ))}
         </div>
         <input type="text" className="insp__text" data-cut-caption-color-hex
-          aria-label="Caption color hex" spellCheck={false} maxLength={7} placeholder="#RRGGBB"
-          style={{ maxWidth: 96 }} value={capColorDraft} disabled={!project}
+          aria-label="Caption color hex" {...textTraits()} maxLength={7} placeholder="#RRGGBB"
+          style={{ maxWidth: 96 }} value={capColorDraft}
           onChange={(e) => setCaptionColor(e.target.value)}
           onBlur={() => setCapColorDraft(capColor)} />
-        <label className="insp__inline" title="Caption text size (px at project height)">
-          <input type="number" className="insp__num" data-cut-caption-size min={12} max={200} step={2}
-            value={capSizeDraft} disabled={!project}
+        <label className="insp__inline">
+          <input type="number" className="insp__num" data-cut-caption-size {...textTraits()} min={12} max={200} step={2}
+            value={capSizeDraft}
             onChange={(e) => setCapSizeDraft(e.target.value)}
             onBlur={() => setCapSizeDraft(String(capSize))} />
         </label>
-        <button type="button" className="insp__btn" data-cut-caption-style
-          disabled={!project}
-          title="Update this caption position with the color and size above"
-          onClick={() => void applyCaptionStyle()}>Set style</button>
+        <Button data-cut-caption-style
+          tooltip="Update this caption position with the color and size above"
+          onClick={() => void applyCaptionStyle()}>Set style</Button>
       </div>
       <div className="insp__group-title insp__group-title--sub">Style gallery</div>
       <div className="insp__row" data-cut-caption-gallery>
-        <input
-          type="text"
-          className="insp__text insp__text--grow"
+        <TextField
+          className="insp__text--grow"
           data-cut-caption-save-name
+          aria-label="Look name"
           placeholder="look name…"
           value={lookName}
-          disabled={!project}
           onChange={(e) => setLookName(e.target.value)}
         />
-        <button
-          type="button"
-          className="insp__btn"
+        <Button
           data-cut-action="caption-style-save"
-          disabled={!project || !lookName.trim()}
-          title="Save the current color, size, and position as a reusable caption look"
+          tooltip="Save the current color, size and position as a reusable caption look"
+          availability={saveLookAnswer}
           onClick={() => void saveLook()}
-        >Save look</button>
+        >Save look</Button>
       </div>
       <div className="insp__row">
-        <select
-          className="insp__select"
+        <Select
           data-cut-caption-preset
-          value={lookPick}
-          disabled={!project || looks.length === 0}
-          title="Saved and built-in caption looks"
-          onChange={(e) => setLookPick(e.target.value)}
-        >
-          <option value="">— pick a look —</option>
-          {looks.map((l) => (
-            <option key={l.name} value={l.name}>{l.builtin ? `${l.name} (built-in)` : l.name}</option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="insp__btn"
+          aria-label="Saved and built-in caption looks"
+          placeholder="— pick a look —"
+          value={lookPick || null}
+          options={looks.map((l) => ({ value: l.name, label: l.builtin ? `${l.name} (built-in)` : l.name }))}
+          onChange={(value) => setLookPick(value)}
+        />
+        <Button
           data-cut-action="caption-style-apply"
-          disabled={!project || !lookPick}
-          title="Apply this look to every caption in the project"
+          tooltip="Apply this look to every caption in the project"
+          availability={applyLookAnswer}
           onClick={() => void applyLook()}
-        >Apply</button>
+        >Apply</Button>
       </div>
       <div className="insp__group-title insp__group-title--sub">Translate</div>
+      {/* With neither captions nor a transcript there is nothing to translate: one sentence, not three greyed controls. */}
+      <AvailabilityGroup id="caption-translate-area" conditions={{ 'inspector.no-captions': !hasCaptionSource && !hasTranscript }} blocked="replace" reasonClassName="insp__hint">
       <div className="insp__row" data-cut-inspector-translate>
-        <select
-          className="insp__select"
+        <Select
           data-cut-translate-lang
+          aria-label="Language to translate into"
           value={transTargetLang}
-          disabled={!project || transBusy !== ''}
-          title="Language to translate INTO"
-          onChange={(e) => setTransTargetLang(e.target.value)}
-        >
-          {TRANSLATE_LANGS.map(({ code, label }) => (<option key={code} value={code}>{label}</option>))}
-        </select>
-        <button
-          type="button"
-          className="insp__btn"
+          options={TRANSLATE_LANGS.map(({ code, label }) => ({ value: code, label }))}
+          onChange={(value) => setTransTargetLang(value)}
+        />
+        <Button
           data-cut-action="translate-captions"
-          disabled={!project || !hasCaptionSource || transBusy !== ''}
-          title={hasCaptionSource
-            ? 'Translate captions into the chosen language as a new track; timing is preserved'
-            : 'Generate or import captions first — there are no caption cues to translate'}
+          tooltip="Translate captions into the chosen language as a new track; timing is kept"
+          busy={transBusy === 'captions'}
+          availability={translateCaptionsAnswer}
           onClick={() => void translateCaptions()}
-        >{transBusy === 'captions' ? 'Translating…' : 'Translate captions'}</button>
-        <button
-          type="button"
-          className="insp__btn"
+        >{transBusy === 'captions' ? 'Translating…' : 'Translate captions'}</Button>
+        <Button
           data-cut-action="translate-transcript"
           data-cut-translate-transcript-asset={translateTranscriptAsset}
-          disabled={!project || !hasTranscript || transBusy !== ''}
-          title={transcriptTitle}
+          tooltip={hasTranscript ? `Translate the transcript of ${translateTranscriptAsset}${transcribedAssetIds.length > 1 ? ' (the first transcribed clip)' : ''}` : 'Translate the transcript'}
+          busy={transBusy === 'transcript'}
+          availability={translateTranscriptAnswer}
           onClick={() => void translateTranscript()}
-        >{transBusy === 'transcript' ? 'Translating…' : 'Translate transcript'}</button>
+        >{transBusy === 'transcript' ? 'Translating…' : 'Translate transcript'}</Button>
       </div>
-      {!hasCaptionSource && (
-        <p className="insp__hint" data-cut-translate-hint>Generate captions (Transcript → Tools → Generate captions) to enable caption translation.</p>
-      )}
+      </AvailabilityGroup>
       {transNote && <p className="insp__hint" data-cut-translate-note>{transNote}</p>}
       {capNote && <p className="insp__hint" data-cut-caption-note>{capNote}</p>}
     </div>

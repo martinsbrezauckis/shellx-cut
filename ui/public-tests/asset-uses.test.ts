@@ -53,11 +53,11 @@ assert.equal(result.truncated, true,
 const sourceMonitor = readFileSync(new URL('../src/panels/Assets/SourceMonitor.tsx', import.meta.url), 'utf8')
 assert.match(sourceMonitor, /project\.sequence_index', \{ asset: asset\.id, kind: 'clip', limit: 500 \}/,
   'All uses sends the stable asset id as an exact server-side filter before the bounded result limit')
-assert.match(sourceMonitor, /use\.offline[\s\S]*Relink this source before opening an offline occurrence/,
-  'offline index rows stay visible but are disabled with a concise recovery reason')
+assert.match(sourceMonitor, /use\.offline[\s\S]*setUsesNote\('Relink this source first\.'\)/,
+  'offline index rows stay visible and answer with a concise recovery reason after the click')
 assert.match(sourceMonitor, /callVerb\('ui\.state', \{\}\)[\s\S]*ui\.result\?\.playhead_ms !== use\.atMs/,
   'an already-satisfied playhead conflict is accepted only after authoritative UI-state verification')
-assert.match(sourceMonitor, /catch \{\s*setUses\(null\)[\s\S]*setUsesNote\('Server unreachable'\)[\s\S]*finally \{\s*setUsesBusy\(false\)/,
+assert.match(sourceMonitor, /catch \{\s*setUses\(null\)[\s\S]*setUsesNote\('Cut could not be reached\. Try again\.'\)[\s\S]*finally \{\s*setUsesBusy\(false\)/,
   'a rejected All uses transport clears loading, reports a retryable error, and leaves Hide uses reachable')
 
 console.log('PASS source-monitor All uses: exact asset filter, stable rows, transport recovery, offline refusal')

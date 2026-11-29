@@ -10,8 +10,8 @@ use record_core::zoom_segments::{self, ZoomOrigin};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub(crate) fn bad(message: &str) -> CutError {
-    CutError::new(error_codes::INVALID_ARGS, message, message)
+pub(crate) fn bad(message: &str, cause: &str, action: &str) -> CutError {
+    CutError::new(error_codes::INVALID_ARGS, message, cause).with_suggested_action(action)
 }
 fn convert<T: serde::de::DeserializeOwned>(value: &impl serde::Serialize) -> Result<T, CutError> {
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
@@ -21,8 +21,7 @@ pub(crate) fn take<'a>(
     clip: &str,
 ) -> Result<&'a RecordingTake, CutError> {
     cut_core::recording::take_for_clip(project, clip).ok_or_else(|| {
-        bad("this clip has no editable recording take (old recordings keep their baked zooms)")
-            .with_suggested_action("Call project.state and choose a clip with an editable recording; old recordings keep their baked zooms.")
+        bad("this clip has no editable recording take (old recordings keep their baked zooms)", "the selected clip has no editable recording take", "Call project.state and choose a clip with an editable recording; old recordings keep their baked zooms.")
     })
 }
 pub(crate) fn file(dir: &Path, path: &str) -> Result<PathBuf, CutError> {
@@ -42,7 +41,7 @@ fn segments_to_record(
     convert(&segments)
 }
 fn record_error(error: record_core::RecordError) -> CutError {
-    bad(&error.to_string())
+    bad(&error.to_string(), "the recording zoom plan did not pass its checks", "Call screen_record.zoom_list for the clip, then correct its zooms with screen_record.zoom_set.")
 }
 
 pub(crate) fn publish(
@@ -88,15 +87,17 @@ fn auto_segments(
         || events.duration_ms != pending.duration_ms
         || events.clicks.len() > 40_000
     {
-        return Err(bad(
-            "recording events exceed zoom_auto limits or plan duration",
-        ));
+        return Err(bad("recording events exceed zoom_auto limits or plan duration", "the recording events are too long, too numerous, or do not match the edit plan", "Call screen_record.zoom_list for this clip, then add or set its zooms manually with screen_record.zoom_add or screen_record.zoom_set."));
     }
     let mut config = serde_json::to_value(record_engine::EngineConfig::default())?;
     if let Some(patch) = args["config"].as_object() {
         for (key, value) in patch {
             if config.get(key).is_none() {
-                return Err(bad("unknown autoedit config field"));
+                return Err(bad(
+                    "unknown autoedit config field",
+                    "the config contains a field that zoom_auto does not recognize",
+                    "Remove the unknown config field and call screen_record.zoom_auto again.",
+                ));
             }
             config[key] = value.clone();
         }
@@ -113,9 +114,13 @@ pub(crate) async fn handle(
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
-    let clip = args["clip"]
-        .as_str()
-        .ok_or_else(|| bad("clip is required"))?;
+    let clip = args["clip"].as_str().ok_or_else(|| {
+        bad(
+            "clip is required",
+            "the clip argument is missing",
+            "Pass the recording clip id in clip; use project.state to find it.",
+        )
+    })?;
     let prepared_auto = if verb == "screen_record.zoom_auto" {
         let (take, dir) = {
             let guard = state.project.read().await;
@@ -133,9 +138,7 @@ pub(crate) async fn handle(
     let take = take(&store.project, clip)?.clone();
     let pending = if let Some((initial_take, initial_dir, pending, _)) = &prepared_auto {
         if &take != initial_take || &store.dir != initial_dir {
-            return Err(bad(
-                "recording changed while zoom_auto was prepared; try again",
-            ));
+            return Err(bad("recording changed while zoom_auto was prepared; try again", "the recording changed after its automatic zooms were prepared", "Call screen_record.zoom_list for the current clip, then call screen_record.zoom_auto again."));
         }
         (*pending).clone()
     } else {
@@ -159,6 +162,11 @@ pub(crate) async fn handle(
         video_status(&store.project, &take, &mut result);
         return Ok(VerbResult::ok(result));
     }
+    cut_core::locked_track::guard_recording(
+        &store.project,
+        "screen_record.zoom_set",
+        &json!({"take": take.id}),
+    )?;
     let mut segments = segments_to_record(&take.segments)?;
     let mut selected = None;
     let mut removed = Vec::new();
@@ -179,25 +187,22 @@ pub(crate) async fn handle(
             let start = match (args.get("at_ms"), args.get("timeline_ms")) {
                 (Some(at), None) => at
                     .as_u64()
-                    .ok_or_else(|| bad("at_ms must be an unsigned integer"))?,
+                    .ok_or_else(|| bad("at_ms must be an unsigned integer", "at_ms is not a whole number at or above zero", "Pass a nonnegative whole number in at_ms to screen_record.zoom_add."))?,
                 (None, Some(time)) => recording_time(
                     &cut_core::edl_from_project(&store.project),
                     clip,
                     time.as_u64()
-                        .ok_or_else(|| bad("timeline_ms must be an unsigned integer"))?,
+                        .ok_or_else(|| bad("timeline_ms must be an unsigned integer", "timeline_ms is not a whole number at or above zero", "Pass a nonnegative whole number in timeline_ms to screen_record.zoom_add."))?,
                 )?,
                 _ => {
-                    return Err(bad("supply exactly one of at_ms or timeline_ms")
-                        .with_suggested_action(
-                            "Choose recording time at_ms or timeline time timeline_ms, not both.",
-                        ))
+                    return Err(bad("supply exactly one of at_ms or timeline_ms", "the zoom start has both time fields or neither", "Pass either at_ms or timeline_ms to screen_record.zoom_add, but not both."))
                 }
             };
             let end = start
                 .checked_add(args["duration_ms"].as_u64().unwrap_or(2000))
-                .ok_or_else(|| bad("zoom time overflow"))?;
+                .ok_or_else(|| bad("zoom time overflow", "at_ms plus duration_ms is beyond the supported time range", "Choose a smaller at_ms or duration_ms for screen_record.zoom_add."))?;
             if end > pending.duration_ms {
-                return Err(bad("zoom extends beyond the recording"));
+                return Err(bad("zoom extends beyond the recording", "the zoom end is later than the recording duration", "Call screen_record.zoom_list to read duration_ms, then shorten duration_ms or move at_ms earlier."));
             }
             let (cx, cy) = pointer_target(&pending, start);
             let next = segments
@@ -223,11 +228,11 @@ pub(crate) async fn handle(
             selected = Some(id);
         }
         "screen_record.zoom_update" => {
-            let id = args["id"].as_str().ok_or_else(|| bad("id is required"))?;
+            let id = args["id"].as_str().ok_or_else(|| bad("id is required", "the id argument is missing", "Call screen_record.zoom_list for this clip and pass one of its segment ids to screen_record.zoom_update."))?;
             let segment = segments
                 .iter_mut()
                 .find(|s| s.id == id)
-                .ok_or_else(|| bad("unknown zoom id"))?;
+                .ok_or_else(|| bad("unknown zoom id", "this recording has no zoom segment with that id", "Call screen_record.zoom_list for this clip and pass an id from its segments to screen_record.zoom_update."))?;
             let mut value = serde_json::to_value(&segment)?;
             for key in [
                 "start_ms",
@@ -245,7 +250,7 @@ pub(crate) async fn handle(
             *segment = serde_json::from_value(value)?;
             if let Some(target) = args.get("target") {
                 if target.as_str() != Some("pointer") {
-                    return Err(bad("target must be pointer"));
+                    return Err(bad("target must be pointer", "target names a mode other than pointer", "Pass target:\"pointer\" to screen_record.zoom_update, or omit target and set cx and cy."));
                 }
                 (segment.cx, segment.cy) = pointer_target(&pending, segment.start_ms);
             }
@@ -260,7 +265,7 @@ pub(crate) async fn handle(
                 for id in ids {
                     removed.push(
                         id.as_str()
-                            .ok_or_else(|| bad("ids must be strings"))?
+                            .ok_or_else(|| bad("ids must be strings", "ids contains a value that is not a zoom id string", "Call screen_record.zoom_list and pass its segment ids as strings in ids to screen_record.zoom_remove."))?
                             .into(),
                     );
                 }
@@ -301,7 +306,7 @@ pub(crate) async fn handle(
             }
             segments.extend(automatic);
         }
-        _ => return Err(bad("unknown recording zoom verb")),
+        _ => return Err(bad("unknown recording zoom verb", "the requested recording zoom command is not supported", "Use screen_record.zoom_list, zoom_set, zoom_add, zoom_update, zoom_remove, or zoom_auto.")),
     }
     segments.sort_by_key(|s| s.start_ms);
     let segments = zoom_segments::normalize_segments(&segments).map_err(record_error)?;
@@ -338,18 +343,16 @@ fn pointer_target(plan: &record_core::EditPlan, time: u64) -> (f64, f64) {
 fn recording_time(edl: &cut_core::Edl, clip: &str, time: u64) -> Result<u64, CutError> {
     let slice = edl.segments.iter().find(|s| {
         s.clip_id.as_deref() == Some(clip) && time >= s.timeline_in_ms && time < s.timeline_out_ms
-    }).ok_or_else(|| bad("timeline_ms is outside the selected clip")
-        .with_suggested_action("Move the playhead inside the selected recording clip, or use recording time at_ms."))?;
+    }).ok_or_else(|| bad("timeline_ms is outside the selected clip", "the timeline position is outside the selected recording clip", "Move the playhead inside the selected recording clip, or use recording time at_ms."))?;
     if slice.freeze.is_some() {
         return Err(bad(
             "timeline_ms is inside a frozen stretch; there is no moving recording time",
-        )
-        .with_suggested_action(
+            "a frozen stretch has no moving recording time at that position",
             "Unfreeze the clip or use recording time at_ms to edit the take's zooms.",
         ));
     }
     let (Some(a), Some(b)) = (slice.src_in_ms, slice.src_out_ms) else {
-        return Err(bad("selected clip has no recording time mapping"));
+        return Err(bad("selected clip has no recording time mapping", "the selected clip cannot map this timeline position to recording time", "Use at_ms with screen_record.zoom_add, or select an unfrozen recording clip in project.state."));
     };
     let fraction = (time - slice.timeline_in_ms) as f64
         / (slice.timeline_out_ms - slice.timeline_in_ms) as f64;
@@ -470,50 +473,67 @@ pub(crate) fn take_id_for_capture(dir: &Path, capture: &Path) -> Result<String, 
     let capture = super::strip_verbatim_prefix(capture);
     let relative = capture
         .strip_prefix(&dir)
-        .map_err(|_| bad("capture folder is outside the project"))?;
+        .map_err(|_| bad("capture folder is outside the project", "the recording capture folder is not contained in the open project", "Keep the recording capture folder inside this project, then call screen_record.make_editable or screen_record.take_refresh again."))?;
     Ok(format!(
         "take-{:x}",
         Sha256::digest(relative.to_string_lossy().as_bytes())
     ))
 }
 
-pub(crate) async fn link_polished(
-    state: &AppState,
+/// Editable zoom provenance of a new polished recording, read before the
+/// landing so the take link can be staged inside the landing's one step.
+pub(crate) struct PolishedLink {
+    id: String,
+    capture: PathBuf,
+    source: PathBuf,
+    events: PathBuf,
+    plan: PathBuf,
+    segments: Vec<zoom_segments::ZoomSegment>,
+}
+
+/// Legacy/imported polished files have no sealed event journal and never
+/// acquire editable provenance merely by opening an old project: `None`.
+pub(crate) fn prepare_polished_link(
     dir: &Path,
     source: &Path,
     plan_path: &Path,
+) -> Result<Option<PolishedLink>, CutError> {
+    let capture = source
+        .parent()
+        .ok_or_else(|| bad("recording capture folder is missing", "the recording source has no parent capture folder", "Restore the recording source inside its capture folder, then call screen_record.take_refresh."))?;
+    let events = capture.join("events.json");
+    if !events.exists() {
+        return Ok(None);
+    }
+    let events = file(dir, &events.display().to_string())?;
+    let original = super::polish::load_plan(plan_path)?;
+    let segments = zoom_segments::keys_to_segments(&original.zoom).map_err(record_error)?;
+    Ok(Some(PolishedLink {
+        id: take_id_for_capture(dir, capture)?,
+        capture: capture.to_path_buf(),
+        source: source.to_path_buf(),
+        events,
+        plan: plan_path.to_path_buf(),
+        segments,
+    }))
+}
+
+/// Stage the take link on the landing. The take owns every staged clip of the
+/// screen asset; a take already linked by an earlier attempt is kept.
+pub(crate) fn stage_polished_link(
+    landing: &mut cut_core::RecordingLanding,
+    link: PolishedLink,
     asset: &str,
     camera_clip: Option<String>,
     camera_asset: Option<String>,
     camera_artifact: Option<Value>,
     camera_look: Option<cut_core::recording::CameraLook>,
-    actor: Actor,
 ) -> Result<(), CutError> {
-    let capture = source
-        .parent()
-        .ok_or_else(|| bad("recording capture folder is missing"))?;
-    let events = capture.join("events.json");
-    // Legacy/imported polished files have no sealed event journal and never
-    // acquire editable provenance merely by opening an old project.
-    if !events.exists() {
+    if landing.project().recordings.iter().any(|t| t.id == link.id) {
         return Ok(());
     }
-    let events = file(dir, &events.display().to_string())?;
-    let original = super::polish::load_plan(plan_path)?;
-    let segments = zoom_segments::keys_to_segments(&original.zoom).map_err(record_error)?;
-    let id = take_id_for_capture(dir, capture)?;
-    let mut guard = state.project.write().await;
-    let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
-    if store.dir != dir {
-        return Err(bad(
-            "project changed before recording provenance could be linked",
-        ));
-    }
-    if store.project.recordings.iter().any(|t| t.id == id) {
-        return Ok(());
-    }
-    let clip_ids: Vec<_> = store
-        .project
+    let clip_ids: Vec<_> = landing
+        .project()
         .tracks
         .iter()
         .flat_map(|t| &t.clips)
@@ -522,8 +542,15 @@ pub(crate) async fn link_polished(
             _ => None,
         })
         .collect();
-    let op = store.apply("screen_record.take_link",json!({"recording":{"id":id,"capture_folder":capture,"source":source,"events":events,"pending_plan":plan_path,"applied_plan":plan_path,"clip_ids":clip_ids,"asset":asset,"camera_clip":camera_clip,"camera_asset":camera_asset,"camera_artifact":camera_artifact,"camera_look":camera_look,"segments":segments}}),actor,None)?;
-    state.events.publish(Event::OpApplied { op });
+    let PolishedLink {
+        id,
+        capture,
+        source,
+        events,
+        plan,
+        segments,
+    } = link;
+    landing.apply("screen_record.take_link",json!({"recording":{"id":id,"capture_folder":capture,"source":source,"events":events,"pending_plan":plan,"applied_plan":plan,"clip_ids":clip_ids,"asset":asset,"camera_clip":camera_clip,"camera_asset":camera_asset,"camera_artifact":camera_artifact,"camera_look":camera_look,"segments":segments}}))?;
     Ok(())
 }
 
@@ -581,6 +608,45 @@ pub(super) mod tests {
         (root, state, capture)
     }
     use cut_core::Asset;
+
+    #[tokio::test]
+    async fn unknown_zoom_and_out_of_range_zoom_name_the_next_step() {
+        let (_root, state, _) = fixture().await;
+        let unknown = crate::dispatch::dispatch(
+            &state,
+            "screen_record.zoom_update",
+            json!({"clip":"c1","id":"not-a-zoom","scale":2.5}),
+            actor(),
+        )
+        .await;
+        assert!(!unknown.ok);
+        let error = unknown.error.unwrap();
+        assert_eq!(error.message, "unknown zoom id");
+        assert_eq!(
+            error.cause,
+            "this recording has no zoom segment with that id"
+        );
+        assert!(error
+            .suggested_action
+            .unwrap()
+            .contains("screen_record.zoom_list"));
+
+        let beyond = crate::dispatch::dispatch(
+            &state,
+            "screen_record.zoom_add",
+            json!({"clip":"c1","at_ms":5_500,"duration_ms":1_000}),
+            actor(),
+        )
+        .await;
+        assert!(!beyond.ok);
+        let error = beyond.error.unwrap();
+        assert_eq!(error.message, "zoom extends beyond the recording");
+        assert_eq!(
+            error.cause,
+            "the zoom end is later than the recording duration"
+        );
+        assert!(error.suggested_action.unwrap().contains("duration_ms"));
+    }
 
     #[tokio::test]
     async fn pointer_reset_is_manual_and_one_operation() {

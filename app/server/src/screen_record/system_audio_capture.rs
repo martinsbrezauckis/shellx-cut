@@ -52,8 +52,11 @@ pub(crate) async fn probe_handler(args: Value) -> Result<VerbResult, CutError> {
         Ok(Err(error)) => {
             return Err(CutError::new(
                 cut_core::error_codes::JOB_FAILED,
-                "system audio test worker failed",
+                "system audio test failed",
                 error.to_string(),
+            )
+            .with_suggested_action(
+                "Try the system audio test again; if it still fails, restart ShellX Cut.",
             ));
         }
         Err(_) => {
@@ -217,13 +220,14 @@ pub(crate) fn capture_system_audio_until(
                 "system-audio capture process stopped unexpectedly",
                 error.to_string(),
             )
+            .with_suggested_action("Check system audio permissions and the selected audio device, then start a new recording.")
         })?;
         if !status.status.success() && !wrote {
             return Err(CutError::new(
                 error_codes::IO,
                 "system-audio capture failed",
-                "no desktop-audio loopback is available on this OS; verify the platform capture permission and audio device",
-            ));
+                "no system audio was saved by the recording",
+            ).with_suggested_action("Check system audio permissions and the selected audio device, then start a new recording."));
         }
         Ok(None)
     }

@@ -3,7 +3,7 @@
 
 use super::BoundedCacheRead;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 /// A regular file that does not name another entry. On Windows a reparse
@@ -23,15 +23,15 @@ fn plain_file(metadata: &Metadata) -> bool {
     true
 }
 
-fn admitted_handle(file: &File, before: &Metadata, opened: &Metadata) -> bool {
+fn admitted_handle(file: &File, before: &Metadata, opened: &Metadata) -> io::Result<bool> {
     if !plain_file(opened) {
-        return false;
+        return Ok(false);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let _ = file;
-        before.dev() == opened.dev() && before.ino() == opened.ino()
+        Ok(before.dev() == opened.dev() && before.ino() == opened.ino())
     }
     #[cfg(windows)]
     {
@@ -39,16 +39,15 @@ fn admitted_handle(file: &File, before: &Metadata, opened: &Metadata) -> bool {
         // name-surrogate reparse point and confirmed the file identity. A
         // tag that cannot be read refuses the file.
         let _ = before;
-        let single_link =
-            crate::reparse::handle_identity(file).is_ok_and(|(_, _, links)| links == 1);
-        let not_surrogate = crate::reparse::handle_reparse_tag(file)
-            .is_ok_and(|tag| !tag.is_some_and(crate::reparse::is_name_surrogate_tag));
-        single_link && not_surrogate
+        let single_link = crate::reparse::handle_identity(file)?.2 == 1;
+        let not_surrogate = !crate::reparse::handle_reparse_tag(file)?
+            .is_some_and(crate::reparse::is_name_surrogate_tag);
+        Ok(single_link && not_surrogate)
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (file, before);
-        false
+        Ok(false)
     }
 }
 
@@ -67,16 +66,104 @@ pub enum PlainFileState {
 
 /// Open `path` only if it is an ordinary single-link file, without following
 /// a link at the final component, and confirm the opened handle is that file.
-fn open_plain(path: &Path) -> Result<(File, Metadata), PlainFileState> {
-    let before = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(PlainFileState::Missing)
+enum OpenFailure {
+    State(PlainFileState),
+    Io(io::Error),
+}
+
+#[cfg(windows)]
+thread_local! {
+    static SCOPED_RETRY_BUDGET: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Limit retry sleeps across a synchronous operation that opens many files.
+/// Nested operations share the existing budget.
+pub fn with_plain_file_retry_budget<T>(
+    budget: std::time::Duration,
+    operation: impl FnOnce() -> T,
+) -> T {
+    #[cfg(windows)]
+    {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SCOPED_RETRY_BUDGET.with(|slot| slot.set(None));
+            }
         }
-        Err(_) => return Err(PlainFileState::NotPlain),
+        if SCOPED_RETRY_BUDGET.with(|slot| slot.get().is_some()) {
+            return operation();
+        }
+        SCOPED_RETRY_BUDGET.with(|slot| slot.set(Some(budget)));
+        let _reset = Reset;
+        operation()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = budget;
+        operation()
+    }
+}
+
+#[cfg(windows)]
+fn charge_scoped_retry(delay: std::time::Duration) -> bool {
+    SCOPED_RETRY_BUDGET.with(|slot| match slot.get() {
+        Some(left) if left < delay => false,
+        Some(left) => {
+            slot.set(Some(left - delay));
+            true
+        }
+        None => true,
+    })
+}
+
+fn open_plain(path: &Path) -> Result<(File, Metadata), OpenFailure> {
+    open_plain_with_budget(path, &mut std::time::Duration::from_millis(175))
+}
+
+#[cfg(any(windows, test))]
+fn retry_open<T>(
+    budget: &mut std::time::Duration,
+    mut open: impl FnMut() -> Result<T, OpenFailure>,
+) -> Result<T, OpenFailure> {
+    for delay in [25, 50, 100].map(std::time::Duration::from_millis) {
+        match open() {
+            Err(OpenFailure::Io(error))
+                if matches!(error.raw_os_error(), Some(32 | 33)) && delay <= *budget =>
+            {
+                #[cfg(windows)]
+                if !charge_scoped_retry(delay) {
+                    return Err(OpenFailure::Io(error));
+                }
+                *budget -= delay;
+                std::thread::sleep(delay);
+            }
+            result => return result,
+        }
+    }
+    open()
+}
+
+fn open_plain_with_budget(
+    path: &Path,
+    budget: &mut std::time::Duration,
+) -> Result<(File, Metadata), OpenFailure> {
+    // Windows can report a sharing violation even while inspecting the name,
+    // before a file handle is opened. Charge both steps to the same budget.
+    #[cfg(windows)]
+    let before_result = retry_open(budget, || {
+        std::fs::symlink_metadata(path).map_err(OpenFailure::Io)
+    });
+    #[cfg(not(windows))]
+    let before_result = std::fs::symlink_metadata(path).map_err(OpenFailure::Io);
+    let before = match before_result {
+        Ok(metadata) => metadata,
+        Err(OpenFailure::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(OpenFailure::State(PlainFileState::Missing))
+        }
+        Err(error) => return Err(error),
     };
     if !plain_file(&before) {
-        return Err(PlainFileState::NotPlain);
+        return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -90,12 +177,15 @@ fn open_plain(path: &Path) -> Result<(File, Metadata), PlainFileState> {
         options.custom_flags(O_NOFOLLOW);
     }
     #[cfg(windows)]
-    let file = open_windows(path, &mut options)?;
+    let file = open_windows(path, &mut options, budget)?;
     #[cfg(not(windows))]
-    let file = options.open(path).map_err(|_| PlainFileState::NotPlain)?;
-    let metadata = file.metadata().map_err(|_| PlainFileState::NotPlain)?;
-    if !admitted_handle(&file, &before, &metadata) {
-        return Err(PlainFileState::NotPlain);
+    let file = {
+        let _ = budget;
+        options.open(path).map_err(OpenFailure::Io)?
+    };
+    let metadata = file.metadata().map_err(OpenFailure::Io)?;
+    if !admitted_handle(&file, &before, &metadata).map_err(OpenFailure::Io)? {
+        return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     Ok((file, metadata))
 }
@@ -107,31 +197,37 @@ fn open_plain(path: &Path) -> Result<(File, Metadata), PlainFileState> {
 /// opened again normally so its owner can supply the content, and must be the
 /// same file (volume and file index) as the entry inspected first.
 #[cfg(windows)]
-fn open_windows(path: &Path, options: &mut OpenOptions) -> Result<File, PlainFileState> {
+fn open_windows(
+    path: &Path,
+    options: &mut OpenOptions,
+    budget: &mut std::time::Duration,
+) -> Result<File, OpenFailure> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    let entry = options
-        .clone()
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|_| PlainFileState::NotPlain)?;
+    let entry = retry_open(budget, || {
+        options
+            .clone()
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(OpenFailure::Io)
+    })?;
     match crate::reparse::handle_reparse_tag(&entry) {
-        Err(_) => Err(PlainFileState::NotPlain),
+        Err(error) => Err(OpenFailure::Io(error)),
         Ok(None) => Ok(entry),
         Ok(Some(tag)) if crate::reparse::is_name_surrogate_tag(tag) => {
-            Err(PlainFileState::NotPlain)
+            Err(OpenFailure::State(PlainFileState::NotPlain))
         }
         Ok(Some(_)) => {
-            let content = options.open(path).map_err(|_| PlainFileState::NotPlain)?;
-            let first = crate::reparse::handle_identity(&entry);
-            let second = crate::reparse::handle_identity(&content);
+            let content = retry_open(budget, || options.open(path).map_err(OpenFailure::Io))?;
+            let first = crate::reparse::handle_identity(&entry).map_err(OpenFailure::Io)?;
+            let second = crate::reparse::handle_identity(&content).map_err(OpenFailure::Io)?;
             match (first, second) {
-                (Ok((volume, index, _)), Ok((volume2, index2, _)))
+                ((volume, index, _), (volume2, index2, _))
                     if volume == volume2 && index == index2 =>
                 {
                     Ok(content)
                 }
-                _ => Err(PlainFileState::NotPlain),
+                _ => Err(OpenFailure::State(PlainFileState::NotPlain)),
             }
         }
     }
@@ -141,15 +237,38 @@ fn open_windows(path: &Path, options: &mut OpenOptions) -> Result<File, PlainFil
 /// file, without following a link at its name. Large inputs (a partial audio
 /// file) use this where [`read_bounded_cache`] would hold everything in memory.
 pub fn open_plain_file(path: &Path) -> Result<File, PlainFileState> {
-    open_plain(path).map(|(file, _)| file)
+    open_plain(path)
+        .map(|(file, _)| file)
+        .map_err(|failure| match failure {
+            OpenFailure::State(state) => state,
+            OpenFailure::Io(_) => PlainFileState::NotPlain,
+        })
 }
 
 /// Classify a project path with the same rules [`read_bounded_cache`] uses.
 /// The caller must already have admitted the parent directory chain.
 pub fn plain_file_state(path: &Path) -> PlainFileState {
+    plain_file_state_with_budget(path, &mut std::time::Duration::from_millis(175))
+}
+
+/// Classify a file while preserving I/O failures for callers that may remove it.
+pub fn plain_file_state_detailed(path: &Path) -> io::Result<PlainFileState> {
     match open_plain(path) {
+        Ok(_) => Ok(PlainFileState::Plain),
+        Err(OpenFailure::State(state)) => Ok(state),
+        Err(OpenFailure::Io(error)) => Err(error),
+    }
+}
+
+/// Classify a file while charging retry sleeps to a shared operation budget.
+pub fn plain_file_state_with_budget(
+    path: &Path,
+    budget: &mut std::time::Duration,
+) -> PlainFileState {
+    match open_plain_with_budget(path, budget) {
         Ok(_) => PlainFileState::Plain,
-        Err(state) => state,
+        Err(OpenFailure::State(state)) => state,
+        Err(OpenFailure::Io(_)) => PlainFileState::NotPlain,
     }
 }
 
@@ -162,20 +281,82 @@ pub fn plain_file_state(path: &Path) -> PlainFileState {
 /// Rejected caches are unavailable so the caller keeps its ordinary journal
 /// replay fallback.
 pub fn read_bounded_cache(path: &Path, limit: u64) -> BoundedCacheRead {
-    let Ok((file, metadata)) = open_plain(path) else {
-        return BoundedCacheRead::Unavailable;
+    read_bounded_cache_detailed(path, limit).unwrap_or(BoundedCacheRead::Unavailable)
+}
+
+/// Read a file while charging retry sleeps to a shared operation budget.
+pub fn read_bounded_cache_with_budget(
+    path: &Path,
+    limit: u64,
+    budget: &mut std::time::Duration,
+) -> BoundedCacheRead {
+    read_bounded_cache_detailed_with_budget(path, limit, budget)
+        .unwrap_or(BoundedCacheRead::Unavailable)
+}
+
+/// As `read_bounded_cache`, but retains I/O errors so callers preserving
+/// irreplaceable data can distinguish a busy file from a rejected entry.
+pub fn read_bounded_cache_detailed(path: &Path, limit: u64) -> io::Result<BoundedCacheRead> {
+    read_bounded_cache_detailed_with_budget(path, limit, &mut std::time::Duration::from_millis(175))
+}
+
+fn read_bounded_cache_detailed_with_budget(
+    path: &Path,
+    limit: u64,
+    budget: &mut std::time::Duration,
+) -> io::Result<BoundedCacheRead> {
+    let (file, metadata) = match open_plain_with_budget(path, budget) {
+        Ok(opened) => opened,
+        Err(OpenFailure::State(_)) => return Ok(BoundedCacheRead::Unavailable),
+        Err(OpenFailure::Io(error)) => return Err(error),
     };
     if metadata.len() > limit {
-        return BoundedCacheRead::Oversized;
+        return Ok(BoundedCacheRead::Oversized);
     }
     let mut bytes = Vec::new();
-    if file.take(limit + 1).read_to_end(&mut bytes).is_err() {
-        return BoundedCacheRead::Unavailable;
-    }
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return BoundedCacheRead::Oversized;
+        return Ok(BoundedCacheRead::Oversized);
     }
-    BoundedCacheRead::Bytes(bytes)
+    Ok(BoundedCacheRead::Bytes(bytes))
+}
+
+/// Retry short Windows sharing and access conflicts without changing admission rules.
+pub fn read_bounded_cache_retry(path: &Path, limit: u64) -> io::Result<BoundedCacheRead> {
+    read_bounded_cache_retry_with_budget(path, limit, &mut std::time::Duration::from_millis(775))
+}
+
+/// Use the longer retry schedule, sharing its sleep budget across an operation.
+pub fn read_bounded_cache_retry_with_budget(
+    path: &Path,
+    limit: u64,
+    budget: &mut std::time::Duration,
+) -> io::Result<BoundedCacheRead> {
+    #[cfg(windows)]
+    let delays = [25, 50, 100, 200, 400];
+    #[cfg(not(windows))]
+    let delays: [u64; 0] = [];
+    let mut delays = delays.into_iter();
+    loop {
+        let mut no_inner_retries = std::time::Duration::ZERO;
+        match read_bounded_cache_detailed_with_budget(path, limit, &mut no_inner_retries) {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
+                match delays.next() {
+                    Some(delay) if std::time::Duration::from_millis(delay) <= *budget => {
+                        let delay = std::time::Duration::from_millis(delay);
+                        #[cfg(windows)]
+                        if !charge_scoped_retry(delay) {
+                            return Err(error);
+                        }
+                        *budget -= delay;
+                        std::thread::sleep(delay);
+                    }
+                    _ => return Err(error),
+                }
+            }
+            result => return result,
+        }
+    }
 }
 
 static REPLACE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -222,4 +403,98 @@ pub fn replace_project_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn sharing_failure_retries_once_and_returns_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("item");
+        std::fs::write(&path, b"contents").unwrap();
+        let mut attempts = 0;
+        let mut budget = Duration::from_millis(175);
+        let mut file = retry_open(&mut budget, || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(OpenFailure::Io(io::Error::from_raw_os_error(32)))
+            } else {
+                File::open(&path).map_err(OpenFailure::Io)
+            }
+        })
+        .unwrap_or_else(|_| panic!("open failed"));
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"contents");
+        assert_eq!(attempts, 2);
+        assert_eq!(budget, Duration::from_millis(150));
+    }
+
+    #[test]
+    fn persistent_sharing_waits_175ms_but_denial_and_missing_do_not() {
+        let start = Instant::now();
+        let mut attempts = 0;
+        let mut budget = Duration::from_millis(175);
+        let result: Result<(), _> = retry_open(&mut budget, || {
+            attempts += 1;
+            Err(OpenFailure::Io(io::Error::from_raw_os_error(32)))
+        });
+        assert!(matches!(result, Err(OpenFailure::Io(ref e)) if e.raw_os_error() == Some(32)));
+        assert_eq!(attempts, 4);
+        assert!(start.elapsed() >= Duration::from_millis(175));
+        assert_eq!(budget, Duration::ZERO);
+
+        let start = Instant::now();
+        let mut attempts = 0;
+        let result: Result<(), _> = retry_open(&mut Duration::from_millis(175), || {
+            attempts += 1;
+            Err(OpenFailure::Io(io::Error::from_raw_os_error(5)))
+        });
+        assert!(matches!(result, Err(OpenFailure::Io(ref e)) if e.raw_os_error() == Some(5)));
+        assert_eq!(attempts, 1);
+        assert!(start.elapsed() < Duration::from_millis(150));
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        assert!(matches!(
+            read_bounded_cache(&dir.path().join("missing"), 10),
+            BoundedCacheRead::Unavailable
+        ));
+        assert!(start.elapsed() < Duration::from_millis(150));
+    }
+
+    #[test]
+    fn repeated_busy_files_share_the_same_sleep_budget() {
+        let mut budget = Duration::from_millis(50);
+        let mut attempts = 0;
+        for _ in 0..3 {
+            let result: Result<(), _> = retry_open(&mut budget, || {
+                attempts += 1;
+                Err(OpenFailure::Io(io::Error::from_raw_os_error(33)))
+            });
+            assert!(matches!(result, Err(OpenFailure::Io(_))));
+        }
+        assert_eq!(budget, Duration::ZERO);
+        assert_eq!(attempts, 5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nested_scans_share_the_outer_retry_budget() {
+        let mut attempts = 0;
+        with_plain_file_retry_budget(Duration::from_millis(25), || {
+            for _ in 0..2 {
+                with_plain_file_retry_budget(Duration::from_secs(10), || {
+                    let result: Result<(), _> = retry_open(&mut Duration::from_millis(175), || {
+                        attempts += 1;
+                        Err(OpenFailure::Io(io::Error::from_raw_os_error(32)))
+                    });
+                    assert!(matches!(result, Err(OpenFailure::Io(_))));
+                });
+            }
+        });
+        assert_eq!(attempts, 3);
+    }
 }

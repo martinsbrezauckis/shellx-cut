@@ -12,6 +12,7 @@
 // Callers: topbar/index.tsx (icon), panels/Environment/index.tsx (row).
 import { useEffect, useState } from 'react'
 import { Icon } from '../icons'
+import { IconButton, Segmented } from '../ds/controls'
 import { getTheme, setTheme, THEME_CHANGE_EVENT, type ThemeName } from '../lib/themePref'
 
 export default function ThemeToggle({ variant = 'icon' }: { variant?: 'icon' | 'row' }) {
@@ -32,30 +33,21 @@ export default function ThemeToggle({ variant = 'icon' }: { variant?: 'icon' | '
   const toggle = () => apply(theme === 'light' ? 'dark' : 'light')
 
   if (variant === 'row') {
-    // Labelled segmented control for the settings drawer.
+    // Labelled choice for the settings drawer.
     return (
       <div className="theme-toggle-row" data-cut-theme={theme}>
         <span className="theme-toggle-label">Appearance</span>
-        <div className="theme-seg" role="group" aria-label="Interface theme">
-          <button
-            type="button"
-            className={`theme-seg__btn${theme === 'dark' ? ' theme-seg__btn--on' : ''}`}
-            data-cut-theme-set="dark"
-            aria-pressed={theme === 'dark'}
-            onClick={() => apply('dark')}
-          >
-            <Icon name="themeDark" size={14} /> Dark
-          </button>
-          <button
-            type="button"
-            className={`theme-seg__btn${theme === 'light' ? ' theme-seg__btn--on' : ''}`}
-            data-cut-theme-set="light"
-            aria-pressed={theme === 'light'}
-            onClick={() => apply('light')}
-          >
-            <Icon name="themeLight" size={14} /> Light
-          </button>
-        </div>
+        <Segmented
+          label="Interface theme"
+          mode="toggle"
+          size="sm"
+          value={theme}
+          onChange={(next) => apply(next === 'light' ? 'light' : 'dark')}
+          options={[
+            { value: 'dark', label: 'Dark', icon: <Icon name="themeDark" size={14} />, props: { 'data-cut-theme-set': 'dark' } },
+            { value: 'light', label: 'Light', icon: <Icon name="themeLight" size={14} />, props: { 'data-cut-theme-set': 'light' } },
+          ]}
+        />
       </div>
     )
   }
@@ -63,19 +55,17 @@ export default function ThemeToggle({ variant = 'icon' }: { variant?: 'icon' | '
   // Compact icon button (topbar). Shows the theme you'd switch TO is implied by the
   // CURRENT-state glyph: sun = light active, moon = dark active.
   return (
-    <button
-      type="button"
-      className="tb-btn tb-btn--secondary tb-icon-btn tb-nav"
+    <IconButton
+      variant="quiet"
       data-cut-theme-toggle
       data-cut-theme={theme}
-      aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-      title={theme === 'light' ? 'Light theme — click for dark' : 'Dark theme — click for light'}
+      label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+      tooltip={theme === 'light' ? 'Light theme — click for dark' : 'Dark theme — click for light'}
+      icon={<Icon name={theme === 'light' ? 'themeLight' : 'themeDark'} size={16} />}
       onClick={(e) => {
         e.currentTarget.blur()
         toggle()
       }}
-    >
-      <Icon name={theme === 'light' ? 'themeLight' : 'themeDark'} size={16} />
-    </button>
+    />
   )
 }

@@ -3,12 +3,11 @@
 // human needs presets and duration controls rather than raw verb names. This adds
 // the on-canvas drawing UI plus beginner-facing privacy workflows.
 //
-// SHAPE: a DOCKED side panel, NOT the cd-scrim drawer the other tools use. A scrim
+// SHAPE: a DOCKED side panel, NOT a drawer with a scrim like the other tools. A scrim
 // is a full-screen backdrop with onMouseDown=close, so it would intercept the very
 // first draw gesture on the preview and close the panel — the same reason the
 // Inspector's "Draw region" works only because it lives in the scrim-less rail. So
-// the Mask panel docks at the right (mirroring the cd-* internals: cd-head / cd-body
-// / cd-btn / cd-err) and leaves the preview fully interactive for drawing.
+// the Mask panel docks at the right (a docked Drawer without a scrim) and leaves the preview fully interactive for drawing.
 //
 // FLOW (drawer owns the controls + the verb; the preview owns the geometry):
 //   • On open with a BASE-track video clip selected, it ARMS the preview draw
@@ -22,13 +21,14 @@
 //     (cut:show-composed) so the blurred / pixelated / blacked region is visible.
 //
 // HONEST surfacing: masks render on the BASE (first) video track only (the engine
-// refuses an overlay clip), so a non-base / no selection shows an inline hint and
-// disables Apply. Errors are never swallowed (cd-err). Every control carries a
+// refuses an overlay clip), so with no clip or a non-base clip the drawer's body is
+// ONE sentence (preview.mask-needs-base-clip) and no controls. Errors are never
+// swallowed (a Notice). Every control carries a
 // data-cut-mask-* hook for the Debug API + the full-coverage gate.
 //
 // Callers: App.tsx (activeDrawer === 'mask'). Deps: lib/client (callVerb), Timeline/
 // layout (clip placement → seek), Preview/MaskOverlay (the shared geometry types),
-// ../drawer.css (cd-* internals), ./mask.css (the docked shell + .mk-* overlay).
+// ./mask.css (the docked shell + .mk-* overlay).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { callVerb, type Project } from '../../lib/client'
@@ -36,7 +36,13 @@ import { baseVideoTrackId } from '../../lib/layerStack'
 import { layoutTrack } from '../Timeline/layout'
 import type { MaskShape, MaskGeometry } from '../Preview/MaskOverlay'
 import { Icon } from '../../icons'
-import '../drawer.css'
+import { Button } from '../../ds/controls'
+import { Checkbox, Segmented } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { NumberField, Slider } from '../../ds/inputs'
+import { AvailabilityGroup, availabilitySentence, useControl } from '../../lib/availability'
+import { publishUserActionHint } from '../../lib/userActionFeedback'
 import './mask.css'
 
 export interface MaskDrawerProps {
@@ -96,9 +102,13 @@ export default function MaskDrawer({ project, clipId, playheadMs, onSeek, onClos
   const [invert, setInvert] = useState<boolean>(false)
   const [durationMode, setDurationMode] = useState<DurationMode>('whole')
   const [durationSeconds, setDurationSeconds] = useState<number>(5)
+  // The Seconds field has typed text that is not committed yet (Enter or leaving the field commits it).
+  const [secondsEditing, setSecondsEditing] = useState(false)
   const [geometry, setGeometry] = useState<MaskGeometry | null>(null)
   const [drawNonce, setDrawNonce] = useState(0)
-  const [busy, setBusy] = useState(false)
+  // Which of the two verbs is running (Apply and Remove block each other).
+  const [working, setWorking] = useState<'apply' | 'remove' | null>(null)
+  const busy = working !== null
   const [err, setErr] = useState<string | null>(null)
   const [result, setResult] = useState<Result | null>(null)
 
@@ -116,7 +126,6 @@ export default function MaskDrawer({ project, clipId, playheadMs, onSeek, onClos
   }, [baseTrack])
   const onBase = !!clipId && baseClipIds.has(clipId)
   const clip = onBase ? clipId : null
-  const selectedButNotBase = !!clipId && !onBase
 
   const clipPlacement = useMemo(() => {
     if (!clip || !baseTrack) return null
@@ -134,13 +143,6 @@ export default function MaskDrawer({ project, clipId, playheadMs, onSeek, onClos
   const durationSummary = timedRange
     ? `${(timedRange[0] / 1000).toFixed(1)}s to ${(timedRange[1] / 1000).toFixed(1)}s in this clip`
     : 'Move the playhead inside the selected clip.'
-
-  // Esc closes (docked panel — no scrim to click away).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   // Receive the live geometry the preview overlay draws (verb-ready points + ready).
   useEffect(() => {
@@ -201,13 +203,21 @@ export default function MaskDrawer({ project, clipId, playheadMs, onSeek, onClos
   const clearShape = () => { setGeometry(null); setResult(null); setDrawNonce((n) => n + 1) }
 
   const ready = !!geometry?.ready
-  const canApply = !!clip && ready && !busy && (durationMode === 'whole' || !!timedRange)
+  // Greying (GREYING.md): Apply waits for a drawn region; Apply and Remove block each other while one runs.
+  const applyAnswer = useControl('mask-apply', { 'preview.mask-busy': !!clip && working === 'remove', 'preview.no-region': !!clip && !ready })
+  const removeAnswer = useControl('mask-remove', { 'preview.mask-busy': !!clip && working === 'apply' })
 
   // Apply → edit.add_mask for the whole clip, or edit.redact with range_ms for a
   // privacy mask that starts at the current playhead.
   const apply = useCallback(async () => {
     if (!clip || !geometry?.ready || busy) return
-    setBusy(true); setErr(null); setResult(null)
+    // The playhead moves all the time, so the button stays ready (it would blink
+    // grey) and the refusal after the click says what to do (P6).
+    if (durationMode === 'timed' && !timedRange) {
+      publishUserActionHint('Move the playhead onto the selected clip first.')
+      return
+    }
+    setWorking('apply'); setErr(null); setResult(null)
     try {
       let r
       if (durationMode === 'timed' && timedRange) {
@@ -236,285 +246,264 @@ export default function MaskDrawer({ project, clipId, playheadMs, onSeek, onClos
         }
         r = await callVerb('edit.add_mask', effect !== 'black' ? { ...base, strength } : base)
       }
-      setBusy(false)
+      setWorking(null)
       if (r.ok) {
         setResult({ kind: 'applied', effect, shape: geometry.shape, ops: r.op_ids?.length ?? 0, timed: durationMode === 'timed', rangeMs: timedRange ?? undefined })
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
-        setErr(r.error?.message ?? r.error?.suggested_action ?? r.error?.code ?? 'mask apply failed')
+        setErr(r.error?.message ?? r.error?.suggested_action ?? 'The mask could not be applied. Try again.')
       }
     } catch {
-      setBusy(false)
-      setErr('server unreachable')
+      setWorking(null)
+      setErr('Cut could not be reached. Try again.')
     }
   }, [clip, geometry, busy, durationMode, timedRange, feather, invert, effect, strength])
 
   // Remove any mask on the clip (edit.add_mask{enabled:false}).
   const remove = useCallback(async () => {
     if (!clip || busy) return
-    setBusy(true); setErr(null); setResult(null)
+    setWorking('remove'); setErr(null); setResult(null)
     try {
       const r = await callVerb('edit.add_mask', { clip, enabled: false, rationale: 'mask drawer: clear mask' })
-      setBusy(false)
+      setWorking(null)
       if (r.ok) { setResult({ kind: 'cleared' }); document.dispatchEvent(new CustomEvent('cut:show-composed')) }
-      else setErr(r.error?.message ?? r.error?.code ?? 'could not clear the mask')
+      else setErr(r.error?.message ?? 'The mask could not be removed. Try again.')
     } catch {
-      setBusy(false)
-      setErr('server unreachable')
+      setWorking(null)
+      setErr('Cut could not be reached. Try again.')
     }
   }, [clip, busy])
+
+  // Escape closes the docked drawer, unless the Seconds field is mid-edit (typed text not yet committed): then it only
+  // leaves the field, keeping the number as Enter would, and the next Escape closes.
+  const leave = (reason: string) => {
+    const field = document.activeElement
+    if (reason === 'escape' && secondsEditing && field instanceof HTMLInputElement && field.hasAttribute('data-cut-mask-duration-seconds-input')) {
+      field.blur()
+      return
+    }
+    onClose()
+  }
 
   const drawHint =
     shape === 'polygon'
       ? 'Click on the preview to drop points (3 or more); drag a point to adjust.'
       : 'Drag a region on the preview; drag a corner to resize, the body to move.'
 
+  const actions = clip ? (
+    <div className="mk-actions">
+      <Button
+        variant="primary"
+        icon={<Icon name="mask" size={14} />}
+        data-cut-action="mask-apply"
+        data-cut-mask-apply
+        tooltip="Apply mask to this clip"
+        busy={working === 'apply'}
+        availability={applyAnswer}
+        onClick={() => void apply()}
+      >
+        {working === 'apply' ? 'Applying' : 'Apply mask'}
+      </Button>
+      <Button
+        data-cut-action="mask-remove"
+        data-cut-mask-remove
+        tooltip="Remove the mask from this clip"
+        busy={working === 'remove'}
+        availability={removeAnswer}
+        onClick={() => void remove()}
+      >
+        {working === 'remove' ? 'Removing' : 'Remove mask'}
+      </Button>
+    </div>
+  ) : null
+
   return (
-    <aside
+    <Drawer
+      modal={false}
       className="mk-drawer"
       data-cut-panel="mask"
       data-cut-mask
       data-cut-mask-open="true"
       data-cut-mask-ready={ready ? 'true' : 'false'}
-      role="dialog"
       aria-label="Mask and privacy"
+      title={<><Icon name="mask" size={16} tone="brand" /> Mask / privacy</>}
+      description="Blur, pixelate, or cover part of the selected clip. Draw the area on the preview, then apply it here."
+      closeProps={{ 'data-cut-mask-close': '' }}
+      onClose={leave}
+      footer={actions}
     >
-      <header className="cd-head">
-        <div>
-          <h2 className="cd-title"><Icon name="mask" size={16} tone="brand" /> Mask / privacy</h2>
-          <p className="cd-sub">
-            Blur, pixelate, or cover part of the selected clip. Draw the area on the preview, then apply it here.
-          </p>
-        </div>
-        <button className="cd-btn cd-btn--ghost" data-cut-mask-close onClick={onClose}>Close</button>
-      </header>
+      <div className="mk-body-fields" data-cut-mask-body>
+        {err && <Notice tone="error" live="assertive" data-cut-mask-error>{err}</Notice>}
 
-      <div className="cd-body" data-cut-mask-body>
-        {err && <div className="cd-err" data-cut-mask-error role="alert">{err}</div>}
-
-        {/* Clip status / requirement (mirrors Recipes' "open a project" hint). */}
-        {!clip ? (
-          <p className="cd-note cd-note--warn" data-cut-mask-noclip>
-            {selectedButNotBase
-              ? 'Masks render on the base (first) video track only — select a clip on the base track.'
-              : 'Select a base-track video clip, then draw a region on the preview.'}
-          </p>
-        ) : (
-          <p className="cd-note cd-note--mono" data-cut-mask-clip={clip}>
-            Masking <strong>{clip}</strong> · {drawHint}
-          </p>
-        )}
-
-        {/* QUICK ACTIONS. */}
-        <section className="cd-field" aria-label="Quick mask action">
-          <span className="cd-field-label">Quick action</span>
-          <div className="mk-presets" data-cut-mask-presets>
-            {MASK_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`mk-preset ${preset === p.id ? 'mk-preset--on' : ''}`}
-                data-cut-mask-preset={p.id}
-                aria-pressed={preset === p.id}
-                title={p.hint}
-                onClick={() => applyPreset(p)}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* SHAPE kind. */}
-        <label className="cd-field">
-          <span className="cd-field-label">Shape</span>
-          <div className="cd-seg" data-cut-mask-shape-seg role="group" aria-label="Mask shape">
-            {SHAPES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`cd-seg-btn ${shape === s.id ? 'cd-seg-btn--on' : ''}`}
-                data-cut-mask-shape-kind={s.id}
-                aria-pressed={shape === s.id}
-                onClick={() => changeShape(s.id)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </label>
-
-        {/* Draw status + clear-shape. */}
-        <div className="mk-drawstatus" data-cut-mask-drawstatus={ready ? 'ready' : 'empty'}>
-          <span className={`mk-dot ${ready ? 'mk-dot--on' : ''}`} aria-hidden="true" />
-          <span className="mk-drawstatus-text">
-            {ready ? 'Region drawn — ready to apply' : 'No region yet — draw one on the preview'}
-          </span>
-          <button
-            type="button"
-            className="cd-btn cd-btn--ghost cd-btn--sm"
-            data-cut-mask-clear-shape
-            disabled={!geometry?.points.length}
-            onClick={clearShape}
-            title="Discard the drawn region and start over"
-          >
-            Clear shape
-          </button>
-        </div>
-
-        {/* EFFECT. */}
-        <label className="cd-field">
-          <span className="cd-field-label">Effect</span>
-          <div className="cd-seg" data-cut-mask-effect-seg role="group" aria-label="Mask effect">
-            {EFFECTS.map((eo) => (
-              <button
-                key={eo.id}
-                type="button"
-                className={`cd-seg-btn ${effect === eo.id ? 'cd-seg-btn--on' : ''}`}
-                data-cut-mask-effect={eo.id}
-                aria-pressed={effect === eo.id}
-                onClick={() => changeEffect(eo.id)}
-              >
-                {eo.label}
-              </button>
-            ))}
-          </div>
-        </label>
-
-        {/* STRENGTH (blur/pixelate only — black is a solid censor). */}
-        {effect !== 'black' && (
-          <label className="cd-field">
-            <span className="cd-field-label">
-              Strength <span className="cd-val">{strength} {STRENGTH[effect].unit}</span>
-            </span>
-            <input
-              className="cd-range"
-              type="range"
-              data-cut-mask-strength
-              min={STRENGTH[effect].min}
-              max={STRENGTH[effect].max}
-              step={STRENGTH[effect].step}
-              value={strength}
-              onChange={(e) => { setPreset('custom'); setStrength(Number(e.target.value)) }}
-            />
-          </label>
-        )}
-
-        {/* FEATHER (soft edge, fraction of frame height). */}
-        <label className="cd-field">
-          <span className="cd-field-label">
-            Feather <span className="cd-val">{(feather * 100).toFixed(1)}%</span>
-          </span>
-          <input
-            className="cd-range"
-            type="range"
-            data-cut-mask-feather
-            min={0}
-            max={0.25}
-            step={0.005}
-            value={feather}
-            onChange={(e) => { setPreset('custom'); setFeather(Number(e.target.value)) }}
-          />
-        </label>
-
-        {/* INVERT. */}
-        <label className="cd-toggle" data-cut-mask-invert-field>
-          <input
-            type="checkbox"
-            data-cut-mask-invert
-            checked={invert}
-            onChange={(e) => { setPreset('custom'); setInvert(e.target.checked) }}
-          />
-          <span>Invert — affect everything <em>outside</em> the shape</span>
-        </label>
-
-        {/* DURATION. Whole clip uses edit.add_mask; timed privacy uses edit.redact. */}
-        <section className="cd-field" data-cut-mask-duration aria-label="Mask duration">
-          <span className="cd-field-label">Duration</span>
-          <div className="cd-seg" role="group" aria-label="Mask duration mode">
-            <button
-              type="button"
-              className={`cd-seg-btn ${durationMode === 'whole' ? 'cd-seg-btn--on' : ''}`}
-              data-cut-mask-duration-mode="whole"
-              aria-pressed={durationMode === 'whole'}
-              onClick={() => setDurationMode('whole')}
-            >
-              Whole clip
-            </button>
-            <button
-              type="button"
-              className={`cd-seg-btn ${durationMode === 'timed' ? 'cd-seg-btn--on' : ''}`}
-              data-cut-mask-duration-mode="timed"
-              aria-pressed={durationMode === 'timed'}
-              onClick={() => setDurationMode('timed')}
-            >
-              From playhead
-            </button>
-          </div>
-          {durationMode === 'timed' && (
-            <>
-              <label className="mk-inline-field" data-cut-mask-duration-seconds>
-                <span>Seconds</span>
-                <input
-                  className="cd-input"
-                  data-cut-mask-duration-seconds-input
-                  type="number"
-                  min={0.5}
-                  max={120}
-                  step={0.5}
-                  value={durationSeconds}
-                  onChange={(e) => {
-                    const next = Number(e.target.value)
-                    if (Number.isFinite(next)) setDurationSeconds(clamp(next, 0.5, 120))
-                  }}
-                />
-              </label>
-              <p className="cd-note" data-cut-mask-duration-range>{durationSummary}</p>
-            </>
+        {/* No base-track clip: the drawer's body is ONE sentence (the group's Empty state) and no controls. */}
+        <AvailabilityGroup
+          id="mask-start"
+          conditions={{ 'preview.mask-needs-base-clip': !clip }}
+          blocked="replace"
+          renderEmpty={(answer, line) => (
+            <EmptyState form="rail" variant="no-selection" answer={answer} group={line.group} id={line.id} data-cut-mask-noclip />
           )}
-        </section>
-
-        {/* ACTIONS. */}
-        <div className="mk-actions">
-          <button
-            type="button"
-            className="cd-btn cd-btn--primary"
-            data-cut-mask-apply
-            disabled={!canApply}
-            onClick={() => void apply()}
-            title={!clip ? 'Select a base-track clip first' : !ready ? 'Draw a region on the preview first' : durationMode === 'timed' && !timedRange ? 'Move the playhead inside the selected clip first' : 'Apply mask to this clip'}
-          >
-            {busy ? 'Applying…' : <><Icon name="mask" size={14} /> Apply mask</>}
-          </button>
-          <button
-            type="button"
-            className="cd-btn cd-btn--ghost"
-            data-cut-mask-remove
-            disabled={!clip || busy}
-            onClick={() => void remove()}
-            title="Remove the mask from this clip"
-          >
-            Remove mask
-          </button>
-        </div>
-
-        {/* RESULT — the op landed; the preview now shows the masked region. */}
-        {result && (
-          <div className="cd-result" data-cut-mask-result data-cut-mask-result-kind={result.kind}>
-            <div className="cd-result-head">
-              <Icon name="check" size={16} tone="success" />
-              {result.kind === 'applied'
-                ? `Mask applied — ${result.effect} ${result.shape} region${result.timed && result.rangeMs ? ` · ${(result.rangeMs[0] / 1000).toFixed(1)}s-${(result.rangeMs[1] / 1000).toFixed(1)}s` : ''}${result.ops ? ` · ${result.ops} op${result.ops === 1 ? '' : 's'}` : ''}`
-                : 'Mask cleared from the clip'}
-            </div>
-            <p className="cd-result-foot">
-              {result.kind === 'applied'
-                ? <>The preview is showing the <strong>composed</strong> frame — the region is now {MASK_EFFECT_COPY[result.effect]}.</>
-                : <>The clip is back to its original frame.</>}
+        >
+          <>
+            <p className="mk-clip" data-cut-mask-clip={clip}>
+              Masking <strong>{clip}</strong> · {drawHint}
             </p>
-          </div>
-        )}
+
+            {/* QUICK ACTIONS. */}
+            <section className="mk-field" aria-label="Quick mask action">
+              <span className="mk-field-label">Quick action</span>
+              <div className="mk-presets" data-cut-mask-presets>
+                {MASK_PRESETS.map((p) => (
+                  <Button
+                    key={p.id}
+                    data-cut-mask-preset={p.id}
+                    pressed={preset === p.id}
+                    tooltip={p.hint}
+                    onClick={() => applyPreset(p)}
+                  >
+                    {p.label}
+                  </Button>
+                ))}
+              </div>
+            </section>
+
+            {/* SHAPE kind. */}
+            <div className="mk-field">
+              <span className="mk-field-label">Shape</span>
+              <Segmented
+                label="Mask shape"
+                size="sm"
+                block
+                data-cut-mask-shape-seg
+                value={shape}
+                onChange={(next) => changeShape(next as MaskShape)}
+                options={SHAPES.map((s) => ({ value: s.id, label: s.label, props: { 'data-cut-mask-shape-kind': s.id } }))}
+              />
+            </div>
+
+            {/* Draw status + clear-shape. The sentence is the rule's (one condition, one sentence). */}
+            <div className="mk-drawstatus" data-cut-mask-drawstatus={ready ? 'ready' : 'empty'}>
+              <span className={`mk-dot ${ready ? 'mk-dot--on' : ''}`} aria-hidden="true" />
+              <span className="mk-drawstatus-text">
+                {ready ? 'Region drawn — ready to apply' : availabilitySentence('preview.no-region')}
+              </span>
+              {!!geometry?.points.length && (
+                <Button
+                  size="sm"
+                  data-cut-mask-clear-shape
+                  tooltip="Discard the drawn region and start over"
+                  onClick={clearShape}
+                >
+                  Clear shape
+                </Button>
+              )}
+            </div>
+
+            {/* EFFECT. */}
+            <div className="mk-field">
+              <span className="mk-field-label">Effect</span>
+              <Segmented
+                label="Mask effect"
+                size="sm"
+                block
+                data-cut-mask-effect-seg
+                value={effect}
+                onChange={(next) => changeEffect(next as Effect)}
+                options={EFFECTS.map((eo) => ({ value: eo.id, label: eo.label, props: { 'data-cut-mask-effect': eo.id } }))}
+              />
+            </div>
+
+            {/* STRENGTH (blur/pixelate only — black is a solid censor: hidden by kind). */}
+            {effect !== 'black' && (
+              <Slider
+                label={`Strength ${strength} ${STRENGTH[effect].unit}`}
+                data-cut-mask-strength
+                min={STRENGTH[effect].min}
+                max={STRENGTH[effect].max}
+                step={STRENGTH[effect].step}
+                value={strength}
+                formatValue={(n) => `${n} ${STRENGTH[effect].unit}`}
+                onChange={(n) => { setPreset('custom'); setStrength(n) }}
+              />
+            )}
+
+            {/* FEATHER (soft edge, fraction of frame height). */}
+            <Slider
+              label={`Feather ${(feather * 100).toFixed(1)}%`}
+              data-cut-mask-feather
+              min={0}
+              max={0.25}
+              step={0.005}
+              value={feather}
+              formatValue={(n) => `${(n * 100).toFixed(1)}%`}
+              onChange={(n) => { setPreset('custom'); setFeather(n) }}
+            />
+
+            {/* INVERT. */}
+            <div data-cut-mask-invert-field>
+              <Checkbox
+                label={<>Invert — affect everything <em>outside</em> the shape</>}
+                data-cut-mask-invert
+                checked={invert}
+                onChange={(e) => { setPreset('custom'); setInvert(e.target.checked) }}
+              />
+            </div>
+
+            {/* DURATION. Whole clip uses edit.add_mask; timed privacy uses edit.redact. */}
+            <section className="mk-field" data-cut-mask-duration aria-label="Mask duration">
+              <span className="mk-field-label">Duration</span>
+              <Segmented
+                label="Mask duration mode"
+                size="sm"
+                block
+                value={durationMode}
+                onChange={(next) => setDurationMode(next as DurationMode)}
+                options={[
+                  { value: 'whole', label: 'Whole clip', props: { 'data-cut-mask-duration-mode': 'whole' } },
+                  { value: 'timed', label: 'From playhead', props: { 'data-cut-mask-duration-mode': 'timed' } },
+                ]}
+              />
+              {durationMode === 'timed' && (
+                <>
+                  <div data-cut-mask-duration-seconds>
+                    <NumberField
+                      label="Seconds"
+                      size="sm"
+                      data-cut-mask-duration-seconds-input
+                      min={0.5}
+                      max={120}
+                      step={0.5}
+                      value={durationSeconds}
+                      outOfRange="clamp"
+                      stepper
+                      onDraftChange={() => setSecondsEditing(true)}
+                      onPreview={(next) => { if (Number.isFinite(next)) setDurationSeconds(clamp(next, 0.5, 120)) }}
+                      onCommit={(next) => { setSecondsEditing(false); if (next !== null && Number.isFinite(next)) setDurationSeconds(clamp(next, 0.5, 120)) }}
+                    />
+                  </div>
+                  <p className="mk-note" data-cut-mask-duration-range>{durationSummary}</p>
+                </>
+              )}
+            </section>
+
+            {/* RESULT — the op landed; the preview now shows the masked region. */}
+            {result && (
+              <Notice
+                tone="success"
+                data-cut-mask-result
+                data-cut-mask-result-kind={result.kind}
+                title={result.kind === 'applied'
+                  ? `Mask applied — ${result.effect} ${result.shape} region${result.timed && result.rangeMs ? ` · ${(result.rangeMs[0] / 1000).toFixed(1)}s-${(result.rangeMs[1] / 1000).toFixed(1)}s` : ''}${result.ops ? ` · ${result.ops} op${result.ops === 1 ? '' : 's'}` : ''}`
+                  : 'Mask cleared from the clip'}
+              >
+                {result.kind === 'applied'
+                  ? <>The preview is showing the <strong>composed</strong> frame — the region is now {MASK_EFFECT_COPY[result.effect]}.</>
+                  : <>The clip is back to its original frame.</>}
+              </Notice>
+            )}
+          </>
+        </AvailabilityGroup>
       </div>
-    </aside>
+    </Drawer>
   )
 }

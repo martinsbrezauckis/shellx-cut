@@ -1,5 +1,6 @@
 import { useAvailability } from '../../lib/availability'
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
+import { panelIdOf, TabPanel, Tabs } from '../../ds/controls'
 
 export type RecordingSettingsSection = 'camera' | 'background' | 'timer' | 'timing' | 'quality'
 
@@ -20,50 +21,31 @@ export function RecordingSettingsTabs({ pages }: RecordingSettingsTabsProps) {
   const pause = useAvailability('record.pause')
   const [active, setActive] = useState<RecordingSettingsSection>('camera')
   const id = useId()
-  const tabs = useRef<(HTMLButtonElement | null)[]>([])
-
-  const chooseFromKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const next = event.key === 'ArrowRight' || event.key === 'ArrowDown'
-      ? (index + 1) % SECTIONS.length
-      : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-        ? (index - 1 + SECTIONS.length) % SECTIONS.length
-        : event.key === 'Home' ? 0 : event.key === 'End' ? SECTIONS.length - 1 : null
-    if (next === null) return
-    event.preventDefault()
-    setActive(SECTIONS[next].id)
-    tabs.current[next]?.focus()
-  }
-
   return (
     <div className="rec-settings-tabs">
-      <div className="rec-settings-tabs__list" role="tablist" aria-label="Recording option sections">
-        {SECTIONS.map((section, index) => (
-          <button
-            key={section.id}
-            ref={(element) => { tabs.current[index] = element }}
-            type="button"
-            role="tab"
-            id={`${id}-${section.id}-tab`}
-            aria-controls={`${id}-${section.id}-panel`}
-            aria-selected={active === section.id}
-            tabIndex={active === section.id ? 0 : -1}
-            data-cut-rec-settings-tab={section.id}
-            onClick={() => setActive(section.id)}
-            onKeyDown={(event) => chooseFromKey(event, index)}
-          >{section.id === 'timing' && pause.state === 'absent' ? 'Start & length' : section.label}</button>
-        ))}
-      </div>
+      <Tabs
+        label="Recording option sections"
+        variant="vertical"
+        idBase={id}
+        value={active}
+        onChange={(value) => setActive(value as RecordingSettingsSection)}
+        tabs={SECTIONS.map((section) => ({
+          value: section.id,
+          label: section.id === 'timing' && pause.state === 'absent' ? 'Start & length' : section.label,
+          panelId: panelIdOf(id, section.id),
+          props: { 'data-cut-rec-settings-tab': section.id },
+        }))}
+      />
       {SECTIONS.map((section) => (
-        <section
+        <TabPanel
           key={section.id}
           className="rec-settings-tabs__panel"
-          role="tabpanel"
-          id={`${id}-${section.id}-panel`}
-          aria-labelledby={`${id}-${section.id}-tab`}
+          idBase={id}
+          value={section.id}
+          selected={active === section.id}
           tabIndex={0}
-          hidden={active !== section.id}
           data-cut-rec-settings-panel={section.id}
-        >{pages[section.id]}</section>
+        >{pages[section.id]}</TabPanel>
       ))}
     </div>
   )

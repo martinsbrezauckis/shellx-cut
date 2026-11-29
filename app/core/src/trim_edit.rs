@@ -54,7 +54,10 @@ fn shift(v: u64, d: i64, what: &str, clip: &str) -> Result<u64, CutError> {
                 "{what} of clip '{clip}' would go {}ms before the source start",
                 -n
             ),
-            "reduce the amount — the source has no content before 0",
+            "the requested source position is before the media begins",
+        )
+        .with_suggested_action(
+            "reduce the magnitude of by_ms in edit.slip, edit.roll, or edit.slide",
         )
         .with_clip(clip));
     }
@@ -81,8 +84,9 @@ fn check_tail(project: &Project, m: &MediaClip, new_out: u64) -> Result<(), CutE
                     "clip '{}' would need source up to {new_out}ms but asset '{}' is only {d}ms long",
                     m.id, m.asset
                 ),
-                "reduce the amount — there is no more source material past the asset end",
+                "the source ends before the requested out point",
             )
+            .with_suggested_action("reduce the magnitude of by_ms so edit.slip, edit.roll, or edit.slide stays within the source")
             .with_clip(&m.id));
         }
     }
@@ -101,6 +105,9 @@ fn require_media<'a>(clip: &'a mut Clip, verb: &str) -> Result<&'a mut MediaClip
                     "{verb} works on video/audio media clips (captions are edited via captions.*)"
                 ),
             )
+            .with_suggested_action(
+                "Choose a video or audio clip, or use captions.set_range for a caption.",
+            )
             .with_clip(&id))
         }
     }
@@ -111,8 +118,8 @@ fn require_nonzero(by_ms: i64) -> Result<(), CutError> {
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "by_ms is 0 — nothing to do".to_string(),
-            "pass a positive (later/right) or negative (earlier/left) millisecond amount",
-        ));
+            "a zero millisecond shift leaves the edit unchanged",
+        ).with_suggested_action("pass a nonzero by_ms to edit.slip, edit.roll, or edit.slide; positive moves later and negative earlier"));
     }
     Ok(())
 }
@@ -200,8 +207,9 @@ pub fn roll(
             CutError::new(
                 codes::INVALID_ARGS,
                 format!("no clip-to-clip cut at {at_ms}ms on track '{track_id}'"),
-                "at_ms must be the exact boundary between two adjacent clips (project.state shows durations)",
+                "the selected time is not a boundary between adjacent clips",
             )
+            .with_suggested_action("Use project.state to find a cut between adjacent clips, then pass its time as at_ms to edit.roll.")
         })?
     };
     // Read + validate both sides, then mutate. Clone-then-swap in store.rs makes
@@ -214,7 +222,10 @@ pub fn roll(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("the cut at {at_ms}ms is not between two media clips"),
-                    "roll works on video/audio media clips on both sides of the cut",
+                    "one or both clips at the cut are not video or audio clips",
+                )
+                .with_suggested_action(
+                    "Choose a cut between two video or audio clips for edit.roll.",
                 ))
             }
         };
@@ -228,8 +239,9 @@ pub fn roll(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("the cut at {at_ms}ms carries a crossfade"),
-                "clear the transition first (edit.crossfade {duration_ms: 0}), then roll",
+                "the cut has a crossfade",
             )
+            .with_suggested_action("Clear the transition with edit.crossfade and duration_ms: 0, then call edit.roll again.")
             .with_clip(&r.id));
         }
         let l_new_out = shift(
@@ -248,7 +260,10 @@ pub fn roll(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("roll would make clip '{}' empty", l.id),
-                "reduce the amount — the left clip must keep some content",
+                "the left clip would have no source range after this roll",
+            )
+            .with_suggested_action(
+                "reduce the magnitude of by_ms in edit.roll so the left clip keeps content",
             )
             .with_clip(&l.id));
         }
@@ -256,7 +271,10 @@ pub fn roll(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("roll would make clip '{}' empty", r.id),
-                "reduce the amount — the right clip must keep some content",
+                "the right clip would have no source range after this roll",
+            )
+            .with_suggested_action(
+                "reduce the magnitude of by_ms in edit.roll so the right clip keeps content",
             )
             .with_clip(&r.id));
         }
@@ -312,8 +330,9 @@ pub fn slide_edit(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("clip '{clip_id}' has no neighbor on both sides"),
-                "slide needs an adjacent media clip BEFORE and AFTER (use edit.move otherwise)",
+                "the selected clip has no media clip on one or both sides",
             )
+            .with_suggested_action("choose a clip with a media neighbor on each side for edit.slide, or call edit.move instead")
             .with_clip(clip_id));
         }
         let mid = match &t.clips[idx] {
@@ -322,8 +341,9 @@ pub fn slide_edit(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("'{clip_id}' is not a media clip"),
-                    "slide works on video/audio media clips",
+                    "the selected clip is not a video or audio clip",
                 )
+                .with_suggested_action("Choose a video or audio clip for edit.slide_edit.")
                 .with_clip(clip_id))
             }
         };
@@ -333,7 +353,10 @@ pub fn slide_edit(
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
                     format!("clip '{clip_id}' is not between two media clips"),
-                    "slide's neighbors must both be video/audio media clips",
+                    "one or both neighboring clips are not video or audio clips",
+                )
+                .with_suggested_action(
+                    "Choose a clip between two video or audio clips for edit.slide_edit.",
                 )
                 .with_clip(clip_id))
             }
@@ -347,8 +370,9 @@ pub fn slide_edit(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("a boundary of clip '{clip_id}' carries a crossfade"),
-                "clear the transitions first (edit.crossfade {duration_ms: 0}), then slide",
+                "a moving boundary has a crossfade",
             )
+            .with_suggested_action("Clear the transitions with edit.crossfade and duration_ms: 0, then call edit.slide_edit again.")
             .with_clip(clip_id));
         }
         let l_new_out = shift(
@@ -367,7 +391,10 @@ pub fn slide_edit(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("slide would make clip '{}' empty", l.id),
-                "reduce the amount — the left neighbor must keep some content",
+                "the left neighbor would have no source range after this slide",
+            )
+            .with_suggested_action(
+                "reduce the magnitude of by_ms in edit.slide so the left neighbor keeps content",
             )
             .with_clip(&l.id));
         }
@@ -375,7 +402,10 @@ pub fn slide_edit(
             return Err(CutError::new(
                 codes::INVALID_ARGS,
                 format!("slide would make clip '{}' empty", r.id),
-                "reduce the amount — the right neighbor must keep some content",
+                "the right neighbor would have no source range after this slide",
+            )
+            .with_suggested_action(
+                "reduce the magnitude of by_ms in edit.slide so the right neighbor keeps content",
             )
             .with_clip(&r.id));
         }
@@ -565,6 +595,10 @@ mod tests {
         assert_eq!(
             roll(&mut p, "nope", 5000, 100).unwrap_err().code,
             codes::NOT_FOUND
+        );
+        assert_eq!(
+            roll(&mut p, "v1", 4000, 100).unwrap_err().suggested_action.as_deref(),
+            Some("Use project.state to find a cut between adjacent clips, then pass its time as at_ms to edit.roll.")
         );
         // crossfade at the seam → refuse
         if let Clip::Media(m) = &mut p.tracks[0].clips[1] {

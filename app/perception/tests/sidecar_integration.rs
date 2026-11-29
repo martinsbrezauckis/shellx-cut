@@ -196,7 +196,14 @@ fn render_checks_fall_back_without_optional_python_packages() {
         .success();
     assert!(ok, "test render generation failed");
 
-    let output = std::process::Command::new("python3")
+    let python = match cut_perception::sidecar::python_for_source_tests() {
+        Ok(python) => python,
+        Err(sentence) => {
+            eprintln!("{sentence}");
+            return;
+        }
+    };
+    let output = std::process::Command::new(python)
         .arg("-S")
         .arg(root.join("app/perception/py/instruments.py"))
         .arg(&media)

@@ -68,10 +68,10 @@ impl VoiceoverTakeSession {
         let intent = intent_for(take)?;
         let take_id = take_id(&intent.request_fingerprint);
         let root = CaptureRoot::for_project(project_dir)
-            .map_err(|_| io_error("prepare the project-owned voiceover directory"))?;
+            .map_err(|_| io_error("prepare the project-owned voiceover directory", "Keep the project and recording intact, then report the take request id and failure details."))?;
         if root
             .existing_capture_dir(&take_id)
-            .map_err(|_| io_error("inspect the project-owned voiceover directory"))?
+            .map_err(|_| io_error("inspect the project-owned voiceover directory", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))?
             .is_some()
         {
             let mut journal = VoiceoverTakeJournalFile::open(&root, &take_id)?;
@@ -79,8 +79,8 @@ impl VoiceoverTakeSession {
                 return Err(CutError::new(
                     error_codes::CONFLICT,
                     "voiceover request identity was reused with different input",
-                    "retry with the original request payload or allocate a new request id",
-                ));
+                    "this request id already names a voiceover with different input",
+                ).with_suggested_action("Retry voiceover.start with the original inputs, or give this new take a new request_id."));
             }
             return Ok(VoiceoverTakePreparation::Existing(recover(
                 &mut journal,
@@ -90,12 +90,12 @@ impl VoiceoverTakeSession {
         }
 
         root.create_capture_dir(&take_id)
-            .map_err(|_| io_error("reserve a project-owned voiceover directory"))?;
+            .map_err(|_| io_error("reserve a project-owned voiceover directory", "Check disk space and project folder access; keep the recording intact and report the take request id if the problem continues."))?;
         let state = VoiceoverTakeJournalState::new(intent)?;
         let journal = VoiceoverTakeJournalFile::create_new(&root, &take_id, state)?;
         let wav_path = root
             .capture_file(&take_id, WAV_LEAF)
-            .map_err(|_| io_error("derive the private voiceover WAV leaf"))?;
+            .map_err(|_| io_error("derive the private voiceover WAV leaf", "Keep the project and recording intact, then report the take request id and failure details."))?;
         reject_existing_wav(&wav_path)?;
         Ok(VoiceoverTakePreparation::New(Box::new(Self {
             journal,
@@ -132,7 +132,10 @@ impl VoiceoverTakeSession {
                 return Err(CutError::new(
                     error_codes::CONFLICT,
                     "voiceover bridge claim does not match its admitted request",
-                    "claim playback only for the exact persisted take identity",
+                    "the playback request does not match the saved take",
+                )
+                .with_suggested_action(
+                    "Call voiceover.tick and use the current take request for Preview playback.",
                 ));
             }
             (
@@ -146,12 +149,15 @@ impl VoiceoverTakeSession {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "voiceover bridge claim is not awaiting program playback",
-                "claim a Preview acknowledgement only for the persisted start-playback phase",
+                "the saved take is not waiting for Preview playback",
+            )
+            .with_suggested_action(
+                "Call voiceover.tick and wait for the take to request Preview playback.",
             ));
         }
         let next = bridge_epoch
             .checked_add(1)
-            .ok_or_else(|| io_error("advance the voiceover bridge epoch"))?;
+            .ok_or_else(|| io_error("advance the voiceover bridge epoch", "Keep the project and recording intact, then report the take request id and failure details."))?;
         self.journal.append(VoiceoverTakeJournalEntry::Phase {
             phase,
             bridge_epoch: next,
@@ -181,8 +187,8 @@ impl VoiceoverTakeSession {
         Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover playback acknowledgement is stale or mismatched",
-            "acknowledge the exact latest durable request, fingerprint, and bridge epoch",
-        ))
+            "the Preview reply does not match the current saved take request",
+        ).with_suggested_action("Call voiceover.tick and use the current Preview request before acknowledging playback."))
     }
 
     /// The later Out observation is valid only for the exact bridge epoch
@@ -207,7 +213,10 @@ impl VoiceoverTakeSession {
         Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover Out bridge claim is stale or mismatched",
-            "report Out only for the exact latest Preview request, fingerprint, and epoch",
+            "the Out observation does not match the current recording request",
+        )
+        .with_suggested_action(
+            "Call voiceover.tick and use the current Preview request when reporting Out.",
         ))
     }
 
@@ -253,7 +262,7 @@ impl VoiceoverTakeSession {
         if state.phase != VoiceoverTakePhase::Finalizing {
             return Err(io_error(
                 "record a voiceover terminal only after a durable finalizing phase",
-            ));
+             "Keep the project and recording intact, then report the take request id and failure details."));
         }
         if let Some(artifact) = artifact {
             let facts = artifact_facts(
@@ -266,7 +275,7 @@ impl VoiceoverTakeSession {
                 Some(_) => {
                     return Err(io_error(
                         "voiceover outcome does not match its already-sealed artifact",
-                    ))
+                     "Keep the project and recording intact, then report the take request id and failure details."))
                 }
                 None => self
                     .journal
@@ -333,11 +342,9 @@ fn state_intent_differs(
         || state.intent.start_ms != take.start_ms
         || state.intent.out_ms != take.out_ms
 }
-
 fn take_id(request_fingerprint: &str) -> String {
     format!("{TAKE_PREFIX}{request_fingerprint}")
 }
-
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;

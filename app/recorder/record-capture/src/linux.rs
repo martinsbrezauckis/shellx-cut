@@ -174,7 +174,7 @@ impl Capture for LinuxCapture {
             {
                 Ok(request) => match request
                     .response()
-                    .map_err(|e| cap_err("portal cast response", e))
+                    .map_err(linux_portal::portal_response_error)
                 {
                     Ok(streams) => streams,
                     Err(error) => {

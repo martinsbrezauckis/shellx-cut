@@ -56,7 +56,62 @@ fn camera_test_cpu_model() -> String {
     }
 }
 
-fn dump_camera_undo_failure(before: &EditCameraFrame, restored: &EditCameraFrame) -> String {
+/// First line of `<program> -version`, or why it could not be read.
+fn camera_test_program_version(program: &std::ffi::OsStr) -> String {
+    std::process::Command::new(program)
+        .arg("-version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|text| text.lines().next().map(str::to_owned))
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+fn camera_test_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))[..16].to_owned()
+}
+
+/// Which pixels differ and by how much, in plain counts, so a failure on a
+/// machine nobody can log into still says whether it was one stray channel step
+/// or a whole area.
+fn camera_test_difference_histogram(a: &[u8], b: &[u8]) -> String {
+    let mut buckets = [0_usize; 6]; // 0, 1, 2-4, 5-16, 17-64, >64
+    for (x, y) in a.iter().zip(b) {
+        let d = x.abs_diff(*y);
+        let i = match d {
+            0 => 0,
+            1 => 1,
+            2..=4 => 2,
+            5..=16 => 3,
+            17..=64 => 4,
+            _ => 5,
+        };
+        buckets[i] += 1;
+    }
+    format!(
+        "channel differences: 0={} 1={} 2-4={} 5-16={} 17-64={} >64={}",
+        buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5]
+    )
+}
+
+/// Renders the project that `json` describes once more. The point is to tell
+/// two causes apart on a machine we cannot reach: the renderer giving a different
+/// picture for the SAME project on a second run (then the comparison itself is
+/// not stable there), or the two projects really being different pictures (then
+/// undo did not restore what was shown before the move).
+fn camera_test_rerender(json: &str, dir: &Path, at: u64) -> Result<EditCameraFrame, String> {
+    let project: cut_core::Project =
+        serde_json::from_str(json).map_err(|e| format!("project not readable again: {e}"))?;
+    Ok(edit_camera_frame(&project, dir, at))
+}
+
+fn dump_camera_undo_failure(
+    before: &EditCameraFrame,
+    restored: &EditCameraFrame,
+    dir: &Path,
+    at: u64,
+) -> String {
     let diff = edit_camera_difference(&restored.rgb, &before.rgb);
     let out_dir = std::env::current_exe()
         .ok()
@@ -68,8 +123,81 @@ fn dump_camera_undo_failure(before: &EditCameraFrame, restored: &EditCameraFrame
     let report_path = out_dir.join(format!("camera-hand-placement-{pid}-report.txt"));
     let _ = std::fs::write(&before_path, &before.jpeg);
     let _ = std::fs::write(&restored_path, &restored.jpeg);
+    // Second opinion, taken only now that the comparison has failed: render both
+    // projects again and say what each pair shows.
+    let before_again = camera_test_rerender(&before.project_json, dir, at);
+    let restored_again = camera_test_rerender(&restored.project_json, dir, at);
+    let same = |x: &[u8], y: &[u8]| if x == y { "identical" } else { "DIFFERENT" };
+    let mut second_opinion = vec![
+        format!(
+            "project state before the move and after undo: {}",
+            if before.project_json == restored.project_json {
+                "identical text".to_owned()
+            } else {
+                let at_byte = before
+                    .project_json
+                    .bytes()
+                    .zip(restored.project_json.bytes())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(before.project_json.len().min(restored.project_json.len()));
+                let from = at_byte.saturating_sub(60);
+                format!(
+                    "DIFFERENT text, first difference at byte {at_byte}: before ...{} / restored ...{}",
+                    before.project_json.get(from..(at_byte + 60).min(before.project_json.len())).unwrap_or("?"),
+                    restored.project_json.get(from..(at_byte + 60).min(restored.project_json.len())).unwrap_or("?"),
+                )
+            }
+        ),
+        format!(
+            "picture files: before {} bytes sha {}, restored {} bytes sha {} ({}); decoded pictures sha {} / {}",
+            before.jpeg.len(),
+            camera_test_hash(&before.jpeg),
+            restored.jpeg.len(),
+            camera_test_hash(&restored.jpeg),
+            same(&before.jpeg, &restored.jpeg),
+            camera_test_hash(&before.rgb),
+            camera_test_hash(&restored.rgb),
+        ),
+    ];
+    match (&before_again, &restored_again) {
+        (Ok(b2), Ok(r2)) => {
+            second_opinion.push(format!(
+                "same project rendered a second time: before-project {} (picture files {}), restored-project {} (picture files {})",
+                same(&b2.rgb, &before.rgb),
+                same(&b2.jpeg, &before.jpeg),
+                same(&r2.rgb, &restored.rgb),
+                same(&r2.jpeg, &restored.jpeg),
+            ));
+            second_opinion.push(format!(
+                "second renders compared with each other: {}; {}",
+                same(&b2.rgb, &r2.rgb),
+                camera_test_difference_histogram(&r2.rgb, &b2.rgb)
+            ));
+        }
+        (b, r) => second_opinion.push(format!(
+            "second render not possible: before {:?}, restored {:?}",
+            b.as_ref().err(),
+            r.as_ref().err()
+        )),
+    }
+    second_opinion.push(camera_test_difference_histogram(&restored.rgb, &before.rgb));
+    let centre = (180 * 640 + 320) * 3;
+    second_opinion.push(format!(
+        "pixel (320,180) before {:?} restored {:?}; pixel (0,0) before {:?} restored {:?}",
+        &before.rgb[centre..centre + 3],
+        &restored.rgb[centre..centre + 3],
+        &before.rgb[..3],
+        &restored.rgb[..3],
+    ));
+    second_opinion.push(format!(
+        "engine ffmpeg: {:?} {}; ffmpeg on PATH (reads the pictures back): {}",
+        cut_media::ffmpeg::ffmpeg_bin(),
+        camera_test_program_version(&cut_media::ffmpeg::ffmpeg_bin()),
+        camera_test_program_version(std::ffi::OsStr::new("ffmpeg")),
+    ));
     let full = format!(
         "{diff}\n\
+{}\n\
 saved frames:\n\
   before_move: {}\n\
   restored: {}\n\
@@ -77,6 +205,7 @@ ffmpeg args (before_move): {:?}\n\
 ffmpeg args (restored): {:?}\n\
 project state (before_move): {}\n\
 project state (restored): {}",
+        second_opinion.join("\n"),
         before_path.display(),
         restored_path.display(),
         before.ffmpeg_args,
@@ -305,7 +434,7 @@ async fn camera_manual_placement_case() {
             edit_camera_bounds(&restored.rgb),
             edit_camera_bounds(&before_move.rgb),
             "camera bounds mismatch after undo:\n{}",
-            dump_camera_undo_failure(&before_move, &restored)
+            dump_camera_undo_failure(&before_move, &restored, &s.dir, 1750)
         );
         // Repeated JPEG/source decoding can round a few channels differently.
         // Require identical placement and tight pixel agreement, not byte identity.
@@ -316,7 +445,7 @@ async fn camera_manual_placement_case() {
                 .zip(&before_move.rgb)
                 .all(|(a, b)| a.abs_diff(*b) <= 4),
             "{}",
-            dump_camera_undo_failure(&before_move, &restored)
+            dump_camera_undo_failure(&before_move, &restored, &s.dir, 1750)
         );
         let mean = restored
             .rgb
@@ -328,7 +457,7 @@ async fn camera_manual_placement_case() {
         assert!(
             mean < 0.01,
             "undo mean pixel difference {mean}\n{}",
-            dump_camera_undo_failure(&before_move, &restored)
+            dump_camera_undo_failure(&before_move, &restored, &s.dir, 1750)
         );
     }
     assert!(

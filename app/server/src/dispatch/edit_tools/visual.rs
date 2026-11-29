@@ -218,7 +218,7 @@ pub(in crate::dispatch) async fn grade_save(
         CutError::new(
             error_codes::INVALID_ARGS,
             "no clip given".to_string(),
-            "grade.save snapshots a CLIP's current grade — pass the clip whose look to save",
+            "grade.save has no clip id to read a look from",
         )
         .with_suggested_action("grade.save{clip:\"c1\", name:\"look1\"}")
     })?;
@@ -235,18 +235,22 @@ pub(in crate::dispatch) async fn grade_save(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no clip '{clip_id}' on the timeline"),
-                "clip must be an existing clip id (project.state lists clips)",
+                "the requested clip id is absent from this timeline",
             )
             .with_clip(clip_id)
+            .with_suggested_action(
+                "Call project.state and pass a current graded media clip id to grade.save.",
+            )
         })?;
         let cut_core::Clip::Media(c) = &store.project.track(track_id).expect("track").clips[idx]
         else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("clip '{clip_id}' is not a media clip"),
-                "a grade lives on a media (video) clip",
+                "the selected clip is a gap or caption without a saved video look",
             )
-            .with_clip(clip_id));
+            .with_clip(clip_id)
+            .with_suggested_action("Choose a graded image or video clip from project.state, then call grade.save again."));
         };
         match &c.grade {
             Some(g) => g.clone(),
@@ -424,25 +428,28 @@ fn resolve_clip_asset_path(store: &ProjectStore, id: &str) -> Result<(PathBuf, f
         CutError::new(
             error_codes::NOT_FOUND,
             format!("clip '{id}' not found"),
-            "pass a media clip id that is on the timeline",
+            "the requested clip id is absent from the timeline",
         )
-        .with_suggested_action("check project.state for the clip ids")
+        .with_suggested_action(
+            "Choose a media clip id from project.state, then retry the color adjustment.",
+        )
     })?;
     let clip = &store.project.track(tid).expect("track exists").clips[idx];
     let cut_core::Clip::Media(mc) = clip else {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("'{id}' is not a media clip"),
-            "this verb samples pixels — gaps / caption clips have none",
+            "the selected clip is a gap or caption and has no video picture to sample",
         )
-        .with_clip(id));
+        .with_clip(id)
+        .with_suggested_action("Choose an image or video clip id from project.state for edit.color_match or edit.auto_balance."));
     };
     let asset = store.project.assets.get(&mc.asset).ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
             format!("asset {} for clip '{id}' is missing", mc.asset),
-            "the clip's source asset is not in the project",
-        )
+            "the clip refers to media that this project no longer lists",
+        ).with_suggested_action("Choose another media clip from project.state, or restore a project copy that still contains this clip's source media.")
     })?;
     let mut path = PathBuf::from(&asset.path);
     if path.is_relative() {
@@ -702,23 +709,28 @@ pub(in crate::dispatch) async fn edit_matte(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("clip '{}' not found", a.clip),
-                "pass a media clip id on a video track",
-            )
+                "the requested clip id is absent from the timeline",
+            ).with_suggested_action("Choose a media clip id on a video track from project.state, then retry edit.matte.")
         })?;
-        let clip = &store.project.track(tid).expect("track exists").clips[idx];
+        let track = store.project.track(tid).expect("track exists");
+        cut_core::locked_track::require_unlocked(track)?;
+        let clip = &track.clips[idx];
         let cut_core::Clip::Media(mc) = clip else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{}' is not a media clip", a.clip),
-                "matte applies to media clips",
+                "the selected clip is a gap or caption without a video picture",
+            )
+            .with_suggested_action(
+                "Choose an image or video clip id from project.state for edit.matte.",
             ));
         };
         let asset = store.project.assets.get(&mc.asset).ok_or_else(|| {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("asset {} for clip '{}' is missing", mc.asset, a.clip),
-                "the clip's source asset is not in the project",
-            )
+                "the clip refers to media that this project no longer lists",
+            ).with_suggested_action("Choose another image or video clip from project.state, or restore a project copy with this clip's source media before edit.matte.")
         })?;
         // A replacement background is a render input, so validate its declared
         // kind before the subject's expensive alpha bake. `remove` deliberately
@@ -730,8 +742,8 @@ pub(in crate::dispatch) async fn edit_matte(
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "matte replace needs a background",
-                        "pass bg:{type:'color', color:'…'} or bg:{type:'asset', asset:'…'} when mode is replace",
-                    ));
+                        "replace mode has no background color or asset",
+                    ).with_suggested_action("Pass bg with type color and a color value, or type asset and an imported asset id, to edit.matte."));
                 }
                 Some(cut_core::MatteBg::Asset {
                     asset: background_id,
@@ -740,8 +752,8 @@ pub(in crate::dispatch) async fn edit_matte(
                         CutError::new(
                             error_codes::NOT_FOUND,
                             format!("matte background asset {background_id} not found"),
-                            "import an image or video to use it behind the matted subject",
-                        )
+                            "the background asset id is absent from this project",
+                        ).with_suggested_action("Import an image or video with media.import, then pass its asset id as edit.matte bg.asset.")
                     })?;
                     let kind = background
                         .probe
@@ -754,8 +766,8 @@ pub(in crate::dispatch) async fn edit_matte(
                             format!(
                                 "matte background asset {background_id} is not an image or video"
                             ),
-                            "choose an imported image or video for a replacement background",
-                        ));
+                            "the chosen background asset is not identified as an image or video",
+                        ).with_suggested_action("Choose an imported image or video asset id from project.state for edit.matte bg.asset."));
                     }
                 }
                 Some(cut_core::MatteBg::Color { .. }) => {}
@@ -1122,7 +1134,8 @@ pub(in crate::dispatch) async fn edit_auto_zoom(
                 error_codes::INVALID_ARGS,
                 "this recording has its own zooms: use screen_record.zoom_*",
                 "auto_zoom would zoom an already zoomed picture",
-            ));
+            )
+            .with_suggested_action("call screen_record.zoom_list for this recording, then change its zooms with screen_record.zoom_set instead of edit.auto_zoom"));
         }
     }
     let intensity = a
@@ -1135,9 +1148,10 @@ pub(in crate::dispatch) async fn edit_auto_zoom(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown trigger '{trigger}'"),
-            "trigger must be \"energy\" (loudness peaks) or \"transcript\" (sentence starts)",
+            "the requested zoom trigger is neither loudness peaks nor sentence starts",
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action("Pass trigger as energy or transcript to edit.auto_zoom."));
     }
 
     // Resolve the clip's source facts + load its perception report (read lock; no
@@ -1156,19 +1170,24 @@ pub(in crate::dispatch) async fn edit_auto_zoom(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("clip '{}' not found", a.clip),
-                "pass a media clip id that is on the timeline",
+                "the requested clip id is absent from the timeline",
             )
             .with_clip(&a.clip)
-            .with_suggested_action("check project.state for the clip ids")
+            .with_suggested_action(
+                "Choose a media clip id from project.state, then retry edit.auto_zoom.",
+            )
         })?;
         let clip = &store.project.track(tid).expect("track exists").clips[idx];
         let cut_core::Clip::Media(mc) = clip else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{}' is not a media clip", a.clip),
-                "auto_zoom animates a video clip's scale — gaps / caption clips have no picture",
+                "the selected clip is a gap or caption without a video picture to zoom",
             )
-            .with_clip(&a.clip));
+            .with_clip(&a.clip)
+            .with_suggested_action(
+                "Choose a video media clip id from project.state for edit.auto_zoom.",
+            ));
         };
         let speed = if mc.speed > 0.0 { mc.speed } else { 1.0 };
         let facts = ClipFacts {
@@ -1395,8 +1414,8 @@ pub(in crate::dispatch) async fn edit_redact(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "edit.redact track must be a motion-track array",
-                "use track_faces:false to disable face tracking; `track` is reserved for [{t_ms,cx,cy}] motion points",
-            ));
+                "track was supplied as a value other than a motion-point list",
+            ).with_suggested_action("Pass track as a list of {t_ms,cx,cy} points to edit.redact, or set track_faces to false to disable face tracking."));
         }
         let (project, _edl, _dir, _at) = snapshot(state).await?;
         let (track_id, idx) = project
@@ -1406,17 +1425,19 @@ pub(in crate::dispatch) async fn edit_redact(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no clip '{}'", fa.clip),
-                    "clip ids come from project.state",
+                    "the requested clip id is absent from this timeline",
                 )
                 .with_clip(&fa.clip)
+                .with_suggested_action("Choose an image or video clip id from project.state for edit.redact face tracking.")
             })?;
         let cut_core::Clip::Media(c) = &project.track(&track_id).unwrap().clips[idx] else {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{}' is not a media clip", fa.clip),
-                "faces reads the clip's source pixels",
+                "the selected clip is a gap or caption without faces to track",
             )
-            .with_clip(&fa.clip));
+            .with_clip(&fa.clip)
+            .with_suggested_action("Choose an image or video clip id from project.state for edit.redact face tracking."));
         };
         let speed = if c.speed > 0.0 { c.speed } else { 1.0 };
         let src_in = c.src_in_ms;
@@ -1529,17 +1550,21 @@ pub(in crate::dispatch) async fn edit_redact(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no clip '{}'", oa.clip),
-                "clip ids come from project.state",
+                "the requested clip id is absent from this timeline",
             )
             .with_clip(&oa.clip)
+            .with_suggested_action("Choose an image or video clip id from project.state for edit.redact text detection.")
         })?;
     let cut_core::Clip::Media(c) = &project.track(&track_id).unwrap().clips[idx] else {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("'{}' is not a media clip", oa.clip),
-            "ocr_auto reads the clip's source pixels",
+            "the selected clip is a gap or caption without a video picture to read",
         )
-        .with_clip(&oa.clip));
+        .with_clip(&oa.clip)
+        .with_suggested_action(
+            "Choose an image or video clip id from project.state for edit.redact text detection.",
+        ));
     };
     let speed = if c.speed > 0.0 { c.speed } else { 1.0 };
     let src_at = c.src_in_ms + (at_ms as f64 * speed).round() as u64;

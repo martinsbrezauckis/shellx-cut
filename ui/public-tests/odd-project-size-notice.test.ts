@@ -22,8 +22,6 @@ for (const [message, expected] of [
 import { runVideoPreflightAction } from '../src/topbar/videoPreflight'
 import {
   changeSizeLabel,
-  evenSizeFromAction,
-  ODD_PROJECT_SIZE,
   ODD_PROJECT_SIZE_EVENT,
   oddProjectSize,
   oddSizeMessage,
@@ -39,16 +37,14 @@ assert.equal(
   oddSizeMessage(odd!),
   'This project is 641x361, but video exports need an even width and height. Change it to 640x360 before exporting.',
 )
-assert.deepEqual(evenSizeFromAction('project.format {"width":640,"height":360}'), { evenWidth: 640, evenHeight: 360 })
-assert.equal(evenSizeFromAction('use 640x360'), null)
-assert.equal(evenSizeFromAction('project.format {"width":641,"height":360}'), null, 'never an odd target')
 
 // On opening an odd project the notice is there, with exactly one fix button.
 const html = renderToStaticMarkup(createElement(OddProjectSizeNotice, { settings: { width: 641, height: 361 } }))
 assert.match(html, /data-cut-odd-size-notice="open"/)
 assert.match(html, /This project is 641x361, but video exports need an even width and height\./)
 assert.equal((html.match(/data-cut-action="odd-size-change"/g) ?? []).length, 1)
-assert.match(html, /<button type="button" data-cut-action="odd-size-change">Change project to 640x360<\/button>/)
+assert.match(html, /data-cut-action="odd-size-change"[^>]*>(?:<[^>]+>)*Change project to 640x360</)
+assert.match(html, /ds-notice--banner/, 'the notice is a banner, not a floating box')
 assert.match(html, /data-cut-action="odd-size-dismiss"/)
 // An even project shows nothing.
 assert.equal(renderToStaticMarkup(createElement(OddProjectSizeNotice, { settings: { width: 640, height: 360 } })), '')
@@ -61,7 +57,7 @@ g.CustomEvent = class { type: string; detail: unknown; constructor(type: string,
 const refusal = {
   ok: false,
   error: {
-    code: ODD_PROJECT_SIZE,
+    code: 'odd_project_size',
     message: 'This project is 641x361, but video exports need an even width and height. Change the project to 640x360',
     cause: 'video is exported as 4:2:0',
     suggested_action: 'project.format {"width":640,"height":360}',
@@ -72,7 +68,7 @@ const r = await callVerb('render.final', {})
 assert.equal(r.ok, false)
 assert.equal(seen.length, 1)
 assert.equal(seen[0].type, ODD_PROJECT_SIZE_EVENT)
-assert.equal((seen[0].detail as { code: string }).code, ODD_PROJECT_SIZE)
+assert.equal((seen[0].detail as { code: string }).code, 'odd_project_size')
 // Other refusals get general persistent feedback, not another odd-size notice.
 g.fetch = async () => ({ json: async () => ({ ok: false, error: { code: 'invalid_args', message: 'x', cause: 'y' } }) })
 await callVerb('render.final', {})

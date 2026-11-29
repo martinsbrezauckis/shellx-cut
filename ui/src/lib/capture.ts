@@ -1,19 +1,16 @@
 // capture.ts — in-app screenshot capture for the ui.screenshot verb
 // (UI contract: "ui.screenshot is a verification PRIMITIVE, not a nice-to-have").
 //
-// Role: when the server relays a screenshot_request over WS (events.ts), this
-// module captures the app root with html-to-image (MIT, DOM→SVG→canvas) and
-// returns a base64 PNG. DOM-capture libs cannot rasterize <video> elements
-// (they serialize the DOM into an SVG foreignObject — the live video frame is
-// not part of the DOM text), so every visible <video> is composited on top
-// from its live pixels via canvas drawImage, honoring object-fit: contain
-// letterboxing. Anything composited (or failed) is reported in `notes` —
-// UI contract: "never silently omit content".
+// Role: when the server relays a screenshot request, capture a detached copy
+// of the page. Decoded media and repaired backgrounds are inserted into that
+// copy so the browser paints controls, overlays and clipping in page order.
+// Missing media and repairs are reported in notes.
 //
 // getDisplayMedia is explicitly NOT used (UI contract — breaks headless-adjacent
 // flows). Callers: events.ts (screenshot_request handler). Deps: html-to-image.
 
-import { toSvg } from 'html-to-image'
+import { mediaSvg } from './captureClone'
+import { atPreviewTime, previewContentRect, previewFrameUnverified } from './capturePreviewFrame'
 import { OpaqueMediaCovers } from './captureOpaque'
 import { TOTAL_BUDGET_MS, backgroundNotes, collectBackgrounds, repairBackgrounds } from './captureBackgrounds'
 
@@ -34,6 +31,7 @@ export interface CaptureResult {
   png_base64: string
   /** Human/agent-readable caveats: composited videos, skipped elements. */
   notes: string[]
+  preview_frame_unverified?: boolean
 }
 
 /** Pipeline stage a capture failure is attributed to (structured error
@@ -90,29 +88,13 @@ export function describeCaptureError(err: unknown): { stage: string; message: st
 }
 
 /**
- * Compute the painted content box of a video letterboxed by
- * `object-fit: contain` inside `rect` (the element's border box).
- * Returns the on-screen x/y/w/h of the actual video pixels.
- */
-function containBox(
-  rect: DOMRect,
-  videoW: number,
-  videoH: number,
-): { x: number; y: number; w: number; h: number } {
-  if (videoW <= 0 || videoH <= 0) return { x: rect.x, y: rect.y, w: rect.width, h: rect.height }
-  const scale = Math.min(rect.width / videoW, rect.height / videoH)
-  const w = videoW * scale
-  const h = videoH * scale
-  return { x: rect.x + (rect.width - w) / 2, y: rect.y + (rect.height - h) / 2, w, h }
-}
-
-/**
  * Wait (bounded) for a video to have a decodable current frame — a seek may
  * be in flight exactly when the screenshot lands. Resolves true when
- * readyState reaches HAVE_CURRENT_DATA, false on timeout.
+ * readyState reaches HAVE_CURRENT_DATA and the seek has finished, false on timeout.
  */
 function awaitFrame(video: HTMLVideoElement, timeoutMs = 600): Promise<boolean> {
-  if (video.readyState >= 2) return Promise.resolve(true)
+  const ready = () => video.readyState >= 2 && !video.seeking
+  if (ready()) return Promise.resolve(true)
   return new Promise((resolve) => {
     const done = (ok: boolean) => {
       video.removeEventListener('loadeddata', onReady)
@@ -120,22 +102,34 @@ function awaitFrame(video: HTMLVideoElement, timeoutMs = 600): Promise<boolean> 
       clearTimeout(timer)
       resolve(ok)
     }
-    const onReady = () => done(video.readyState >= 2)
-    const timer = setTimeout(() => done(video.readyState >= 2), timeoutMs)
+    const onReady = () => { if (ready()) done(true) }
+    const timer = setTimeout(() => done(ready()), timeoutMs)
     video.addEventListener('loadeddata', onReady)
     video.addEventListener('seeked', onReady)
   })
 }
 
-/**
- * Capture the app root (#root) to a PNG.
- *
- * Pipeline: html-to-image toCanvas (pixelRatio 1 — agent eyes need truth,
- * not retina weight) → composite each visible, ready <video> from its live
- * frame → toDataURL → strip prefix. Throws only when the root capture itself
- * fails; per-video failures degrade to a note (content visibly missing is
- * better than no screenshot, and the note says exactly what is missing).
- */
+/** The paused front video must have reached the source time for the playhead. */
+function previewTimeReady(video: HTMLVideoElement, currentMs = video.currentTime * 1000): boolean {
+  if (!video.hasAttribute('data-cut-video')) return true
+  const stage = video.closest<HTMLElement>('[data-cut-preview-surface]')
+  if (!stage) return false
+  const rate = Number(stage.dataset.cutPreviewRate)
+  if (!Number.isFinite(rate)) return false
+  if (rate !== 0) return true
+  const target = stage.dataset.cutPreviewSourceMs
+  const frame = stage.dataset.cutPreviewFrameMs
+  return target !== undefined && frame !== undefined && atPreviewTime(currentMs, Number(target), Number(frame))
+}
+
+async function awaitPreviewTime(video: HTMLVideoElement, deadline: number): Promise<boolean> {
+  while (performance.now() < deadline) {
+    if (!video.seeking && video.readyState >= 2 && previewTimeReady(video)) return true
+    await new Promise(resolve => setTimeout(resolve, Math.min(40, Math.max(0, deadline - performance.now()))))
+  }
+  return !video.seeking && video.readyState >= 2 && previewTimeReady(video)
+}
+
 /** 1×1 transparent PNG — the fallback an inlined <img> rasterizes to when its
  * real source can't be fetched. Without it, html-to-image REJECTS the whole
  * capture on a single failed image load ([object Event]) — one broken poster
@@ -143,27 +137,29 @@ function awaitFrame(video: HTMLVideoElement, timeoutMs = 600): Promise<boolean> 
 const TRANSPARENT_PX =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-function loadTempImage(url: string): Promise<HTMLImageElement> {
+function loadTempImage(img: HTMLImageElement, url: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const img = new Image()
     img.crossOrigin = 'anonymous'
     img.decoding = 'async'
     img.onload = () => {
-      void img.decode().catch(() => {}).then(() => resolve(img))
+      void img.decode().catch(() => {}).then(() => resolve())
     }
-    img.onerror = (ev) => reject(ev)
+    // An iframe's Event is from another realm; normalize it before teardown.
+    img.onerror = (ev) => reject(new Error(typeof ev === 'string' ? ev : `${ev.type || 'error'} event on <img> while decoding the app picture`))
     img.src = url
   })
 }
 
 async function rasterizeRootToCanvas(
   root: HTMLElement,
-  skipImgs: Set<HTMLImageElement>,
+  skipped: Set<Element>,
+  frames: Map<HTMLVideoElement | HTMLImageElement, string>,
+  backgrounds?: Map<Element, string>,
 ): Promise<HTMLCanvasElement> {
-  // Keep data:image/svg+xml URI so <foreignObject> stays same-origin (blob: SVG
-  // URLs taint the destination canvas in Chromium), and release the temporary
-  // Image element immediately after drawing onto the capture canvas.
-  const svgDataUrl = await toSvg(root, {
+  // Keep data: SVGs origin-clean; blob: foreignObject pictures taint canvases.
+  // Decode in a short-lived same-origin document: WebKit otherwise retains the
+  // SVG's foreignObject document in the editor after the Image source is cleared.
+  const svgDataUrl = await mediaSvg(root, frames, {
     pixelRatio: 1,
     backgroundColor: '#0a0a0a', // --bg; SVG rasterization defaults transparent
     // html-to-image keeps every fetched resource in a module-level cache keyed
@@ -175,24 +171,36 @@ async function rasterizeRootToCanvas(
     includeQueryParams: true,
     // Belt: a failed image fetch falls back to a transparent pixel.
     imagePlaceholder: TRANSPARENT_PX,
-    // Braces: <video>, <audio>, <source>, <track>, and EVERY <img> are
-    // excluded from the SVG path (video/img live pixels are composited below;
-    // cloning active audio/source nodes causes html-to-image/Blink to retain
-    // detached MediaPlayer pipelines and full cloned DOM subtrees).
+    // Exclude unavailable media and active audio/source nodes; the latter can
+    // retain detached playback pipelines when cloned.
     filter: (el) =>
-      !(el instanceof HTMLVideoElement)
+      !(skipped.has(el))
       && !(el instanceof HTMLAudioElement)
       && !(el instanceof HTMLSourceElement)
-      && !(el instanceof HTMLTrackElement)
-      && !(el instanceof HTMLImageElement && skipImgs.has(el)),
-  })
+      && !(el instanceof HTMLTrackElement),
+  }, backgrounds)
+  // Only WebKit needs the isolated SVG decoder; other engines keep the
+  // ordinary image path.
+  const webkit = typeof navigator !== 'undefined' && /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent)
+  const decoder = webkit ? document.createElement('iframe') : null
+  if (decoder) {
+    decoder.setAttribute('aria-hidden', 'true')
+    decoder.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;pointer-events:none'
+  }
   let img: HTMLImageElement | null = null
+  let canvas: HTMLCanvasElement | null = null
   try {
-    img = await loadTempImage(svgDataUrl)
+    if (decoder) {
+      document.body.appendChild(decoder)
+      const decodingDocument = decoder.contentDocument
+      if (!decodingDocument) throw new Error('the picture decoding view is unavailable')
+      img = decodingDocument.createElement('img')
+    } else img = new Image()
+    await loadTempImage(img, svgDataUrl)
     const rect = root.getBoundingClientRect()
     const w = Math.max(1, Math.round(img.naturalWidth || rect.width))
     const h = Math.max(1, Math.round(img.naturalHeight || rect.height))
-    const canvas = document.createElement('canvas')
+    canvas = document.createElement('canvas')
     canvas.width = w
     canvas.height = h
     const ctx = canvas.getContext('2d')
@@ -202,38 +210,100 @@ async function rasterizeRootToCanvas(
       ctx.drawImage(img, 0, 0, w, h)
     }
     return canvas
+  } catch (error) {
+    if (canvas) { canvas.width = 0; canvas.height = 0 }
+    throw error
   } finally {
     if (img) {
       img.onload = null
       img.onerror = null
       img.src = ''
+      img.remove()
     }
+    decoder?.remove()
   }
 }
 
 export async function captureApp(): Promise<CaptureResult> {
-  const root = document.getElementById('root')
-  if (!root) throw new CaptureError('root-missing', 'app root #root not found')
+  const appRoot = document.getElementById('root')
+  if (!appRoot) throw new CaptureError('root-missing', 'app root #root not found')
+  // Floating menus and drawers live beside the app root. Include their shared
+  // layer when it has content, so the page picture does not silently omit it.
+  const layers = document.querySelector('[data-ds-layer-root]')
+  const root = layers?.childElementCount ? document.body : appRoot
   const notes: string[] = []
 
-  // An <img> that isn't fully loaded-and-valid makes html-to-image REJECT the
-  // whole capture on its onerror ([object Event]) — the Preview poster requests
-  // /api/frame, which returns 422 when no frame can be composed at the current
-  // playhead (over a gap / past the end). ONE such poster would blind the agent
-  // entirely. So EXCLUDE every <img> that is not complete-with-pixels from the
-  // SVG serialization (filter) and instead composite the VALID ones from their
-  // own pixels onto the canvas below — a valid frame still shows, a broken/
-  // pending one goes blank + a note (UI contract: never silently omit, never blind).
-  const skipImgs = new Set<HTMLImageElement>()
-  const validImgs: Array<{ img: HTMLImageElement; opacity: number }> = []
+  // Snapshot visible decoded media at its natural size. The detached copy
+  // applies its original fit, transforms, clipping and page stacking.
+  const skipped = new Set<Element>()
+  const frames = new Map<HTMLVideoElement | HTMLImageElement, string>()
+  const previewSamples: Array<{ rect: DOMRect, pixels: Uint8ClampedArray, width: number, height: number, fit: string, position: string, media: HTMLVideoElement | HTMLImageElement, src: string, sampledTimeMs: number, front: boolean }> = []
+  let previewUnverified = false
+  const frameDeadline = performance.now() + 1200
   const view = root.ownerDocument.defaultView
-  for (const img of Array.from(root.querySelectorAll('img'))) {
-    if (!img.getAttribute('src')) continue
-    skipImgs.add(img) // always skip in the SVG path (we composite or note it)
-    const opacity = view ? visibleOpacity(img, root, view) : 1
-    if (opacity <= 0) continue
-    if (img.complete && img.naturalWidth > 0) validImgs.push({ img, opacity })
-    else notes.push(`poster image not ready/failed (${img.getAttribute('src')}) — region left blank`)
+  for (const media of Array.from(root.querySelectorAll('video, img'))) {
+    if (!(media instanceof HTMLVideoElement) && !(media instanceof HTMLImageElement)) continue
+    const rect = media.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || (view && visibleOpacity(media, root, view) <= 0)) {
+      skipped.add(media)
+      continue
+    }
+    const isPreview = !!media.closest('[data-cut-preview-surface]')
+    if (media instanceof HTMLVideoElement && !(await awaitFrame(media, Math.max(0, Math.min(600, frameDeadline - performance.now()))))) {
+      if (isPreview) previewUnverified = true
+      skipped.add(media)
+      notes.push(`video ${media.currentSrc || '(no src)'} had no decoded frame — region left blank`)
+      continue
+    }
+    if (media instanceof HTMLImageElement && (!media.complete || !media.naturalWidth)) {
+      if (isPreview) previewUnverified = true
+      skipped.add(media)
+      if (media.getAttribute('src')) notes.push(`poster image not ready/failed (${media.getAttribute('src')}) — region left blank`)
+      continue
+    }
+    if (isPreview && media instanceof HTMLVideoElement && performance.now() < frameDeadline) {
+      await new Promise<void>((resolve) => {
+        let finished = false
+        const done = () => { if (!finished) { finished = true; clearTimeout(timer); resolve() } }
+        const timer = setTimeout(done, Math.min(100, Math.max(0, frameDeadline - performance.now())))
+        requestAnimationFrame(() => requestAnimationFrame(done))
+      })
+    }
+    if (isPreview && media instanceof HTMLVideoElement && !(await awaitPreviewTime(media, frameDeadline))) {
+      skipped.add(media)
+      previewUnverified = true
+      notes.push('The preview frame was still changing while the picture was taken.')
+      continue
+    }
+    const width = media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth
+    const height = media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight
+    const frame = document.createElement('canvas')
+    frame.width = width; frame.height = height
+    try {
+      const frameContext = frame.getContext('2d')
+      if (!frameContext || !width || !height) throw new Error('picture is not ready')
+      frameContext.drawImage(media, 0, 0)
+      frames.set(media, frame.toDataURL('image/png'))
+      if (isPreview) {
+        const sample = document.createElement('canvas')
+        sample.width = 16; sample.height = 16
+        try {
+          const sampleContext = sample.getContext('2d')
+          if (!sampleContext) throw new Error('preview picture could not be checked')
+          sampleContext.drawImage(frame, 0, 0, 16, 16)
+          previewSamples.push({ rect, pixels: sampleContext.getImageData(0, 0, 16, 16).data, width, height, fit: getComputedStyle(media).objectFit, position: getComputedStyle(media).objectPosition, media, src: media.currentSrc, sampledTimeMs: media instanceof HTMLVideoElement ? media.currentTime * 1000 : 0, front: media.hasAttribute('data-cut-video') })
+        } finally {
+          sample.width = 0; sample.height = 0
+        }
+      }
+    } catch (error) {
+      if (isPreview) previewUnverified = true
+      frames.delete(media)
+      skipped.add(media)
+      notes.push(`media picture could not be captured: ${String(error)} — region left blank`)
+    } finally {
+      frame.width = 0; frame.height = 0
+    }
   }
 
   const backgroundDeadlineAt = performance.now() + TOTAL_BUDGET_MS
@@ -245,90 +315,195 @@ export async function captureApp(): Promise<CaptureResult> {
   // rethrow structured so the verb error names the stage + failing resource.
   let canvas: HTMLCanvasElement
   try {
-    canvas = await rasterizeRootToCanvas(root, skipImgs)
+    canvas = await rasterizeRootToCanvas(root, skipped, frames)
   } catch (err) {
     throw new CaptureError('dom-rasterize', captureFailureDetail(err))
   }
 
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new CaptureError('canvas-context', '2d context unavailable on capture canvas')
-  const rootRect = root.getBoundingClientRect()
-  const origin = { x: rootRect.x, y: rootRect.y }
-  const covers = new OpaqueMediaCovers(backgroundDeadlineAt)
-
-  // CSS background images (the media-bin thumbnail, the timeline filmstrip) go
-  // through the same SVG pass, which some web views cannot rasterize: check each
-  // one against the capture, redraw a blank one, and report what was redrawn or
-  // missing (never a silent black box).
   try {
-    const report = await repairBackgrounds(ctx, backgrounds.elements, { x: rootRect.x, y: rootRect.y }, canvas.width / Math.max(1, rootRect.width), {
-      deadlineAt: backgroundDeadlineAt,
-      collectionPartial: backgrounds.partial,
-      covers,
-    })
-    notes.push(...backgroundNotes(report))
-  } catch (e) {
-    notes.push(`CSS background images could not be checked: ${String(e)}`)
-  }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new CaptureError('canvas-context', '2d context unavailable on capture canvas')
+    const rootRect = root.getBoundingClientRect()
+    const covers = new OpaqueMediaCovers(backgroundDeadlineAt)
 
-  for (const video of Array.from(root.querySelectorAll('video'))) {
-    const rect = video.getBoundingClientRect()
-    const opacity = view ? visibleOpacity(video, root, view) : 1
-    // Invisible, hidden standby/preroll, or zero-size videos contribute
-    // nothing — skip before awaiting frames so standby slots don't warn or overwrite.
-    if (rect.width <= 0 || rect.height <= 0 || opacity <= 0) continue
-    if (!(await awaitFrame(video))) {
-      notes.push(`video ${video.currentSrc || '(no src)'} had no decoded frame — region left blank`)
-      continue
-    }
-    const box = containBox(rect, video.videoWidth, video.videoHeight)
-    ctx.save()
+    // CSS background images (the media-bin thumbnail, the timeline filmstrip) go
+    // through the same SVG pass, which some web views cannot rasterize: check each
+    // one against the capture, redraw a blank one, and report what was redrawn or
+    // missing (never a silent black box).
+    const repaired = new Map<Element, string>()
     try {
-      covers.clip(ctx, video, box, origin)
-      if (opacity < 1) ctx.globalAlpha *= opacity
-      // Same-origin proxy media served by cutd — not tainted, drawable.
-      ctx.drawImage(video, box.x - rootRect.x, box.y - rootRect.y, box.w, box.h)
-      notes.push(`composited live <video> frame at ${Math.round(box.w)}x${Math.round(box.h)} (DOM-capture cannot rasterize video)`)
+      const report = await repairBackgrounds(ctx, backgrounds.elements, { x: rootRect.x, y: rootRect.y }, canvas.width / Math.max(1, rootRect.width), {
+        deadlineAt: backgroundDeadlineAt,
+        collectionPartial: backgrounds.partial,
+        covers,
+        onRepair: (element, picture) => repaired.set(element, picture),
+      })
+      notes.push(...backgroundNotes(report))
+      if (repaired.size) {
+        const redrawn = await rasterizeRootToCanvas(root, skipped, frames, repaired)
+        canvas.width = 0; canvas.height = 0
+        canvas = redrawn
+      }
     } catch (e) {
-      notes.push(`video frame compositing failed: ${String(e)} — region left blank`)
-    } finally {
-      ctx.restore()
+      notes.push(`CSS background images could not be checked: ${String(e)}`)
     }
-  }
 
-  // Composite the visible VALID <img>s (e.g. a loaded Preview poster) from their own
-  // pixels — they were excluded from the SVG path so a sibling broken poster
-  // couldn't reject the capture; a valid one still appears. object-fit:contain
-  // is honored the same way as video. Same-origin (cutd) → not tainted.
-  for (const { img, opacity } of validImgs) {
-    const rect = img.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) continue
-    const box = containBox(rect, img.naturalWidth, img.naturalHeight)
-    ctx.save()
+    notes.push(...covers.notes())
+
+    // Check the resulting page picture, not merely the successful drawImage call.
+    // Compare the sampled frame with its fitted rectangle, excluding letterbox bars.
+    for (const sample of previewSamples) {
+      const check = document.createElement('canvas')
+      check.width = 16; check.height = 16
+      try {
+        if (!sample.media.isConnected || sample.media.currentSrc !== sample.src) throw new Error('preview moved')
+        if (sample.media instanceof HTMLVideoElement && ((sample.front && !sample.media.hasAttribute('data-cut-video')) || !previewTimeReady(sample.media, sample.sampledTimeMs) || !previewTimeReady(sample.media))) throw new Error('preview moved')
+        const checkContext = check.getContext('2d')
+        if (!checkContext) throw new Error('picture check unavailable')
+        const scale = canvas.width / Math.max(1, rootRect.width)
+        const fitted = previewContentRect(sample.rect, sample.width, sample.height, sample.fit, sample.position)
+        if (!fitted) throw new Error('preview fit cannot be checked')
+        const x = (fitted.left - rootRect.left) * scale
+        const y = (fitted.top - rootRect.top) * scale
+        const width = fitted.width * scale, height = fitted.height * scale
+        if (x < 0 || y < 0 || x + width > canvas.width || y + height > canvas.height) throw new Error('preview moved')
+        checkContext.drawImage(canvas, x, y, width, height, 0, 0, 16, 16)
+        if (previewFrameUnverified(sample.pixels, checkContext.getImageData(0, 0, 16, 16).data)) previewUnverified = true
+        else if (sample.media instanceof HTMLVideoElement) notes.push(`composited live <video> frame at ${sample.width}x${sample.height} in page order`)
+      } catch {
+        previewUnverified = true
+      } finally {
+        check.width = 0; check.height = 0
+      }
+    }
+    if (previewUnverified) {
+      // A naturally black frame is indistinguishable from a failed paint here.
+      // Never make the stronger claim when either outcome is possible.
+      for (let i = notes.length - 1; i >= 0; i--) if (notes[i].startsWith('composited live <video>')) notes.splice(i, 1)
+      notes.push('The preview frame could not be verified in this picture; it may be black or missing. Use render.frame to inspect the composed frame.')
+    }
+
+    if (root !== appRoot) {
+      // The floating layer is outside #root, so the body can include scrollbar
+      // pixels that the ordinary app-root picture excludes. Crop without scaling
+      // to keep the same coordinate space as the normal page picture.
+      const style = getComputedStyle(appRoot)
+      const border = (value: string) => Number.parseFloat(value) || 0
+      const width = Math.floor(appRoot.clientWidth + border(style.borderLeftWidth) + border(style.borderRightWidth))
+      const height = Math.floor(appRoot.clientHeight + border(style.borderTopWidth) + border(style.borderBottomWidth))
+      const rect = appRoot.getBoundingClientRect()
+      const x = Math.round(rect.left - rootRect.left), y = Math.round(rect.top - rootRect.top)
+      if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > canvas.width || y + height > canvas.height) {
+        canvas.width = 0; canvas.height = 0
+        throw new CaptureError('canvas-context', 'the app view changed size; try the picture again')
+      }
+      const cropped = document.createElement('canvas')
+      cropped.width = width; cropped.height = height
+      try {
+        const cropContext = cropped.getContext('2d')
+        if (!cropContext) {
+          throw new CaptureError('canvas-context', 'the app picture could not be prepared; try again')
+        }
+        cropContext.drawImage(canvas, x, y, width, height, 0, 0, width, height)
+      } catch (error) {
+        cropped.width = 0; cropped.height = 0
+        throw error
+      }
+      canvas.width = 0; canvas.height = 0
+      canvas = cropped
+    }
+
+    // Stage 'png-encode': toDataURL throws SecurityError when the canvas was
+    // tainted by a cross-origin draw (should never happen — media is same-origin
+    // via cutd — but a structured error beats a mystery if it ever does).
+    let dataUrl: string
     try {
-      covers.clip(ctx, img, box, origin)
-      if (opacity < 1) ctx.globalAlpha *= opacity
-      ctx.drawImage(img, box.x - rootRect.x, box.y - rootRect.y, box.w, box.h)
-    } catch (e) {
-      notes.push(`poster compositing failed: ${String(e)} — region left blank`)
-    } finally {
-      ctx.restore()
+      dataUrl = canvas.toDataURL('image/png')
+    } catch (err) {
+      throw new CaptureError('png-encode', captureFailureDetail(err))
     }
-  }
-
-  notes.push(...covers.notes())
-
-  // Stage 'png-encode': toDataURL throws SecurityError when the canvas was
-  // tainted by a cross-origin draw (should never happen — media is same-origin
-  // via cutd — but a structured error beats a mystery if it ever does).
-  let dataUrl: string
-  try {
-    dataUrl = canvas.toDataURL('image/png')
-  } catch (err) {
-    throw new CaptureError('png-encode', captureFailureDetail(err))
+    return { png_base64: dataUrl.slice('data:image/png;base64,'.length), notes, preview_frame_unverified: previewUnverified }
   } finally {
-    canvas.width = 0
-    canvas.height = 0
+    canvas.width = 0; canvas.height = 0
+    frames.clear()
+    previewSamples.length = 0
   }
-  return { png_base64: dataUrl.slice('data:image/png;base64,'.length), notes }
+}
+
+/** The native picture can also omit a hardware video layer. Check its pixels
+ * against the visible preview without retaining a full-sized canvas. */
+function visiblePreviewMedia(root: HTMLElement): Array<HTMLVideoElement | HTMLImageElement> {
+  const view = root.ownerDocument.defaultView
+  return Array.from(root.querySelectorAll<HTMLVideoElement | HTMLImageElement>('[data-cut-preview-surface] video, [data-cut-preview-surface] img')).filter(media => {
+    const rect = media.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 && (!view || visibleOpacity(media, root, view) > 0)
+  })
+}
+
+export async function waitForNativePreview(): Promise<void> {
+  const root = document.getElementById('root')
+  if (!root) return
+  const deadline = performance.now() + 1200
+  for (const media of visiblePreviewMedia(root)) {
+    if (media.tagName === 'VIDEO') {
+      const video = media as HTMLVideoElement
+      await awaitFrame(video, Math.max(0, Math.min(600, deadline - performance.now())))
+      await awaitPreviewTime(video, deadline)
+    }
+  }
+}
+
+export async function verifyNativePreview(png: string): Promise<CaptureResult> {
+  const root = document.getElementById('root')
+  if (!root) throw new CaptureError('root-missing', 'app root #root not found')
+  const media = visiblePreviewMedia(root)
+  if (!media.length) return { png_base64: png, notes: [] }
+  let image: HTMLImageElement | null = null
+  let unverified = false
+  const small = document.createElement('canvas')
+  small.width = 16; small.height = 16
+  try {
+    // Loading a local data URL is normally immediate; bound failure or decode
+    // stalls so a native verification never consumes the bridge's deadline.
+    image = new Image()
+    const picture = image
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('picture check timed out')), 800)
+      picture.onload = () => { clearTimeout(timer); resolve() }
+      picture.onerror = () => { clearTimeout(timer); reject(new Error('picture check failed')) }
+      picture.src = `data:image/png;base64,${png}`
+    })
+    const context = small.getContext('2d')
+    if (!context) throw new Error('picture check unavailable')
+    const rootRect = root.getBoundingClientRect()
+    const scaleX = image.naturalWidth / Math.max(1, rootRect.width)
+    const scaleY = image.naturalHeight / Math.max(1, rootRect.height)
+    for (const item of media) {
+      const video = item.tagName === 'VIDEO' ? item as HTMLVideoElement : null
+      const still = video ? null : item as HTMLImageElement
+      if ((video && (video.seeking || video.readyState < 2 || !previewTimeReady(video))) || (still && (!still.complete || !still.naturalWidth))) { unverified = true; continue }
+      const style = getComputedStyle(item)
+      const fitted = previewContentRect(item.getBoundingClientRect(), video ? video.videoWidth : still!.naturalWidth, video ? video.videoHeight : still!.naturalHeight, style.objectFit, style.objectPosition)
+      if (!fitted) { unverified = true; continue }
+      const x = (fitted.left - rootRect.left) * scaleX, y = (fitted.top - rootRect.top) * scaleY
+      const width = fitted.width * scaleX, height = fitted.height * scaleY
+      if (x < 0 || y < 0 || x + width > image.naturalWidth || y + height > image.naturalHeight) { unverified = true; continue }
+      context.clearRect(0, 0, 16, 16)
+      context.drawImage(item, 0, 0, 16, 16)
+      const source = context.getImageData(0, 0, 16, 16).data
+      context.clearRect(0, 0, 16, 16)
+      context.drawImage(image, x, y, width, height, 0, 0, 16, 16)
+      if (previewFrameUnverified(source, context.getImageData(0, 0, 16, 16).data) || (video !== null && !previewTimeReady(video))) unverified = true
+    }
+  } catch {
+    unverified = true
+  } finally {
+    small.width = 0; small.height = 0
+    if (image) { image.onload = null; image.onerror = null; image.src = '' }
+  }
+  return {
+    png_base64: png,
+    notes: unverified ? ['The preview frame could not be verified in this picture; it may be black or missing. Use render.frame to inspect the composed frame.'] : [],
+    preview_frame_unverified: unverified,
+  }
 }

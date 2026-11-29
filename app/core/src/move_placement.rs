@@ -77,6 +77,9 @@ pub(crate) fn overwrite_place(
             "the moved clip would end past the largest timeline position",
             "at_ms plus the clip's duration must fit in u64 milliseconds",
         )
+        .with_suggested_action(
+            "choose a smaller at_ms in edit.move so the clip ends within the timeline limit",
+        )
     })?;
     let original = project
         .track(to_track)
@@ -86,6 +89,7 @@ pub(crate) fn overwrite_place(
                 format!("no track '{to_track}'"),
                 "the destination track must exist in the open project",
             )
+            .with_suggested_action("call project.state and pass an existing video or audio track id as to_track in edit.move")
         })?
         .clone();
     let moved_id = clip.id().map(str::to_string);

@@ -98,15 +98,18 @@ fn start_selected(
         CutError::new(
             error_codes::INVALID_ARGS,
             "private macOS pause capture requires an exact display",
-            "select a current display from Recorder before starting capture",
+            "this recording has no selected display identity",
+        )
+        .with_suggested_action(
+            "Choose a current display in Recorder, then call screen_record.start again.",
         )
     })?;
     if !valid_streams(&streams) || !fps.is_finite() || fps.fract() != 0.0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "private macOS pause capture has unsupported settings",
-            "use an integer frame rate and screen with optional microphone or system audio",
-        ));
+            "this capture has an unsupported source or a fractional frame rate",
+        ).with_suggested_action("Choose a screen and a whole-number frame rate in Recorder, then call screen_record.start again."));
     }
     let backend_project_dir = project_dir.clone();
     let backend_capture_id = capture_id.clone();

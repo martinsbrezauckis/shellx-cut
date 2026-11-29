@@ -64,7 +64,7 @@ assert.equal(views.find((view) => view.jobId === 'job_010')?.rootJobId, 'job_001
 assert.equal(views.find((view) => view.jobId === 'job_010')?.attempt, 2, 'the retry control keeps the source attempt')
 assert.equal(views.find((view) => view.jobId === 'job_011')?.canRetry, false, 'ineligible projection never exposes a retry action')
 assert.match(views.find((view) => view.jobId === 'job_011')?.unavailableReason ?? '', /source changed/, 'engine ineligible reason is visible')
-assert.equal(views.find((view) => view.jobId === 'job_012')?.terminalLabel, 'Cancelled', 'cancelled state stays distinct from a true failure')
+assert.equal(views.find((view) => view.jobId === 'job_012')?.terminalLabel, 'Canceled', 'cancelled state stays distinct from a true failure')
 assert.equal(views.find((view) => view.jobId === 'job_012')?.canRetry, false, 'a cancelled record stays unavailable even if a malformed projection says eligible')
 assert.equal(views.find((view) => view.jobId === 'job_013')?.terminalLabel, 'Superseded', 'superseded state stays distinct from a true failure')
 assert.equal(views.find((view) => view.jobId === 'job_014')?.terminalLabel, 'Interrupted', 'restart interruption stays distinct from a true failure')
@@ -72,7 +72,7 @@ assert.equal(views.find((view) => view.jobId === 'job_014')?.canRetry, true, 'th
 assert.equal(views.find((view) => view.jobId === 'job_010')?.lineage, 'Attempt 2 · root job_001 · retry of job_001', 'retry lineage is explicit before admission')
 assert.equal(
   retryAdmissionLine({ job_id: 'job_015', retry_of: 'job_010', root_job_id: 'job_001', attempt: 3 }),
-  'Retry queued · attempt 3 · retry of job_010 · root job_001',
+  'Retry started (attempt 3).',
   'admission reports the new attempt and durable lineage',
 )
 

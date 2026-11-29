@@ -1,15 +1,21 @@
+import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
-import ContextMenuFrame from '../../components/ContextMenuFrame'
+import { useControl } from '../../lib/availability/Greying'
 import type { LaidItem, TimelineContentClass } from './layout'
+import { splitPointRule } from './clipMenuFacts'
+import { menuKey } from './menuKeys'
 
 interface GeneratedOverlayContextMenuProps {
   item: LaidItem
   menu: { x: number; y: number; atMs: number }
+  playheadMs?: number
   onClose: () => void
   onSelect: (clipIds: string[]) => void
   removeItemById: (itemId: string, ripple: boolean) => void | Promise<void>
   splitItemAt: (itemId: string, atMs: number) => void
 }
+
+const icon = (name: Parameters<typeof Icon>[0]['name']) => <Icon name={name} size={14} />
 
 /**
  * The intentionally short menu for generated title and shape renders.
@@ -22,6 +28,7 @@ interface GeneratedOverlayContextMenuProps {
 export default function GeneratedOverlayContextMenu({
   item,
   menu,
+  playheadMs = 0,
   onClose,
   onSelect,
   removeItemById,
@@ -29,33 +36,38 @@ export default function GeneratedOverlayContextMenu({
 }: GeneratedOverlayContextMenuProps) {
   const kind = item.contentClass as Extract<TimelineContentClass, 'title' | 'shape'>
   const label = kind === 'shape' ? 'Shape' : 'Title'
-  const editLabel = kind === 'shape' ? 'Edit shape…' : 'Edit title…'
-  return <ContextMenuFrame x={menu.x} y={menu.y} menuId="data-cut-clip-menu" backdropId="data-cut-ctx-backdrop" menuAttributes={{ 'data-cut-clip-kind': kind }} ariaLabel={`${label} menu`} onClose={onClose}>
-        <span className="tl-ctx__label" aria-hidden="true">{label}</span>
-        <button className="tl-ctx__item" data-cut-ctx="overlay-edit" role="menuitem"
-          title={`Select this ${label.toLowerCase()} and open its Inspector controls`}
-          onClick={() => {
-            onSelect([item.id])
-            document.dispatchEvent(new CustomEvent('cut:open-ui-surface', { detail: { id: 'properties' } }))
-            onClose()
-          }}>
-          <Icon name="captions" size={14} /> {editLabel}
-        </button>
-        <button className="tl-ctx__item" data-cut-ctx="transform" role="menuitem"
-          title="Open Transform / Layer for position, scale, and opacity"
-          onClick={() => { onSelect([item.id]); document.dispatchEvent(new CustomEvent('cut:open-layer')); onClose() }}>
-          <Icon name="transform" size={14} /> Transform…
-        </button>
-        <button className="tl-ctx__item" data-cut-ctx="split" role="menuitem"
-          title="Split this generated overlay at the click point (S)"
-          onClick={() => { splitItemAt(item.id, menu.atMs); onClose() }}>
-          <Icon name="split" size={14} /> Split here <kbd className="tl-ctx__kbd">S</kbd>
-        </button>
-        <span className="tl-ctx__sep" aria-hidden="true" />
-        <button className="tl-ctx__item tl-ctx__item--danger" data-cut-ctx="remove" role="menuitem"
-          title={`Remove this ${label.toLowerCase()} and close the gap (Del)`}
-          onClick={() => { void removeItemById(item.id, true); onClose() }}>
-          <Icon name="rippleDelete" size={14} /> Remove <kbd className="tl-ctx__kbd">Del</kbd>
-        </button>
-  </ContextMenuFrame>
+  const splitRule = splitPointRule(item, menu.atMs, playheadMs)
+  const split = useControl('overlay-menu-split', splitRule ? { [splitRule]: true } : {})
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label={`${label} menu`}
+    items={[
+    {
+      label: kind === 'shape' ? 'Edit shape…' : 'Edit title…', icon: icon('captions'), 'data-cut-ctx': 'overlay-edit',
+      title: `Select this ${label.toLowerCase()} and open its Inspector controls`,
+      onSelect: () => {
+        onSelect([item.id])
+        document.dispatchEvent(new CustomEvent('cut:open-ui-surface', { detail: { id: 'properties' } }))
+      },
+    },
+    {
+      label: 'Transform…', icon: icon('transform'), 'data-cut-ctx': 'transform', title: 'Open Transform / Layer for position, scale, and opacity',
+      onSelect: () => { onSelect([item.id]); document.dispatchEvent(new CustomEvent('cut:open-layer')) },
+    },
+    {
+      label: 'Split here', icon: icon('razor'), shortcut: menuKey('S'), 'data-cut-ctx': 'split', 'data-cut-action': 'overlay-menu-split', availability: split,
+      title: 'Split this generated overlay at the click point',
+      onSelect: () => splitItemAt(item.id, menu.atMs),
+    },
+    { type: 'separator' },
+    {
+      label: 'Remove', icon: icon('rippleDelete'), shortcut: menuKey('Delete'), danger: true, 'data-cut-ctx': 'remove',
+      title: `Remove this ${label.toLowerCase()} and close the gap`,
+      onSelect: () => { void removeItemById(item.id, true) },
+    },
+  ]}
+    onClose={() => onClose()}
+    data-cut-clip-menu=""
+    data-cut-clip-kind={kind}
+  />
 }

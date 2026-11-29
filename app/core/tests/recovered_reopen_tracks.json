@@ -1,0 +1,73 @@
+[
+  {
+    "id": "v1",
+    "kind": "video",
+    "clips": [
+      {
+        "id": "c1",
+        "asset": "a2",
+        "src_in_ms": 0,
+        "src_out_ms": 30200,
+        "effects": [],
+        "gain_db": 0.0,
+        "markers": [
+          {
+            "id": "cm1",
+            "source_ms": 10000,
+            "label": "Fixture first marker"
+          }
+        ]
+      },
+      {
+        "id": "c3",
+        "asset": "a3",
+        "src_in_ms": 0,
+        "src_out_ms": 30033,
+        "effects": [],
+        "gain_db": 0.0,
+        "markers": [
+          {
+            "id": "cm2",
+            "source_ms": 9000,
+            "label": "Fixture recovered marker"
+          }
+        ]
+      }
+    ],
+    "gain_db": 0.0
+  },
+  {
+    "id": "a1t",
+    "kind": "audio",
+    "clips": [
+      {
+        "id": "c2",
+        "asset": "a2",
+        "src_in_ms": 0,
+        "src_out_ms": 30200,
+        "effects": [],
+        "gain_db": 0.0
+      }
+    ],
+    "gain_db": 0.0
+  },
+  {
+    "id": "a_recovered",
+    "kind": "audio",
+    "clips": [
+      {
+        "kind": "gap",
+        "duration_ms": 60233
+      },
+      {
+        "id": "c4",
+        "asset": "a4",
+        "src_in_ms": 30033,
+        "src_out_ms": 31658,
+        "effects": [],
+        "gain_db": 0.0
+      }
+    ],
+    "gain_db": 0.0
+  }
+]

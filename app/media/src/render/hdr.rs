@@ -496,6 +496,43 @@ pub fn require_support_for_mode(
         crate::hwencode::zscale_available,
         crate::hwencode::encoder_supports_10bit,
     )
+    .map_err(|mut error| {
+        if error.code == cut_core::error_codes::TOOL_MISSING && error.message.contains("10-bit") {
+            use crate::toolpath::FfmpegFeature;
+            let feature = if encoder == "libx265" {
+                FfmpegFeature::X26510Bit
+            } else {
+                FfmpegFeature::SvtAv110Bit
+            };
+            let bin = crate::toolpath::ffmpeg_for(&[FfmpegFeature::Zscale, feature]);
+            let present = crate::hwencode::encoder_present_at(&bin, encoder);
+            let formats = if present == Some(true) {
+                crate::hwencode::encoder_lists_10bit_at(&bin, encoder)
+            } else {
+                None
+            };
+            if let Some(message) = encoder_refusal_message(encoder, present, formats) {
+                error.message = message;
+            }
+        }
+        error
+    })
+}
+
+fn encoder_refusal_message(
+    encoder: &str,
+    present: Option<bool>,
+    formats: Option<bool>,
+) -> Option<String> {
+    if present == Some(false) {
+        Some(format!(
+            "Keep HDR export needs 10-bit {encoder}; this FFmpeg build has no {encoder} encoder"
+        ))
+    } else if present == Some(true) && formats == Some(false) {
+        Some(format!("Keep HDR export needs 10-bit {encoder}; this FFmpeg build has no 10-bit pixel format for {encoder}"))
+    } else {
+        None
+    }
 }
 
 /// Pure, testable preflight check for Keep HDR renders.
@@ -524,7 +561,7 @@ pub fn require_keep_hdr_support_with(
         return Err(cut_core::CutError::new(
             cut_core::error_codes::TOOL_MISSING,
             format!(
-                "Keep HDR export needs a 10-bit {encoder} encoder, and the installed FFmpeg does not support 10-bit pixel formats for {encoder}"
+                "Keep HDR export needs a 10-bit {encoder} encoder, and this FFmpeg build could not encode 10-bit video with {encoder}"
             ),
             format!("10-bit BT.2020 HDR cannot be encoded by {encoder} on this FFmpeg build."),
         )
@@ -686,6 +723,15 @@ mod tests {
             e.message
         );
         assert!(e.suggested_action.is_some(), "{e:?}");
+    }
+
+    #[test]
+    fn keep_hdr_encoder_refusal_reports_known_cause() {
+        let missing = encoder_refusal_message("libsvtav1", Some(false), None).unwrap();
+        assert!(missing.contains("no libsvtav1 encoder"));
+        let formats = encoder_refusal_message("libsvtav1", Some(true), Some(false)).unwrap();
+        assert!(formats.contains("no 10-bit pixel format"));
+        assert!(encoder_refusal_message("libsvtav1", None, None).is_none());
     }
 
     #[test]

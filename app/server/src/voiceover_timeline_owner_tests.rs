@@ -97,9 +97,11 @@ fn admission_refuses_stale_revision_non_audio_and_locked_track() {
 
     let mut wrong = request(VoiceoverCue::Playhead { at_ms: 20 });
     wrong.audio_track = "v1".into();
+    let error = admit(&project, "op_000004", wrong).unwrap_err();
+    assert_eq!(error.code, error_codes::INVALID_ARGS);
     assert_eq!(
-        admit(&project, "op_000004", wrong).unwrap_err().code,
-        error_codes::INVALID_ARGS
+        error.suggested_action.as_deref(),
+        Some("Choose an unlocked audio track and start the take again.")
     );
 
     let mut locked = project;

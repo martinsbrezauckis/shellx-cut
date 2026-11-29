@@ -57,7 +57,10 @@ pub(super) fn bake_matanyone(
                 "prepared MatAnyone runner failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ),
-            "the declared native premium matte runtime could not bake the alpha",
+            "Background Removal could not create the transparency mask",
+        )
+        .with_suggested_action(
+            "Check the Background Removal resources and source clip, then try again.",
         ));
     }
     parse_stats_line(
@@ -146,8 +149,8 @@ fn sam2_seed_mask(
                     "prepared SAM2 seed generation failed: {}",
                     String::from_utf8_lossy(&output.stderr).trim()
                 ),
-                "the declared native SAM2 runtime could not produce the subject mask",
-            ));
+                "Background Removal could not create the selected subject mask",
+            ).with_suggested_action("Choose the subject again and retry Background Removal; check its installed resources if it still fails."));
         }
         Ok(())
     })
@@ -183,7 +186,10 @@ pub(crate) fn sam2_seed_command(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "matte seed needs a point [x,y] or a box [x,y,w,h]",
-                "pass seed.point or seed.bbox to pick the subject",
+                "the seed has no point or box marking the subject",
+            )
+            .with_suggested_action(
+                "Pass seed.point or seed.bbox to edit.matte to mark the subject.",
             ));
         }
     }
@@ -218,7 +224,10 @@ fn rvm_seed_mask(
                     "prepared RVM seed generation failed: {}",
                     String::from_utf8_lossy(&output.stderr).trim()
                 ),
-                "the declared native RVM runtime could not produce the first-frame mask",
+                "Background Removal could not create a mask for the first frame",
+            )
+            .with_suggested_action(
+                "Check the source clip and Background Removal resources, then try again.",
             ));
         }
         Ok(())

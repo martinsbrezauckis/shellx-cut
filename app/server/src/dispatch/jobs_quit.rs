@@ -149,7 +149,7 @@ pub(super) async fn jobs_before_quit(
         return Err(CutError::new(
             "job_cancel_pending",
             format!(
-                "{} job(s) were cancelled but are still stopping",
+                "{} job(s) were canceled but are still stopping",
                 still_stopping.len()
             ),
             format!("still stopping: {}", still_stopping.join("; ")),
@@ -194,7 +194,7 @@ pub(super) async fn jobs_interrupted(
             error_codes::IO,
             "could not read interrupted work",
             error.to_string(),
-        )
+        ).with_suggested_action("check jobs.list for current jobs, then restart Cut and call jobs.interrupted; if it still fails, report the error")
     })?;
     let items: Vec<Value> = notes
         .into_iter()

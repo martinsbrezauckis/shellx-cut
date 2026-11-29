@@ -5,7 +5,7 @@
     {
       "name": "edit.grade_stack",
       "domain": "edit",
-      "description": "LAYERED color grading — a NODE-STACK of grade layers applied IN ORDER on one clip (a serial grading workflow vs the single per-clip edit.grade). Each entry in `grades` is the SAME object edit.grade accepts (contrast/brightness/saturation/gamma/temperature_k/lut); a layer specifies only the knobs it changes (the rest default to identity). The renderer emits each layer's grade filter in sequence, so layer 2 grades layer 1's OUTPUT, etc. The stack is the AUTHORITY when present: it supersedes (clears) the clip's single edit.grade. Identity layers are dropped; an EMPTY or all-identity `grades` clears the clip's grade entirely (renders byte-identical to ungraded). A SINGLE non-identity layer renders BYTE-IDENTICAL to the equivalent edit.grade. Any.cube LUT on a layer must exist and end in.cube (we ship no LUT files). Media clips on video tracks only. Forces the SOFTWARE render path (per-layer ffmpeg eq).",
+      "description": "LAYERED color grading — a NODE-STACK of grade layers applied IN ORDER on one clip (a serial grading workflow vs the single per-clip edit.grade). Each entry in `grades` is the SAME object edit.grade accepts (contrast/brightness/saturation/gamma/temperature_k/lut); a layer specifies only the knobs it changes (the rest default to identity). The renderer emits each layer's grade filter in sequence, so layer 2 grades layer 1's OUTPUT, etc. `grades` REPLACES the WHOLE list of color layers on the clip: a layer you leave out is removed, so to add or change one layer, first read the clip's current `grade_stack` (project.state), change that list, send the complete list, and pass the latest project_revision as `expected_revision` so a stack changed in the meantime is refused instead of overwritten. The stack is the AUTHORITY when present: it supersedes (clears) the clip's single edit.grade. Identity layers are dropped; an EMPTY or all-identity `grades` clears the clip's grade entirely (renders byte-identical to ungraded). A SINGLE non-identity layer renders BYTE-IDENTICAL to the equivalent edit.grade. Any.cube LUT on a layer must exist and end in.cube (we ship no LUT files). Media clips on video tracks only. Forces the SOFTWARE render path (per-layer ffmpeg eq).",
       "args": {
         "type": "object",
         "required": [
@@ -20,7 +20,7 @@
           },
           "grades": {
             "type": "array",
-            "description": "Grade layers applied IN ORDER (each the same shape as edit.grade). Empty / all-identity clears the grade.",
+            "description": "The COMPLETE list of grade layers, applied IN ORDER (each the same shape as edit.grade): it replaces every layer the clip has now, so read the current `grade_stack` first and send `expected_revision`. Empty / all-identity clears the grade.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -36,7 +36,7 @@
                 "saturation": {
                   "type": "number",
                   "minimum": 0,
-                  "description": "ffmpeg eq saturation; 1.0 = unchanged, 0 = greyscale"
+                  "description": "ffmpeg eq saturation; 1.0 = unchanged, 0 = grayscale"
                 },
                 "gamma": {
                   "type": "number",
@@ -88,7 +88,7 @@
     {
       "name": "edit.grade_window",
       "domain": "edit",
-      "description": "GEOMETRIC POWER WINDOW — a REGION-scoped color grade on a BASE-track video clip. Grades ONLY inside a SHAPE; outside the shape is untouched. shape/points/feather/invert define the REGION using the SAME geometry vocabulary as edit.add_mask: 'rect' (points = 2 opposite corners [[x0,y0],[x1,y1]]), 'ellipse' (points = [[cx,cy],[rx,ry]] centre + radii), or 'polygon'/freeform (points = the vertices, ≥3). All points are FRACTIONS of frame width/height (0..1). feather = soft-edge fraction of frame HEIGHT (0 = hard) so the grade BLENDS; invert scopes the grade OUTSIDE the shape (grade the surround). The grade knobs are the SAME object edit.grade accepts: contrast (1=unchanged), brightness (0=unchanged), saturation (1=unchanged, 0=greyscale), gamma (1=unchanged), temperature_k (white balance Kelvin), lut (a.cube path, applied last, must exist + end.cube). Windows STACK: each call APPENDS one window (warm a face in one, cool the background in another — composited in order, and AFTER the clip's whole-frame grade). remove_index atomically REMOVES one zero-based window and cannot be combined with append/clear fields; enabled:false CLEARS all windows. An IDENTITY grade is refused (a window that grades nothing). Render: resvg bakes a feathered shape alpha → split the clip, grade one copy, alphamerge+overlay it inside the region (CPU/SOFTWARE path). v1: BASE (first) video track only (an overlay-track clip is refused); HSL/luma QUALIFIERS (key by colour) are a documented follow-up. A core op (replay-safe).",
+      "description": "GEOMETRIC POWER WINDOW — a REGION-scoped color grade on a BASE-track video clip. Grades ONLY inside a SHAPE; outside the shape is untouched. shape/points/feather/invert define the REGION using the SAME geometry vocabulary as edit.add_mask: 'rect' (points = 2 opposite corners [[x0,y0],[x1,y1]]), 'ellipse' (points = [[cx,cy],[rx,ry]] center + radii), or 'polygon'/freeform (points = the vertices, ≥3). All points are FRACTIONS of frame width/height (0..1). feather = soft-edge fraction of frame HEIGHT (0 = hard) so the grade BLENDS; invert scopes the grade OUTSIDE the shape (grade the surround). The grade knobs are the SAME object edit.grade accepts: contrast (1=unchanged), brightness (0=unchanged), saturation (1=unchanged, 0=grayscale), gamma (1=unchanged), temperature_k (white balance Kelvin), lut (a.cube path, applied last, must exist + end.cube). Windows STACK: each call APPENDS one window (warm a face in one, cool the background in another — composited in order, and AFTER the clip's whole-frame grade). remove_index atomically REMOVES one zero-based window and cannot be combined with append/clear fields; enabled:false CLEARS all windows. An IDENTITY grade is refused (a window that grades nothing). Render: resvg bakes a feathered shape alpha → split the clip, grade one copy, alphamerge+overlay it inside the region (CPU/SOFTWARE path). v1: BASE (first) video track only (an overlay-track clip is refused); HSL/luma QUALIFIERS (key by color) are a documented follow-up. A core op (replay-safe).",
       "args": {
         "type": "object",
         "required": [
@@ -141,7 +141,7 @@
           "saturation": {
             "type": "number",
             "minimum": 0,
-            "description": "ffmpeg eq saturation; 1.0 = unchanged, 0 = greyscale"
+            "description": "ffmpeg eq saturation; 1.0 = unchanged, 0 = grayscale"
           },
           "gamma": {
             "type": "number",

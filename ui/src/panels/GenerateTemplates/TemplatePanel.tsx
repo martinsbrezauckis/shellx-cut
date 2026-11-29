@@ -1,3 +1,4 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import { engineMediaUrl } from '../../lib/mediaUrl'
 import type {
   GenerateInsertResult,
@@ -6,82 +7,22 @@ import type {
   GenerateTemplateManifest,
   GenerateTemplateSummary,
 } from '../../lib/client'
-import { useState } from 'react'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
+import { Badge, Button } from '../../ds/controls'
+import { NumberField, Select } from '../../ds/inputs'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import {
-  colorValue,
   fieldLabel,
   isBlank,
+  type Failure,
   type KindFilter,
   type ParamValues,
 } from './model'
+import { ParamControl } from './ParamField'
+import { renderNoProject } from './NoProjectState'
+import ResultDetails from './ResultDetails'
 import TemplateCatalog from './TemplateCatalog'
-
-const COLOR_PRESETS = [
-  { name: 'Gold', value: '#FFD24A' },
-  { name: 'Blue', value: '#22AAFF' },
-  { name: 'Mint', value: '#33CC99' },
-  { name: 'Coral', value: '#FF6B6B' },
-  { name: 'White', value: '#FFFFFF' },
-  { name: 'Black', value: '#000000' },
-] as const
-
-function ColorParamField({
-  name,
-  value,
-  common,
-  onParam,
-}: {
-  name: string
-  value: unknown
-  common: { 'data-cut-generate-param': string; 'aria-invalid': boolean | undefined }
-  onParam: (name: string, value: unknown) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const label = fieldLabel(name)
-  return (
-    <div className="gt-color">
-      <button
-        type="button"
-        className="gt-color__swatch"
-        {...common}
-        data-cut-generate-param-control={name}
-        aria-label={`Choose ${label} color`}
-        aria-expanded={open}
-        aria-controls={open ? `gt-color-palette-${name}` : undefined}
-        style={{ backgroundColor: colorValue(value) }}
-        onClick={() => setOpen((wasOpen) => !wasOpen)}
-      />
-      <input
-        className="gt-input gt-input--mono"
-        data-cut-generate-param-text={name}
-        aria-label={`${label} color value`}
-        value={String(value ?? '')}
-        onChange={(e) => onParam(name, e.target.value)}
-      />
-      {open && (
-        <div className="gt-color__palette" id={`gt-color-palette-${name}`} role="group" aria-label={`${label} color presets`}>
-          {COLOR_PRESETS.map((preset) => (
-            <button
-              key={preset.value}
-              type="button"
-              className="gt-color__preset"
-              data-cut-generate-param-control={`${name}-preset-${preset.value}`}
-              aria-label={`${preset.name} ${preset.value}`}
-              aria-pressed={colorValue(value).toUpperCase() === preset.value}
-              title={`${preset.name} ${preset.value}`}
-              style={{ backgroundColor: preset.value }}
-              onClick={() => {
-                onParam(name, preset.value)
-                setOpen(false)
-              }}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
 
 interface TemplatePanelProps {
   kind: KindFilter
@@ -89,24 +30,65 @@ interface TemplatePanelProps {
   templates: GenerateTemplateSummary[]
   selectedId: string | null
   loadingList: boolean
+  listFailed: boolean
   loadingManifest: boolean
   manifest: GenerateTemplateManifest | null
   params: ParamValues
   atMs: number
   projectReady: boolean
-  canRun: boolean
   busy: 'preview' | 'insert' | null
   missing: string[]
-  error: string | null
+  error: Failure | null
   preview: GeneratePreviewResult | null
   insertResult: GenerateInsertResult | null
   onKind: (kind: KindFilter) => void
   onQuery: (query: string) => void
   onSelected: (id: string) => void
+  onShowAll: () => void
+  onReload: () => void
   onParam: (name: string, value: unknown) => void
   onAtMs: (value: number) => void
   onPreview: () => void
   onInsert: () => void
+  /** Scroll to and focus the first empty required field (the step of the required-fields line). */
+  onShowEmptyField: () => void
+}
+
+/** Preview and Insert. Rendered inside the project group, so a missing project never reaches these
+ *  hooks: the pair is replaced by one sentence and [Open Projects] before they run. The running
+ *  step shows its own busy button; the other greys with the shared sentence. */
+function TemplateActions({ busy, onPreview, onInsert }: {
+  busy: 'preview' | 'insert' | null
+  onPreview: () => void
+  onInsert: () => void
+}) {
+  const preview = useControl('generate-template-preview', { 'operation.running': busy === 'insert' })
+  const insert = useControl('generate-template-insert', { 'operation.running': busy === 'preview' })
+  return (
+    <div className="gt-actions gt-actions--template-primary">
+      <Button
+        data-cut-action="generate-template-preview"
+        data-cut-generate-template-preview
+        busy={busy === 'preview'}
+        availability={preview}
+        icon={<Icon name="eye" size={14} />}
+        onClick={() => onPreview()}
+      >
+        {busy === 'preview' ? 'Previewing...' : 'Preview'}
+      </Button>
+      <Button
+        variant="primary"
+        data-cut-action="generate-template-insert"
+        data-cut-generate-template-insert
+        busy={busy === 'insert'}
+        availability={insert}
+        icon={<Icon name="effect" size={14} />}
+        onClick={() => onInsert()}
+      >
+        {busy === 'insert' ? 'Inserting...' : 'Insert'}
+      </Button>
+    </div>
+  )
 }
 
 export default function TemplatePanel({
@@ -115,12 +97,12 @@ export default function TemplatePanel({
   templates,
   selectedId,
   loadingList,
+  listFailed,
   loadingManifest,
   manifest,
   params,
   atMs,
   projectReady,
-  canRun,
   busy,
   missing,
   error,
@@ -129,65 +111,30 @@ export default function TemplatePanel({
   onKind,
   onQuery,
   onSelected,
+  onShowAll,
+  onReload,
   onParam,
   onAtMs,
   onPreview,
   onInsert,
+  onShowEmptyField,
 }: TemplatePanelProps) {
   const renderField = (name: string, param: GenerateParam) => {
     const value = params[name]
-    const requiredMissing = param.required && isBlank(value)
-    const common = {
-      'data-cut-generate-param': name,
-      'aria-invalid': requiredMissing || undefined,
-    }
     if (Array.isArray(param.enum) && param.enum.length > 0) {
       return (
-        <select
-          {...common}
+        <Select
           data-cut-generate-param-control={name}
-          className="gt-input"
+          data-cut-generate-param={name}
+          aria-label={fieldLabel(name)}
+          invalid={(param.required && isBlank(value)) || undefined}
           value={String(value ?? '')}
-          onChange={(e) => onParam(name, e.target.value)}
-        >
-          {param.enum.map((opt) => (
-            <option key={String(opt)} value={String(opt)}>{String(opt)}</option>
-          ))}
-        </select>
+          options={param.enum.map((opt) => ({ value: String(opt), label: String(opt) }))}
+          onChange={(next) => onParam(name, next)}
+        />
       )
     }
-    if (param.type === 'boolean') {
-      return (
-        <label className="gt-check">
-          <input
-            {...common}
-            data-cut-generate-param-control={name}
-            type="checkbox"
-            checked={Boolean(value)}
-            onChange={(e) => onParam(name, e.target.checked)}
-          />
-          <span>{Boolean(value) ? 'On' : 'Off'}</span>
-        </label>
-      )
-    }
-    if (param.type === 'color') {
-      return (
-        <ColorParamField name={name} value={value} common={common} onParam={onParam} />
-      )
-    }
-    return (
-      <input
-        {...common}
-        data-cut-generate-param-control={name}
-        className="gt-input"
-        type={param.type === 'integer' || param.type === 'number' ? 'number' : 'text'}
-        min={param.minimum ?? undefined}
-        max={param.maximum ?? undefined}
-        step={param.step ?? (param.type === 'integer' ? 1 : undefined)}
-        value={String(value ?? '')}
-        onChange={(e) => onParam(name, param.type === 'integer' || param.type === 'number' ? Number(e.target.value) : e.target.value)}
-      />
-    )
+    return <ParamControl name={name} param={param} value={value} onParam={onParam} />
   }
 
   return (
@@ -198,14 +145,19 @@ export default function TemplatePanel({
         templates={templates}
         selectedId={selectedId}
         loadingList={loadingList}
+        listFailed={listFailed}
         onKind={onKind}
         onQuery={onQuery}
         onSelected={onSelected}
+        onShowAll={onShowAll}
+        onReload={onReload}
       />
 
       <section className="gt-inspector" aria-label="Generate template parameters">
-        {loadingManifest && <div className="gt-empty">Loading template...</div>}
-        {!loadingManifest && !manifest && <div className="gt-empty">Select a template to edit its parameters.</div>}
+        {loadingManifest && <Loading label="Loading template" />}
+        {!loadingManifest && !manifest && (
+          <EmptyState form="rail" variant="no-selection" text="Choose a template from the list." />
+        )}
         {manifest && (
           <>
             <div className="gt-template-head">
@@ -214,35 +166,32 @@ export default function TemplatePanel({
                 <p>{manifest.summary}</p>
               </div>
             </div>
-            <div className="gt-actions gt-actions--template-primary">
-              <button
-                className="gt-btn gt-btn--secondary"
-                data-cut-generate-template-preview
-                disabled={!canRun}
-                onClick={() => onPreview()}
+            <div className="gt-dock" data-cut-generate-template-dock>
+              <AvailabilityGroup
+                id="generate-template-project"
+                conditions={{ 'project.none': !projectReady }}
+                blocked="replace"
+                renderEmpty={renderNoProject('lane')}
               >
-                {busy === 'preview' ? 'Previewing...' : <><Icon name="eye" size={14} /> Preview</>}
-              </button>
-              <button
-                className="gt-btn gt-btn--primary"
-                data-cut-generate-template-insert
-                disabled={!canRun}
-                onClick={() => onInsert()}
-              >
-                {busy === 'insert' ? 'Inserting...' : <><Icon name="effect" size={14} /> Insert</>}
-              </button>
+                <AvailabilityGroup
+                  id="generate-template-fields"
+                  conditions={{ 'field.required-missing': missing.length > 0 }}
+                  blocked="grey"
+                  onNext={onShowEmptyField}
+                >
+                  <TemplateActions busy={busy} onPreview={onPreview} onInsert={onInsert} />
+                </AvailabilityGroup>
+              </AvailabilityGroup>
             </div>
 
-            {missing.length > 0 && (
-              <div className="gt-note" data-cut-generate-template-missing>
-                Fill required: {missing.map(fieldLabel).join(', ')}
-              </div>
+            {error && (
+              <Notice tone="error" live="assertive" data-cut-generate-template-error data-cut-error-code={error.code}>
+                {error.message}
+              </Notice>
             )}
-            {!projectReady && <div className="gt-note">Open a project to preview or insert templates.</div>}
-            {error && <div className="gt-error" data-cut-generate-template-error role="alert">{error}</div>}
             {preview && (
               <div className="gt-note" data-cut-generate-template-preview-inline>
-                Preview ready: {preview.preview_id}
+                Preview ready.
               </div>
             )}
             {insertResult && (
@@ -259,27 +208,31 @@ export default function TemplatePanel({
                 const content = <>
                   <span className="gt-field__label">
                     {fieldLabel(name)}
-                    {param.required && <b>required</b>}
+                    {param.required && <Badge status="review" size="sm">required</Badge>}
                   </span>
                   {renderField(name, param)}
                   {param.description && <span className="gt-field__hint">{param.description}</span>}
                 </>
-                return param.type === 'color'
+                // A switch, a list or a color field draws its own label and buttons: a wrapping <label> would nest them.
+                return param.type === 'color' || param.type === 'boolean' || (Array.isArray(param.enum) && param.enum.length > 0)
                   ? <div className="gt-field" key={name}>{content}</div>
                   : <label className="gt-field" key={name}>{content}</label>
               })}
-              <label className="gt-field">
-                <span className="gt-field__label">timeline start</span>
-                <input
-                  className="gt-input"
+              <div className="gt-field">
+                <span className="gt-field__label">Timeline start</span>
+                <NumberField
                   data-cut-generate-at-ms
-                  type="number"
-                  min={0}
+                  aria-label="Timeline start in milliseconds"
                   value={atMs}
-                  onChange={(e) => onAtMs(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                  min={0}
+                  unit="ms"
+                  integer
+                  errorText="Enter a whole number of milliseconds."
+                  onPreview={onAtMs}
+                  onCommit={onAtMs}
                 />
-                <span className="gt-field__hint">Defaults to current playhead in milliseconds.</span>
-              </label>
+                <span className="gt-field__hint">Starts at the playhead until you change it.</span>
+              </div>
             </div>
           </>
         )}
@@ -295,30 +248,36 @@ export default function TemplatePanel({
             />
           ) : preview ? (
             <div className="gt-note" data-cut-generate-template-preview-path>
-              Preview unavailable. The preview file is {preview.path}; try again.
+              Preview unavailable. The preview file is {displayMediaPath(preview.path)}; try again.
             </div>
           ) : (
-            <div className="gt-empty">Preview evidence appears here.</div>
+            <EmptyState form="rail" variant="no-content" icon={false} text="Your preview will appear here." />
           )}
         </div>
 
         {preview && (
-          <dl className="gt-result" data-cut-generate-template-preview-result>
-            <dt>Preview</dt><dd>{preview.preview_id}</dd>
-            <dt>Size</dt><dd>{preview.width}x{preview.height}</dd>
-            <dt>Lowering</dt><dd>{preview.lowering.verb}</dd>
-          </dl>
+          <ResultDetails
+            listProps={{ 'data-cut-generate-template-preview-result': true }}
+            items={[
+              { label: 'Preview', value: preview.preview_id },
+              { label: 'Size', value: `${preview.width}x${preview.height}` },
+              { label: 'Built with', value: preview.lowering.verb },
+            ]}
+          />
         )}
 
         {insertResult && (
-          <dl className="gt-result" data-cut-generate-template-result>
-            <dt>Checkpoint</dt><dd>{String(insertResult.checkpoint.id ?? '')}</dd>
-            <dt>Ops</dt><dd>{insertResult.op_ids.join(', ')}</dd>
-            <dt>Clips</dt><dd>{insertResult.clips.join(', ') || 'none'}</dd>
-            <dt>Assets</dt><dd>{insertResult.assets.join(', ') || 'none'}</dd>
-            <dt>Lowering</dt><dd>{insertResult.lowering.verb}</dd>
-            <dt>Restore</dt><dd>{insertResult.restore_hint}</dd>
-          </dl>
+          <ResultDetails
+            listProps={{ 'data-cut-generate-template-result': true }}
+            items={[
+              { label: 'Undo point', value: String(insertResult.checkpoint.id ?? '') },
+              { label: 'Steps', value: insertResult.op_ids.join(', ') },
+              { label: 'Clips', value: insertResult.clips.join(', ') || 'none' },
+              { label: 'Assets', value: insertResult.assets.join(', ') || 'none' },
+              { label: 'Built with', value: insertResult.lowering.verb },
+              { label: 'How to undo', value: insertResult.restore_hint },
+            ]}
+          />
         )}
       </aside>
     </div>

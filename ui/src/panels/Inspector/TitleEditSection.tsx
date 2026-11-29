@@ -1,5 +1,9 @@
 import { useState } from 'react'
 import { callVerb } from '../../lib/client'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
+import { TextArea } from '../../ds/inputs'
+import { failureText } from './inspectorFeedback'
 
 export interface TitleEditSectionProps {
   clipId: string
@@ -13,6 +17,10 @@ export default function TitleEditSection({ clipId, text }: TitleEditSectionProps
   const [busy, setBusy] = useState(false)
   const trimmed = draft.trim()
   const dirty = trimmed.length > 0 && trimmed !== text.trim()
+  // Inside the track-locked group both answers are the group's; otherwise the
+  // text can be saved only once it is a real change.
+  const textAnswer = useControl('title-edit-text')
+  const saveAnswer = useControl('title-save-text', { 'inspector.nothing-to-save-text': !dirty })
   const save = async () => {
     if (!dirty || busy) return
     setBusy(true)
@@ -27,7 +35,7 @@ export default function TitleEditSection({ clipId, text }: TitleEditSectionProps
       setNote('Title updated')
       document.dispatchEvent(new CustomEvent('cut:show-composed'))
     } else {
-      setNote(r.error?.message ?? r.error?.code ?? 'could not update title')
+      setNote(failureText(r, 'The title could not be updated. Try again.'))
     }
     setTimeout(() => setNote(null), 4000)
   }
@@ -35,29 +43,28 @@ export default function TitleEditSection({ clipId, text }: TitleEditSectionProps
     <div className="insp__group" data-cut-inspector-group="title-edit">
       <div className="insp__group-title">Title text</div>
       <div className="insp__field">
-        <textarea
-          className="insp__text insp__textarea"
+        <TextArea prose
           data-cut-title-edit-text
+          aria-label="Title text"
           rows={2}
           value={draft}
           placeholder="Title text…"
+          availability={textAnswer}
           onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void save()
-          }}
+          onSubmitKey={() => void save()}
         />
       </div>
       <div className="insp__row">
-        <button
-          type="button"
-          className="insp__btn"
+        <Button
           data-cut-action="title-save-text"
-          disabled={!dirty || busy}
-          title="Re-render this title with new words. Cmd/Ctrl+Enter."
+          tooltip="Re-render this title with new words."
+          shortcut="Ctrl+Enter"
+          busy={busy}
+          availability={saveAnswer}
           onClick={() => void save()}
-        >{busy ? 'Saving…' : 'Save text'}</button>
+        >{busy ? 'Saving…' : 'Save text'}</Button>
       </div>
-      <p className="insp__hint">Restyle (preset, color, animation, position) from the Title drawer; this re-renders the title's words in place at the same duration.</p>
+      <p className="insp__hint">Edit the title's words here. Style the title in the Title tool.</p>
       {note && <p className="insp__hint" data-cut-title-edit-note>{note}</p>}
     </div>
   )

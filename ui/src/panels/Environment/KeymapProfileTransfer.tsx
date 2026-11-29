@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { Button } from '../../ds/controls'
+import { Select, TextArea } from '../../ds/inputs'
+import { useControl } from '../../lib/availability'
 import { writeClipboardText } from '../../lib/clipboard'
 import {
   KEYMAP_PRESETS,
@@ -23,6 +26,8 @@ export default function KeymapProfileTransfer({
   const [text, setText] = useState('')
   const [presetId, setPresetId] = useState<KeymapPresetId | ''>('')
   const preset = KEYMAP_PRESETS.find((candidate) => candidate.id === presetId)
+  const applyPresetControl = useControl('keymap-profile-preset-apply', { 'settings.keymap-no-style': !preset })
+  const applyProfileControl = useControl('keymap-profile-apply', { 'settings.keymap-no-profile': !text.trim() })
 
   const applyPreset = () => {
     onBegin()
@@ -42,7 +47,7 @@ export default function KeymapProfileTransfer({
       await writeClipboardText(serializeKeymapProfile())
       onInfo('Shortcut profile copied as portable JSON.')
     } catch {
-      onWarning('Clipboard unavailable. Open Import profile and paste JSON from another trusted editor.')
+      onWarning('The profile could not be copied. Allow clipboard access and try again.')
     }
   }
 
@@ -62,41 +67,32 @@ export default function KeymapProfileTransfer({
   return (
     <div className="env-keymap-profile" data-cut-keymap-profile>
       <div className="env-keymap-profile__preset">
-        <label>
-          <span>Shortcut style</span>
-          <select
-            data-cut-action="keymap-profile-preset"
-            value={presetId}
-            onChange={(event) => setPresetId(event.currentTarget.value as KeymapPresetId)}
-          >
-            <option value="" disabled>Choose a style…</option>
-            {KEYMAP_PRESETS.map((option) => (
-              <option key={option.id} value={option.id}>{option.label}</option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="env-btn env-btn--ghost"
+        <Select
+          label="Shortcut style"
+          placeholder="Choose a style…"
+          value={presetId || null}
+          options={KEYMAP_PRESETS.map((option) => ({ value: option.id, label: option.label }))}
+          data-cut-action="keymap-profile-preset"
+          onChange={(value) => setPresetId(value as KeymapPresetId)}
+        />
+        <Button
           data-cut-action="keymap-profile-preset-apply"
-          disabled={!preset}
+          availability={applyPresetControl}
           onClick={applyPreset}
         >
           Apply preset
-        </button>
+        </Button>
       </div>
       <p className="env-keymap-profile__description" data-cut-keymap-profile-description>
         {preset
           ? `${preset.description} Only commands available in Cut are mapped.`
-          : 'Start from a familiar shortcut style, then customise individual commands or copy the profile.'}
+          : 'Start from a familiar shortcut style, then customize individual commands or copy the profile.'}
       </p>
       <div className="env-keymap-profile__actions">
-        <button type="button" className="env-btn env-btn--ghost" data-cut-action="keymap-profile-copy" onClick={() => void copy()}>
+        <Button data-cut-action="keymap-profile-copy" onClick={() => void copy()}>
           Copy profile
-        </button>
-        <button
-          type="button"
-          className="env-btn env-btn--ghost"
+        </Button>
+        <Button
           data-cut-action="keymap-profile-import-toggle"
           aria-expanded={open}
           onClick={() => {
@@ -105,13 +101,13 @@ export default function KeymapProfileTransfer({
           }}
         >
           {open ? 'Close import' : 'Import profile…'}
-        </button>
+        </Button>
       </div>
       {open ? (
         <div className="env-keymap-profile__import">
-          <label htmlFor="cut-keymap-profile-json">Paste shortcut profile JSON</label>
-          <textarea
+          <TextArea
             id="cut-keymap-profile-json"
+            label="Paste shortcut profile JSON"
             data-cut-action="keymap-profile-json"
             data-cut-keymap-profile-json
             value={text}
@@ -121,13 +117,11 @@ export default function KeymapProfileTransfer({
           />
           <div>
             <span>Only shortcut IDs and keys are included—never project or media data.</span>
-            <button
-              type="button"
-              className="env-btn"
+            <Button
               data-cut-action="keymap-profile-apply"
-              disabled={!text.trim()}
+              availability={applyProfileControl}
               onClick={apply}
-            >Apply profile</button>
+            >Apply profile</Button>
           </div>
         </div>
       ) : null}

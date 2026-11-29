@@ -5,6 +5,8 @@ export interface InspectorProps {
   project: Project | null
   /** App-owned identity that changes before every confirmed project switch or close. */
   projectSession: number
+  /** Read App's synchronous session ref before sending an edit from a mounted row. */
+  currentProjectSession?: () => number
   /** Ephemeral project.state revision passed separately from durable Project. */
   projectRevision?: string | null
   /** The selected clip id (Timeline selection). */

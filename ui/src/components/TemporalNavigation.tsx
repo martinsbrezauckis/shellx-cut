@@ -1,4 +1,7 @@
 import type { MouseEventHandler, ReactNode } from 'react'
+import type { ControlAnswer } from '../lib/availability/types'
+import { useControlAvailability } from '../ds/base'
+import { Hint } from './Hint'
 
 type TemporalFormat = (atMs: number) => string
 type DataAttributes = Record<`data-${string}`, string | undefined>
@@ -8,16 +11,19 @@ interface TemporalPresentationProps {
   atMs: number
   format?: TemporalFormat
   className?: string
-  title?: string
+  /** Extra words on hover and keyboard focus (the shared tooltip); the seek keeps its own name. */
+  tooltip?: string
   ariaLabel?: string
   role?: string
   children?: ReactNode
   data?: DataAttributes
+  /** The answer of useControl (or a group) for this control. A greyed seek stays in place,
+   * focusable, and says why (the shared availability layer). There is no native `disabled`. */
+  availability?: ControlAnswer
 }
 
 interface TemporalPointProps extends TemporalPresentationProps {
   onActivate: (atMs: number) => void
-  disabled?: boolean
   onClick?: MouseEventHandler<HTMLButtonElement>
 }
 
@@ -25,7 +31,6 @@ interface TemporalRangeProps extends Omit<TemporalPresentationProps, 'atMs'> {
   /** This range is displayed exactly as supplied; it is never normalized here. */
   rangeMs: readonly [number, number]
   onActivate?: (atMs: number) => void
-  disabled?: boolean
   onClick?: MouseEventHandler<HTMLButtonElement>
   separator?: string
 }
@@ -49,33 +54,33 @@ export function TemporalPoint({
   atMs,
   format = formatTemporalTime,
   className,
-  title,
+  tooltip,
   ariaLabel,
   role,
   children,
   data,
   onActivate,
-  disabled = false,
   onClick,
+  availability,
 }: TemporalPointProps) {
   const text = children ?? format(atMs)
+  const av = useControlAvailability({ availability, tip: tooltip ? { label: tooltip } : null }, {
+    type: 'button' as const,
+    className,
+    'aria-label': ariaLabel ?? `Seek ${format(atMs)}`,
+    role,
+    ...data,
+    'data-cut-temporal-point': pointValue(atMs),
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      onClick?.(event)
+      if (!event.defaultPrevented) onActivate(atMs)
+    },
+  })
   return (
-    <button
-      type="button"
-      className={className}
-      title={title}
-      aria-label={ariaLabel ?? `Seek ${format(atMs)}`}
-      role={role}
-      {...data}
-      data-cut-temporal-point={pointValue(atMs)}
-      onClick={(event) => {
-        onClick?.(event)
-        if (!event.defaultPrevented) onActivate(atMs)
-      }}
-      disabled={disabled}
-    >
-      {text}
-    </button>
+    <>
+      <button {...av.props} data-cut-temporal-point={pointValue(atMs)}>{text}</button>
+      {av.reason}{av.tooltip}
+    </>
   )
 }
 
@@ -85,42 +90,42 @@ export function TemporalRange({
   rangeMs,
   format = formatTemporalTime,
   className,
-  title,
+  tooltip,
   ariaLabel,
   role,
   children,
   data,
   onActivate,
-  disabled = false,
   onClick,
   separator = ' → ',
+  availability,
 }: TemporalRangeProps) {
   const [startMs, endMs] = rangeMs
   const text = children ?? `${format(startMs)}${startMs === endMs ? '' : `${separator}${format(endMs)}`}`
   const rangeValue = `${pointValue(startMs)}-${pointValue(endMs)}`
+  const av = useControlAvailability({ availability, tip: tooltip ? { label: tooltip } : null }, {
+    type: 'button' as const,
+    className,
+    'aria-label': ariaLabel ?? `Seek ${format(startMs)}${startMs === endMs ? '' : ` to ${format(endMs)}`}`,
+    role,
+    ...data,
+    'data-cut-temporal-range': rangeValue,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      onClick?.(event)
+      if (!event.defaultPrevented) onActivate?.(startMs)
+    },
+  })
   if (!onActivate) {
     return (
-      <span className={className} title={title} aria-label={ariaLabel} role={role} {...data} data-cut-temporal-range={rangeValue}>
+      <Hint tip={tooltip} className={className} aria-label={ariaLabel} role={role} {...data} data-cut-temporal-range={rangeValue}>
         {text}
-      </span>
+      </Hint>
     )
   }
   return (
-    <button
-      type="button"
-      className={className}
-      title={title}
-      aria-label={ariaLabel ?? `Seek ${format(startMs)}${startMs === endMs ? '' : ` to ${format(endMs)}`}`}
-      role={role}
-      {...data}
-      data-cut-temporal-range={rangeValue}
-      onClick={(event) => {
-        onClick?.(event)
-        if (!event.defaultPrevented) onActivate(startMs)
-      }}
-      disabled={disabled}
-    >
-      {text}
-    </button>
+    <>
+      <button {...av.props} data-cut-temporal-range={rangeValue}>{text}</button>
+      {av.reason}{av.tooltip}
+    </>
   )
 }

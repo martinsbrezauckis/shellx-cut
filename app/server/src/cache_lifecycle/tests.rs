@@ -342,6 +342,16 @@ async fn changed_hash_relink_retires_cache_entries_without_touching_other_output
             .unwrap();
     }
 
+    {
+        let mut project = state.project.write().await;
+        let track = &mut project.as_mut().unwrap().project.tracks[0];
+        track.locked = true;
+        track.clips.push(cut_core::Clip::Media(
+            serde_json::from_value(json!({"id":"c1","asset":"a1","src_in_ms":0,"src_out_ms":1000}))
+                .unwrap(),
+        ));
+    }
+
     let relinked = crate::dispatch::dispatch(
         &state,
         "media.relink",
@@ -351,6 +361,11 @@ async fn changed_hash_relink_retires_cache_entries_without_touching_other_output
     .await;
     assert!(relinked.ok, "relink: {:?}", relinked.error);
     assert_eq!(relinked.result.as_ref().unwrap()["hash_changed"], true);
+    assert_eq!(relinked.result.as_ref().unwrap()["content_changed"], true);
+    assert_eq!(
+        relinked.result.as_ref().unwrap()["locked_tracks_affected"],
+        json!([{"id":"v1","name":"v1","clip_count":1}])
+    );
     assert!(!proxy_a1.exists() && !filmstrip_a1.exists());
     assert!(!transcript.exists() && !perception.exists());
     assert!(proxy_a2.exists(), "unrelated cache output is untouched");
@@ -585,4 +600,85 @@ async fn purge_requires_literal_confirmation_before_it_can_consume_a_plan() {
         cut_core::error_codes::INVALID_ARGS
     );
     assert!(state.cache_purge_plan.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn relink_reports_locked_nested_matte_background() {
+    let (root, state) = state_with_project().await;
+    let replacement = root.path().join("replacement-background.png");
+    write_test_png(&replacement);
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        store
+            .record_import(
+                Some("background".into()),
+                cut_core::Asset {
+                    path: "/offline/background.png".into(),
+                    hash: "sha256:old".into(),
+                    probe: Some(json!({"kind":"image"})),
+                    transcript: None,
+                    perception: None,
+                    proxy: None,
+                    filmstrip: None,
+                },
+                cut_core::Actor::system(),
+                None,
+            )
+            .unwrap();
+        let mut track = store.project.tracks[0].clone();
+        track.id = "nested-video".into();
+        track.locked = true;
+        track.clips.push(cut_core::Clip::Media(
+            serde_json::from_value(json!({
+                "id":"foreground-clip", "asset":"foreground", "src_in_ms":0, "src_out_ms":1000,
+                "matte":{"mode":"replace", "bg":{"type":"asset", "asset":"background"}}
+            }))
+            .unwrap(),
+        ));
+        store.project.nests.push(cut_core::Nest {
+            id: "nest".into(),
+            name: None,
+            tracks: vec![track],
+        });
+    }
+    let reply = crate::dispatch::dispatch(
+        &state,
+        "media.relink",
+        json!({"asset":"background", "path":replacement}),
+        cut_core::Actor::system(),
+    )
+    .await;
+    assert!(reply.ok, "{:?}", reply.error);
+    assert_eq!(
+        reply.result.unwrap()["locked_tracks_affected"],
+        json!([{"id":"nested-video","name":"nested-video","clip_count":1}])
+    );
+    {
+        let mut guard = state.project.write().await;
+        let nest = &mut guard.as_mut().unwrap().project.nests[0];
+        let template = nest.tracks[0].clone();
+        nest.tracks = (0..205)
+            .map(|i| {
+                let mut track = template.clone();
+                track.id = format!("{i:03}\n{}", "x".repeat(200));
+                track
+            })
+            .collect();
+    }
+    let reply = crate::dispatch::dispatch(
+        &state,
+        "media.relink",
+        json!({"asset":"background", "path":replacement}),
+        cut_core::Actor::system(),
+    )
+    .await;
+    assert!(reply.ok, "{:?}", reply.error);
+    let result = reply.result.unwrap();
+    let tracks = result["locked_tracks_affected"].as_array().unwrap();
+    assert_eq!(tracks.len(), 200);
+    assert_eq!(result["locked_tracks_affected_more"], 5);
+    assert!(tracks[0]["id"].as_str().unwrap().contains('\n'));
+    assert!(!tracks[0]["name"].as_str().unwrap().contains('\n'));
+    assert_eq!(tracks[0]["clip_count"], 1);
 }

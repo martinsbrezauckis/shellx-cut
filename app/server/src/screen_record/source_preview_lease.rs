@@ -35,8 +35,11 @@ impl PreviewLease {
         getrandom::fill(&mut bytes).map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "could not mint the source preview lease nonce",
+                "could not start the source preview",
                 error.to_string(),
+            )
+            .with_suggested_action(
+                "Try opening the recording preview again; if it still fails, restart ShellX Cut.",
             )
         })?;
         self.nonce = Some(hex::encode(bytes));

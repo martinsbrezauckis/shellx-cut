@@ -1,9 +1,8 @@
 import type { MutableRefObject } from 'react'
-import type { UiCommandResult } from '../lib/events'
 import type { UiObservableState } from './uiControlState'
 import { waitForCommittedState } from './uiCommandCommit'
+import { alreadyApplied, pageRefusals, type PageRefusal } from './uiCommandGate'
 
-type UiCommandError = NonNullable<UiCommandResult['error']>
 
 /** ui.preview {composed}: the COMPOSED switch of the preview monitor for
  * agents. The Preview panel applies it (cut:set-preview-composed, remembered
@@ -16,25 +15,25 @@ export async function handlePreviewModeCommand({
   before: UiObservableState
   stateRef: MutableRefObject<UiObservableState>
   answer: (requested: Record<string, unknown>, state: UiObservableState) => void
-  reject: (requested: Record<string, unknown>, error: UiCommandError) => void
+  reject: (requested: Record<string, unknown>, error: PageRefusal) => void
 }): Promise<void> {
   const raw = command.args.composed
   if (typeof raw !== 'boolean') {
-    reject({}, { code: 'invalid_args', message: 'composed must be true or false' })
+    reject({}, pageRefusals.previewInvalid())
     return
   }
   const requested = { composed: raw }
   const mode = raw ? 'composed' : 'live'
   if (!before.preview?.mode) {
-    reject(requested, { code: 'not_found', message: 'the preview monitor is not shown' })
+    reject(requested, pageRefusals.previewNotShown())
     return
   }
   if (before.preview.mode === mode) {
-    reject(requested, { code: 'conflict', message: `the preview is already in ${mode} mode` })
+    reject(requested, alreadyApplied(`the preview is already in ${mode} mode`))
     return
   }
   document.dispatchEvent(new CustomEvent('cut:set-preview-composed', { detail: { composed: raw } }))
   const state = await waitForCommittedState(stateRef, before.state_revision, (current) => current.preview?.mode === mode)
   if (state) answer(requested, state)
-  else reject(requested, { code: 'conflict', message: 'the preview mode did not commit before the confirmation deadline' })
+  else reject(requested, pageRefusals.previewNotCommitted())
 }

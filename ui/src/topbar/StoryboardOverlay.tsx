@@ -12,7 +12,8 @@
 // lib/client (StoryboardResult type) + storyboard.css.
 
 import type { StoryboardResult } from '../lib/client'
-import { useBlockingOverlay } from '../components/overlay/useBlockingOverlay'
+import { Dialog } from '../ds/overlays/index'
+import { Loading, Notice } from '../ds/feedback/index'
 import './storyboard.css'
 
 export interface StoryboardOverlayProps {
@@ -35,79 +36,51 @@ function fmtDuration(ms: number): string {
   return m > 0 ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${s.toFixed(1)}s`
 }
 
+/** The facts line of a sheet. A reply without its grid or its duration still draws (a malformed answer must not take the page down). */
+export function storyboardMeta(result: Partial<Pick<StoryboardResult, 'count' | 'grid' | 'duration_ms'>>): string {
+  return `${typeof result.count === 'number' ? `${result.count} frames` : 'Contact sheet'}${result.grid ? ` · ${result.grid[0]}×${result.grid[1]} grid` : ''}${typeof result.duration_ms === 'number' ? ` · ${fmtDuration(result.duration_ms)}` : ''}`
+}
+
 /**
- * Contact-sheet overlay. Rendered only while open (the caller mounts it on
- * demand). Always shows the chrome; the body is busy / error / image depending
- * on state, so the user sees progress and never a blank frame.
+ * Contact-sheet dialog on the shared Dialog (focus entry and return, Escape, the scrim and the close button are
+ * the shared ones). Rendered only while open (the caller mounts it on demand). It always shows its chrome; the
+ * body is busy / error / image depending on state, so the user sees progress and never a blank frame.
  */
 export default function StoryboardOverlay({ busy, result, error, onClose }: StoryboardOverlayProps) {
-  const overlay = useBlockingOverlay<HTMLDivElement>(onClose)
-
   return (
-    <div className="sb-scrim" data-cut-storyboard-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <div
-        ref={overlay.dialogRef}
-        className="sb-modal"
-        data-cut-storyboard
-        data-cut-storyboard-open="true"
-        data-cut-storyboard-state={busy ? 'busy' : error ? 'error' : result ? 'ready' : 'empty'}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Timeline contact sheet"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="sb-head">
-          <div>
-            <h2 className="sb-title">Timeline contact sheet</h2>
-            <p className="sb-sub">
-              {/* meta = fact, in mono; only meaningful once we have a sheet */}
-              {result ? (
-                <span className="sb-meta" data-cut-storyboard-meta>
-                  {result.count} frames · {result.grid[0]}×{result.grid[1]} grid · {fmtDuration(result.duration_ms)}
-                </span>
-              ) : busy ? (
-                'Sampling the composed timeline…'
-              ) : (
-                'A glance at the whole edit.'
-              )}
-            </p>
-          </div>
-          <button className="sb-close" data-cut-storyboard-close aria-label="Close" onClick={onClose}>
-            ×
-          </button>
-        </header>
-
-        <div className="sb-body">
-          {busy ? (
-            <div className="sb-status sb-status--busy" data-cut-storyboard-busy>
-              <span className="sb-spinner" aria-hidden="true" />
-              <span>generating…</span>
-            </div>
-          ) : error ? (
-            // Surface the verb error verbatim — a stub/empty timeline must say so,
-            // never silently show nothing.
-            <div className="sb-status sb-status--error" data-cut-storyboard-error>
-              {error}
-            </div>
-          ) : result?.base64 ? (
-            <img
-              className="sb-img"
-              data-cut-storyboard-img
-              src={`data:${result.mime || 'image/jpeg'};base64,${result.base64}`}
-              alt={`Timeline contact sheet — ${result.count} frames of the composed timeline`}
-            />
-          ) : (
-            // ok envelope without base64 (caller asked inline:true, so this is
-            // an unexpected engine shape) — name it rather than render blank.
-            <div className="sb-status sb-status--error" data-cut-storyboard-error>
-              no inline image returned
-            </div>
-          )}
-        </div>
+    <Dialog
+      title="Timeline contact sheet"
+      description={result ? (
+        <span className="sb-meta" data-cut-storyboard-meta>
+          {storyboardMeta(result)}
+        </span>
+      ) : busy ? 'Sampling the composed timeline…' : 'A glance at the whole edit.'}
+      size="lg"
+      className="sb-modal"
+      data-cut-storyboard
+      data-cut-storyboard-open="true"
+      data-cut-storyboard-state={busy ? 'busy' : error ? 'error' : result ? 'ready' : 'empty'}
+      scrimProps={{ 'data-cut-storyboard-scrim': '' }}
+      closeProps={{ 'data-cut-storyboard-close': '' }}
+      onClose={() => onClose()}
+    >
+      <div className="sb-body">
+        {busy ? (
+          <Loading label="Making the contact sheet…" data-cut-storyboard-busy />
+        ) : error ? (
+          // Surface the verb error verbatim, then say what to do: an empty timeline must say so, never show nothing.
+          <Notice tone="error" live="off" data-cut-storyboard-error title={error}>{/empty/i.test(error) ? 'Add a clip to the timeline, then try again.' : 'Try again, or check the timeline.'}</Notice>
+        ) : result?.base64 ? (
+          <img
+            className="sb-img"
+            data-cut-storyboard-img
+            src={`data:${result.mime || 'image/jpeg'};base64,${result.base64}`}
+            alt={`Timeline contact sheet — ${result.count} frames of the composed timeline`}
+          />
+        ) : (
+          <Notice tone="error" live="off" data-cut-storyboard-error title="The contact sheet came back without a picture.">Try again.</Notice>
+        )}
       </div>
-    </div>
+    </Dialog>
   )
 }

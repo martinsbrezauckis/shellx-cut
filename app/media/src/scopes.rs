@@ -3,7 +3,7 @@
 //! Role: turn one frame into OBJECTIVE signal data — luma levels (min/avg/max),
 //! clipping, broadcast-range legality, saturation, and white-balance cast — via
 //! ffmpeg `signalstats`, plus (optionally) the classic scope IMAGES (vectorscope /
-//! waveform / histogram) for a human or VLM to eyeball. This is the agent-first
+//! waveform / histogram) for a human or VLM to eyeball. This is the agent-native
 //! complement to render.qc: instead of guessing colour from a thumbnail, the agent
 //! reads numbers it can reason about ("YMAX 255 → highlights clipped", "VAVG 140 →
 //! warm/red cast"). A pure measurement (the verify.* philosophy) — ffmpeg-only, no
@@ -70,9 +70,13 @@ pub fn measure(path: &Path) -> Result<Scopes, CutError> {
     if !out.status.success() {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "scopes signalstats failed",
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
+            "The video scopes could not be measured",
+            format!(
+                "the frame measurement failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        )
+        .with_suggested_action("Choose a readable video frame and try the scopes again."));
     }
     let mut tags = serde_json::Map::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -89,9 +93,10 @@ pub fn measure(path: &Path) -> Result<Scopes, CutError> {
     if tags.is_empty() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            "no signalstats for that frame (not a valid frame?)",
-            "ffmpeg returned no signalstats metadata",
-        ));
+            "No video scopes are available for this frame",
+            "the frame measurement returned no values",
+        )
+        .with_suggested_action("Choose another readable video frame and try the scopes again."));
     }
     scopes_from_tags(&serde_json::Value::Object(tags))
 }
@@ -107,7 +112,10 @@ fn scopes_from_tags(tags: &serde_json::Value) -> Result<Scopes, CutError> {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("missing signalstats field {full_key}"),
-                    "ffprobe did not return the numeric frame tag needed for scopes",
+                    "ffmpeg did not return the numeric frame tag needed for scopes",
+                )
+                .with_suggested_action(
+                    "select a decodable frame and call verify.scopes again at that position",
                 )
             })
     };
@@ -206,7 +214,8 @@ pub fn render_scope(frame_path: &Path, kind: ScopeKind, out_path: &Path) -> Resu
                 error_codes::FFMPEG,
                 format!("scope render failed ({})", kind.key()),
                 "ffmpeg returned non-zero",
-            ));
+            )
+            .with_suggested_action("choose a frame from a playable clip in Preview, then request the scope image again"));
         }
         Ok(())
     })

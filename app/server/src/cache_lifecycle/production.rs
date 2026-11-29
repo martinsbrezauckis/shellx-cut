@@ -57,7 +57,7 @@ impl CacheSource {
                 && cut_media::cache_trust::trusted_bound(&path, &binding) {
                 Ok(path)
             } else {
-                Err(cache_error("the editing proxy needs rebuilding", "the existing proxy is not verified for this source; rebuild its editing cache first"))
+                Err(cache_error("the editing proxy needs rebuilding", "the existing proxy is not verified for this source; rebuild its editing cache first", crate::cache_lifecycle::CACHE_NEXT_ACTION,))
             }
         }).await
     }
@@ -114,12 +114,14 @@ impl CacheSource {
                 return Err(cache_error(
                     "preview ownership could not be recorded",
                     "the output is outside its exact cache root",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             if !cut_media::cache_trust::trusted_bound(&output, &binding) {
                 return Err(cache_error(
                     "preview ownership could not be recorded",
                     "the output has no matching engine-origin record",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             ownership::record_generated_with_hash(
@@ -145,5 +147,6 @@ fn source_changed() -> CutError {
     cache_error(
         "preview source changed or is unavailable",
         "restore or relink the asset before rebuilding its previews",
+        crate::cache_lifecycle::CACHE_NEXT_ACTION,
     )
 }

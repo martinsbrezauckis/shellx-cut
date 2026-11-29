@@ -57,7 +57,8 @@ try {
   assert.equal(composed, 1, 'audio fade success does not change the video preview')
 
   reply = { ok: false, error: { message: 'Track is locked.' } }
-  await audio.props.onToggleBypass()
+  // The section's bypass dot left the Inspector in 0.6.200; Reset sends the same zero fades and must show the same refusal.
+  await audio.props.onReset()
   assert.equal(requests.at(-1)?.in_ms, 0)
   assert.equal(requests.at(-1)?.out_ms, 0)
   assert.equal(feedback.at(-1), 'Track is locked.')

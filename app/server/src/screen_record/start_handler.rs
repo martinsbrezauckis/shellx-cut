@@ -73,7 +73,6 @@ async fn screen_record_start_inner(
         scenes: Option<record_capture::RecordingSceneConfig>,
         pause: Option<recording_controls::PauseStart>,
         expected_project_identity: Option<Value>,
-        rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
     audio_test_gate::refuse_start_during_audio_test()?;
@@ -498,7 +497,7 @@ fn source_lifecycle_status(
         }),
         CaptureReadinessState::TerminalAfterFirstScreenFrame => json!({
             "state": "terminal",
-            "reason": "Capture ended after a source frame arrived; Stop is not relabelled as source loss.",
+            "reason": "Capture ended after a source frame arrived; Stop is not relabeled as source loss.",
         }),
     }
 }

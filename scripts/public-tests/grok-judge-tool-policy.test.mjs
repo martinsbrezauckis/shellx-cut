@@ -4,18 +4,15 @@ import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { findSourceTestPython } from "../lib/source-test-python.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const pythonProbe = spawnSync(
-  process.env.CUTD_ADAPTER_PYTHON || (process.platform === "win32" ? "python" : "python3"),
-  ["-c", "import sys; print(sys.executable)"],
-  { encoding: "utf8" },
-);
+const pythonChoice = findSourceTestPython();
 
-if (pythonProbe.status !== 0 || !pythonProbe.stdout.trim()) {
-  console.log("SKIP grok-judge-tool-policy.test.mjs: Python is not available");
+if (!pythonChoice.python) {
+  console.log(`SKIP grok-judge-tool-policy.test.mjs: ${pythonChoice.reason}`);
 } else {
-  const python = pythonProbe.stdout.trim();
+  const python = pythonChoice.python;
 
   test("Grok judge admits only the documented no-tool policy", () => {
     const source = String.raw`

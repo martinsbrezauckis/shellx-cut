@@ -113,7 +113,11 @@ pub fn resolve_params(
                 error_codes::INVALID_ARGS,
                 format!("unknown generate parameter '{name}'"),
                 format!("template '{}' does not declare '{name}'", template.id),
-            ));
+            )
+            .with_suggested_action(format!(
+                "Remove {name} or choose a parameter listed for template {}.",
+                template.id
+            )));
         }
     }
 
@@ -128,7 +132,11 @@ pub fn resolve_params(
                 error_codes::INVALID_ARGS,
                 format!("missing required generate parameter '{name}'"),
                 format!("template '{}' requires '{name}'", template.id),
-            ));
+            )
+            .with_suggested_action(format!(
+                "Provide {name} for template {} and try again.",
+                template.id
+            )));
         } else {
             continue;
         };
@@ -172,7 +180,10 @@ fn validate_param_value(
                 error_codes::INVALID_ARGS,
                 format!("unsupported generate parameter type '{other}'"),
                 format!("template '{template_id}' parameter '{name}' uses an unsupported type"),
-            ))
+            )
+            .with_suggested_action(format!(
+                "Report template {template_id} and its unsupported parameter {name}."
+            )))
         }
     };
     if !type_ok {
@@ -183,15 +194,22 @@ fn validate_param_value(
                 "template '{template_id}' expects '{name}' to be type {}",
                 param.ty
             ),
-        ));
+        )
+        .with_suggested_action(format!(
+            "Provide {name} as a {} for template {template_id}.",
+            param.ty
+        )));
     }
     if let Some(allowed) = &param.allowed {
         if !allowed.iter().any(|v| v == value) {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("invalid enum value for generate parameter '{name}'"),
-                format!("template '{template_id}' parameter '{name}' must be one of {allowed:?}"),
-            ));
+                format!("template '{template_id}' does not accept the chosen value for {name}"),
+            )
+            .with_suggested_action(format!(
+                "Choose one of {allowed:?} for {name} in template {template_id}."
+            )));
         }
     }
     if matches!(param.ty.as_str(), "integer" | "number") {
@@ -206,7 +224,10 @@ fn validate_param_value(
                     "template '{template_id}' expects '{name}' between {:?} and {:?}",
                     param.minimum, param.maximum
                 ),
-            ));
+            )
+            .with_suggested_action(format!(
+                "Choose a value for {name} within the range shown for template {template_id}."
+            )));
         }
     }
     Ok(())
@@ -254,18 +275,19 @@ fn interpolate_value(
                     CutError::new(
                         error_codes::INVALID_ARGS,
                         format!("generate template '{template_id}' references unresolved parameter '{name}'"),
-                        "template params must resolve before lowering args are materialized",
-                    )
+                        "the template refers to a parameter that has no value",
+                    ).with_suggested_action(format!("Report template {template_id} and its missing parameter {name}."))
                 });
             }
             if s.contains("{{") || s.contains("}}") {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("generate template '{template_id}' uses an embedded placeholder"),
-                    format!(
-                        "embedded placeholder strings are not supported in template preview: '{s}'"
-                    ),
-                ));
+                    format!("the template contains an unsupported embedded placeholder: '{s}'"),
+                )
+                .with_suggested_action(format!(
+                    "Report template {template_id} and the unsupported placeholder."
+                )));
             }
             Ok(value.clone())
         }
@@ -509,6 +531,10 @@ mod tests {
         let err = resolve_params(t, &Map::new()).unwrap_err();
         assert_eq!(err.code, error_codes::INVALID_ARGS);
         assert!(err.message.contains("name"));
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Provide name for template builtin.lower-third.clean and try again.")
+        );
     }
 
     #[test]

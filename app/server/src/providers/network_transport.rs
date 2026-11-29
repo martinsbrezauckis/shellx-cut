@@ -59,10 +59,21 @@ pub(super) fn pinned_download_agent(target: &super::VettedDownloadTarget) -> ure
 pub(super) async fn resolve_pinned_download_target(
     url: String,
 ) -> Result<super::VettedDownloadTarget, CutError> {
+    let host = url
+        .parse::<ureq::http::Uri>()
+        .ok()
+        .and_then(|uri| uri.host().map(str::to_owned))
+        .unwrap_or_else(|| "the download".to_owned());
     resolve_with_deadline(PROVIDER_DNS_TIMEOUT, dns_resolution_permit(), move || {
         super::vetted_download_target(&url)
     })
     .await
+    .map_err(|mut error| {
+        if error.message == "The download address could not be checked" {
+            error.message = format!("The address of {host} could not be found");
+        }
+        error
+    })
 }
 
 fn dns_resolution_permit() -> Arc<tokio::sync::Semaphore> {
@@ -86,9 +97,10 @@ where
         .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                "provider DNS resolver is unavailable",
-                "the resolver admission semaphore closed",
+                "The download address could not be checked",
+                "the address lookup service stopped accepting requests",
             )
+            .with_suggested_action("Check the internet connection or the address, then try again.")
         })?;
     let worker = tokio::task::spawn_blocking(resolve);
     let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -100,9 +112,10 @@ where
         let joined = worker.await.map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "provider DNS lookup task panicked",
+                "Provider address lookup failed",
                 error.to_string(),
             )
+            .with_suggested_action("Restart Cut and try again; report the failure if it continues.")
         });
         let _ = sender.send(joined.and_then(|result| result));
     });
@@ -110,9 +123,10 @@ where
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(CutError::new(
             error_codes::IO,
-            "provider DNS lookup reaper stopped",
-            "the resolver worker result channel closed before publishing a result",
-        )),
+            "Provider address lookup failed",
+            "the address lookup stopped before returning a result",
+        )
+        .with_suggested_action("Restart Cut and try again; report the failure if it continues.")),
         Err(_) => Err(dns_timeout_error(
             deadline,
             "public-host preflight exceeded its deadline",
@@ -126,6 +140,7 @@ fn dns_timeout_error(deadline: Duration, cause: impl Into<String>) -> CutError {
         "provider DNS lookup timed out",
         format!("{} seconds: {}", deadline.as_secs_f64(), cause.into()),
     )
+    .with_suggested_action("Check the network connection and try the search again.")
 }
 
 #[cfg(test)]
@@ -199,10 +214,15 @@ mod tests {
             .await
             .expect("first resolver call did not time out")
             .expect("first resolver task panicked");
+        let error = first_result.unwrap_err();
         assert_eq!(
-            first_result.unwrap_err().code,
+            error.code,
             error_codes::IO,
             "a blocked DNS worker must fail the caller promptly"
+        );
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Check the network connection and try the search again.")
         );
 
         let second_started = Arc::new(AtomicBool::new(false));
@@ -284,5 +304,26 @@ mod tests {
             .expect("resolver permit did not recover after the cancelled worker exited")
             .expect("resolver permit pool unexpectedly closed");
         drop(recovered);
+    }
+}
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[tokio::test]
+    async fn unavailable_lookup_uses_plain_words() {
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        permits.close();
+        let error =
+            super::resolve_with_deadline(std::time::Duration::from_secs(1), permits, || {
+                Ok::<(), cut_core::CutError>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "The download address could not be checked");
+        assert!(!error.message.contains("DNS resolver"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Check the internet connection or the address, then try again.")
+        );
     }
 }

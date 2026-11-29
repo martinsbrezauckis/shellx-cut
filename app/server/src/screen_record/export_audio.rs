@@ -149,8 +149,11 @@ impl CaptureExportAudio {
             .map_err(|error| {
                 CutError::new(
                     error_codes::IO,
-                    format!("could not create secure recording-audio staging: {error}"),
-                    "preparing recorder audio for export failed",
+                    "could not prepare recording audio for export",
+                    error.to_string(),
+                )
+                .with_suggested_action(
+                    "Check access and free space in the export folder, then export again.",
                 )
             })?;
         let path = staged_mix.path().to_path_buf();
@@ -203,8 +206,11 @@ impl CaptureExportAudio {
             let last = tail.lines().last().unwrap_or("ffmpeg failed");
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                format!("recording export audio mix failed: {last}"),
-                "ffmpeg could not align the validated microphone and system-audio capture sources",
+                "could not combine the recording audio for export",
+                format!("the microphone and system audio could not be aligned: {last}"),
+            )
+            .with_suggested_action(
+                "Check that the recording audio files are readable, then export again.",
             ));
         }
         Ok(PreparedExportAudio {
@@ -222,8 +228,11 @@ fn capture_dir_for_source(project_dir: &Path, source: &Path) -> Result<Option<Pa
     let cache_dir = std::fs::canonicalize(&cache_dir).map_err(|error| {
         CutError::new(
             error_codes::IO,
-            format!("could not resolve the screen-record capture root: {error}"),
-            RETRY_EXPORT_ACTION,
+            "could not access the recording folder for export",
+            error.to_string(),
+        )
+        .with_suggested_action(
+            "Check access to the project folder, then call screen_record.export again.",
         )
     })?;
     Ok((capture_dir.parent() == Some(cache_dir.as_path())).then(|| capture_dir.to_path_buf()))

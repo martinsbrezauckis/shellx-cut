@@ -46,12 +46,7 @@ pub(super) fn finalize_matte_premium_card(mut card: Card, cuda_avail: Option<boo
 /// `system.setup_matte{model:"matanyone", accept_noncommercial:true}`. A supplied
 /// native runtime instead binds the sealed RVM, MatAnyone2, and SAM2 group. OPTIONAL —
 /// the default RVM tier + core editing work without it.
-#[allow(dead_code)]
-pub(super) fn matte_premium_card() -> Card {
-    scan_matte_premium(false).into_card()
-}
-
-pub(super) fn scan_matte_premium(defer_cuda: bool) -> MattePremiumScan {
+pub(super) fn scan_matte_premium(defer_cuda: bool, candidate: Option<&Path>) -> MattePremiumScan {
     let native_context = match cut_perception::native_runtime_context() {
         Ok(context) => context,
         Err(error) => {
@@ -65,13 +60,14 @@ pub(super) fn scan_matte_premium(defer_cuda: bool) -> MattePremiumScan {
         );
     }
 
-    let rt = crate::matte::runtime_matanyone();
+    let rt = crate::matte::runtime_matanyone_with_model(candidate);
     let installed = rt.is_some();
     // Report the RESOLVED checkpoint when the runtime is present (honours the env
     // override + the browse setting), else the default fetch target.
     let model = rt
         .as_ref()
         .map(|r| r.model.clone())
+        .or_else(|| candidate.map(PathBuf::from))
         .or_else(crate::matte::read_matanyone_model_setting)
         .or_else(crate::matte::matanyone_default_model);
     let model_present = model.as_ref().map(|p| p.exists()).unwrap_or(false);

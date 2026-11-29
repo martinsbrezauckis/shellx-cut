@@ -58,7 +58,7 @@
         "fix_actions": {
           "type": "array",
           "items": { "$ref": "#/$defs/FixAction" },
-          "description": "One entry per recognised FAILING check — the autopilot self-fix substrate. Empty when every check passed."
+          "description": "One entry per recognized FAILING check — the autopilot self-fix substrate. Empty when every check passed."
         },
         "encode": { "$ref": "#/$defs/EncodeReport", "description": "Which encoder produced the output and whether hardware was asked for and used. Absent on receipts written before this field." },
         "outcome": { "$ref": "#/$defs/CheckOutcome", "description": "The checks' verdict in one line, each failing check in plain words, and the way forward. Absent on receipts written before this field." },
@@ -103,7 +103,7 @@
         "hardware_used": { "type": "boolean", "description": "true when the encoder is a hardware encoder." },
         "fallback_reason": { "type": "string", "description": "Present when hardware was requested and software was used: the plain reason and what the person can do about it." },
         "fallback_detail": { "type": "string", "description": "ffmpeg's own error line behind the reason, when there is one." },
-        "color": { "$ref": "#/$defs/ColorReport", "description": "What the render did with colour. Absent on receipts written before this field." },
+        "color": { "$ref": "#/$defs/ColorReport", "description": "What the render did with color. Absent on receipts written before this field." },
         "memory_note": { "type": "string", "description": "Present when the render used fewer libx264 threads than this computer's automatic count so that it fit the memory free when it started: the plain sentence with both counts and the numbers (the render was slower)." },
         "encoder_threads": { "type": "integer", "minimum": 1, "description": "The libx264 thread count of a reduced render (with memory_note), so the same bytes can be made again. Absent at the automatic count." },
         "pipeline": { "type": "string", "enum": ["gpu", "standard"], "description": "Present only when the GPU render path was asked for (SHELLX_CUT_RENDER_GPU): the render path that ran." },
@@ -113,7 +113,7 @@
     },
     "ColorReport": {
       "type": "object",
-      "description": "The colour handling of a render: default exports are SDR BT.709 processed in 8 bits (HDR sources are tone-mapped to SDR); render.final with color:'keep_hdr' writes 10-bit BT.2020 HLG or PQ.",
+      "description": "The color handling of a render: default exports are SDR BT.709 processed in 8 bits (HDR sources are tone-mapped to SDR); render.final with color:'keep_hdr' writes 10-bit BT.2020 HLG or PQ.",
       "required": ["output", "processing_bit_depth", "file_bit_depth", "sources"],
       "properties": {
         "output": { "type": "string", "description": "The delivered picture, e.g. SDR BT.709 or HDR 10-bit HLG (BT.2020)." },

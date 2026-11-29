@@ -188,8 +188,9 @@ pub fn search(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "local_folder requires `dir`",
-                    "pass `dir` (an absolute folder path) to assets.search",
+                    "no folder was supplied for the local search",
                 )
+                .with_suggested_action("pass dir as an absolute folder path to assets.search")
             })?;
             local_search(q, kind, Path::new(dir), limit)
         }
@@ -220,8 +221,9 @@ fn unknown_provider(name: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         format!("unknown provider '{name}'"),
-        format!("provider must be one of: {}", PROVIDERS.join(", ")),
+        format!("{name} is not a supported provider"),
     )
+    .with_suggested_action(format!("Choose a provider from: {}.", PROVIDERS.join(", ")))
 }
 
 // ---------------------------------------------------------------------------
@@ -265,8 +267,9 @@ fn local_search(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("folder not found: {}", dir.display()),
-            "pass `dir` (an existing folder)",
-        ));
+            "the local search folder does not exist",
+        )
+        .with_suggested_action("pass an existing folder in dir to assets.search"));
     }
     let exts = kind_exts(kind);
     let needle = q.to_lowercase();
@@ -334,8 +337,9 @@ fn local_resolve(id: &str) -> Result<ProviderHit, CutError> {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("file not found: {id}"),
-            "the local_folder id must be an existing file path (from assets.search)",
-        ));
+            "the selected local file no longer exists",
+        )
+        .with_suggested_action("Search local files again and choose an existing file."));
     }
     let abs = p.canonicalize().unwrap_or(p.clone());
     let ext = abs
@@ -388,8 +392,9 @@ fn openverse_endpoint(kind: &str) -> Result<&'static str, CutError> {
         other => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("openverse does not support kind '{other}'"),
-            "openverse kind must be audio or image",
-        )),
+            format!("Openverse does not offer {other} through this search"),
+        )
+        .with_suggested_action("Choose audio or image for the Openverse search.")),
     }
 }
 
@@ -415,15 +420,17 @@ fn openverse_get(url: &str) -> Result<Value, CutError> {
             return Err(CutError::new(
                 error_codes::IO,
                 "openverse rate-limited (HTTP 429)",
-                "the keyless anonymous tier is throttled — retry shortly, or register an Openverse API key for higher limits",
-            ))
+                "Openverse has temporarily limited anonymous requests",
+            )
+            .with_suggested_action("Wait a little, then search Openverse again."))
         }
         Err(e) => {
-            return Err(CutError::new(
-                error_codes::IO,
-                "openverse request failed",
-                e.to_string(),
-            ))
+            return Err(
+                CutError::new(error_codes::IO, "openverse request failed", e.to_string())
+                    .with_suggested_action(
+                        "Check the network connection and try the Openverse search again.",
+                    ),
+            )
         }
     };
     read_provider_json(resp.into_body().into_reader(), "openverse")
@@ -434,7 +441,10 @@ fn read_provider_json(reader: impl Read, who: &str) -> Result<Value, CutError> {
     reader
         .take(MAX_PROVIDER_JSON_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| CutError::new(error_codes::IO, format!("{who} read failed"), e.to_string()))?;
+        .map_err(|e| {
+            CutError::new(error_codes::IO, format!("{who} read failed"), e.to_string())
+                .with_suggested_action(format!("Check the network connection and try {who} again."))
+        })?;
     if bytes.len() as u64 > MAX_PROVIDER_JSON_BYTES {
         return Err(CutError::new(
             error_codes::IO,
@@ -443,14 +453,20 @@ fn read_provider_json(reader: impl Read, who: &str) -> Result<Value, CutError> {
                 "decoded JSON exceeds {} MiB",
                 MAX_PROVIDER_JSON_BYTES / 1024 / 1024
             ),
-        ));
+        )
+        .with_suggested_action(format!(
+            "Try a narrower search or choose another result from {who}."
+        )));
     }
     serde_json::from_slice(&bytes).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            format!("{who} returned non-JSON"),
+            format!("{who} returned an unreadable response"),
             e.to_string(),
         )
+        .with_suggested_action(format!(
+            "Try {who} again later; report the unreadable response if it continues."
+        ))
     })
 }
 
@@ -510,8 +526,9 @@ fn openverse_search(q: &str, kind: &str, limit: usize) -> Result<Vec<ProviderHit
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "search query is empty",
-            "pass a non-empty `q`",
-        ));
+            "q has no search text",
+        )
+        .with_suggested_action("pass non-empty q text to assets.search"));
     }
     let ep = openverse_endpoint(kind)?;
     let url = format!(
@@ -539,7 +556,10 @@ fn openverse_resolve(id: &str, kind: &str) -> Result<ProviderHit, CutError> {
         CutError::new(
             error_codes::NOT_FOUND,
             format!("openverse item '{id}' not found or missing a download url"),
-            "re-run assets.search to get a valid id (and the right `kind`)",
+            "the selected Openverse result is unavailable or has no download link",
+        )
+        .with_suggested_action(
+            "call assets.search again and pass a current id with its matching kind to assets.fetch",
         )
     })
 }
@@ -581,15 +601,17 @@ fn http_json(url: &str, who: &str) -> Result<Value, CutError> {
             return Err(CutError::new(
                 error_codes::IO,
                 format!("{who} rate-limited (HTTP 429)"),
-                "the keyless tier is throttled — retry shortly",
-            ))
+                "the provider has temporarily limited requests",
+            )
+            .with_suggested_action(format!("Wait a little, then try {who} again.")))
         }
         Err(e) => {
             return Err(CutError::new(
                 error_codes::IO,
                 format!("{who} request failed"),
                 e.to_string(),
-            ))
+            )
+            .with_suggested_action(format!("Check the network connection and try {who} again.")))
         }
     };
     read_provider_json(resp.into_body().into_reader(), who)
@@ -755,8 +777,9 @@ fn archive_resolve(id: &str, kind: &str) -> Result<ProviderHit, CutError> {
         return Err(CutError::new(
             error_codes::IO,
             format!("archive.org item '{id}' has too many file entries"),
-            format!("metadata exceeds {MAX_ARCHIVE_FILE_ENTRIES} files"),
-        ));
+            format!("the item lists more than {MAX_ARCHIVE_FILE_ENTRIES} files"),
+        )
+        .with_suggested_action("Choose another archive.org item with fewer files."));
     }
     let cands: Vec<(String, String)> = files
         .iter()
@@ -775,8 +798,8 @@ fn archive_resolve(id: &str, kind: &str) -> Result<ProviderHit, CutError> {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("archive.org item '{id}' has no downloadable {kind} file"),
-                "try a different result, or kind:audio vs kind:video",
-            )
+                "this archive item has no file in the requested media type",
+            ).with_suggested_action("choose another assets.search result, or search with the matching audio or video kind")
         })?;
     let attribution = attribution_line(&title, creator.as_deref(), &license, "archive.org");
     Ok(ProviderHit {
@@ -911,8 +934,8 @@ fn wikimedia_resolve(id: &str, kind: &str) -> Result<ProviderHit, CutError> {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("wikimedia file '{id}' not found or not a {kind}"),
-                "re-run assets.search to get a valid File: id and the right kind",
-            )
+                "the Wikimedia file is unavailable or has a different media type",
+            ).with_suggested_action("call assets.search again and pass a current File: id and matching kind to assets.fetch")
         })
 }
 
@@ -1001,7 +1024,10 @@ fn nasa_resolve(id: &str, kind: &str) -> Result<ProviderHit, CutError> {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("NASA asset '{id}' has no downloadable {kind} file"),
-                "try a different result",
+                "this NASA item has no downloadable file in the requested media type",
+            )
+            .with_suggested_action(
+                "choose another NASA result from assets.search with a downloadable file",
             )
         })?;
     // Prefer HTTPS (some manifests list http: variants → the SSRF/transport layer
@@ -1052,8 +1078,9 @@ fn empty_query() -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "search query is empty",
-        "pass a non-empty `q`",
+        "q has no search text",
     )
+    .with_suggested_action("pass non-empty q text to assets.search")
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,6 +1222,7 @@ fn non_public_download_url() -> CutError {
         "refusing to download from an internal/private host",
         "the provider returned a non-public download URL",
     )
+    .with_suggested_action("Choose another result or report this download link to the provider.")
 }
 
 /// Resolve one provider host once, reject every non-public-unicast answer, and
@@ -1306,13 +1334,19 @@ fn vetted_download_target(url: &str) -> Result<VettedDownloadTarget, CutError> {
             "refusing to download from an unparseable host",
             "the provider returned a URL without a public host",
         )
+        .with_suggested_action(
+            "Choose another result or report this download link to the provider.",
+        )
     })?;
     let scheme = uri.scheme_str();
     if !matches!(scheme, Some("http") | Some("https")) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "refusing to download a non-http(s) url",
-            format!("got '{url}'"),
+            format!("the provider returned an unsupported download address: {url}"),
+        )
+        .with_suggested_action(
+            "Choose another result or report this download link to the provider.",
         ));
     }
     let Some(authority) = uri.authority() else {
@@ -1320,6 +1354,9 @@ fn vetted_download_target(url: &str) -> Result<VettedDownloadTarget, CutError> {
             error_codes::INVALID_ARGS,
             "refusing to download from an unparseable host",
             "the provider returned a URL without a public host",
+        )
+        .with_suggested_action(
+            "Choose another result or report this download link to the provider.",
         ));
     };
     let host = authority
@@ -1364,20 +1401,41 @@ pub(crate) fn download_vetted_to(
         .get(&target.url)
         .header("User-Agent", &user_agent())
         .call()
-        .map_err(|e| CutError::new(error_codes::IO, "asset download failed", e.to_string()))?;
+        .map_err(|e| {
+            CutError::new(error_codes::IO, "asset download failed", e.to_string())
+                .with_suggested_action(
+                    "Check the network connection and try downloading the asset again.",
+                )
+        })?;
     let mut reader = resp.into_body().into_reader();
-    let mut temporary = tempfile::NamedTempFile::new_in(&parent)
-        .map_err(|e| CutError::new(error_codes::IO, "create asset staging file", e.to_string()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&parent).map_err(|e| {
+        CutError::new(
+            error_codes::IO,
+            "Could not prepare the asset download",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Check disk space and write access to the project folder, then try again.",
+        )
+    })?;
     // Bounded copy: take MAX+1 so we can detect an over-cap response.
     let mut limited = std::io::Read::take(&mut reader, MAX_FETCH_BYTES + 1);
-    let written = std::io::copy(&mut limited, temporary.as_file_mut())
-        .map_err(|e| CutError::new(error_codes::IO, "write asset file", e.to_string()))?;
+    let written = std::io::copy(&mut limited, temporary.as_file_mut()).map_err(|e| {
+        CutError::new(error_codes::IO, "Could not save the asset", e.to_string())
+            .with_suggested_action(
+                "Check disk space and write access to the project folder, then try again.",
+            )
+    })?;
     if written > MAX_FETCH_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "asset exceeds the fetch size cap",
-            format!("> {} MB", MAX_FETCH_BYTES / (1024 * 1024)),
-        ));
+            format!(
+                "the download exceeds {} MB",
+                MAX_FETCH_BYTES / (1024 * 1024)
+            ),
+        )
+        .with_suggested_action("Choose a smaller asset to download."));
     }
     temporary.as_file_mut().sync_all()?;
     let (_, staged) = temporary.keep().map_err(|error| error.error)?;
@@ -1393,15 +1451,19 @@ fn admit_provider_download_destination(
         CutError::new(
             error_codes::INVALID_ARGS,
             "asset destination has no parent",
-            "",
+            "the destination path has no parent folder",
+        )
+        .with_suggested_action(
+            "Report the asset id and the destination path that caused the failure.",
         )
     })?;
     let relative_parent = parent.strip_prefix(project_dir).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "asset destination is outside the open project",
-            dest.display().to_string(),
+            format!("{} is outside the project folder", dest.display()),
         )
+        .with_suggested_action("Report the asset id and destination path that caused the failure.")
     })?;
     crate::output_paths::ensure_plain_project_relative_dir(project_dir, relative_parent)?;
     match std::fs::symlink_metadata(dest) {
@@ -1409,7 +1471,10 @@ fn admit_provider_download_destination(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "asset destination is not a plain regular file",
-                dest.display().to_string(),
+                format!("{} is a link or another kind of entry", dest.display()),
+            )
+            .with_suggested_action(
+                "Restore the destination as a regular project file or choose another asset.",
             ));
         }
         Ok(_) => {}
@@ -1594,7 +1659,10 @@ fn stickers_resolve(id: &str) -> Result<ProviderHit, CutError> {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("unknown sticker '{id}'"),
-                "list them with assets.search{provider:\"stickers\"}",
+                "the requested sticker id is not in the catalog",
+            )
+            .with_suggested_action(
+                "Call assets.search with provider stickers and choose an id from the results.",
             )
         })?;
     let dir = std::env::temp_dir().join("shellx-cut-stickers");
@@ -1615,6 +1683,10 @@ mod tests {
         let too_large = format!("\"{}\"", "a".repeat(MAX_PROVIDER_JSON_BYTES as usize - 1));
         let err = read_provider_json(too_large.as_bytes(), "test").unwrap_err();
         assert!(err.to_string().contains("response too large"), "{err}");
+        assert_eq!(
+            err.suggested_action.as_deref(),
+            Some("Try a narrower search or choose another result from test.")
+        );
     }
 
     #[test]

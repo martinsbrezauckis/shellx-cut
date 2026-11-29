@@ -69,7 +69,7 @@ fn needs_work(cache: &Path) -> bool {
     entries.flatten().take(MAX_CHECKED_CAPTURES).any(|entry| {
         let root = entry.path();
         is_plain_dir(&root).unwrap_or(false)
-            && root.join(MANIFEST_FILE).exists()
+            && std::fs::symlink_metadata(root.join(MANIFEST_FILE)).is_ok()
             && read_manifest(&root).map_or(true, |manifest| manifest.receipt.is_none())
     })
 }
@@ -168,6 +168,48 @@ pub(crate) fn started_report(job_id: Option<String>) -> serde_json::Value {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn preparation_job_ignores_renders_beside_a_real_capture() {
+        use crate::jobs::{JobCompletion, JobOutcome, JobState};
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("recording.cutproj");
+        let cache = project.join("cache/screen_record");
+        let capture = cache.join("cap_1");
+        std::fs::create_dir_all(&capture).unwrap();
+        std::fs::create_dir(cache.join("renders")).unwrap();
+        record_recovery::ManifestOwner::begin(
+            &capture,
+            record_recovery::CaptureStart::new("cap_1", 15_000),
+        )
+        .unwrap();
+        std::fs::write(capture.join("source.mp4"), b"already verified source").unwrap();
+        record_recovery::replace_synced(
+            &capture.join("project.json"),
+            br#"{"source_video":"source.mp4"}"#,
+        )
+        .unwrap();
+
+        let state = AppState::new();
+        let job_id = start(&state, &project)
+            .unwrap()
+            .expect("capture needs preparation");
+        let job = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let job = state.jobs.get(&job_id).unwrap();
+                if matches!(job.state, JobState::Done | JobState::Failed) {
+                    break job;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(job.state, JobState::Done);
+        assert_eq!(job.completion, Some(JobCompletion::Success));
+        assert_eq!(job.outcome, Some(JobOutcome::Succeeded));
+        assert_eq!(job.result.unwrap()["failed_closed"], json!([]));
+    }
+
     #[test]
     fn only_a_capture_without_a_receipt_needs_preparing() {
         let cache = tempfile::tempdir().unwrap();
@@ -184,6 +226,30 @@ mod tests {
         )
         .unwrap();
         assert!(needs_work(cache.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_links_need_the_same_preparation_for_existing_and_missing_targets() {
+        use std::os::unix::fs::symlink;
+
+        for exists in [true, false] {
+            let cache = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("manifest");
+            if exists {
+                std::fs::write(&target, b"outside content").unwrap();
+            }
+            let capture = cache.path().join("legacy_capture");
+            std::fs::create_dir(&capture).unwrap();
+            symlink(&target, capture.join(MANIFEST_FILE)).unwrap();
+            assert!(needs_work(cache.path()));
+            if exists {
+                assert_eq!(std::fs::read(&target).unwrap(), b"outside content");
+            } else {
+                assert!(!target.exists());
+            }
+        }
     }
 
     #[test]

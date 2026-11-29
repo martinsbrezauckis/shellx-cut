@@ -67,11 +67,7 @@ pub async fn dispatch(state: &AppState, name: &str, args: Value, actor: Actor) -
 async fn dispatch_unfilled(state: &AppState, name: &str, args: Value, actor: Actor) -> VerbResult {
     // Contract gate: only verbs in schema/verbs.json exist.
     let Some(spec) = state.registry.get(name) else {
-        return VerbResult::err(CutError::new(
-            error_codes::NOT_FOUND,
-            format!("unknown verb '{name}'"),
-            "verb is not in schema/verbs.json — see GET /api/verbs for the registry",
-        ));
+        return VerbResult::err(safety::unknown_verb(name));
     };
     // Compile-once input contract gate. This runs before every route, including
     // nested recipe/plugin dispatch, so REST, CLI and MCP cannot diverge.
@@ -630,6 +626,9 @@ fn route_verb<'a>(
         | DispatchTarget::UiPlayhead
         | DispatchTarget::UiSelect
         | DispatchTarget::UiPreview
+        | DispatchTarget::UiTheme
+        | DispatchTarget::UiKeymap
+        | DispatchTarget::UiUpdate
         | DispatchTarget::UiHighlight => verb!(ui_forward(state, name, args)),
 
         // ------------------------------------------------------------------
@@ -1133,11 +1132,7 @@ fn validate_path_component_arg(field: &str, value: &str) -> Result<(), CutError>
             .chars()
             .any(|c| matches!(c, '/' | '\\' | '\0') || c.is_control());
     if invalid {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            format!("{field} must be a single filename-safe value"),
-            "do not include path separators or control characters",
-        ));
+        return Err(safety::invalid_path_component(field));
     }
     Ok(())
 }
@@ -1147,9 +1142,10 @@ pub(crate) fn no_project() -> CutError {
     CutError::new(
         error_codes::NO_PROJECT,
         "no project is open",
-        "call project.create or project.open first",
+        "this command needs an open project",
     )
     .with_requirement("open_project")
+    .with_suggested_action("call project.create to start a project, or project.open to resume one")
 }
 
 /// Parse verb args into a typed struct, mapping serde errors to invalid_args

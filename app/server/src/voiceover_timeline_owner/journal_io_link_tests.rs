@@ -11,5 +11,10 @@ fn a_hard_linked_take_journal_is_refused_on_reopen() {
     ensure_open_regular(&File::open(&path).unwrap()).expect("one name is accepted");
     std::fs::hard_link(&path, dir.path().join("outside-copy")).unwrap();
     let error = ensure_open_regular(&File::open(&path).unwrap()).unwrap_err();
-    assert!(error.cause.contains("one name"), "{error:?}");
+    assert_eq!(
+        error.cause,
+        "Cut could not read or save the recording information"
+    );
+    assert_eq!(error.code, cut_core::error_codes::IO);
+    assert_eq!(error.suggested_action.as_deref(), Some("Keep the project and recording intact, then report the take request id and failure details."));
 }

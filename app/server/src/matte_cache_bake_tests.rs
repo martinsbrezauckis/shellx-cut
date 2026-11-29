@@ -135,11 +135,13 @@ fn controlled_http_body_uses_the_same_atomic_cache_boundary() {
     .unwrap();
     assert!(!baked.cached);
     assert_eq!(std::fs::read(leaves(root.path()).0).unwrap(), b"HTTP alpha");
-    assert!(
-        ensure(root.path(), "different", &matte(), None, |_, staged| {
-            crate::matte::receive_http_alpha(staged, &mut std::io::Cursor::new(b"bad"), "malformed")
-        })
-        .is_err()
+    let error = ensure(root.path(), "different", &matte(), None, |_, staged| {
+        crate::matte::receive_http_alpha(staged, &mut std::io::Cursor::new(b"bad"), "malformed")
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Check the Background Removal service and try again.")
     );
 }
 

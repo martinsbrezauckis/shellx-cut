@@ -23,6 +23,7 @@ pub(crate) fn pending_rebuild_outputs_for_asset(
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "an asset has more than one pending base output of the same kind",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ));
         }
         outputs.push((kind, relative));
@@ -67,6 +68,7 @@ fn checked_pending_output(
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "a pending cache reservation has an unknown root",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     };
@@ -80,6 +82,7 @@ fn checked_pending_output(
         return Err(cache_error(
             "cache ownership cannot be verified",
             "a pending cache reservation is not an exact rebuild base output",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok((kind, format!("{}/{}", kind.directory(), entry.name)))

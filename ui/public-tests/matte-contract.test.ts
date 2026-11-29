@@ -38,3 +38,15 @@ const missingEffect = receipt(false)
 missingEffect.op.effects = []
 assert.throws(() => matteResultFromReceipt(missingEffect, 'c1', false), /matching/)
 console.log('PASS Matte source-pixel seed, source-time mapping, and committed apply/clear feedback')
+
+const { matteFailureText } = await import('../src/panels/Matte/contract')
+const refusal = { message: 'Video tools are missing', suggested_action: 'Install video tools' }
+assert.equal(matteFailureText(refusal, 'installation'), 'Video tools are missing · Install video tools')
+assert.equal(matteFailureText(refusal, 'job'), 'Video tools are missing · Install video tools')
+assert.equal(matteFailureText(refusal, 'background removal'), 'Video tools are missing · Install video tools')
+assert.equal(matteFailureText(undefined, 'installation'), 'The installation could not be applied. Try again.')
+assert.equal(matteFailureText({}, 'job'), 'The installation did not finish. Try again.')
+assert.equal(matteFailureText({}, 'background removal'), 'The background removal could not be applied. Try again.')
+
+const { matteSetupStillRunningText } = await import('../src/panels/Matte/contract')
+assert.match(matteSetupStillRunningText('setup-42'), /Background removal setup.*still running.*setup-42.*Jobs list.*wait/i)

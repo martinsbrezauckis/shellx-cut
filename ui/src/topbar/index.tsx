@@ -1,3 +1,5 @@
+import { messageWithNextStep } from '../lib/jobFailureText'
+import { displayMediaPath } from '../lib/mediaPath'
 // topbar — 54px app top bar:
 //   ✕ ShellX CUT · project.cutproj      [jobs chip]      [Render] [Export]
 // Role: brand mark (the canonical traced ShellX X — shared with
@@ -18,9 +20,10 @@ import { exportRefusalMessage, RECORDING_EXPORT_REFUSED } from './exportRefusal'
 import { callVerb, type PregateReport, type Project, type StoryboardResult } from '../lib/client'
 import { envHealthLevel, isFfmpegMissing, type DoctorReport } from '../lib/doctor'
 import type { WorkspaceMode } from '../layout/useLayout'
-import { FPS_PRESETS, RES_PRESETS, resKey } from '../lib/formatPresets'
-import { applyExportOutputDir, clearStoredOutputDirIfAccepted, folderTail, getStoredOutputDir, refreshOutputFolder, setStoredOutputDir, withAuthorizedOutputPath } from '../lib/exportDestination'
-import { outputFolderLabel, outputFolderTitle } from '../lib/outputFolderStatus'
+import { RES_PRESETS } from '../lib/formatPresets'
+import { oddProjectSize } from '../lib/oddProjectSize'
+import { publishUserActionMessage } from '../lib/userActionFeedback'
+import { applyExportOutputDirResult, getStoredOutputDir, refreshOutputFolder, setStoredOutputDir, withAuthorizedOutputPath } from '../lib/exportDestination'
 import { useOutputFolderStatus } from '../lib/useOutputFolder'
 import { activeJobLabel, activeJobProgress } from '../lib/jobPresentation'
 import {
@@ -29,7 +32,13 @@ import {
   recheckVideoTools,
 } from '../lib/videoToolsSetup'
 import { isTauri, pickExportOutput, pickFolder, pickOtio } from '../lib/tauri'
-import { Availability, availabilitySentence, useAvailability } from '../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../lib/availability'
+import { Button, IconButton, SplitButton } from '../ds/controls/index'
+import { Menu, Popover } from '../ds/overlays/index'
+import { Notice, toast } from '../ds/feedback/index'
+import { RenderOptions } from './RenderOptions'
+import { ExportMenu } from './ExportMenu'
+import { keepHdrConditions } from './keepHdrConditions'
 import DirectorModal from '../director/DirectorModal'
 import RenderQueueModal from './RenderQueueModal'
 import type { RenderQueueOwner } from './useRenderQueueOwner'
@@ -44,23 +53,12 @@ import { refreshedReport, runVideoPreflightAction, withResourceRisks } from './v
 import { createExportCheckActionHandler } from '../components/exportChecks/actions'
 import { dispatchVerb, seekPlayhead } from '../panels/Review/shared'
 import SequenceSwitcher from './SequenceSwitcher'
-import { useTopbarDismissibleMenu } from './useTopbarDismissibleMenu'
 import { useTopbarJobs } from './useTopbarJobs'
 import { WorkspaceModeTabs } from './WorkspaceModeTabs'
 import { keepHdrAvailability, type ExportColorMode } from './hdrExport'
 import {
-  ASPECTS,
   ASYNC_RENDER_IDS,
-  EXPORT_GROUPS,
   EXPORT_OPTIONS,
-  FORMAT_LABELS,
-  FORMATS,
-  LOUDNESS,
-  LOUDNESS_LABELS,
-  PRESETS,
-  PROFILES,
-  REFRAME_PRESETS,
-  selectedOption,
   type Aspect,
   type FileFormat,
   type Loudness,
@@ -69,6 +67,7 @@ import {
   type ReframePreset,
 } from './model'
 import './topbar.css'
+import { Hint } from '../components/Hint'
 
 export interface TopBarProps {
   project: Project | null
@@ -137,6 +136,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     if (!name || name === project?.name) return
     const r = await callVerb('project.rename', { name, rationale: `rename project to "${name}"` })
     if (r.ok) onProjectChanged?.()
+    else toast.show({ tone: 'error', title: 'The project could not be renamed.', text: r.error?.message ?? 'The program did not say why.', key: 'project-rename-failed' })
   }
 
   // Timeline output FORMAT (project.format): resolution + frame rate. Lowering
@@ -145,21 +145,23 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     const r = RES_PRESETS.find((x) => x.label === label)
     if (!r) return
     const res = await callVerb('project.format', { width: r.w, height: r.h, rationale: `timeline resolution → ${label}` })
-    if (res.ok) { setNote(`timeline ${r.w}×${r.h}`); onProjectChanged?.() }
+    if (res.ok) { flash(`Timeline size is now ${r.w}×${r.h}.`); onProjectChanged?.() }
+    else toast.show({ tone: 'error', title: 'The project size could not be changed.', text: res.error?.message ?? 'The program did not say why.', key: 'project-size-failed' })
   }
   const setFps = async (fps: number) => {
     const res = await callVerb('project.format', { fps, rationale: `timeline frame rate → ${fps}fps` })
-    if (res.ok) { setNote(`timeline ${fps} fps`); onProjectChanged?.() }
+    if (res.ok) { flash(`Timeline frame rate is now ${fps} fps.`); onProjectChanged?.() }
+    else toast.show({ tone: 'error', title: 'The frame rate could not be changed.', text: res.error?.message ?? 'The program did not say why.', key: 'project-fps-failed' })
   }
 
   const { jobList, renderRunning } = useTopbarJobs()
+  const toolDownloading = jobList.some((job) => job.kind === 'fetch_tool')
   const jobsChipTitle = jobList.length === 0
     ? 'no running jobs'
     : [
         ...jobList.slice(0, 4).map((j) => `${activeJobLabel(j.kind)} · ${activeJobProgress(j)} (${j.job_id})`),
         ...(jobList.length > 4 ? [`+${jobList.length - 4} more running jobs`] : []),
       ].join('\n')
-  const [note, setNote] = useState<string | null>(null) // transient verb feedback
   const projectKey = project
     ? JSON.stringify([project.project_identity?.origin_path_sha256 ?? null, project.project_identity?.project_name ?? project.name])
     : 'no-project'
@@ -211,19 +213,26 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   const [sbResult, setSbResult] = useState<StoryboardResult | null>(null)
   const [sbError, setSbError] = useState<string | null>(null)
   const [preflight, setPreflight] = useState<{ report: PregateReport; actionLabel: string } | null>(null)
-  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingPreflight = useRef<(() => Promise<void>) | null>(null)
   const pendingPreflightCancel = useRef<(() => void) | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-  const renderRef = useRef<HTMLDivElement>(null)
+  const [exportAnchor, setExportAnchor] = useState<HTMLButtonElement | null>(null)
+  const [renderAnchor, setRenderAnchor] = useState<HTMLButtonElement | null>(null)
   const ffmpegMissing = isFfmpegMissing(doctor)
 
-  useTopbarDismissibleMenu(menuRef, menuOpen, setMenuOpen)
   // Opening the Export menu shows the destination: re-check the folder first,
   // so it never reads fine after it was deleted on disk.
   useEffect(() => {
     if (menuOpen) void refreshOutputFolder()
   }, [menuOpen])
+
+  // Another panel (a step of the rule `render.none-yet`) opens the Export menu through the shared surface route.
+  useEffect(() => {
+    const onOpenSurface = (e: Event) => {
+      if ((e as CustomEvent<{ id?: string }>).detail?.id === 'export-menu' && project) { setRenderOptsOpen(false); setMenuOpen(true) }
+    }
+    document.addEventListener('cut:open-ui-surface', onOpenSurface)
+    return () => document.removeEventListener('cut:open-ui-surface', onOpenSurface)
+  }, [project])
 
   useEffect(() => {
     const onExportDir = (e: Event) => setOutputDir((e as CustomEvent<string | null>).detail ?? null)
@@ -240,13 +249,12 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     }
   }, [projectKey])
 
-  useTopbarDismissibleMenu(renderRef, renderOptsOpen, setRenderOptsOpen)
 
-  /** Show a transient (5s) mono note next to the actions. */
+  /** Short notes of the bar are toasts (bottom right, above the status bar): readable at every width, never over a menu.
+   * A result leaves by itself; a failure stays until dismissed. The hook `data-cut-topbar-note` stays on the toast. */
   const flash = useCallback((text: string) => {
-    setNote(text)
-    if (noteTimer.current) clearTimeout(noteTimer.current)
-    noteTimer.current = setTimeout(() => setNote(null), 5000)
+    const failed = /failed|could not|did not|refus|unreachable|install ffmpeg|install video tools/i.test(text)
+    toast.show({ tone: failed ? 'error' : 'info', text, key: `topbar-note|${text}`, attrs: { toast: { 'data-cut-topbar-note': '' } } })
   }, [])
   const openVideoToolsSetup = openVideoToolsSettings
   const exportNeedsFfmpeg = (id: string) =>
@@ -347,10 +355,10 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         } else {
           // Prefer the engine's message (e.g. "timeline is empty") over the bare
           // code — it tells the user what to actually do.
-          flash(`${aspect !== 'project' ? 'reframe' : 'render'} failed: ${r.error?.message ?? r.error?.code ?? 'unknown'}`)
+          flash(`The ${aspect !== 'project' ? 'reframe' : 'render'} did not start: ${r.error?.message ?? r.error?.code ?? 'the program did not say why'}.`)
         }
       } catch {
-        flash(`${aspect !== 'project' ? 'reframe' : 'render'} failed: server unreachable`)
+        flash(`The ${aspect !== 'project' ? 'reframe' : 'render'} did not start. The program could not be reached.`)
       }
     }
     await runVideoPreflight(
@@ -362,33 +370,31 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     )
   }
 
-  // Push the chosen destination folder to the session-global engine.
-  // Returns ok. Empty arg clears it server-side (back to <project>/exports).
-  const applyOutputDir = async (dir: string | null): Promise<boolean> => {
-    return applyExportOutputDir(dir)
-  }
   // "Choose folder…" — native OS folder picker (desktop only) → set + remember.
   const chooseFolder = async () => {
     setMenuOpen(false)
     if (desktopAvailability.state === 'absent') { flash(availabilitySentence('shell.desktop')); return }
     const dir = await pickFolder()
     if (!dir) return
-    if (await applyOutputDir(dir)) {
+    const result = await applyExportOutputDirResult(dir)
+    if (result.ok) {
       setOutputDir(dir)
       setStoredOutputDir(dir)
       void refreshOutputFolder()
-      flash(`Exports → ${dir}`)
+      flash(`Exports → ${displayMediaPath(dir)}`)
     } else {
-      flash('Could not use that folder')
+      flash(result.message)
     }
   }
   // Revert to the default project/exports folder.
   const clearFolder = async () => {
     setMenuOpen(false)
-    if (!await clearStoredOutputDirIfAccepted()) {
-      flash('Could not switch to the project exports folder')
+    const result = await applyExportOutputDirResult(null)
+    if (!result.ok) {
+      flash(result.message)
       return
     }
+    setStoredOutputDir(null)
     setOutputDir(null)
     flash('Exports → project folder')
   }
@@ -397,16 +403,16 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   // file changed between inspection and replacement is refused by the server.
   const importOtio = useCallback(async () => {
     setMenuOpen(false)
-    if (!isTauri()) { flash('Importing an .otio needs the desktop app (it reads a file path)'); return }
+    if (!isTauri()) { flash('Importing a timeline file needs the desktop app.'); return }
     const path = await pickOtio()
     if (!path) return
     setOtioError(null)
     try {
       const r = await callVerb('import.otio', { path, mode: 'preview' })
-      if (!r.ok) { flash(`import preview failed: ${r.error?.message ?? r.error?.code ?? 'unknown'}`); return }
+      if (!r.ok) { flash(messageWithNextStep(r.error, 'The timeline could not be read. Try another file.')); return }
       setOtioPreview(r.result as OtioImportPreview)
     } catch {
-      flash('import preview failed: server unreachable')
+      flash('The timeline could not be read. The program could not be reached.')
     }
   }, [flash])
 
@@ -474,7 +480,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
             flash(jobId ? `${what} · ${jobId} — Download from the Review tab when done` : `${what} — see Review tab`)
           } else {
             const path = (r.result as { path?: string })?.path
-            flash(path ? `exported → ${path}` : 'exported')
+            flash(path ? `exported → ${displayMediaPath(path)}` : 'exported')
             if (opt.group === 'interchange' && r.warnings?.length) {
               setExportWarnings({
                 projectKey,
@@ -494,7 +500,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         }
       } catch (error) {
         if (attempt === exportAttempt.current && projectKey === currentProjectKey.current) {
-          flash(`export failed: ${error instanceof Error ? error.message : 'server unreachable'}`)
+          flash(`The export did not finish: ${error instanceof Error ? error.message : 'the program could not be reached'}.`)
         }
       }
     }
@@ -552,14 +558,31 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
     setSbError(null)
   }
 
+  const odd = !!oddProjectSize(project?.settings)
+  // One answer per greyed control; the first condition that holds decides (written order).
+  const renderAnswer = useControl('render-btn', {
+    'project.none': !project,
+    'topbar.render-running': renderRunning,
+    'tools.video-missing': ffmpegMissing,
+    'export.odd-size': odd,
+  })
+  const optionsAnswer = useControl('render-opts', { 'project.none': !project })
+  const exportAnswer = useControl('export-btn', { 'project.none': !project })
+  // A press on a greyed Render, options arrow or Export with no project says the reason as a message that carries the
+  // step (the tooltip cannot draw a button): the press reaches this wrapper even though the control ignores it.
+  const offerProjects = () => {
+    if (project || renderAnswer.state === 'ready' || renderAnswer.rule !== 'project.none') return
+    publishUserActionMessage(renderAnswer.reason, { source: 'app', code: 'not_now', step: { label: 'Open Projects', run: () => onOpenProjects?.() } })
+  }
+  const hdrConditions = keepHdrConditions(project, fileFormat, doctor)
+  const health = envHealthLevel(doctor)
+
   return (
     <header className="tb" data-panel="topbar" data-cut-panel="topbar">
       <div className="tb-brand">
         <BrandMark />
-        {/* Brand line: the fixed "ShellX CUT" wordmark + the (truncating) project
-            name. .tb-title is a flex row so the wordmark stays put (flex:none) and
-            ONLY the project name yields/ellipsizes under width pressure — it can
-            never paint over the mode tabs (the FHD overlap bug). */}
+        {/* Brand line: the fixed "ShellX CUT" wordmark + the (truncating) project name. .tb-title is a flex row so the
+            wordmark stays put (flex:none) and ONLY the project name yields/ellipsizes under width pressure. */}
         <span className="tb-title">
           <span className="tb-wordmark">ShellX CUT</span>
           {project ? (
@@ -568,6 +591,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
                 · <input
                   className="tb-proj-input"
                   data-cut-project-rename
+                  aria-label="Project name"
                   autoFocus
                   value={renameVal}
                   onChange={(e) => setRenameVal(e.target.value)}
@@ -579,15 +603,16 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
                 />.cutproj
               </span>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                size="sm"
                 className="tb-proj tb-proj--btn"
                 data-cut-project
-                title={`${project.name}.cutproj — click to rename`}
+                tooltip={`${project.name}.cutproj — click to rename`}
                 onClick={() => { setRenameVal(project.name); setRenaming(true) }}
               >
-                · {project.name}.cutproj
-              </button>
+                · {project.name}<span className="tb-proj-ext">.cutproj</span>
+              </Button>
             )
           ) : (
             <span className="tb-proj tb-proj--none" data-cut-project>· no project</span>
@@ -605,620 +630,290 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
 
       <WorkspaceModeTabs mode={mode} onMode={onMode} />
 
-      {/* Primary nav (top-left menu position): Projects + Library. "New"
-          and "Import" were removed from the header — New lives in the Projects tab,
-          Import lives in the Assets tray + Library. Projects opens the LEFT-SIDEBAR
-          Projects tab; Library opens the dedicated Library workspace. */}
-      <button
-        className="tb-btn tb-btn--secondary tb-nav"
+      {/* Primary nav: Projects + Library + Settings + Manual. New and Import live in the Projects tab and the Assets tray. */}
+      <Button
+        size="sm"
+        className="tb-nav"
+        icon={<Icon name="projectOpen" size={16} tone="brand" />}
         data-cut-projects-btn
         data-cut-manual-id="cut.top.projects"
         aria-label="Projects"
-        title="Projects — browse, reopen, or create a project (opens the left sidebar)"
+        tooltip="Projects — browse, reopen, or create a project (opens the left sidebar)"
         onClick={(e) => { e.currentTarget.blur(); onOpenProjects?.() }}
       >
-        <Icon name="projectOpen" size={16} tone="brand" /> <span className="tb-nav-label">Projects</span>
-      </button>
-      <button
-        className={`tb-btn tb-btn--secondary tb-nav${mode === 'library' ? ' tb-nav--active' : ''}`}
+        <span className="tb-nav-label">Projects</span>
+      </Button>
+      <Button
+        size="sm"
+        className={`tb-nav${mode === 'library' ? ' tb-nav--active' : ''}`}
+        icon={<Icon name="library" size={16} tone="asset" />}
         data-cut-library-btn
         data-cut-manual-id="cut.top.library"
         aria-label="Library"
-        aria-pressed={mode === 'library'}
-        title={mode === 'library'
-          ? 'Return to Edit'
-          : 'Library — browse reusable media across every project'}
+        pressed={mode === 'library'}
+        tooltip={mode === 'library' ? 'Return to Edit' : 'Library — browse reusable media across every project'}
         onClick={(e) => { e.currentTarget.blur(); onOpenLibrary?.() }}
       >
-        <Icon name="library" size={16} tone="asset" /> <span className="tb-nav-label">Library</span>
-      </button>
-      {/* Settings hub (discoverability) — opens the Settings/Environment panel:
-          export folder, recording destinations, installable tools, captions,
-          services, render checks, appearance, version, and about. This is the
-          always-on topbar entry point; the status-bar export-folder chip opens
-          the same panel. A health DOT nudges proactively: amber when a card is
-          degraded, red when an essential dep (ffmpeg) is missing. */}
-      {(() => {
-        const lvl = envHealthLevel(doctor)
-        const dotColor =
-          lvl === 'missing' ? 'var(--err)'
-          : lvl === 'degraded' ? 'var(--amber)'
-          : lvl === 'ok' ? 'var(--green)'
-          : 'var(--ink-4)'
-        const nudge = lvl === 'missing' || lvl === 'degraded'
-        return (
-          <button
-            className="tb-btn tb-btn--secondary tb-nav"
-            data-cut-setup-btn
-            data-cut-settings-btn
-            data-cut-manual-id="cut.top.settings"
-            data-cut-setup-health={lvl}
-            aria-label="Settings"
-            title="Settings — export folder, recordings, installable tools, captions, app info"
-            onClick={() => onOpenSetup?.()}
-          >
-            <Icon name="settings" size={16} tone="brand" /> <span className="tb-nav-label">Settings</span>
-            <span
-              className="tb-nav-status"
-              data-cut-setup-dot={lvl}
-              aria-hidden="true"
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                flex: 'none',
-                marginLeft: 1,
-                background: dotColor,
-                boxShadow: nudge ? `0 0 6px ${dotColor}` : 'none',
-              }}
-            />
-          </button>
-        )
-      })()}
+        <span className="tb-nav-label">Library</span>
+      </Button>
+      {/* Settings hub: a health DOT nudges when a card is degraded (amber) or an essential tool is missing (red). */}
+      <Button
+        size="sm"
+        className="tb-nav"
+        icon={<Icon name="settings" size={16} tone="brand" />}
+        data-cut-setup-btn
+        data-cut-settings-btn
+        data-cut-manual-id="cut.top.settings"
+        data-cut-setup-health={health}
+        aria-label="Settings"
+        tooltip="Settings — export folder, recordings, installable tools, captions, app info"
+        onClick={() => onOpenSetup?.()}
+      >
+        <span className="tb-nav-label">Settings</span>
+        <span className="tb-nav-status" data-cut-setup-dot={health} aria-hidden="true" />
+      </Button>
 
       {/* Keep the always-present theme control before the changing manual action. */}
       <ThemeToggle variant="icon" />
       <Availability rule="manual.toggle" subject={{ embeddedManual }}>
-      <button
-        className="tb-btn tb-btn--secondary tb-nav"
-        data-cut-action="manual-toggle"
-        data-cut-manual-link
-        data-cut-manual-id="cut.top.manual"
-        aria-label="Manual"
-        aria-pressed={manualOpen}
-        title={manualOpen ? 'Close the bundled ShellX Cut manual' : 'Manual — browse and reveal Cut features'}
-        onClick={(e) => { e.currentTarget.blur(); onOpenManual?.() }}
-      >
-        <Icon name="manual" size={16} tone="brand" /> <span className="tb-nav-label">Manual</span>
-      </button>
-
+        <Button
+          size="sm"
+          className="tb-nav"
+          icon={<Icon name="manual" size={16} tone="brand" />}
+          data-cut-action="manual-toggle"
+          data-cut-manual-link
+          data-cut-manual-id="cut.top.manual"
+          aria-label="Manual"
+          pressed={manualOpen}
+          tooltip={manualOpen ? 'Close the bundled ShellX Cut manual' : 'Manual — browse and reveal Cut features'}
+          onClick={(e) => { e.currentTarget.blur(); onOpenManual?.() }}
+        >
+          <span className="tb-nav-label">Manual</span>
+        </Button>
       </Availability>
 
       <span className="tb-spacer" />
 
-      {/* Quiet update nudge — renders ONLY while the desktop shell reports an
-          available signed release (launch / 6-hourly / manual check). Full
-          status + controls live in Settings > About; browser builds never
-          render it (isTauri() false inside the component). */}
+      {/* Quiet update nudge: renders ONLY while the desktop shell reports an available signed release. */}
       <UpdateButton />
 
-      {note && (
-        <span className="tb-note" data-cut-topbar-note>
-          {note}
-        </span>
+      {/* While the video tool downloads the jobs chip below is the ONE note about it (its progress), so "needed" steps aside. */}
+      {ffmpegMissing && !toolDownloading && (
+        <div className="tb-ffmpeg-slot" data-cut-export-ffmpeg-slot>
+          <Notice tone="warning" form="compact" truncate className="tb-ffmpeg-setup" data-cut-export-ffmpeg-setup live="polite"
+            actions={
+              <>
+                <span className="tb-ffmpeg-install">
+                  <Button size="sm" data-cut-export-install-ffmpeg tooltip="Open Settings and install video processing" onClick={openVideoToolsSetup}>Install</Button>
+                </span>
+                <span className="tb-ffmpeg-inline">
+                  <Button size="sm" data-cut-export-ffmpeg-guide tooltip="Open the FFmpeg setup guide" onClick={openVideoToolsGuide}>Guide</Button>
+                  <Button size="sm" data-cut-export-ffmpeg-recheck tooltip="Re-check video tools after installing FFmpeg" onClick={recheckVideoTools}>Re-check</Button>
+                </span>
+                {/* The note keeps ONE line. The buttons it has no room for live in this menu; see topbar.css (tb-ffmpeg-slot). */}
+                <span className="tb-ffmpeg-overflow">
+                  <Menu
+                    label="More about video tools"
+                    trigger={<IconButton size="sm" icon={<Icon name="moreH" size={14} />} label="More about video tools" data-cut-export-ffmpeg-more />}
+                    items={[
+                      { label: 'Install', onSelect: openVideoToolsSetup, 'data-cut-export-install-ffmpeg': '' },
+                      { label: 'Guide', onSelect: openVideoToolsGuide, 'data-cut-export-ffmpeg-guide': '' },
+                      { label: 'Re-check', onSelect: recheckVideoTools, 'data-cut-export-ffmpeg-recheck': '' },
+                    ]}
+                  />
+                </span>
+              </>
+            }
+          >
+            Video tools needed
+          </Notice>
+        </div>
       )}
 
-      {ffmpegMissing && (
-        <span className="tb-ffmpeg-setup" data-cut-export-ffmpeg-setup role="status" aria-live="polite">
-          <span className="tb-ffmpeg-label">FFmpeg needed</span>
-          <button type="button" data-cut-export-install-ffmpeg onClick={openVideoToolsSetup} title="Open Settings and install video processing">
-            Install
-          </button>
-          <button type="button" data-cut-export-ffmpeg-guide onClick={openVideoToolsGuide} title="Open the FFmpeg setup guide">
-            Guide
-          </button>
-          <button type="button" data-cut-export-ffmpeg-recheck onClick={recheckVideoTools} title="Re-check video tools after installing FFmpeg">
-            Re-check
-          </button>
-        </span>
-      )}
-
-      {/* jobs chip — quiet when idle, orange pulse + busiest job while running */}
-      <span
+      {/* jobs chip: quiet when idle, orange pulse + busiest job while running */}
+      <Hint
         className={`tb-jobs ${jobList.length ? 'tb-jobs--active' : ''}`}
         data-cut-jobs-chip={jobList.length}
-        title={jobsChipTitle}
+        tip={jobsChipTitle}
       >
         <span className="tb-jobs-dot" />
-        {jobList.length === 0
-          ? 'idle'
-          : jobList.length === 1
-            ? `${activeJobLabel(jobList[0].kind)} · ${activeJobProgress(jobList[0])}`
-            : `${jobList.length} jobs ${Math.round((jobList.reduce((s, j) => s + j.progress, 0) / jobList.length) * 100)}%`}
-      </span>
+        <span className="tb-jobs-text">
+          {jobList.length === 0
+            ? 'idle'
+            : jobList.length === 1
+              ? `${activeJobLabel(jobList[0].kind)} · ${activeJobProgress(jobList[0])}`
+              : `${jobList.length} jobs ${Math.round((jobList.reduce((s, j) => s + j.progress, 0) / jobList.length) * 100)}%`}
+        </span>
+      </Hint>
 
-      {/* ── tool launchers: icon-only + tooltip, GROUPED (project/assets | creative
-          | review). Iconized so the bar stays uncrowded; data-cut hooks unchanged
-          so the agent + e2e still drive each by name. */}
+      {/* Tool launchers: icon-only, tooltip, grouped. With no project the nine project tools are not drawn (every one
+          would be grey for the same reason; the panels below already say how to begin). Recipes works without a project. */}
       <div className="tb-tools" data-cut-toolbar>
-        <button
-          className="tb-iconbtn"
-          data-cut-title-btn
-          data-cut-manual-id="cut.header.title"
-          aria-label="Title"
-          disabled={!project}
-          title="Add an animated lower-third or intro card"
-          onClick={(e) => { e.currentTarget.blur(); onOpenTitle?.() }}
-        ><Icon name="text" size={18} tone="brand" label="Title" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-shape-btn
-          data-cut-manual-id="cut.header.shape"
-          aria-label="Shape"
-          disabled={!project}
-          title="Add a rectangle, ellipse, line, arrow, or callout"
-          onClick={(e) => { e.currentTarget.blur(); document.dispatchEvent(new CustomEvent('cut:open-shape')) }}
-        ><Icon name="shape" size={18} tone="brand" label="Shape" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-mask-btn
-          data-cut-manual-id="cut.header.region_mask"
-          aria-label="Region mask"
-          disabled={!project}
-          title="Region mask — blur, pixelate, or cover an area of a selected clip"
-          onClick={(e) => { e.currentTarget.blur(); onOpenMask?.() }}
-        ><Icon name="mask" size={18} tone="brand" label="Region mask" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-music-btn
-          data-cut-manual-id="cut.header.music"
-          aria-label="Music bed"
-          disabled={!project}
-          title="Add music under the edit and lower it beneath speech"
-          onClick={(e) => { e.currentTarget.blur(); onOpenMusic?.() }}
-        ><Icon name="music" size={18} tone="audio" label="Music bed" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-mixer-btn
-          data-cut-manual-id="cut.header.mixer"
-          aria-label="Audio mixer"
-          disabled={!project}
-          title="Mix each track's level, pan, mute, and solo"
-          onClick={(e) => { e.currentTarget.blur(); onOpenMixer?.() }}
-        ><Icon name="mixer" size={18} tone="audio" label="Audio mixer" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-clips-btn
-          data-cut-manual-id="cut.header.repurpose"
-          aria-label="Repurpose into shorts"
-          disabled={!project}
-          title="Repurpose into shorts — best moments → render and validate a package per platform"
-          onClick={(e) => { e.currentTarget.blur(); onOpenClips?.() }}
-        ><Icon name="split" size={18} tone="brand" label="Repurpose into shorts" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-autopilot-btn
-          data-cut-manual-id="cut.header.autopilot"
-          aria-label="Autopilot"
-          disabled={!project}
-          title="Render, review quality, and apply safe automatic fixes"
-          onClick={(e) => { e.currentTarget.blur(); onOpenAutopilot?.() }}
-        ><Icon name="autopilot" size={18} tone="brand" label="Autopilot" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-recipes-btn
-          data-cut-manual-id="cut.header.recipes"
-          aria-label="Recipes"
-          /* NOT disabled without a project: recipe.list/describe are project-free
-             reads, so a user can BROWSE the named workflows (and read each stage)
-             before opening a project — the discoverability the recipe layer is for.
-             Run/Preview inside the drawer require a project (engine fails fast). */
-          title="Recipes — guided workflows for common edits; preview the steps before running"
-          onClick={(e) => { e.currentTarget.blur(); onOpenRecipes?.() }}
-        ><Icon name="bolt" size={18} tone="brand" label="Recipes" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-assemble-btn
-          data-cut-manual-id="cut.header.assemble"
-          aria-label="Assemble with AI"
-          disabled={!project}
-          title="Find the best moments, match a script to footage, or fill a slot with b-roll"
-          onClick={(e) => { e.currentTarget.blur(); onOpenAssemble?.() }}
-        ><Icon name="effect" size={18} tone="brand" label="Assemble (AI)" /></button>
-        <button
-          className="tb-iconbtn"
-          data-cut-storyboard-btn
-          data-cut-manual-id="cut.header.storyboard"
-          disabled={!project || sbBusy}
-          aria-label="Timeline contact sheet"
-          aria-busy={sbBusy}
-          title="Create a contact sheet of the whole edit"
-          onClick={onStoryboard}
-        >{sbBusy ? <span className="tb-spinner" aria-hidden="true" /> : <Icon name="gridDense" size={18} label="Timeline contact sheet" />}</button>
+        {project && (
+          <>
+            <IconButton size="sm" data-cut-title-btn data-cut-manual-id="cut.header.title" label="Title" tooltip="Add an animated lower-third or intro card"
+              icon={<Icon name="text" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenTitle?.() }} />
+            <IconButton size="sm" data-cut-shape-btn data-cut-manual-id="cut.header.shape" label="Shape" tooltip="Add a rectangle, ellipse, line, arrow, or callout"
+              icon={<Icon name="shape" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); document.dispatchEvent(new CustomEvent('cut:open-shape')) }} />
+            <IconButton size="sm" data-cut-mask-btn data-cut-manual-id="cut.header.region_mask" label="Region mask" tooltip="Region mask — blur, pixelate, or cover an area of a selected clip"
+              icon={<Icon name="mask" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenMask?.() }} />
+            <IconButton size="sm" data-cut-music-btn data-cut-manual-id="cut.header.music" label="Music bed" tooltip="Add music under the edit and lower it beneath speech"
+              icon={<Icon name="music" size={18} tone="audio" />} onClick={(e) => { e.currentTarget.blur(); onOpenMusic?.() }} />
+            <IconButton size="sm" data-cut-mixer-btn data-cut-manual-id="cut.header.mixer" label="Audio mixer" tooltip="Mix each track's level, pan, mute, and solo"
+              icon={<Icon name="mixer" size={18} tone="audio" />} onClick={(e) => { e.currentTarget.blur(); onOpenMixer?.() }} />
+            <IconButton size="sm" data-cut-clips-btn data-cut-manual-id="cut.header.repurpose" label="Repurpose into shorts" tooltip="Repurpose into shorts — best moments → render and validate a package per platform"
+              icon={<Icon name="split" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenClips?.() }} />
+            <IconButton size="sm" data-cut-autopilot-btn data-cut-manual-id="cut.header.autopilot" label="Autopilot" tooltip="Render, review quality, and apply safe automatic fixes"
+              icon={<Icon name="autopilot" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenAutopilot?.() }} />
+            <IconButton size="sm" data-cut-assemble-btn data-cut-manual-id="cut.header.assemble" label="Assemble with AI" tooltip="Find the best moments, match a script to footage, or fill a slot with b-roll"
+              icon={<Icon name="effect" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenAssemble?.() }} />
+            <IconButton size="sm" data-cut-storyboard-btn data-cut-manual-id="cut.header.storyboard" label="Timeline contact sheet" tooltip="Create a contact sheet of the whole edit"
+              busy={sbBusy} icon={<Icon name="gridDense" size={18} />} onClick={onStoryboard} />
+          </>
+        )}
+        {/* Recipes: recipe.list / describe are project-free reads, so a person can BROWSE the workflows before opening a
+            project. Run and Preview inside the drawer need a project. */}
+        <IconButton size="sm" data-cut-recipes-btn data-cut-manual-id="cut.header.recipes" label="Recipes" tooltip="Recipes — guided workflows for common edits; preview the steps before running"
+          icon={<Icon name="bolt" size={18} tone="brand" />} onClick={(e) => { e.currentTarget.blur(); onOpenRecipes?.() }} />
 
         <span className="tb-divider" aria-hidden="true" />
 
-        <button
-          className={`tb-iconbtn ${commentsOpen ? 'tb-iconbtn--on' : ''}`}
-          data-cut-comments-btn
-          data-cut-manual-id="cut.header.comments"
-          aria-pressed={!!commentsOpen}
-          aria-label="Review comments"
-          title="Review comments — leave a timecoded note, the agent drafts the edit (Ctrl/Cmd+Shift+C)"
-          onClick={(e) => { e.currentTarget.blur(); onToggleComments?.() }}
-        >
-          <Icon name="comment" size={18} label="Review comments" />
+        <span className="tb-comments">
+          <IconButton
+            size="sm"
+            data-cut-comments-btn
+            data-cut-manual-id="cut.header.comments"
+            pressed={!!commentsOpen}
+            label="Review comments"
+            tooltip="Review comments — leave a timecoded note, the agent drafts the edit"
+            shortcut="Ctrl/Cmd+Shift+C"
+            icon={<Icon name="comment" size={18} />}
+            onClick={(e) => { e.currentTarget.blur(); onToggleComments?.() }}
+          />
           {openCommentCount > 0 && <span className="tb-badge" data-cut-comments-badge>{openCommentCount}</span>}
-        </button>
+        </span>
       </div>
 
-      {/* render zone: the primary Render action + a ▾ popover holding the output
-          OPTIONS (format / quality / footage). These are settings, so they live in
-          a menu — not as bare header selects, which read like
-          settings, not header"). */}
-      <div className="tb-render" ref={renderRef}>
-        {/* GPU acceleration toggle — VISIBLE in the header so users can see
-            it), bound to the same `useGpu` state as the render-options checkbox so
-            the two stay in sync. ON = hardware encoder (NVENC/QSV/AMF/VideoToolbox)
-            when present, ~much faster, probe-verified safe fallback to software;
-            OFF = byte-deterministic software encode. Defaults ON. */}
-        <button
-          type="button"
-          className={`tb-btn tb-gpu${useGpu ? ' tb-gpu--on' : ''}`}
+      {/* Render zone: the primary Render action + an arrow that opens the output OPTIONS (settings, so in a panel, not bare selects). */}
+      <div className="tb-render" onClickCapture={offerProjects}>
+        {/* The "Faster exports" switch: ON = hardware encoder when present (much faster, a verified fallback to software);
+            OFF = the same result every time. Bound to the same state as the checkbox in the options. */}
+        <Button
+          size="sm"
+          className={`tb-gpu${useGpu ? ' tb-gpu--on' : ''}`}
+          icon={<Icon name="bolt" size={14} />}
           data-cut-gpu-toggle
           data-cut-manual-id="cut.header.gpu"
           data-cut-gpu-on={useGpu || undefined}
-          aria-pressed={useGpu}
-          title={useGpu ? 'Faster exports are on. Turn off for repeatable software encoding.' : 'Faster exports are off. Turn on to use available video hardware.'}
+          pressed={useGpu}
+          tooltip={useGpu ? 'Faster exports are on. Turn off to get the same result every time.' : 'Faster exports are off. Turn on to use the graphics card when there is one.'}
           onClick={() => setUseGpu((g) => !g)}
         >
-          <span className="tb-gpu-dot" aria-hidden="true" />
-          <span className="tb-gpu-label">Faster {useGpu ? 'ON' : 'OFF'}</span>
-        </button>
-        <button
-          className="tb-btn tb-btn--primary tb-render-go"
+          <span className="tb-gpu-label">Faster {useGpu ? 'on' : 'off'}</span>
+        </Button>
+        <SplitButton
+          variant="primary"
+          size="sm"
+          className="tb-render-go"
+          data-cut-action="render-btn"
           data-cut-render-btn
-          disabled={!project || renderRunning}
-          title={renderRunning ? 'A render is already running' : 'Render the current timeline'}
+          availability={renderAnswer}
+          busy={renderRunning ? 'quiet' : undefined}
+          tooltip="Render the current timeline"
           onClick={onRender}
+          menuLabel="Render options"
+          menuTooltip="Render options — format, quality, content type for quality checks"
+          menuAvailability={optionsAnswer}
+          menuOpen={renderOptsOpen}
+          onMenuOpenChange={(open) => { setMenuOpen(false); setRenderOptsOpen(open) }}
+          menuRef={setRenderAnchor}
+          menuProps={{ 'data-cut-action': 'render-opts', 'data-cut-render-opts': '', 'data-cut-manual-id': 'cut.top.render' } as Record<string, string>}
         >
           {renderRunning ? 'Rendering…' : 'Render'}
-        </button>
-        <button
-          className="tb-btn tb-btn--primary tb-render-opts"
-          data-cut-render-opts
-          data-cut-manual-id="cut.top.render"
-          disabled={!project || renderRunning}
-          aria-expanded={renderOptsOpen}
-          title="Render options — format, quality, content type for quality checks"
-          onClick={(e) => {
-            e.currentTarget.blur()
-            setMenuOpen(false)
-            setRenderOptsOpen((o) => !o)
-          }}
+        </SplitButton>
+        <Popover
+          open={renderOptsOpen && !!project}
+          anchor={renderAnchor}
+          align="end"
+          size="md"
+          className="tb-render-menu"
+          onClose={() => setRenderOptsOpen(false)}
         >
-          <Icon name="chevronDown" size={14} className="tb-caret" />
-        </button>
-        {renderOptsOpen && (
-          <div className="tb-menu tb-render-menu" data-cut-render-menu role="menu">
-            <p className="tb-render-note">
-              This render uses the timeline size and frame rate. Aspect / reframe
-              can create another output shape without changing the edit.
-            </p>
-            <label className="tb-render-field">
-              <span>Aspect / reframe</span>
-              <select
-                className="tb-sel"
-                data-cut-render-aspect
-                value={aspect}
-                title="Subject-aware reframe of THIS render to a new format — follows the subject with a moving crop; project geometry untouched."
-                onChange={(e) => setAspect(selectedOption(ASPECTS, e.target.value, aspect))}
-              >
-                {ASPECTS.map((a) => (
-                  <option key={a} value={a}>{a === 'project' ? 'Project size' : a === '9:16' ? '9:16 vertical' : a === '4:5' ? '4:5 portrait' : a === '1:1' ? '1:1 square' : '16:9 wide'}</option>
-                ))}
-              </select>
-            </label>
-            <Availability rule="export.project-settings" subject={{ outputShape: aspect }}>
-            <label className="tb-render-field">
-              <span>Quality</span>
-              <select
-                className="tb-sel"
-                data-cut-render-preset
-                data-cut-action="render-quality"
-                value={preset}
-                title="Quality tier"
-                onChange={(e) => setPreset(selectedOption(PRESETS, e.target.value, preset))}
-              >
-                {PRESETS.map((p) => (
-                  <option key={p} value={p}>{p === 'draft' ? 'Draft' : p === 'high' ? 'High' : 'Standard'}</option>
-                ))}
-              </select>
-            </label>
-            <label className="tb-render-field">
-              <span>File format</span>
-              <select
-                className="tb-sel"
-                data-cut-render-format
-                data-cut-action="render-format"
-                value={fileFormat}
-                title="Output file format (codec and container): H.264 (.mp4), HEVC (.mp4), VP9 (.webm), ProRes (.mov), AV1 (.mp4)."
-                onChange={(e) => setFileFormat(selectedOption(FORMATS, e.target.value, fileFormat))}
-              >
-                {FORMATS.map((f) => (
-                  <option key={f} value={f}>{FORMAT_LABELS[f]}</option>
-                ))}
-              </select>
-            </label>
-            <div className="tb-render-field">
-              <span>Color</span>
-              <div className="tb-render-color-seg" role="group" aria-label="Export color">
-                <button
-                  type="button"
-                  className={effectiveColor === 'sdr' ? 'tb-seg--on' : undefined}
-                  data-cut-render-color="sdr"
-                  aria-pressed={effectiveColor === 'sdr'}
-                  onClick={() => setExportColor('sdr')}
-                >SDR</button>
-                <button
-                  type="button"
-                  className={effectiveColor === 'keep_hdr' ? 'tb-seg--on' : undefined}
-                  data-cut-render-color="keep_hdr"
-                  aria-pressed={effectiveColor === 'keep_hdr'}
-                  disabled={!hdrStatus.available}
-                  title={hdrStatus.reason ?? `Export 10-bit BT.2020 ${hdrStatus.summary.targetLabel ?? 'HDR'} video`}
-                  onClick={() => setExportColor('keep_hdr')}
-                >Keep HDR</button>
-              </div>
-            </div>
-            {hdrStatus.reason && (
-              <p className="tb-render-note tb-render-note--reason" data-cut-render-hdr-reason role="status">
-                {hdrStatus.reason}
-              </p>
-            )}
-            {hdrStatus.previewNote && (
-              <p className="tb-render-note" data-cut-render-hdr-preview-note>
-                {hdrStatus.previewNote}
-              </p>
-            )}
-            {effectiveColor === 'keep_hdr' && hdrStatus.fallbackNotice && (
-              <p className="tb-render-note tb-render-note--warn" data-cut-render-hdr-fallback-note>
-                {hdrStatus.fallbackNotice}
-              </p>
-            )}
-            <label className="tb-render-field tb-render-field--check">
-              <span>Use GPU when available</span>
-              <input
-                type="checkbox"
-                data-cut-render-gpu
-                data-cut-action="render-hardware"
-                checked={useGpu}
-                title="Use the GPU/hardware encoder (NVENC/QSV/AMF/VideoToolbox) when present — much faster, with a probe-verified safe fallback to software. Uncheck to force byte-deterministic software encoding."
-                onChange={(e) => setUseGpu(e.target.checked)}
-              />
-            </label>
-            <label className="tb-render-field">
-              <span>Content type for quality checks</span>
-              <select
-                className="tb-sel"
-                data-cut-render-profile
-                data-cut-action="render-content"
-                value={profile}
-                title="Content type for quality checks (Auto-detect uses the default checks and proposes a content type)"
-                onChange={(e) => setProfile(selectedOption(PROFILES, e.target.value, profile))}
-              >
-                {PROFILES.map((p) => (
-                  <option key={p} value={p}>{p === 'silent_screen_demo' ? 'Screen demo' : p === 'talking_head' ? 'Talking head' : 'Auto-detect'}</option>
-                ))}
-              </select>
-            </label>
-            <label className="tb-render-field">
-              <span>Loudness</span>
-              <select
-                className="tb-sel"
-                data-cut-render-loudness
-                data-cut-action="render-loudness"
-                value={loudness}
-                title="Normalize the published audio to a target integrated loudness (LUFS). The render verifies it with the lufs receipt check. -14 social, -16 podcast, -23 broadcast. Off = no normalization."
-                onChange={(e) => setLoudness(selectedOption(LOUDNESS, e.target.value, loudness))}
-              >
-                {LOUDNESS.map((l) => (
-                  <option key={l} value={l}>{LOUDNESS_LABELS[l]}</option>
-                ))}
-              </select>
-            </label>
-            </Availability>
-            {/* Timeline composition format is an expert correction for mixed media
-                or a required standard. New projects adopt the first video, so keep
-                this project-wide mutation out of the normal delivery scan path. */}
-            <details className="tb-render-timeline" data-cut-project-format-settings>
-              <summary data-cut-project-format-toggle>
-                <span>Advanced · timeline format</span>
-                <small>
-                  {project?.settings?.width}×{project?.settings?.height}
-                  {' · '}{Math.round(project?.settings?.fps ?? 30)} fps
-                </small>
-              </summary>
-              <div className="tb-render-timeline__body">
-                <p className="tb-render-note">
-                  Affects the whole editing canvas and frame timing. The first video
-                  sets this automatically; change it only for a deliberate conform.
-                </p>
-                <label className="tb-render-field">
-                  <span>Timeline size</span>
-                  <select
-                    className="tb-sel"
-                    data-cut-project-resolution
-                    value={resKey(project?.settings)}
-                    disabled={!project}
-                    title="Editing canvas size. The first video sets this automatically; change it only to reframe the whole timeline or meet a required standard."
-                    onChange={(e) => setResolution(e.target.value)}
-                  >
-                    {RES_PRESETS.map((r) => (
-                      <option key={r.label} value={r.label}>{r.label}</option>
-                    ))}
-                    {resKey(project?.settings) === 'custom' && (
-                      <option value="custom" disabled>
-                        {project?.settings?.width}×{project?.settings?.height} (custom)
-                      </option>
-                    )}
-                  </select>
-                </label>
-                <label className="tb-render-field">
-                  <span>Timeline frame rate</span>
-                  <select
-                    className="tb-sel"
-                    data-cut-project-fps
-                    value={String(Math.round(project?.settings?.fps ?? 30))}
-                    disabled={!project}
-                    title="How many timeline frames make one second. This is timing, not a quality slider; normally keep the rate adopted from the first video."
-                    onChange={(e) => setFps(Number(e.target.value))}
-                  >
-                    {FPS_PRESETS.map((f) => (
-                      <option key={f} value={String(f)}>{f} fps</option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            </details>
-            {aspect !== 'project' && (
-              <>
-                <label className="tb-render-field">
-                  <span>Subject</span>
-                  <select
-                    className="tb-sel"
-                    data-cut-reframe-preset
-                      value={reframePreset}
-                      title="Which subject to follow + the crop motion limits"
-                      onChange={(e) => setReframePreset(selectedOption(REFRAME_PRESETS, e.target.value, reframePreset))}
-                    >
-                    {REFRAME_PRESETS.map((p) => (
-                      <option key={p} value={p}>
-                        {p === 'talking_head' ? 'Talking head' : p === 'general' ? 'General' : p[0].toUpperCase() + p.slice(1)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <p className="tb-render-note">Subject-aware reframe: detects + follows the subject with a smoothed moving crop (not a static centre-crop). It is a LOSSY crop — the receipt reports how often the subject stayed in frame. Project geometry untouched.</p>
-                <button
-                  type="button"
-                  className="tb-direct-btn"
-                  data-cut-director-open
-                  disabled={!project}
-                  title="Direct the reframe: review each scene's subjects, pick who the shot follows, render, then run quality checks"
-                  onClick={() => { setRenderOptsOpen(false); setDirectorOpen(true) }}
-                >
-                  🎬 Direct… <span className="tb-direct-tag">choose the subject per scene</span>
-                </button>
-              </>
-            )}
-          </div>
-        )}
+          <RenderOptions
+            project={project}
+            renderRunning={renderRunning}
+            aspect={aspect}
+            onAspect={setAspect}
+            preset={preset}
+            onPreset={setPreset}
+            fileFormat={fileFormat}
+            onFileFormat={setFileFormat}
+            color={exportColor}
+            onColor={setExportColor}
+            hdr={hdrStatus}
+            hdrConditions={hdrConditions}
+            useGpu={useGpu}
+            onUseGpu={setUseGpu}
+            profile={profile}
+            onProfile={setProfile}
+            loudness={loudness}
+            onLoudness={setLoudness}
+            reframePreset={reframePreset}
+            onReframePreset={setReframePreset}
+            onResolution={(label) => void setResolution(label)}
+            onFps={(fps) => void setFps(fps)}
+            onDirect={() => { setRenderOptsOpen(false); setDirectorOpen(true) }}
+          />
+        </Popover>
       </div>
 
-      <div className="tb-export" ref={menuRef}>
-        <button
-          className="tb-btn tb-btn--secondary"
+      <div className="tb-export" onClickCapture={offerProjects}>
+        <Button
+          ref={setExportAnchor}
+          size="sm"
+          className="tb-export-btn"
+          data-cut-action="export-btn"
           data-cut-export-btn
           data-cut-manual-id="cut.top.export"
-          disabled={!project}
           aria-expanded={menuOpen}
-          title="Export a finished file, captions, audio, or timeline interchange"
+          availability={exportAnswer}
+          tooltip="Export a finished file, captions, audio, or timeline interchange"
+          iconRight={<Icon name="chevronDown" size={14} className="tb-caret" />}
           onClick={(e) => {
             e.currentTarget.blur()
+            setRenderOptsOpen(false)
             setMenuOpen((o) => !o)
           }}
         >
-          Export <Icon name="chevronDown" size={14} className="tb-caret" />
-        </button>
-        {menuOpen && (
-          <div className="tb-menu" data-cut-export-menu role="menu">
-            {/* BATCH DELIVERY (render.queue) — stack ≥2 deliveries (each its own
-                output + quality + format) and render them sequentially. Opens the
-                queue modal rather than firing a single verb, so it lives here as its
-                own entry, above the one-shot export options. */}
-            <div className="tb-menu-dest" data-cut-render-queue-section>
-              <button role="menuitem" data-cut-render-queue-open onClick={() => { setMenuOpen(false); setQueueOpen(true) }}>
-                ⧉ Render queue / batch deliver…
-              </button>
-            </div>
-            {/* Destination folder — exports drop here, not just the
-                default project folder. Native picker on desktop. */}
-            <div className="tb-menu-dest" data-cut-export-dest>
-              <span className="tb-menu-dest-label" data-cut-output-dir={outputDir ?? ''}>
-                Default export folder: <b title={outputFolderTitle(outputFolder)} data-cut-output-usable={outputFolder ? String(outputFolder.usable) : ''}>{outputDir ? outputFolderLabel(outputFolder ?? { dir: outputDir, destination: 'chosen', usable: true, problem: null, suggested_action: null }, folderTail) : 'project exports'}</b>
-              </span>
-              <Availability rule="shell.desktop">
-              <button role="menuitem" data-cut-action="export-choose-folder" data-cut-export-choose-folder onClick={() => void chooseFolder()}>
-                Choose default export folder…
-              </button>
-              </Availability>
-              {outputDir && (
-                <button role="menuitem" data-cut-export-clear-folder onClick={() => void clearFolder()}>
-                  Use project exports folder
-                </button>
-              )}
-            </div>
-            {/* Footage QC profile — the SAME `profile` state as the Render
-                menu's Footage select (one choice, visible in both menus).
-                The render-backed entries (platform publishes + the Video
-                render) forward it — export.publish{profile} / render.final
-                {profile} — so the receipt's check battery matches the footage
-                (silent screen demo ≠ talking head). 'auto' = omit the arg,
-                engine default. */}
-            <div className="tb-menu-dest" data-cut-export-profile-section>
-              <label className="tb-render-field">
-                <span>Content type for quality checks</span>
-                <select
-                  className="tb-sel"
-                  data-cut-export-profile
-                  value={profile}
-                  title="Content type for quality checks. Shared with the Render menu. Screen demo skips caption and loudness checks that do not apply to silent footage."
-                  onChange={(e) => setProfile(selectedOption(PROFILES, e.target.value, profile))}
-                >
-                  {PROFILES.map((p) => (
-                    <option key={p} value={p}>{p === 'silent_screen_demo' ? 'Screen demo' : p === 'talking_head' ? 'Talking head' : 'Auto-detect'}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {EXPORT_GROUPS.map((group) => (
-              <div
-                className="tb-export-group"
-                data-cut-export-group={group.id}
-                key={group.id}
-                role="group"
-                aria-labelledby={`cut-export-group-${group.id}`}
-              >
-                <span className="tb-export-group-label" id={`cut-export-group-${group.id}`}>{group.label}</span>
-                {EXPORT_OPTIONS.filter((option) => option.group === group.id).map((opt) => (
-                  <div className="tb-export-option-row" data-cut-export-option-row={opt.id} key={opt.id}>
-                    <button role="menuitem" data-cut-export-option={opt.id} onClick={() => void onExport(opt)}>
-                      {opt.label}
-                    </button>
-                    <Availability rule="shell.desktop">
-                    <button
-                      role="menuitem"
-                      data-cut-action="export-save-as"
-                      className="tb-export-saveas"
-                      data-cut-export-saveas-option={opt.id}
-                      title={`Choose a file for ${opt.label}`}
-                      onClick={() => void onExportSaveAs(opt)}
-                    >
-                      <Icon name="save" size={14} label="Save As" />
-                    </button>
-                    </Availability>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        )}
-        {!menuOpen && exportWarnings?.projectKey === projectKey && <ExportWarningNotice {...exportWarnings.notice} />}
+          Export
+        </Button>
+        <Popover
+          open={menuOpen && !!project}
+          anchor={exportAnchor}
+          align="end"
+          size="md"
+          className="tb-menu"
+          onClose={() => setMenuOpen(false)}
+        >
+          <ExportMenu
+            outputDir={outputDir}
+            outputFolder={outputFolder}
+            profile={profile}
+            onProfile={setProfile}
+            videoToolsMissing={ffmpegMissing}
+            oddProjectSize={odd}
+            onQueue={() => { setMenuOpen(false); setQueueOpen(true) }}
+            onChooseFolder={() => void chooseFolder()}
+            onClearFolder={() => void clearFolder()}
+            onExport={(opt) => void onExport(opt)}
+            onSaveAs={(opt) => void onExportSaveAs(opt)}
+            onInstallTools={() => { setMenuOpen(false); openVideoToolsSetup() }}
+          />
+        </Popover>
+        {!menuOpen && exportWarnings?.projectKey === projectKey && <ExportWarningNotice {...exportWarnings.notice} onDismiss={() => setExportWarnings(null)} />}
       </div>
 
-      {/* Storyboard contact-sheet overlay — fixed-position modal (its DOM
-          location here doesn't affect layout). Mounted only while open. */}
+      {/* Storyboard contact-sheet dialog: mounted only while open. */}
       {sbOpen && (
         <StoryboardOverlay busy={sbBusy} result={sbResult} error={sbError} onClose={closeStoryboard} />
       )}
@@ -1227,7 +922,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         <DirectorModal aspect={aspect} preset={reframePreset} onClose={() => setDirectorOpen(false)} />
       )}
       {/* Batch-delivery queue (render.queue) — opened from the Export menu. */}
-      {queueOpen && <RenderQueueModal owner={renderQueueOwner} onClose={() => { cancelPreflight(); setQueueOpen(false) }} onPreflight={runVideoPreflight} />}
+      {queueOpen && <RenderQueueModal owner={renderQueueOwner} videoToolsMissing={ffmpegMissing} oddProjectSize={odd} onClose={() => { cancelPreflight(); setQueueOpen(false) }} onPreflight={runVideoPreflight} />}
       {otioPreview && (
         <OtioImportModal
           preview={otioPreview}
@@ -1241,7 +936,6 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         <PreflightWarning
           report={preflight.report}
           actionLabel={preflight.actionLabel}
-          overModal={queueOpen}
           onCancel={cancelPreflight}
           onContinue={() => void continuePreflight()}
           onAction={exportCheckActions}

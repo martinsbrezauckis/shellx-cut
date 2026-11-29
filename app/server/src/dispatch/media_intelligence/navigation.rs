@@ -72,22 +72,25 @@ pub(super) fn cursor_offset(cursor: Option<&str>, seed: &str) -> Result<usize, C
     let (actual_seed, offset) = cursor.rsplit_once(':').ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "invalid evidence cursor",
-            "restart this search",
+            "The search page marker is invalid",
+            "the page marker has no search identity or result position",
         )
+        .with_suggested_action("Start this search again from the first page.")
     })?;
     if actual_seed != seed {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "evidence cursor belongs to a different query or index snapshot",
-            "restart this search from the first page",
-        ));
+            "The search page belongs to a different search",
+            "the page marker does not match this query or its current search results",
+        )
+        .with_suggested_action("Start this search again from the first page."));
     }
     offset.parse().map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "invalid evidence cursor offset",
-            "restart this search",
+            "The search page position is invalid",
+            "the page marker has a result position that is not a number",
         )
+        .with_suggested_action("Start this search again from the first page.")
     })
 }

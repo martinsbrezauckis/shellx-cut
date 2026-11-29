@@ -34,6 +34,7 @@ use cut_core::{error_codes, CutError, VerbResult};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+pub(crate) mod active_capture;
 mod audio_meters;
 #[cfg(test)]
 mod audio_meters_tests;
@@ -43,19 +44,6 @@ mod cadence;
 mod camera_capture_sidecar;
 mod camera_public;
 mod capture_artifacts;
-pub(crate) mod make_editable;
-mod plan_output;
-pub(crate) mod render_cleanup;
-mod render_files;
-pub(crate) mod take_edit;
-pub(crate) mod take_refresh_job;
-// REC-CAMERA-01d is the private Windows server/project owner. It is not
-// selected by screen_record.start or any verb/UI/Doctor route until installed
-// native proof explicitly admits that separate product surface.
-pub(crate) mod active_capture;
-#[cfg(windows)]
-#[allow(dead_code)]
-mod camera_server_owner;
 mod capture_files;
 mod capture_registry;
 mod capture_session_control;
@@ -68,15 +56,21 @@ mod export_audio;
 mod export_job;
 mod export_progress;
 pub(crate) mod finalization_budget;
+pub(crate) mod make_editable;
 pub(crate) mod microphone;
 mod monitor_start_admission;
 pub(crate) mod pending_recordings;
+mod plan_output;
 pub(crate) mod polish_job;
 mod raw_copy_job;
 mod record_tool_alignment;
 mod recording_failure;
 pub(crate) mod recover_take;
 pub(crate) mod recovered_extent;
+pub(crate) mod render_cleanup;
+mod render_files;
+pub(crate) mod take_edit;
+pub(crate) mod take_refresh_job;
 // The macOS-only Region start path receives a ticket only from the private
 // foreground desktop bridge. It still enters the ordinary capture reservation
 // below and has no schema/verb/UI representation.
@@ -303,15 +297,16 @@ fn validate_capture_settings(duration_ms: Option<u64>, fps: f64) -> Result<(), C
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "duration_ms must be at least 1 when provided",
-            "omit duration_ms for an open-ended recording",
-        ));
+            "duration_ms is zero, so the recording has no time to run",
+        ).with_suggested_action("Omit duration_ms for an open-ended screen_record.start, or pass a positive duration_ms."));
     }
     if !fps.is_finite() || !CAPTURE_FPS_RANGE.contains(&fps) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "fps must be finite and between 1 and 240",
             format!("received fps {fps}"),
-        ));
+        )
+        .with_suggested_action("Pass fps between 1 and 240 to screen_record.start."));
     }
     Ok(())
 }
@@ -334,9 +329,11 @@ pub fn new_capture_id() -> String {
 /// Map a record-core `RecordError` to a cut-core `CutError`. The two are
 /// field-identical ({code, message, cause, suggested_action}); the orphan rule
 /// forbids a blanket `From` impl in this crate (both types are foreign), so this
-/// helper does the 1:1 mapping at the call sites that surface a record error.
+/// helper preserves the fields and supplies an action when the source has none.
 pub fn record_err(e: record_core::RecordError) -> CutError {
-    let err = CutError::new(&e.code, e.message, e.cause);
+    let err = CutError::new(&e.code, e.message, e.cause).with_suggested_action(
+        "Try the recording again; if it still fails, report the message to support.",
+    );
     match e.suggested_action {
         Some(a) => err.with_suggested_action(a),
         None => err,
@@ -569,9 +566,10 @@ where
         .map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "could not create durable recording scene journal",
+                "could not prepare Recording Scenes",
                 error.to_string(),
             )
+            .with_suggested_action("Check access and free space in the project folder, then start the recording again.")
         })?,
         None => CaptureSessionControl::new(
             duration_ms,
@@ -631,8 +629,11 @@ where
         let _ = control.terminalize();
         return Err(CutError::new(
             error_codes::IO,
-            "could not observe screen-record backend start",
+            "could not start the screen recording",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Try starting the recording again; if it still fails, restart ShellX Cut.",
         ));
     }
     // Written before the native capture opens: if this process dies, the next
@@ -849,9 +850,11 @@ where
                     control_for_thread.readiness_status(),
                     kept.as_ref(),
                 );
-                let e = recording_failure::with_kept_take(e, kept.as_ref());
+                let mut e = recording_failure::with_kept_take(e, kept.as_ref());
                 if recording_failure::nothing_recorded(&e) {
-                    pending_recordings::mark_nothing_recorded(&out_dir);
+                    if let Some(note) = pending_recordings::mark_nothing_recorded(&out_dir) {
+                        e.cause = format!("{} {note}", e.cause);
+                    }
                 }
                 pending_recordings::after_failure(
                     &capture_id,
@@ -883,8 +886,11 @@ where
         let _ = control.terminalize();
         return Err(CutError::new(
             error_codes::IO,
-            "could not start the screen-record worker",
+            "could not start the screen recording",
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Try starting the recording again; if it still fails, restart ShellX Cut.",
         ));
     }
     Ok(())
@@ -1118,7 +1124,10 @@ pub fn capture_system_audio(out: &Path, duration_ms: u64) -> Result<(), CutError
         return Err(CutError::new(
             error_codes::IO,
             "system-audio capture failed",
-            "no desktop-audio loopback on this OS (Linux: PulseAudio/PipeWire monitor; Windows: WASAPI loopback; macOS: ScreenCaptureKit)",
+            "the system audio could not be recorded on this computer",
+        )
+        .with_suggested_action(
+            "Check system audio permissions and the audio device, then start a new recording.",
         ));
     }
     Ok(())

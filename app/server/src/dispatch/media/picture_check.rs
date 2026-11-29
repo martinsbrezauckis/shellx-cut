@@ -63,12 +63,16 @@ where
         .iter()
         .filter(|(id, _)| a.asset.as_ref().is_none_or(|want| want == *id))
         .map(|(id, asset)| {
-            let referenced = store
-                .project
-                .all_sequence_tracks()
-                .flat_map(|track| &track.clips)
-                .filter(|clip| matches!(clip, cut_core::Clip::Media(media) if &media.asset == id))
-                .count();
+            let referenced = cut_core::asset_references::references(&store.project, id)
+                .iter()
+                .map(|reference| {
+                    (
+                        reference.track as *const cut_core::Track,
+                        reference.clip as *const cut_core::MediaClip,
+                    )
+                })
+                .collect::<std::collections::HashSet<_>>()
+                .len();
             (
                 id.clone(),
                 asset.path.clone(),
@@ -150,7 +154,10 @@ where
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "no such asset".to_string(),
-            "list assets via project.state (project.assets)".to_string(),
+            "the requested asset id is absent from this project",
+        )
+        .with_suggested_action(
+            "call project.state and use an id from project.assets, then retry",
         ));
     }
     Ok(VerbResult::ok(json!({

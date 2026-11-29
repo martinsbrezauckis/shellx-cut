@@ -1,4 +1,6 @@
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
+import { Hint } from '../../components/Hint'
 
 interface AssetAttachment {
   id: string
@@ -7,21 +9,20 @@ interface AssetAttachment {
 
 interface AssetAttachmentStripProps {
   attachments: AssetAttachment[]
-  busy?: boolean
   turn?: boolean
   onRemove?: (id: string) => void
 }
 
-export default function AssetAttachmentStrip({ attachments, busy = false, turn = false, onRemove }: AssetAttachmentStripProps) {
+export default function AssetAttachmentStrip({ attachments, turn = false, onRemove }: AssetAttachmentStripProps) {
   if (!attachments.length) return null
   if (turn) {
     return (
       <div className="chat__turn-attachments">
         {attachments.map((attachment) => (
-          <span key={attachment.id} className="chat__turn-attachment" data-cut-chat-turn-attachment={attachment.id} title={attachment.id}>
+          <Hint key={attachment.id} className="chat__turn-attachment" data-cut-chat-turn-attachment={attachment.id} tip={attachment.id}>
             <Icon name="attach" size={14} />
             {attachment.label}
-          </span>
+          </Hint>
         ))}
       </div>
     )
@@ -29,12 +30,10 @@ export default function AssetAttachmentStrip({ attachments, busy = false, turn =
   return (
     <div className="chat__attachments" data-cut-chat-attachments={attachments.length}>
       {attachments.map((attachment) => (
-        <span key={attachment.id} className="chat__attachment-chip" title={attachment.id}>
+        <Hint key={attachment.id} className="chat__attachment-chip" tip={attachment.id}>
           <span>{attachment.label}</span>
-          <button type="button" data-cut-chat-attachment-remove={attachment.id} aria-label={`Remove ${attachment.label}`} disabled={busy} onClick={() => onRemove?.(attachment.id)}>
-            <Icon name="close" size={14} />
-          </button>
-        </span>
+          <IconButton size="xs" data-cut-chat-attachment-remove={attachment.id} label={`Remove ${attachment.label}`} icon={<Icon name="close" size={14} />} onClick={() => onRemove?.(attachment.id)} />
+        </Hint>
       ))}
     </div>
   )

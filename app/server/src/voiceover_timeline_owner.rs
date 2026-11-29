@@ -158,8 +158,8 @@ impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "a voiceover take is already active",
-                "Stop or Cancel the existing take before starting another",
-            ));
+                "another voiceover take already owns the recorder",
+            ).with_suggested_action("Use the active owner's claim from voiceover.tick with voiceover.stop or voiceover.cancel, then start a new take."));
         }
         Ok(())
     }
@@ -201,8 +201,8 @@ impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "voiceover recording cannot begin before the countdown",
-                "wait for microphone readiness and the visual pre-roll",
-            ));
+                "the microphone check or countdown has not finished",
+            ).with_suggested_action("Call voiceover.tick and wait for the countdown to finish before starting Preview playback."));
         }
         validate_preview_ack(active, request_id, request_fingerprint, bridge_epoch)?;
         active.capture.begin_recording()?;
@@ -284,7 +284,10 @@ impl<C: VoiceoverCaptureControl> VoiceoverTimelineOwner<C> {
         Err(CutError::new(
             error_codes::CONFLICT,
             "voiceover terminal outcome still requires resolution",
-            "place a sealed prefix atomically or retain the failed take for recovery",
+            "the finished take still has audio or a failure that needs recovery",
+        )
+        .with_suggested_action(
+            "Keep the project and inspect the take status before starting another recording.",
         ))
     }
 
@@ -317,13 +320,14 @@ impl VoiceoverTimelineOwner<VoiceoverCaptureSession> {
         let owner = VoiceoverOwnerSession::issue(&placement_actor, &take)?;
         let mut session = match VoiceoverTakeSession::prepare(project_dir, &take)? {
             VoiceoverTakePreparation::New(session) => *session,
-            VoiceoverTakePreparation::Existing(_) => {
-                return Err(CutError::new(
-                    error_codes::CONFLICT,
-                    "voiceover request was already durably admitted",
-                    "the recorder will not resume an orphaned microphone session; inspect its private recovery state instead",
-                ))
-            }
+            VoiceoverTakePreparation::Existing(_) => return Err(CutError::new(
+                error_codes::CONFLICT,
+                "voiceover request was already durably admitted",
+                "this request id already belongs to a saved recording session",
+            )
+            .with_suggested_action(
+                "Inspect the previous take before starting a new recording with a new request_id.",
+            )),
         };
         let capture = match VoiceoverCaptureSession::start(session.wav_path().to_path_buf(), source)
         {
@@ -336,6 +340,8 @@ impl VoiceoverTimelineOwner<VoiceoverCaptureSession> {
         Ok(self.install(take, capture, Some(session), owner, placement_actor))
     }
 }
+#[cfg(test)]
+mod locked_track_routes_tests;
 #[cfg(test)]
 #[path = "voiceover_timeline_owner_tests.rs"]
 mod tests;

@@ -79,51 +79,55 @@ pub(super) fn admit_public_start(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "Pause and resume are available only on macOS",
-            "start an ordinary recording on this platform",
-        ));
+            "this platform cannot pause and resume a recording",
+        )
+        .with_suggested_action("Omit pause when calling screen_record.start on this platform."));
     }
     if target.exact_id.is_none() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Pause & resume requires an exact display selected from Recorder",
-            "refresh Recorder and choose a listed display with its current identity",
-        ));
+            "a current display identity was not selected",
+        ).with_suggested_action("Call screen_record.doctor, then pass a listed monitor_id to screen_record.start with pause enabled."));
     }
     if !fps.is_finite() || fps.fract() != 0.0 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Pause & resume requires an integer frame rate",
-            "choose a whole-number frame rate such as 30 or 60 fps",
+            "fps has a fractional part or is not a finite number",
+        )
+        .with_suggested_action(
+            "Pass a whole-number fps such as 30 or 60 to screen_record.start with pause enabled.",
         ));
     }
     if has_scenes {
         return incompatible(
             "Recording Scenes",
-            "turn off Pause & resume or record without Scenes",
+            "Turn off Pause & resume or record without Scenes.",
         );
     }
     if has_camera {
         return incompatible(
             "camera recording",
-            "turn off Pause & resume or record screen-only",
+            "Turn off Pause & resume or record screen-only.",
         );
     }
     if keys {
         return incompatible(
             "keystroke capture",
-            "turn off Pause & resume or turn off Show keystrokes",
+            "Turn off Pause & resume or turn off Show keystrokes.",
         );
     }
     if has_window {
         return incompatible(
             "window recording",
-            "choose Display while Pause & resume is enabled",
+            "Choose Display while Pause & resume is enabled.",
         );
     }
     if quality_requested {
         return incompatible(
             "quality selection",
-            "clear Quality while Pause & resume is enabled",
+            "Clear Quality while Pause & resume is enabled.",
         );
     }
     Ok(true)
@@ -133,8 +137,9 @@ fn incompatible(feature: &str, action: &str) -> Result<bool, CutError> {
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         format!("Pause & resume cannot be combined with {feature}"),
-        action,
-    ))
+        format!("{feature} was selected while Pause & resume was enabled"),
+    )
+    .with_suggested_action(action))
 }
 
 #[cfg(test)]

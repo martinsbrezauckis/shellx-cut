@@ -378,6 +378,10 @@ pub enum FfmpegFeature {
     /// libass: the render-time selector picks a zscale-capable build for a
     /// color-managed render even when a faster build lacks zscale.
     Zscale,
+    /// 10-bit HEVC Main 10 encoding.
+    X26510Bit,
+    /// 10-bit AV1 encoding.
+    SvtAv110Bit,
 }
 
 /// Every discoverable ffmpeg's capabilities, PROBED ONCE per tools generation
@@ -413,6 +417,12 @@ fn caps_has(caps: &crate::hwencode::FfmpegCaps, f: FfmpegFeature) -> bool {
         FfmpegFeature::Libass => caps.libass,
         FfmpegFeature::Vidstab => caps.vidstab,
         FfmpegFeature::Zscale => caps.zscale,
+        FfmpegFeature::X26510Bit => {
+            crate::hwencode::encoder_supports_10bit_at(caps.path.as_ref(), "libx265")
+        }
+        FfmpegFeature::SvtAv110Bit => {
+            crate::hwencode::encoder_supports_10bit_at(caps.path.as_ref(), "libsvtav1")
+        }
     }
 }
 
@@ -430,26 +440,53 @@ fn caps_has(caps: &crate::hwencode::FfmpegCaps, f: FfmpegFeature) -> bool {
 /// without vid.stab does not make Stabilize fail while a capable build exists.
 /// Falls back to [`ffmpeg`] when no discoverable binary has the features.
 pub fn ffmpeg_for(features: &[FfmpegFeature]) -> OsString {
-    if std::env::var_os(ENV_FFMPEG).is_some_and(|p| !p.is_empty()) {
-        return resolve_tool("ffmpeg", ENV_FFMPEG);
-    }
-    if features.is_empty() {
+    let pin = std::env::var_os(ENV_FFMPEG)
+        .filter(|p| !p.is_empty())
+        .map(|_| resolve_tool("ffmpeg", ENV_FFMPEG));
+    if features.is_empty() && pin.is_none() {
         return ffmpeg();
     }
-    if let Some(chosen) = ffmpeg_override() {
-        if build_has(&chosen, features) {
-            return chosen;
+    let chosen = if pin.is_none() {
+        ffmpeg_override()
+    } else {
+        None
+    };
+    select_render_candidate(
+        pin,
+        chosen,
+        all_candidate_caps,
+        |path| build_has(path, features),
+        |caps| features.iter().all(|f| caps_has(caps, *f)),
+    )
+    .unwrap_or_else(ffmpeg)
+}
+
+fn select_render_candidate<'a>(
+    pin: Option<OsString>,
+    chosen: Option<OsString>,
+    candidates: impl FnOnce() -> &'a [crate::hwencode::FfmpegCaps],
+    chosen_has_features: impl Fn(&std::ffi::OsStr) -> bool,
+    candidate_has_features: impl Fn(&crate::hwencode::FfmpegCaps) -> bool,
+) -> Option<OsString> {
+    if pin.is_some() {
+        return pin;
+    }
+    if let Some(chosen) = chosen {
+        if chosen_has_features(&chosen) {
+            return Some(chosen);
         }
     }
-    let best = all_candidate_caps()
+    best_candidate(candidates(), candidate_has_features).map(|c| OsString::from(&c.path))
+}
+
+fn best_candidate(
+    candidates: &[crate::hwencode::FfmpegCaps],
+    has_features: impl Fn(&crate::hwencode::FfmpegCaps) -> bool,
+) -> Option<&crate::hwencode::FfmpegCaps> {
+    candidates
         .iter()
-        .filter(|c| c.version.is_some() && features.iter().all(|f| caps_has(c, *f)))
-        .max_by_key(|c| c.rank());
-    match best {
-        Some(c) => OsString::from(c.path.clone()),
-        // No feature-capable build anywhere — the normal pick (the gate refuses first).
-        None => ffmpeg(),
-    }
+        .filter(|c| c.version.is_some() && has_features(c))
+        .max_by_key(|c| c.rank())
 }
 
 /// Whether the ffmpeg at `program` lists every filter `features` need, from
@@ -481,6 +518,10 @@ fn build_has(program: &std::ffi::OsStr, features: &[FfmpegFeature]) -> bool {
         FfmpegFeature::Libass => libass,
         FfmpegFeature::Vidstab => vidstab,
         FfmpegFeature::Zscale => zscale,
+        FfmpegFeature::X26510Bit => crate::hwencode::encoder_supports_10bit_at(program, "libx265"),
+        FfmpegFeature::SvtAv110Bit => {
+            crate::hwencode::encoder_supports_10bit_at(program, "libsvtav1")
+        }
     })
 }
 
@@ -568,19 +609,6 @@ fn locate_media_tool_uncached(stem: &str) -> Option<PathBuf> {
     // place): the gate admits exactly the file the launch will start.
     let path = PathBuf::from(&program);
     (path.is_absolute() && path.is_file()).then_some(path)
-}
-
-/// The directory that holds the resolved ffmpeg, if it resolved to a real file
-/// (any rung, including an absolute PATH entry). Used to set
-/// SHELLX_CUT_FFMPEG_DIR for the python sidecar so its bare `ffmpeg` calls hit
-/// the same binary. None when ffmpeg is not installed.
-pub fn resolved_ffmpeg_dir() -> Option<PathBuf> {
-    let p = PathBuf::from(ffmpeg());
-    if p.is_file() {
-        p.parent().map(Path::to_path_buf)
-    } else {
-        None
-    }
 }
 
 /// The deterministic startup directory for the Python sidecar, if the normal
@@ -896,6 +924,62 @@ mod tests {
             Some("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"),
             "a color-managed render must pick the zscale-capable build, not the faster no-zscale one"
         );
+    }
+
+    #[test]
+    fn hdr_selection_prefers_an_encoder_capable_build() {
+        use crate::hwencode::{FfmpegCaps, HwCaps};
+        let candidate = |path: &str, fast: bool| FfmpegCaps {
+            path: path.into(),
+            version: Some("8.1".into()),
+            hw: if fast {
+                HwCaps {
+                    h264: Some("h264_videotoolbox".into()),
+                    ..Default::default()
+                }
+            } else {
+                HwCaps::default()
+            },
+            cuda_filters: false,
+            libass: false,
+            vidstab: false,
+            zscale: true,
+            diagnosis: Default::default(),
+        };
+        let cands = [
+            candidate("fast-without-encoder", true),
+            candidate("slow-with-encoder", false),
+        ];
+        let picked = best_candidate(&cands, |c| {
+            caps_has(c, FfmpegFeature::Zscale) && c.path == "slow-with-encoder"
+        })
+        .unwrap();
+        assert_eq!(
+            picked.path, "slow-with-encoder",
+            "Keep HDR must select a build with its 10-bit encoder"
+        );
+        let choose = |pin, chosen, chosen_ok, available| {
+            select_render_candidate(
+                pin,
+                chosen,
+                || &cands,
+                |_| chosen_ok,
+                |c| available && c.path == "slow-with-encoder",
+            )
+        };
+        assert_eq!(
+            choose(None, Some("fast-without-encoder".into()), false, true).as_deref(),
+            Some(std::ffi::OsStr::new("slow-with-encoder"))
+        );
+        assert_eq!(
+            choose(None, Some("chosen-with-encoder".into()), true, true).as_deref(),
+            Some(std::ffi::OsStr::new("chosen-with-encoder"))
+        );
+        assert_eq!(
+            choose(Some("pinned-without-encoder".into()), None, false, true).as_deref(),
+            Some(std::ffi::OsStr::new("pinned-without-encoder"))
+        );
+        assert!(choose(None, None, false, false).is_none());
     }
 
     #[test]

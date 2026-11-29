@@ -128,7 +128,10 @@ pub(super) fn handle_sync_method(
             id,
             json!({"tools": list_tools_for_mcp_environment(state, restricted_mcp)}),
         )),
-        "resources/list" => Some(rpc_result(id, resources::list_resources(restricted_mcp))),
+        "resources/list" => Some(rpc_result(
+            id,
+            resources::list_resources(state, restricted_mcp),
+        )),
         "resources/templates/list" => Some(rpc_result(id, resources::list_resource_templates())),
         "resources/read" => {
             let Some(uri) = params.get("uri").and_then(Value::as_str) else {

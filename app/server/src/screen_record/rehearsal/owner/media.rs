@@ -13,12 +13,16 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
             "the disposable rehearsal workspace is unavailable",
             error.to_string(),
         )
+        .with_suggested_action("Check access to the temporary folder, then record a new rehearsal.")
     })?;
     if !reported.is_absolute() {
         return Err(CutError::new(
             error_codes::IO,
-            "the native rehearsal did not return an owned media file",
-            "the recorder returned a relative media path",
+            "the rehearsal could not be played",
+            "the recorded video was returned with a relative path",
+        )
+        .with_suggested_action(
+            "Record a new rehearsal; if this happens again, report this message to support.",
         ));
     }
     let metadata = std::fs::symlink_metadata(reported).map_err(|error| {
@@ -27,12 +31,18 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
             "the native rehearsal did not produce playable media",
             error.to_string(),
         )
+        .with_suggested_action(
+            "Check free space and access to the temporary folder, then record a new rehearsal.",
+        )
     })?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(CutError::new(
             error_codes::IO,
             "the native rehearsal did not produce playable media",
-            "the recorder output was empty, non-regular, or a symbolic link",
+            "the recorded video was empty or was not a regular file",
+        )
+        .with_suggested_action(
+            "Record a new rehearsal; if this happens again, report this message to support.",
         ));
     }
     let canonical_media = reported.canonicalize().map_err(|error| {
@@ -41,12 +51,16 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
             "the native rehearsal media could not be verified",
             error.to_string(),
         )
+        .with_suggested_action("Check access to the temporary folder, then record a new rehearsal.")
     })?;
     let relative = canonical_media.strip_prefix(&canonical_root).map_err(|_| {
         CutError::new(
             error_codes::IO,
-            "the native rehearsal returned media outside its disposable workspace",
-            "the recorder output escaped the server-owned rehearsal root",
+            "the rehearsal video could not be used",
+            "the recorded video is outside the rehearsal folder",
+        )
+        .with_suggested_action(
+            "Record a new rehearsal; if this happens again, report this message to support.",
         )
     })?;
     if relative != Path::new("source.mp4")
@@ -56,8 +70,11 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
     {
         return Err(CutError::new(
             error_codes::IO,
-            "the native rehearsal returned an invalid playback file",
-            "only the regular source.mp4 in the owned rehearsal root is playable",
+            "the rehearsal video could not be used",
+            "the recorded video is not the expected source.mp4 file in the rehearsal folder",
+        )
+        .with_suggested_action(
+            "Record a new rehearsal; if this happens again, report this message to support.",
         ));
     }
     Ok(relative.to_path_buf())

@@ -1,0 +1,245 @@
+/* tokens.css  --  the single source of truth for every visual value in ShellX Cut (ui/src/styles/tokens.css).
+   Nothing outside this file may contain a raw colour, radius, font size, font weight, shadow or duration:
+   `npm run check:tokens` enforces it (strict: no baseline). Old names are gone: the check lists them as "token-deleted".
+
+   Layout of the file
+     1. scales that do not change with the theme (type, space, size, radius, motion, z)
+     2. DARK colour roles (the default, on :root)
+     3. LIGHT colour roles (the light-theme block: only colours and shadows change)
+     4. reduced motion
+
+   Rules
+     - Components use ROLE tokens (surface, ink, cut ...). They never use a palette value directly.
+     - Every text pair is checked by the accessibility contract test: text >= 4.5:1 (large text >= 3:1),
+       controls, icons and focus >= 3:1. The file contrast-pairs.json (next to this file) lists every pair.
+     - A token that no component uses does not belong in this file.
+*/
+
+:root, [data-theme="dark"], .ds-on-media {
+  /* ---------- 1. SCALES (theme independent) ---------- */
+
+  /* font families */
+  --sans: "Onest Variable","Onest",-apple-system,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono: "Geist Mono","GeistMono","JetBrains Mono","SF Mono",ui-monospace,monospace;
+
+  /* type sizes: seven steps. 10 is the floor; nothing that carries an action or a warning may be 10. */
+  --fs-micro: 10px;   /* badge counts, units, keyboard hints, "via ui" */
+  --fs-xs: 11px;      /* captions, chips, badges, dense metadata, section labels */
+  --fs-sm: 12px;      /* mono data, dense rows */
+  --fs-md: 13px;      /* DEFAULT control and row text, button label */
+  --fs-lg: 14px;      /* fields and buttons in drawers and dialogs, card titles */
+  --fs-xl: 15px;      /* body, panel and dialog titles, timecode */
+  --fs-2xl: 22px;     /* page title, empty-state headline */
+
+  /* weights: four. 650 and 750 of the old CSS become 600 and 700. */
+  --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --fw-bold: 700;
+
+  /* line heights: four */
+  --lh-none: 1; --lh-tight: 1.2; --lh-ui: 1.4; --lh-body: 1.5;
+  --ls-caps: 0.06em;     /* tracking for uppercase overlines only */
+
+  /* composite type roles: use as  font: var(--type-control);  (a valid shorthand, unlike font: var(--fs-*)) */
+  --type-display: var(--fw-semibold) var(--fs-2xl)/var(--lh-tight) var(--sans);
+  --type-title: var(--fw-semibold) var(--fs-xl)/var(--lh-tight) var(--sans);
+  --type-body: var(--fw-regular) var(--fs-xl)/var(--lh-body) var(--sans);
+  --type-ui: var(--fw-regular) var(--fs-lg)/var(--lh-ui) var(--sans);
+  --type-ui-strong: var(--fw-semibold) var(--fs-lg)/var(--lh-ui) var(--sans);
+  --type-control: var(--fw-medium) var(--fs-md)/var(--lh-tight) var(--sans);
+  --type-control-strong: var(--fw-semibold) var(--fs-md)/var(--lh-tight) var(--sans);
+  --type-caption: var(--fw-regular) var(--fs-xs)/var(--lh-ui) var(--sans);
+  --type-caption-strong: var(--fw-semibold) var(--fs-xs)/var(--lh-tight) var(--sans);
+  --type-micro: var(--fw-semibold) var(--fs-micro)/var(--lh-none) var(--sans);
+  --type-mono: var(--fw-regular) var(--fs-sm)/var(--lh-ui) var(--mono);
+  --type-mono-strong: var(--fw-semibold) var(--fs-sm)/var(--lh-ui) var(--mono);
+  --type-mono-micro: var(--fw-regular) var(--fs-micro)/var(--lh-tight) var(--mono);
+  --type-mono-micro-strong: var(--fw-semibold) var(--fs-micro)/var(--lh-tight) var(--mono);
+  --type-timecode: var(--fw-medium) var(--fs-xl)/var(--lh-none) var(--mono);
+
+  /* space: a 4 px grid plus two dense half steps for the editor */
+  --space-0_5: 2px; --space-1: 4px; --space-1_5: 6px; --space-2: 8px; --space-3: 12px;
+  --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+
+  /* control heights: four, replaces the 32 measured heights. Icon-only controls are never below 24 x 24. */
+  --control-xs: 24px;   /* dense editor chrome: timeline track buttons, chips, ruler tools */
+  --control-sm: 28px;   /* compact: inspector, panel toolbars, topbar at narrow width */
+  --control-md: 32px;   /* DEFAULT: buttons, fields, selects, tabs, topbar */
+  --control-lg: 40px;   /* primary call to action, dialogs, Record start */
+  --hit-min: 24px;
+  --icon-sm: 14px; --icon-md: 16px; --icon-lg: 18px; --icon-xl: 20px;
+  --topbar-h: 54px; --statusbar-h: 40px; --panelhead-h: 40px;
+
+  /* radius: five steps and two shapes. Raw 2/3/5/7/9/10/13/14 px of the old CSS map onto these. */
+  --radius-xs: 4px;     /* clips, keyframes, kbd, tiny marks */
+  --radius-sm: 6px;     /* chips, menu rows, segmented options, inner elements */
+  --radius-md: 8px;     /* buttons, fields, selects, menus, popovers */
+  --radius-lg: 12px;    /* cards, panels, drawers' inner groups */
+  --radius-xl: 16px;    /* dialogs */
+  --radius-pill: 999px; /* capsules, thin bars, scrollbar thumbs */
+  --radius-round: 50%;  /* dots, knobs, round icon buttons */
+
+  /* focus ring: 2 px, 2 px away from the control; inset variant for rows that touch their neighbours */
+  --focus-width: 2px; --focus-offset: 2px;
+
+  /* motion */
+  --motion-instant: 0ms; --motion-fast: 120ms; --motion-base: 180ms; --motion-modal: 200ms;
+  --motion-panel: 280ms; --motion-slow: 350ms;
+  --ease-out: cubic-bezier(0.33,1,0.68,1);
+  --ease-out-strong: cubic-bezier(0.16,1,0.3,1);
+  --ease-in: cubic-bezier(0.32,0,0.67,0);
+  --ease-ios: cubic-bezier(0.32,0.72,0,1);
+  --transition-control: color var(--motion-fast) var(--ease-out), background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out);
+  --spin-duration: 800ms;   /* spinners; kept under reduced motion because they carry meaning */
+  --pulse-duration: 1200ms; /* live / recording pulse */
+  --loop-duration: 1400ms;  /* indeterminate progress and skeleton shimmer */
+
+  /* z layers */
+  --z-clip: 1; --z-handle: 2; --z-marker: 3; --z-hud: 4; --z-playhead: 5; --z-sticky: 10;
+  --z-dropdown: 40; --z-scrim: 120; --z-modal: 121; --z-toast: 200;
+
+  /* opacity for non-text media only (thumbnails, icons while disabled); text never uses opacity to look disabled */
+  --opacity-disabled: 0.5;
+
+  /* ---------- 2. DARK colour roles (default) ---------- */
+
+  /* surfaces: warm near-black, never pure #000. Panels are separated by hairlines, not shadows. */
+  --bg: #0a0a0a;            /* app floor */
+  --bg-deep: #050505;       /* recessed wells: timeline lanes, empty monitor outside media */
+  --surface: #0e0e0d;       /* panels, cards on the floor */
+  --surface-2: #131312;     /* fields, rows, bars, clip bodies */
+  --surface-3: #1a1a18;     /* hover on controls, raised chips */
+  --surface-4: #232320;     /* hover on raised surfaces, pressed */
+  --float: var(--surface-2);/* menus, popovers, dialogs, toasts */
+
+  /* lines */
+  --hairline: #1f1f1d;      /* panel dividers */
+  --hairline-2: #2a2a28;    /* resting border of buttons, chips, cards */
+  --border: #353532;        /* hover / emphasis border */
+  --control-border: #6d6d6a;/* boundary of fields, checkboxes, radios, switch tracks, slider tracks: 3:1 on every surface */
+
+  /* ink */
+  --ink: #f5f5f4;           /* primary text */
+  --ink-2: #a8a8a4;         /* secondary text, labels */
+  --ink-3: #92928e;         /* metadata, helper text, placeholders (AA on every surface up to --surface-3) */
+  --ink-4: #858581;         /* disabled and decorative only; never the only carrier of meaning */
+
+  /* selection and primary blue */
+  --cut: #2563eb;           /* playhead, selection outline, active-tab underline, slider fill (a FILL or LINE) */
+  --cut-ink: #5b8def;       /* blue as text or icon on a surface (was --cut-soft) */
+  --cut-deep: #1d4ed8;      /* blue FILL that carries white text */
+  --cut-dim: rgba(37,99,235,.16);   /* selected row / chip / option fill */
+  --cut-glow: rgba(37,99,235,.45);  /* drag affordance, playhead glow */
+  --focus: #5b8def;         /* keyboard focus ring colour */
+
+  /* the neutral primary action: white on dark, near-black on light */
+  --accent: #ffffff; --accent-ink: #0a0a0a; --accent-hover: #fef3c7;
+
+  /* status meaning is fixed: green passed, orange running, amber needs review, red failed */
+  --green: #22c55e;   --green-bg: rgba(34,197,94,.08);   --green-line: rgba(34,197,94,.35);   /* passed / ready / connected: text, dot; tint; border */
+  --orange: #f97316;  --orange-bg: rgba(249,115,22,.10); --orange-line: rgba(249,115,22,.35); /* running / active job / marker */
+  --amber: #d4a657;   --amber-bg: rgba(212,166,87,.08);  --amber-line: rgba(212,166,87,.40);  /* needs review / pending / snap line */
+  --err: #f35858;     --err-bg: rgba(243,88,88,.10);     --err-line: rgba(243,88,88,.40);     /* failed / lost / invalid: text, dot; tint; border */
+  --err-fill: #c8423a;      /* red FILL that carries white text: danger button */
+  --rec: #de3d3d;           /* the RECORDING DOT: a graphic mark that is 3:1 on every surface it sits on, in both themes. Never a fill behind text. Red as a fill and as text belongs to error and danger only. */
+  --on-fill: #ffffff;       /* text on --cut-deep, --err-fill, --media-action-bg */
+
+  /* icon tones (restrained semantic set) */
+  --ic-media: #4cc2f5; --ic-audio: #b692f6; --ic-asset: #2dd4bf; --ic-record: var(--rec); /* semantic icon tones: video, audio, library/import; the capture tone IS the recording dot */
+
+  /* disabled */
+  --disabled-bg: var(--surface-2); --disabled-ink: var(--ink-4); --disabled-line: var(--hairline);
+
+  /* timeline and editor */
+  --clip-strip-video: #a8a8a4; --clip-strip-audio: #22c55e; --clip-strip-text: #d4a657;  /* 3 px kind strip at the left of a clip */
+  --clip-strip-image: #4cc2f5; --clip-strip-fx: #b692f6;
+  --lane-lock: rgba(255,255,255,.04);          /* locked-track wash */
+  --marquee-fill: rgba(37,99,235,.16);
+
+  /* on-media: the preview and Record monitors stay dark in BOTH themes; text over footage uses these */
+  --media-well: #090a0c;
+  --media-ink: #f5f5f4; --media-ink-2: #c9c9c5; --media-ink-3: #a3a39f;
+  --media-scrim: rgba(9,10,12,.88);            /* backing behind any text laid over variable footage */
+  --media-line: rgba(255,255,255,.14); --media-line-strong: rgba(255,255,255,.28); /* hairlines over the monitor */
+  --media-hover: rgba(255,255,255,.08);   /* hover wash over the monitor */
+  --media-action-bg: #1d4ed8; --media-action-hover: #1e40af; /* fixed blue action over the monitor (Preview source) */
+  --media-focus: #ffffff;   /* focus ring over the monitor */
+  --fill-shade: #090a0c;    /* near-black mixed into a fill (primary, danger, blue, monitor action) on hover and press: darkens in BOTH themes, so a label or a dot on it never loses contrast */
+  --guide: rgba(255,255,255,.85);              /* safe-area and grid lines drawn on footage */
+  --guide-shadow: rgba(0,0,0,.6);
+
+  /* overlays and elevation */
+  --scrim: rgba(0,0,0,.60);
+  --shadow-pop: 0 8px 28px rgba(0,0,0,.5);     /* menus, popovers, toasts */
+  --shadow-modal: 0 24px 64px rgba(0,0,0,.55); /* dialogs, drawers */
+  --shadow-rail: -12px 0 28px rgba(0,0,0,.34); /* side rail overlay */
+
+  color-scheme: dark;
+}
+
+/* ---------- 3. LIGHT colour roles ---------- */
+[data-theme="light"] {
+  --bg: #f4f4f2;
+  --bg-deep: #e6e5e2;
+  --surface: #ffffff;
+  --surface-2: #ededeb;
+  --surface-3: #e1e1de;
+  --surface-4: #d5d5d0;
+  --float: var(--surface);
+  --disabled-bg: var(--surface-2); --disabled-ink: var(--ink-4); --disabled-line: var(--hairline);  /* aliases are re-declared per theme so they resolve against THIS theme's surfaces */
+
+  --hairline: #e3e3df;
+  --hairline-2: #d3d3ce;
+  --border: #adada7;
+  --control-border: #767672;
+
+  --ink: #1b1b19;
+  --ink-2: #3c3c36;
+  --ink-3: #565650;
+  --ink-4: #646459;
+
+  --cut: #1d4ed8;
+  --cut-ink: #1b47c6;       /* a touch deeper than --cut so blue text also clears 4.5 on a selected tint over --surface-3 */
+  --cut-deep: #1d4ed8;
+  --cut-dim: rgba(37,99,235,.12);
+  --cut-glow: rgba(37,99,235,.40);
+  --focus: #1d4ed8;
+
+  --accent: #1b1b19; --accent-ink: #ffffff; --accent-hover: #2e2d29;
+
+  --green: #106635;   --green-bg: rgba(16,102,53,.10);   --green-line: rgba(16,102,53,.40);
+  --orange: #9f3308;  --orange-bg: rgba(159,51,8,.10);   --orange-line: rgba(159,51,8,.40);
+  --amber: #904206;   --amber-bg: rgba(144,66,6,.10);    --amber-line: rgba(144,66,6,.40);
+  --err: #af1919;     --err-bg: rgba(175,25,25,.09);     --err-line: rgba(175,25,25,.40);
+  --err-fill: #b91c1c;
+
+  --ic-media: #0369a1; --ic-audio: #6d28d9; --ic-asset: #0f766e;
+
+  --clip-strip-video: #565650; --clip-strip-audio: #106635; --clip-strip-text: #904206;
+  --clip-strip-image: #0369a1; --clip-strip-fx: #6d28d9;
+  --lane-lock: rgba(0,0,0,.05);
+  --marquee-fill: rgba(37,99,235,.12);
+
+  /* media tokens deliberately do NOT change: the monitor is dark in the light theme too */
+
+  --scrim: rgba(20,20,18,.42);
+  --shadow-pop: 0 8px 24px rgba(0,0,0,.16);
+  --shadow-modal: 0 24px 60px rgba(0,0,0,.22);
+  --shadow-rail: -12px 0 28px rgba(0,0,0,.16);
+
+  color-scheme: light;
+}
+
+/* ---------- 3b. ON-MEDIA SCOPE ----------
+   .ds-on-media is the DARK theme applied to a subtree: it is one of the selectors of the dark block above, so every colour role
+   (surfaces, lines, ink, status, tints, accent) takes its dark value there, whatever the page theme is. Anything placed over the dark
+   monitor (chips, notices, menus, buttons on the Record page) lives inside it. This is how the Light Record monitor stays readable
+   (audit: 1.19:1). the contrast test fails if the Light block ever defines a token the dark block does not (it would leak). */
+
+/* ---------- 4. REDUCED MOTION ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms; --motion-base: 0ms; --motion-modal: 0ms; --motion-panel: 0ms; --motion-slow: 0ms;
+    --pulse-duration: 0ms;
+  }
+  /* state changes stay visible (colour/outline), only movement and fades stop */
+}

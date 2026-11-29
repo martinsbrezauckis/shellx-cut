@@ -9,6 +9,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
+// Shared with the desktop shell, which alone invokes the explicit request.
+#[allow(dead_code)]
+#[path = "screen_permission_request.rs"]
+mod screen_permission_request;
+
 use screencapturekit::prelude::*;
 
 use crate::doctor_probe::{ScreenProbe, SCREEN_PROBE_TIMEOUT};

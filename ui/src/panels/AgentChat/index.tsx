@@ -30,7 +30,7 @@
 // Callers: App.tsx (rightTab === 'chat'). Deps: lib/client (callVerb + types),
 // lib/doctor (chat-agent state), lib/chatAgentPref (persisted choice).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type SetStateAction } from 'react'
 import { callVerb } from '../../lib/client'
 import type { Project, VerbResults } from '../../lib/client'
 import type { AgentChatPrefill } from '../../lib/evidenceAttachments'
@@ -47,6 +47,13 @@ import {
 } from '../../lib/doctor'
 import { getChatAgent, setChatAgent } from '../../lib/chatAgentPref'
 import { Icon } from '../../icons'
+import { AvailabilityGroup, useControl, explainIfUnavailable } from '../../lib/availability'
+import { OPEN_SURFACE_EVENT, Spinner } from '../../ds/base'
+import { Button, IconButton } from '../../ds/controls'
+import { TextArea, TextField } from '../../ds/inputs'
+import { Menu } from '../../ds/overlays'
+import { EmptyState } from '../../ds/feedback'
+import TurnReview from './TurnReview'
 import AttachmentPicker from './AttachmentPicker'
 import AssetAttachmentStrip from './AssetAttachmentStrip'
 import EvidenceAttachmentStrip from './EvidenceAttachmentStrip'
@@ -66,7 +73,10 @@ import {
 import { ConversationList } from './ConversationList'
 import { useEngineConversations } from './useEngineConversations'
 import './chat.css'
+import { Hint } from '../../components/Hint'
 
+/** Attributes that only describe an entry (tests and agents read them): spread, so the entry's own id stays the one stable id. */
+const promptVerbsAttribute = (verbs: readonly string[]) => ({ 'data-cut-chat-prompt-verbs': verbs.join(',') })
 type ChatResult = VerbResults['agent.chat']
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const newTurnId = () => `chat-${crypto.randomUUID()}`
@@ -120,11 +130,9 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
   }, [onSessionChange])
   const evidenceAttachments = useEvidenceAttachments(prefill)
   const [promptLibraryOpen, setPromptLibraryOpen] = useState(false)
-  const [promptLibraryMaxHeight, setPromptLibraryMaxHeight] = useState<number | null>(null)
   const [targetError, setTargetError] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const promptLibraryRef = useRef<HTMLDivElement>(null)
   const hasProject = project !== null
   const attachmentOptions = useMemo(() => chatAttachmentOptions(project), [project])
   const projectKey = useMemo(() => agentChatSessionKey(project, 0), [project])
@@ -152,7 +160,6 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [agentsBusy, setAgentsBusy] = useState(false)
-  const agentRef = useRef<HTMLDivElement>(null)
 
   /** Load the per-agent chat state from the doctor. `refresh` forces a re-scan
    *  (used on dropdown open — auth state changes don't fire the doctor's
@@ -184,65 +191,6 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
     if (menuOpen) void loadAgents(true)
   }, [menuOpen, loadAgents])
 
-  // Close the agent menu on outside click / Esc (mirror of the topbar menus).
-  useEffect(() => {
-    if (!menuOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Node) || !agentRef.current?.contains(e.target)) setMenuOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [menuOpen])
-
-  useEffect(() => {
-    if (!promptLibraryOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Node) || !promptLibraryRef.current?.contains(e.target)) setPromptLibraryOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.preventDefault()
-      e.stopPropagation()
-      setPromptLibraryOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey, true)
-    }
-  }, [promptLibraryOpen])
-
-  useLayoutEffect(() => {
-    if (!promptLibraryOpen) return
-    const chips = promptLibraryRef.current
-    const panel = chips?.closest('.chat')
-    if (!chips || !panel) return
-    const measure = () => {
-      // The inspector clips the menu. Limit it to the space above the chips
-      // inside this chat panel, then let the prompt list scroll.
-      const available = Math.floor(chips.getBoundingClientRect().top
-        - Math.max(0, panel.getBoundingClientRect().top) - 14)
-      setPromptLibraryMaxHeight(Math.max(0, Math.min(420, available)))
-    }
-    measure()
-    const resize = new ResizeObserver(measure)
-    resize.observe(chips)
-    resize.observe(panel)
-    window.addEventListener('resize', measure)
-    return () => {
-      resize.disconnect()
-      window.removeEventListener('resize', measure)
-    }
-  }, [promptLibraryOpen])
-
   const chooseAgent = useCallback((name: ChatAgentName, state: ChatAgentOption['state']) => {
     if (state && !state.wired) return
     setAgent(name)
@@ -252,25 +200,12 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
 
   // Keep the newest turn in view.
   useEffect(() => {
-    logRef.current?.scrollTo({ top: logRef.current.scrollHeight })
-  }, [log, busy])
-
-  // External surfaces can attach a target and prefill the existing composer.
-  useEffect(() => {
-    const onPrompt = (e: Event) => {
-      if (!(e instanceof CustomEvent)) return
-      const detail = e.detail as string | { prompt?: string; target?: ChatTimelineTarget } | undefined
-      const prompt = typeof detail === 'string' ? detail : detail?.prompt
-      const nextTarget = typeof detail === 'string' ? undefined : detail?.target
-      if (!prompt?.trim() && !nextTarget) return
-      setInput(prompt ?? '')
-      setTarget(nextTarget ?? null)
-      setTargetError(null)
-      window.setTimeout(() => inputRef.current?.focus(), 0)
+    const body = logRef.current
+    const messages = body?.querySelector<HTMLElement>('[data-cut-chat-log]')
+    if ((log.length > 0 || busy) && body && messages) {
+      body.scrollTo({ top: body.scrollTop + messages.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom })
     }
-    document.addEventListener('cut:agent-chat-prompt', onPrompt)
-    return () => document.removeEventListener('cut:agent-chat-prompt', onPrompt)
-  }, [setInput, setTarget])
+  }, [log, busy])
 
   // App-level handoff survives lazy mounting, including a Comment request that
   // intentionally submits through the regular Agent Chat turn after it mounts.
@@ -458,7 +393,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
       && turn.projectIdentity.origin_path_sha256 === currentIdentity.origin_path_sha256
       && turn.projectIdentity.project_name === currentIdentity.project_name
     if (!sameProject) {
-      const message = 'This request belongs to a different project. Open its project or start a new request here.'
+      const message = 'Open the project that owns this change.'
       patchTurn(turnId, {
         reviewError: message,
       })
@@ -469,7 +404,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
       ? rebaseChatTimelineTarget(project, turn.requestTarget)
       : null
     if (turn.requestTarget && !rebased) {
-      const message = 'This target no longer exists in the current project. Step back this turn if it is safe, then choose a new target.'
+      const message = 'This target is no longer in the project. Choose a new target.'
       patchTurn(turnId, {
         reviewError: message,
       })
@@ -503,6 +438,8 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
     // Enter sends; Shift+Enter inserts a newline (the chat convention).
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
+      // A greyed Send says its reason (a request running, an empty message) instead of doing nothing.
+      if (explainIfUnavailable('chat-send')) return
       void send()
     }
   }
@@ -511,97 +448,117 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
   // user can refine it before sending (never auto-spends a CLI turn). Discoverability
   // over automation — the agent runs the actual verb when the user sends.
   const choosePrompt = useCallback((prompt: string) => {
-    if (!hasProject || busy) return
+    if (!hasProject) return
     setInput(prompt)
     setPromptLibraryOpen(false)
     inputRef.current?.focus()
-  }, [hasProject, busy, setInput])
+  }, [hasProject, setInput])
 
   // The current agent's row (for the trigger's badge). `agentsLoaded` gates the
   // badge so it stays neutral until the first scan resolves.
   const current = options.find((o) => o.name === agent) ?? { name: agent, state: null }
   const currentBadge = chatAgentBadge(current.name, current.state, agentsBusy)
-
+  const unreadable = Boolean(engine.unreadableDetail)
+  // Greying (WP20): the draft stays editable while a request runs; only Send waits. These
+  // are drawn only with a project open, so a greyed answer never names a control that is not on screen.
+  const agentSelect = useControl('chat-agent-select', { 'transcript.chat-busy': busy })
+  const modelField = useControl('chat-model', { 'transcript.chat-busy': busy })
+  // An assistant that cannot run Cut's contained route stays in the list, greyed (one answer, shown on each such option).
+  const agentOption = useControl('chat-agent-option', { 'assistant.needs-setup': options.some((o) => o.state?.wired === false) })
+  const sendAnswer = useControl('chat-send', hasProject ? {
+    'transcript.chat-busy': busy,
+    'transcript.chat-unreadable': unreadable,
+    'transcript.chat-empty-message': !input.trim(),
+  } : {})
+  const sameProject = (turn: AgentChatTurn): boolean => {
+    const id = project?.project_identity
+    return !!(turn.projectIdentity && id
+      && turn.projectIdentity.origin_path_sha256 === id.origin_path_sha256
+      && turn.projectIdentity.project_name === id.project_name)
+  }
   return (
     <div className="chat" data-cut-chat data-cut-chat-agent={agent}>
-      {/* Agent selector — pick which coding-agent CLI drives the turn. Always
-          visible above the log; the menu re-scans the doctor on open. */}
-      <div className="chat__agentbar" data-cut-chat-agentbar ref={agentRef}>
+      {/* Agent selector: pick which coding-agent CLI drives the turn. Always visible above
+          the log; opening it re-scans the doctor. */}
+      <div className="chat__agentbar" data-cut-chat-agentbar>
         <span className="chat__agentbar-lead">Agent</span>
-        <button
-          type="button"
-          className={`chat__agentsel ${menuOpen ? 'chat__agentsel--open' : ''}`}
-          data-cut-chat-agent-select={agent}
-          aria-haspopup="listbox"
-          aria-expanded={menuOpen}
-          disabled={busy}
-          title="Choose which coding-agent CLI runs your edit"
-          onClick={() => setMenuOpen((o) => !o)}
-        >
-          <Icon name="agent" size={14} />
-          <span className="chat__agentsel-name">{agent}</span>
-          {agentsLoaded && (
-            <span
-              className={`chat__badge chat__badge--${currentBadge.kind}`}
-              title={currentBadge.hint || undefined}
+        <Menu
+          label="Chat agent"
+          side="bottom"
+          align="start"
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          data-cut-chat-agent-menu=""
+          trigger={
+            <Button
+              size="sm"
+              data-cut-action="chat-agent-select"
+              data-cut-chat-agent-select={agent}
+              icon={<Icon name="agent" size={14} />}
+              iconRight={<Icon name="chevronUp" size={14} />}
+              tooltip="Choose which coding-agent CLI runs your edit"
+              availability={agentSelect}
             >
-              {currentBadge.label}
-            </span>
-          )}
-          <Icon name="chevronUp" size={14} />
-        </button>
-        {menuOpen && (
-          <ul className="chat__agentmenu" role="listbox" aria-label="Chat agent" data-cut-chat-agent-menu>
-            {options.map((o) => {
+              <span className="chat__agentsel-name">{agent}</span>
+              {agentsLoaded && (
+                <Hint className={`chat__badge chat__badge--${currentBadge.kind}`} tip={currentBadge.hint || undefined}>
+                  {currentBadge.label}
+                </Hint>
+              )}
+            </Button>
+          }
+          items={[
+            ...options.map((o) => {
               const badge = chatAgentBadge(o.name, o.state, agentsBusy)
               const posture = chatAgentPosture(o.state)
-              return (
-                <li
-                  key={o.name}
-                  role="option"
-                  aria-selected={o.name === agent}
-                  className={`chat__agentopt ${o.name === agent ? 'chat__agentopt--active' : ''}`}
-                  data-cut-action="chat-agent-option"
-                  data-cut-chat-agent-option={o.name}
-                  aria-disabled={o.state?.wired === false || undefined}
-                  onClick={() => chooseAgent(o.name, o.state)}
-                >
-                  <div className="chat__agentopt-top">
+              return {
+                label: (
+                  <span className="chat__agentopt-top">
                     <span className="chat__agentopt-name">{o.name}</span>
                     <span className={`chat__badge chat__badge--${badge.kind}`}>{badge.label}</span>
                     {posture && (
-                      <span
-                        className={`chat__posture ${posture.warn ? 'chat__posture--warn' : ''}`}
-                        title="Headless containment status enforced by Cut"
-                      >
+                      <Hint className={`chat__posture ${posture.warn ? 'chat__posture--warn' : ''}`} tip="Headless containment status enforced by Cut">
                         {posture.text}
-                      </span>
+                      </Hint>
                     )}
-                  </div>
-                  {badge.hint && <div className="chat__agentopt-hint">{badge.hint}</div>}
-                </li>
-              )
-            })}
-            {agentsBusy && <li className="chat__agentmenu-note">checking agents…</li>}
-          </ul>
-        )}
+                  </span>
+                ),
+                textValue: o.name,
+                radio: true,
+                checked: o.name === agent,
+                title: badge.hint || undefined,
+                'data-cut-action': 'chat-agent-option',
+                'data-cut-chat-agent-option': o.name,
+                // An assistant that cannot run Cut's contained route stays in the list, greyed, with its step.
+                availability: o.state?.wired === false ? agentOption : undefined,
+                onSelect: () => chooseAgent(o.name, o.state),
+              }
+            }),
+            agentsBusy && { type: 'label' as const, label: 'Checking agents…' },
+          ]}
+        />
       </div>
-      <label className="chat__model-control">
-        <span>Model</span>
-        <input
+      <div className="chat__model">
+        <TextField
+          size="sm"
+          inline
+          label="Model"
           data-cut-action="chat-model"
           data-cut-chat-model
           aria-label={`${agent} model override`}
-          type="text"
           maxLength={128}
           autoComplete="off"
           spellCheck={false}
           placeholder="CLI default"
           value={modelOverrides[agent] ?? ''}
-          disabled={busy}
-          onChange={(event) => onModelOverridesChange((current) => ({ ...current, [agent]: event.target.value }))}
+          availability={modelField}
+          onClear={busy ? undefined : () => onModelOverridesChange((currentOverrides) => ({ ...currentOverrides, [agent]: '' }))}
+          clearLabel="Use the CLI default model"
+          clearProps={{ 'data-cut-action': 'chat-model-clear' } as ButtonHTMLAttributes<HTMLButtonElement>}
+          onChange={(event) => onModelOverridesChange((currentOverrides) => ({ ...currentOverrides, [agent]: event.target.value }))}
         />
-      </label>
+      </div>
+      <div className="chat__body" ref={logRef}>
       {engine.engineBacked && (
         <ConversationList
           conversations={engine.conversations}
@@ -617,18 +574,18 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
           Started by an agent. You can continue it here.
         </div>
       )}
-      <div className="chat__log" ref={logRef} data-cut-chat-log>
+      <div className="chat__log" data-cut-chat-log>
         {engine.unreadableDetail ? (
           <div className="chat__unreadable-card" data-cut-chat-unreadable-detail>
             <strong>{engine.unreadableDetail.title}</strong>
             <p>{engine.unreadableDetail.reason}</p>
             <div>
-              <button type="button" className="chat-convos__new" data-cut-chat-new onClick={engine.startNewConversation}>
+              <Button size="sm" variant="cut" data-cut-chat-new onClick={engine.startNewConversation}>
                 Start new conversation
-              </button>
+              </Button>
             </div>
           </div>
-        ) : log.length === 0 && (
+        ) : log.length === 0 && (hasProject ? (
           <div className="chat__empty" data-cut-chat-empty>
             <Icon name="agent" size={18} />
             <p>Ask the agent to edit your timeline in plain language.</p>
@@ -638,7 +595,24 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
               undoable edit.
             </p>
           </div>
-        )}
+        ) : (
+          <div className="chat__empty" data-cut-chat-empty>
+            <AvailabilityGroup
+              id="chat-no-project"
+              blocked="replace"
+              conditions={{ 'project.none': true }}
+              renderEmpty={(answer, line) => (
+                <EmptyState
+                  form="rail"
+                  answer={answer}
+                  group={line.group}
+                  id={line.id}
+                  action={<Button variant="secondary" data-cut-action="chat-open-projects" onClick={() => document.dispatchEvent(new CustomEvent(OPEN_SURFACE_EVENT, { detail: { id: 'projects' } }))}>Open Projects</Button>}
+                />
+              )}
+            />
+          </div>
+        ))}
         {!engine.unreadableDetail && log.map((t) => (
           <div
             key={t.id}
@@ -648,7 +622,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
           >
             {t.role === 'agent' && t.status === 'running' ? (
               <div className="chat__bubble chat__bubble--busy" data-cut-chat-running-turn>
-                <span className="chat__spinner" /> {t.text || 'working on it…'}
+                <Spinner size="sm" /> {t.text || 'working on it…'}
               </div>
             ) : (
               <div className="chat__bubble">{t.text}</div>
@@ -668,66 +642,37 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
             {t.role === 'agent' && t.actions && t.actions.length > 0 && (
               <div className="chat__actions" data-cut-chat-actions>
                 {t.actions.map((a) => (
-                  <span key={a.op_id} className="chat__action" title={a.op_id}>
+                  <Hint key={a.op_id} className="chat__action" data-cut-chat-action-op={a.op_id} tip={a.op_id}>
                     {a.verb}
-                  </span>
+                  </Hint>
                 ))}
               </div>
             )}
             {t.role === 'agent' && t.actions && t.actions.length > 0 && t.review && (
-              <div
-                className="chat__review"
-                data-cut-chat-review={t.reviewState ?? 'applied'}
-                data-cut-chat-revert-safe={t.review.revert_safe ? 'true' : 'false'}
-              >
-                <div className="chat__review-head">
-                  <span className="chat__review-title">Applied change</span>
-                  <span className={`chat__review-state chat__review-state--${t.reviewState ?? 'applied'}`}>
-                    {t.reviewState === 'reverted' ? 'Stepped back' : t.reviewState === 'replacement' ? 'Ready to replace' : 'Applied'}
-                  </span>
-                </div>
-                <div className="chat__review-plan" data-cut-chat-plan>
-                  <span>Request</span>
-                  <p>{t.plan?.request ?? t.request}</p>
-                </div>
-                {!t.review.revert_safe && t.review.concurrent_actions.length > 0 && (
-                  <div className="chat__review-warning" data-cut-chat-review-concurrent>
-                    {t.review.concurrent_actions.length} concurrent change{t.review.concurrent_actions.length === 1 ? '' : 's'} detected. Open Compare edits; Step back is unavailable.
-                  </div>
-                )}
-                {t.review.diff_error && <div className="chat__review-warning">{t.review.diff_error}</div>}
-                {t.reviewError && <div className="chat__review-error" data-cut-chat-review-error>{t.reviewError}</div>}
-                <div className="chat__review-actions">
-                  <button type="button" data-cut-chat-preview onClick={previewTurn} title="Show the current composed frame">
-                    <Icon name="eye" size={14} /> Preview
-                  </button>
-                  <button type="button" data-cut-chat-diff onClick={() => inspectDiff(t)} disabled={!t.review.tip} title="Inspect this turn in Compare edits">
-                    <Icon name="diff" size={14} /> Compare edits
-                  </button>
-                  <button type="button" data-cut-chat-step-back onClick={() => void revertTurn(t.id, t)} disabled={t.reviewBusy || !t.review.revert_safe || t.reviewState === 'reverted'} title="Undo this complete Agent Chat turn to its history baseline">
-                    <Icon name="undo" size={14} /> Step back
-                  </button>
-                  <button type="button" data-cut-chat-replace onClick={() => replaceTurn(t.id, t)} disabled={t.reviewBusy || !t.request} title="Reuse this request with the same target re-resolved against the current project">
-                    <Icon name="redo" size={14} /> Ask replacement
-                  </button>
-                </div>
-              </div>
+              <TurnReview
+                turn={t}
+                sameProject={sameProject(t)}
+                onPreview={previewTurn}
+                onDiff={() => inspectDiff(t)}
+                onStepBack={() => void revertTurn(t.id, t)}
+                onReplace={() => replaceTurn(t.id, t)}
+              />
             )}
             {t.role === 'agent' && (t.agent || (t.ok === false && t.errorKind) || (t.cost != null && t.cost > 0)) && (
               <div className="chat__meta">
                 {t.agent && <span>{t.agent}</span>}
                 {t.ok === false && t.errorKind && (
-                  <span className="chat__errkind" title="Why the turn did not execute (machine category)">
+                  <Hint className="chat__errkind" tip="Why the turn did not execute (machine category)">
                     {t.errorKind}
-                  </span>
+                  </Hint>
                 )}
                 {t.cost != null && t.cost > 0 && (
-                  <span
+                  <Hint
                     className="chat__cost"
-                    title="Estimated API-equivalent cost the CLI reports for this turn. You run on your own logged-in subscription, so this is NOT billed — it only reflects how much work the turn did."
+                    tip="Estimated API-equivalent cost the CLI reports for this turn. You run on your own logged-in subscription, so this is NOT billed — it only reflects how much work the turn did."
                   >
                     ≈${t.cost.toFixed(2)} API-equiv
-                  </span>
+                  </Hint>
                 )}
               </div>
             )}
@@ -736,123 +681,130 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
         {busy && !log.some((t) => t.status === 'running') && (
           <div className="chat__turn chat__turn--agent" data-cut-chat-busy>
             <div className="chat__bubble chat__bubble--busy">
-              <span className="chat__spinner" /> working on it…
+              <Spinner size="sm" /> working on it…
             </div>
           </div>
         )}
       </div>
-      <div className="chat__chips" data-cut-chat-chips ref={promptLibraryRef}>
-        <span className="chat__chips-lead">Ask for…</span>
-        {AGENT_QUICK_PROMPTS.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            className="chat__chip"
-            data-cut-chat-chip={preset.label}
-            disabled={!hasProject || busy}
-            title={preset.prompt}
-            onClick={() => choosePrompt(preset.prompt)}
-          >
-            {preset.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          className={`chat__promptlib-trigger${promptLibraryOpen ? ' chat__promptlib-trigger--open' : ''}`}
-          data-cut-chat-prompt-library
-          aria-haspopup="menu"
-          aria-expanded={promptLibraryOpen}
-          disabled={!hasProject || busy}
-          title="Open prompt library"
-          onClick={() => setPromptLibraryOpen((open) => !open)}
-        >
-          <Icon name="library" size={14} />
-          Prompt library
-          <Icon name="chevronUp" size={14} />
-        </button>
-        {promptLibraryOpen && (
-          <div className="chat__promptlib" role="menu" aria-label="Prompt library" data-cut-chat-prompt-menu
-            style={promptLibraryMaxHeight == null ? undefined : { maxHeight: promptLibraryMaxHeight }}>
-            {AGENT_PROMPT_CATEGORIES.map((category) => (
-              <section className="chat__promptlib-group" key={category} data-cut-chat-prompt-group={category}>
-                <h3>{category}</h3>
-                {AGENT_PROMPT_LIBRARY.filter((preset) => preset.category === category).map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="menuitem"
-                    data-cut-chat-prompt={preset.id}
-                    data-cut-chat-prompt-verbs={preset.verbs.join(',')}
-                    onClick={() => choosePrompt(preset.prompt)}
-                  >
-                    <span>{preset.label}</span>
-                    <small>{preset.prompt}</small>
-                  </button>
-                ))}
-              </section>
+      {hasProject && (
+        <>
+          <div className="chat__chips" data-cut-chat-chips>
+            <span className="chat__chips-lead">Ask for…</span>
+            {AGENT_QUICK_PROMPTS.map((preset) => (
+              <Button
+                key={preset.id}
+                size="sm"
+                className="chat__chip"
+                data-cut-chat-chip={preset.label}
+                tooltip={preset.prompt}
+                onClick={() => choosePrompt(preset.prompt)}
+              >
+                {preset.label}
+              </Button>
             ))}
+            <Menu
+              label="Prompt library"
+              side="top"
+              align="end"
+              open={promptLibraryOpen}
+              onOpenChange={setPromptLibraryOpen}
+              data-cut-chat-prompt-menu=""
+              trigger={
+                <Button
+                  size="sm"
+                  data-cut-chat-prompt-library
+                  icon={<Icon name="library" size={14} />}
+                  iconRight={<Icon name="chevronUp" size={14} />}
+                  tooltip="Open prompt library"
+                >
+                  Prompt library
+                </Button>
+              }
+              items={AGENT_PROMPT_CATEGORIES.flatMap((category) => [
+                  { type: 'label' as const, label: category },
+                  ...AGENT_PROMPT_LIBRARY.filter((preset) => preset.category === category).map((preset) => ({
+                    label: (
+                      <span className="chat__promptlib-item">
+                        <span>{preset.label}</span>
+                        <small>{preset.prompt}</small>
+                      </span>
+                    ),
+                    textValue: preset.label,
+                    'data-cut-chat-prompt': preset.id,
+                    ...promptVerbsAttribute(preset.verbs),
+                    onSelect: () => choosePrompt(preset.prompt),
+                  })),
+                ])}
+            />
           </div>
-        )}
-      </div>
-      <AssetAttachmentStrip
-        attachments={attachments.map((id) => ({ id, label: attachmentOptions.find((option) => option.id === id)?.label ?? id }))}
-        busy={busy}
-        onRemove={(id) => setAttachments((selected) => selected.filter((candidate) => candidate !== id))}
-      />
-      <EvidenceAttachmentStrip attachments={evidenceAttachments.selected} busy={busy} onRemove={evidenceAttachments.remove} />
-      {target && (
-        <div className="chat__target chat__target--composer" data-cut-chat-target>
-          <span>{target.label}</span>
-          <button
-            type="button"
-            data-cut-action="chat-clear-timeline-target"
-            disabled={busy}
-            onClick={() => { setTarget(null); setTargetError(null) }}
-            aria-label="Clear Agent Chat timeline target"
-            title="Clear timeline target"
-          >×</button>
-        </div>
+          <AssetAttachmentStrip
+            attachments={attachments.map((id) => ({ id, label: attachmentOptions.find((option) => option.id === id)?.label ?? id }))}
+            onRemove={(id) => setAttachments((selected) => selected.filter((candidate) => candidate !== id))}
+          />
+          <EvidenceAttachmentStrip attachments={evidenceAttachments.selected} onRemove={evidenceAttachments.remove} />
+          {target && (
+            <div className="chat__target chat__target--composer" data-cut-chat-target>
+              <span>{target.label}</span>
+              <IconButton
+                size="xs"
+                data-cut-action="chat-clear-timeline-target"
+                label="Clear Agent Chat timeline target"
+                tooltip="Clear timeline target"
+                icon={<Icon name="close" size={14} />}
+                onClick={() => { setTarget(null); setTargetError(null) }}
+              />
+            </div>
+          )}
+          {targetError && <div className="chat__target-error" data-cut-chat-target-error>{targetError}</div>}
+          {(engine.engineBacked || historyStatus !== 'memory') && (
+            <div className={`chat__history chat__history--${engine.engineBacked ? 'saved' : historyStatus}`} data-cut-chat-history-status={historyStatus}>
+              {engine.engineBacked
+                ? 'Conversations are saved in this project.'
+                : historyStatus === 'saved'
+                  ? 'Chat history is saved on this device for this project.'
+                  : historyStatus === 'invalid'
+                    ? 'Chat history could not be saved safely on this device; this session will be lost after reload.'
+                    : 'Local storage is unavailable; this Chat session will be lost after reload.'}
+            </div>
+          )}
+        </>
       )}
-      {targetError && <div className="chat__target-error" data-cut-chat-target-error>{targetError}</div>}
-      {(engine.engineBacked || historyStatus !== 'memory') && (
-        <div className={`chat__history chat__history--${engine.engineBacked ? 'saved' : historyStatus}`} data-cut-chat-history-status={historyStatus}>
-          {engine.engineBacked
-            ? 'Conversations are saved in this project.'
-            : historyStatus === 'saved'
-              ? 'Chat history is saved on this device for this project.'
-              : historyStatus === 'invalid'
-                ? 'Chat history could not be saved safely on this device; this session will be lost after reload.'
-                : 'Local storage is unavailable; this Chat session will be lost after reload.'}
-        </div>
-      )}
-      <div className="chat__compose">
-        <AttachmentPicker
-          options={attachmentOptions}
-          selected={attachments}
-          disabled={!hasProject || busy || Boolean(engine.unreadableDetail)}
-          onToggle={(id) => setAttachments((selected) => toggleChatAttachment(selected, id))}
-        />
-        <textarea
-          className="chat__input"
-          data-cut-chat-input
-          ref={inputRef}
-          placeholder={!hasProject ? 'Open a project first' : engine.unreadableDetail ? 'Start a new conversation to continue…' : 'Ask for an edit…'}
-          value={input}
-          disabled={!hasProject || busy || Boolean(engine.unreadableDetail)}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={onKeyDown}
-          rows={2}
-        />
-        <button
-          className="chat__send"
-          data-cut-chat-send
-          disabled={!hasProject || busy || Boolean(engine.unreadableDetail) || !input.trim()}
-          onClick={() => void send()}
-          title="Send (Enter)"
-        >
-          <Icon name="return" size={16} label="send" />
-        </button>
       </div>
+      {hasProject && (
+          <div className="chat__compose">
+            <AttachmentPicker
+              options={attachmentOptions}
+              selected={attachments}
+              unreadable={unreadable}
+              onToggle={(id) => setAttachments((selected) => toggleChatAttachment(selected, id))}
+            />
+            <TextArea prose
+              size="chat"
+              className="chat__input"
+              data-cut-chat-input
+              ref={inputRef}
+              aria-label="Message"
+              placeholder={unreadable ? 'Start a new conversation to continue…' : 'Ask for an edit…'}
+              value={input}
+              readOnly={unreadable}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              rows={2}
+            />
+            <IconButton
+              variant="primary"
+              data-cut-action="chat-send"
+              data-cut-chat-send
+              label="Send"
+              tooltip="Send"
+              shortcut="Enter"
+              icon={<Icon name="return" size={16} />}
+              availability={sendAnswer}
+              busy={busy}
+              onClick={() => void send()}
+            />
+          </div>
+      )}
     </div>
   )
 }

@@ -1,9 +1,11 @@
-import { Availability, availabilitySentence, useAvailability } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import type { GreyConditions } from '../../lib/availability/types'
+import { Button } from '../../ds/controls'
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { recordingNotice } from './recordingUiModel'
 import { studioBackgroundPreset, type StudioState } from './studioTypes'
 import type { RecordingSourcePreviewPresentation } from './recordingNativeSourcePreview'
-import { recordingLivePreviewWords, type RecordingLiveFramePresentation } from './recordingLiveFramePresentation'
+import { recordingLivePreviewWords } from './recordingLiveFramePresentation'
 import { useRecordingLiveFrame } from './useRecordingLiveFrame'
 import { RecordingCompositionMenu, type RecordingCompositionActions, type RecordingCompositionMenuState } from './RecordingCompositionMenu'
 import './recordingSourcePreview.css'
@@ -16,17 +18,20 @@ interface StudioPreviewProps {
   sceneName: string
   sceneState: string
   sourcePreview: RecordingSourcePreviewPresentation
-  sourcePreviewCanStart?: boolean
+  /** What holds Preview source now (no source chosen, the take is starting); the first true one decides. */
+  sourcePreviewConditions?: GreyConditions
+  /** The preview is starting: Preview source shows its own work. */
+  sourcePreviewBusy?: boolean
   onSourcePreviewStart?: () => void
   activeCaptureId?: string | null
-  livePresentation?: RecordingLiveFramePresentation | null
   /** The live take is paused: the preview says so instead of waiting for a frame. */
   paused?: boolean
   actions?: RecordingCompositionActions
 }
 
-export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, sourcePreview, sourcePreviewCanStart = false, onSourcePreviewStart, activeCaptureId, livePresentation, paused = false, actions }: StudioPreviewProps) {
+export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, sourcePreview, sourcePreviewConditions, sourcePreviewBusy = false, onSourcePreviewStart, activeCaptureId, paused = false, actions }: StudioPreviewProps) {
   const previewAvailability = useAvailability('record.source-preview')
+  const previewStartAnswer = useControl('record-source-preview', sourcePreviewConditions)
   const [menu, setMenu] = useState<RecordingCompositionMenuState | null>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
@@ -53,8 +58,7 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
   const preset = studioBackgroundPreset(studio.background)
   const offlineFixture = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
   const liveCaptureId = phase === 'recording' && activeCaptureId ? activeCaptureId : null
-  const polledLive = useRecordingLiveFrame(livePresentation?.captureId === liveCaptureId ? null : liveCaptureId)
-  const live = liveCaptureId && livePresentation?.captureId === liveCaptureId ? livePresentation : polledLive
+  const live = useRecordingLiveFrame(liveCaptureId)
   const showLive = phase === 'recording'
   const showSource = phase === 'idle' || phase === 'countdown'
   const frameUrl = showLive ? live?.state === 'ready' ? live.frameUrl : null : showSource ? sourcePreview.frameUrl : null
@@ -115,9 +119,9 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
               <span>{recordingNotice(unavailableDetail, 'The preview is unavailable. Check your recording source and try again.')}</span>
               {showSourcePreviewAction && onSourcePreviewStart && (
                 <Availability rule="record.source-preview">
-                <button type="button" className="rec-studio-preview__source-action"
-                  data-cut-action="record-source-preview" onClick={onSourcePreviewStart}
-                  disabled={!sourcePreviewCanStart}>Preview source</button>
+                <Button variant="secondary" className="rec-studio-preview__source-action"
+                  data-cut-action="record-source-preview" availability={previewStartAnswer} reasonPlace="tooltip"
+                  busy={sourcePreviewBusy} onClick={onSourcePreviewStart}>Preview source</Button>
                 </Availability>
               )}
             </div>

@@ -144,13 +144,13 @@ assert.deepEqual(
 )
 assert.deepEqual(
   sourceFrameMatch(project, 8500, { clipId: 'ramp' }),
-  { source: null, reason: 'Speed ramps cannot match an exact source frame' },
+  { source: null, reason: 'Speed ramps cannot match an exact source frame', code: 'speed-ramp' },
   'Match Frame refuses a non-authoritative speed-ramp mapping',
 )
 
 assert.deepEqual(
   sourceFrameMatch(crossfadeProject, 4_500, { trackId: 'v-crossfade' }),
-  { source: null, reason: 'More than one video clip covers this playhead; select one clip to match its exact frame' },
+  { source: null, reason: 'More than one video clip covers this playhead; select one clip to match its exact frame', code: 'ambiguous' },
   'track-header Match Frame refuses a crossfade instead of choosing the first laid clip',
 )
 assert.deepEqual(

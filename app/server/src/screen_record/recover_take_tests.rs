@@ -368,6 +368,49 @@ async fn a_finished_take_with_sound_is_joined_and_placed() {
         .all(|entry| !entry.file_name().to_string_lossy().starts_with(".recover-")));
 }
 
+/// Take markers that cannot be saved beside the recovered recording are named in
+/// the reply (and its message); recovery itself still succeeds.
+#[tokio::test]
+async fn markers_that_cannot_be_saved_with_the_recovered_take_are_named() {
+    for blocked in [false, true] {
+        let (_temp, dir, state) = project("markers-unsaved").await;
+        let (id, capture) = finished_capture_with_video(&dir);
+        let events = [(100u64, "First"), (200, "Second")]
+            .iter()
+            .enumerate()
+            .map(|(i, (t_ms, label))| {
+                json!({"version": 1, "logical_ts": i + 1, "event": {
+                    "logical_ts": i + 1, "t_ms": t_ms, "source": "recording",
+                    "kind": "marker", "label": label}})
+                .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(capture.join("studio-events.jsonl"), events + "\n").unwrap();
+        if blocked {
+            // A folder holds the sidecar's name, so the write fails on every system.
+            let take = capture.join("source.mp4");
+            std::fs::create_dir(super::super::clip_markers::baked_sidecar_path(&take)).unwrap();
+        }
+        let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+            .await
+            .unwrap();
+        let result = reply.result.unwrap();
+        assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1, "{result}");
+        let notice = result["clip_markers_notice"].as_str();
+        if blocked {
+            let notice = notice.expect("the failed save must be reported");
+            assert!(
+                notice.contains("2 take markers could not be saved with the recovered recording"),
+                "{notice}"
+            );
+            assert!(result["message"].as_str().unwrap().contains(notice));
+        } else {
+            assert_eq!(notice, None, "{result}");
+        }
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "needs the Windows symbolic-link privilege or Developer Mode and ffmpeg; run by the recovery-link-windows rig"]
@@ -612,4 +655,85 @@ async fn a_killed_take_names_the_missing_picture_and_keeps_its_sound() {
         })
         .unwrap();
     assert_eq!((tail.src_in_ms, tail.src_out_ms), (picture, 5_000));
+}
+
+/// Use the real recovery writer with a nonempty timeline, video markers and
+/// the microphone tail: the imported video has no probe in its import op.
+#[tokio::test]
+async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
+    let (_temp, dir, state) = project("recovered-reopen").await;
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        store
+            .record_import(
+                Some("existing".into()),
+                cut_core::Asset {
+                    path: "/fixture/existing.mp4".into(),
+                    hash: "sha256:existing".into(),
+                    probe: Some(json!({"duration_ms": 1000})),
+                    transcript: None,
+                    perception: None,
+                    proxy: None,
+                    filmstrip: None,
+                },
+                Actor::system(),
+                None,
+            )
+            .unwrap();
+        store
+            .apply(
+                "edit.insert",
+                json!({"asset":"existing","track":"v1","at_ms":0,"src_range_ms":[0,1000]}),
+                Actor::system(),
+                None,
+            )
+            .unwrap();
+    }
+    let (id, capture) = killed_after_one_checkpoint(&dir);
+    std::fs::write(
+        capture.join(crate::screen_record_studio::LEGACY_STUDIO_EVENTS_FILENAME),
+        serde_json::to_vec(&json!({"version":1,"events":[
+            {"t_ms":500,"source":"recording","kind":"marker","label":"Picture"},
+            {"t_ms":3500,"source":"recording","kind":"marker","label":"Sound tail"}
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let reply = recover_handler(&state, json!({"capture_id":id}), Actor::system())
+        .await
+        .unwrap();
+    let ids = reply.result.unwrap()["clip_ids"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(ids.len(), 2, "picture and recovered sound tail");
+    let store = state.project.write().await.take().unwrap();
+    let before = store.project.tracks.clone();
+    let journal = std::fs::read(dir.join("ops.jsonl")).unwrap();
+    drop(store);
+    let mut reopened = cut_core::ProjectStore::open(&dir).expect("real recovery must reopen");
+    assert_eq!(reopened.project.tracks, before);
+    assert_eq!(std::fs::read(dir.join("ops.jsonl")).unwrap(), journal);
+    // Recovery retains its existing separate inserts; one Undo removes the
+    // last insert (sound tail and its markers), then Redo restores it exactly.
+    let tail = ids[1].as_str().unwrap();
+    reopened.undo(Actor::system()).unwrap();
+    assert!(reopened.project.find_clip(tail).is_none());
+    assert!(reopened
+        .project
+        .find_clip(ids[0].as_str().unwrap())
+        .is_some());
+    reopened.redo(Actor::system()).unwrap();
+    assert_eq!(reopened.project.tracks, before);
+    let ops = reopened.log.read_all().unwrap();
+    for op in ops.iter().filter(|op| {
+        op.verb == "edit.insert" && op.rationale.as_deref() == Some("auto: screen_record.recover")
+    }) {
+        assert!(
+            op.args["src_range_ms"].is_array(),
+            "new recovery must record its range: {}",
+            op.op_id
+        );
+    }
 }

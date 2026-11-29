@@ -139,6 +139,12 @@ pub struct ProjectEntry {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_count: Option<u64>,
+    /// Modification time (ms) of the `project.json` that `duration_ms` and
+    /// `clip_count` were read from. `reconcile` re-reads the summary whenever the
+    /// file's time differs, so a save keeps the list current even when the project
+    /// was never closed cleanly. Absent on entries written by older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_stamp_ms: Option<u64>,
     /// Set by `reconcile` when the `.cutproj` no longer exists on disk (the entry is
     /// kept — the user may remount/restore — but flagged so the UI can grey it out).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -298,6 +304,7 @@ pub fn make_entry(
         thumb: None,
         duration_ms,
         clip_count,
+        summary_stamp_ms: None,
         missing: false,
     }
 }
@@ -615,43 +622,81 @@ fn cutproj_exists(path: &str) -> bool {
 /// Read a project's display name from its `project.json` (falls back to the dir
 /// stem). Best-effort; never fails the scan.
 fn read_project_name(dir: &Path) -> String {
-    let pj = dir.join("project.json");
-    // Discovery runs before a project is opened. Bound both a known large file
-    // and one that grows after the metadata check, then use the usual fallback.
-    let name = (|| -> io::Result<Option<String>> {
-        // A FIFO could block in File::open before a byte limit can apply.
-        let entry = std::fs::symlink_metadata(&pj)?;
-        if !entry.file_type().is_file() || entry.len() > MAX_PROJECT_NAME_METADATA_BYTES {
-            return Ok(None);
-        }
-        let file = std::fs::File::open(&pj)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > MAX_PROJECT_NAME_METADATA_BYTES {
-            return Ok(None);
-        }
-        let mut contents = String::new();
-        file.take(MAX_PROJECT_NAME_METADATA_BYTES + 1)
-            .read_to_string(&mut contents)?;
-        if contents.len() as u64 > MAX_PROJECT_NAME_METADATA_BYTES {
-            return Ok(None);
-        }
-        let value: serde_json::Value = match serde_json::from_str(&contents) {
-            Ok(value) => value,
-            Err(_) => return Ok(None),
-        };
-        Ok(value
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned))
-    })();
-    if let Ok(Some(name)) = name {
+    let name = read_bounded_project_json(&dir.join("project.json"))
+        .ok()
+        .flatten()
+        .and_then(|(contents, _)| serde_json::from_str::<serde_json::Value>(&contents).ok())
+        .and_then(|value| {
+            value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        });
+    if let Some(name) = name {
         return name;
     }
     dir.file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("project")
         .to_string()
+}
+
+/// The text of a project's `project.json` and its modification time in ms, or
+/// `None` when it is not a plain file within the size limit. Discovery runs before
+/// a project is opened: bound both a known large file and one that grows after
+/// the metadata check.
+fn read_bounded_project_json(pj: &Path) -> io::Result<Option<(String, u64)>> {
+    // A FIFO could block in File::open before a byte limit can apply.
+    let entry = std::fs::symlink_metadata(pj)?;
+    if !entry.file_type().is_file() || entry.len() > MAX_PROJECT_NAME_METADATA_BYTES {
+        return Ok(None);
+    }
+    let file = std::fs::File::open(pj)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_PROJECT_NAME_METADATA_BYTES {
+        return Ok(None);
+    }
+    let stamp = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut contents = String::new();
+    file.take(MAX_PROJECT_NAME_METADATA_BYTES + 1)
+        .read_to_string(&mut contents)?;
+    if contents.len() as u64 > MAX_PROJECT_NAME_METADATA_BYTES {
+        return Ok(None);
+    }
+    Ok(Some((contents, stamp)))
+}
+
+/// Bring an entry's length and clip count up to what its saved `project.json`
+/// holds now. Read only when the file's modification time differs from the one
+/// the summary came from; a file that cannot be read or parsed leaves the old
+/// summary as it was (the list never fails over it).
+fn refresh_saved_summary(entry: &mut ProjectEntry) {
+    let pj = Path::new(&entry.path).join("project.json");
+    let Ok(metadata) = std::fs::symlink_metadata(&pj) else {
+        return;
+    };
+    let on_disk = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    if entry.summary_stamp_ms == Some(on_disk) {
+        return;
+    }
+    let Ok(Some((contents, stamp))) = read_bounded_project_json(&pj) else {
+        return;
+    };
+    let Ok(project) = serde_json::from_str::<cut_core::Project>(&contents) else {
+        return;
+    };
+    entry.duration_ms = Some(project.duration_ms());
+    entry.clip_count = Some(project.tracks.iter().map(|t| t.clips.len() as u64).sum());
+    entry.summary_stamp_ms = Some(stamp);
 }
 
 /// File mtime of `ops.jsonl` in ms (a reasonable "last touched" for a scanned
@@ -671,6 +716,9 @@ fn ops_mtime_ms(dir: &Path, fallback: u64) -> u64 {
 pub fn reconcile(idx: &mut ProjectsIndex, managed_dir: &Path, now_ms: u64) {
     for e in &mut idx.entries {
         e.missing = !cutproj_exists(&e.path);
+        if !e.missing {
+            refresh_saved_summary(e);
+        }
     }
     let Ok(rd) = std::fs::read_dir(managed_dir) else {
         return;
@@ -1013,6 +1061,105 @@ mod tests {
 
     fn entry(name: &str, path: &str, created: u64, opened: u64) -> ProjectEntry {
         make_entry(name, path, created, opened, None, None)
+    }
+
+    #[test]
+    fn concurrent_project_list_saves_and_reads_keep_every_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        save_at(&path, &ProjectsIndex::default()).unwrap();
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    for round in 0..50 {
+                        let project = format!("/project-{worker}-{round}.cutproj");
+                        {
+                            // The public entry points serialize same-process updates
+                            // before trying the cross-process file lock.
+                            let _guard = projects_index_io_lock().lock().unwrap();
+                            note_created_at(path, "project", &project).unwrap();
+                        }
+                        let text = std::fs::read_to_string(path).unwrap();
+                        parse_index(&text).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            try_load_readonly_or_repair(&path).unwrap().entries.len(),
+            200
+        );
+    }
+
+    #[test]
+    fn slow_save_queues_same_process_project_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let (entered, waiting) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let path = &path;
+            scope.spawn(move || {
+                let _guard = projects_index_io_lock().lock().unwrap();
+                let lock = IndexLock::acquire(path).unwrap();
+                let mut index = ProjectsIndex::default();
+                index.upsert(entry("First", "/p/first.cutproj", 1, 1));
+                save_before_replace(path, &index, || {
+                    entered.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(250));
+                    Ok(())
+                })
+                .unwrap();
+                drop(lock);
+            });
+            waiting.recv().unwrap();
+            let _guard = projects_index_io_lock().lock().unwrap();
+            note_created_at_within(
+                path,
+                "Second",
+                "/p/second.cutproj",
+                Duration::from_millis(50),
+            )
+            .unwrap();
+        });
+        let index = try_load_readonly_or_repair(&path).unwrap();
+        assert_eq!(index.entries.len(), 2);
+    }
+
+    /// A project saved with 60 clips after the summary was taken at open must list as
+    /// 60 clips and its real length after a restart (the list is read from disk again).
+    #[test]
+    fn a_saved_project_lists_its_current_length_and_clip_count_after_a_restart() {
+        let managed_root = tempfile::tempdir().unwrap();
+        let index_root = tempfile::tempdir().unwrap();
+        let managed = managed_root.path().canonicalize().unwrap();
+        let index = index_root.path().join("projects.json");
+
+        let mut store = cut_core::ProjectStore::create(&managed, "Big", None).unwrap();
+        let path = store.dir.to_string_lossy().to_string();
+        // The summary taken when the project was opened, before the edits.
+        note_opened_at(&index, "Big", &path, Some(0), Some(2)).unwrap();
+        for _ in 0..60 {
+            store.project.tracks[0]
+                .clips
+                .push(cut_core::Clip::Gap(cut_core::GapClip::new(1_000)));
+        }
+        store.save().unwrap();
+
+        let listed = list_at(&index, &managed, "recent", None).unwrap();
+        let entry = listed
+            .iter()
+            .find(|e| e.path == normalize_path(&path))
+            .unwrap();
+        assert_eq!(entry.clip_count, Some(60));
+        assert_eq!(entry.duration_ms, Some(60_000));
+        // Listing again (a second start) keeps it, without reading the file again.
+        let again = list_at(&index, &managed, "recent", None).unwrap();
+        assert_eq!(
+            again.iter().find(|e| e.id == entry.id).unwrap(),
+            entry,
+            "an unchanged project keeps its summary"
+        );
     }
 
     #[test]

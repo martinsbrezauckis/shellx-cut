@@ -127,12 +127,44 @@ fn timed_out(stage: &str) -> RecordError {
     .with_action("dismiss the portal picker, verify the desktop session, then retry recording")
 }
 
+pub(crate) fn portal_response_error(error: ashpd::Error) -> record_core::RecordError {
+    if matches!(
+        error,
+        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)
+    ) {
+        record_core::RecordError::new(
+            "screen_share_cancelled",
+            "screen sharing question was closed without a choice",
+            "the screen sharing question was closed without a choice",
+        )
+        .with_action("start again, choose a screen or window, and press Share")
+    } else {
+        crate::linux_runtime::cap_err("portal cast response", error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::pending;
     use std::sync::Arc;
 
     use super::*;
+
+    #[test]
+    fn cancelled_response_has_a_distinct_actionable_cause() {
+        let error = portal_response_error(ashpd::Error::Response(
+            ashpd::desktop::ResponseError::Cancelled,
+        ));
+        assert_eq!(error.code, "screen_share_cancelled");
+        assert!(error.cause.contains("closed without a choice"));
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("start again, choose a screen or window, and press Share")
+        );
+        let other =
+            portal_response_error(ashpd::Error::Response(ashpd::desktop::ResponseError::Other));
+        assert_ne!(other.code, "screen_share_cancelled");
+    }
 
     #[tokio::test]
     async fn fake_blocked_portal_wait_stops_with_a_typed_capture_error() {

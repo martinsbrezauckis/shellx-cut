@@ -40,14 +40,20 @@ fn validate_args(args: &Args) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "kind must be all, clip, or marker",
-            "use a project.sequence_index kind from schema/verbs.json",
+            "the supplied kind is not one of the available search kinds",
+        )
+        .with_suggested_action(
+            "Pass kind:all, kind:clip, or kind:marker to project.sequence_index.",
         ));
     }
     if args.limit == 0 || args.limit > 500 {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "limit must be between 1 and 500",
-            "omit limit for the 200-row default",
+            "the requested row count is outside the supported range",
+        )
+        .with_suggested_action(
+            "Pass a limit from 1 to 500, or omit limit for the 200-row default.",
         ));
     }
     if let Some(kind) = args.track_kind.as_deref() {
@@ -55,8 +61,8 @@ fn validate_args(args: &Args) -> Result<(), CutError> {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "track_kind must be video, audio, or caption",
-                "omit track_kind to search clips on every track",
-            ));
+                "the supplied track_kind is not a track type",
+            ).with_suggested_action("Pass track_kind:video, audio, or caption, or omit track_kind to search every track."));
         }
     }
     if !matches!(
@@ -66,8 +72,8 @@ fn validate_args(args: &Args) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "status must be all, issues, offline, gaps, effects, hidden, locked, or muted",
-            "use a project.sequence_index status from schema/verbs.json",
-        ));
+            "the supplied status is not an available sequence filter",
+        ).with_suggested_action("Pass status:all, issues, offline, gaps, effects, hidden, locked, or muted to project.sequence_index."));
     }
     Ok(())
 }
@@ -93,8 +99,8 @@ pub(super) async fn project_sequence_index(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("sequence '{id}' does not exist"),
-                "call project.sequence_list and pass one of its sequence ids",
-            ));
+                "the open project has no sequence with that id",
+            ).with_suggested_action("Call project.sequence_list and pass one of its sequence ids to project.sequence_index."));
         }
     }
 

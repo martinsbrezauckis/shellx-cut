@@ -100,3 +100,14 @@ fn preview_keeps_historical_group_visible_but_refuses_rejection() {
     assert_eq!(store.project, before);
     assert_eq!(store.log.read_all().unwrap().len(), before_len);
 }
+
+#[test]
+fn missing_group_entry_suggests_current_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProjectStore::create(dir.path(), "group", None).unwrap();
+    let error = store.atomic_group_preview("op_missing").unwrap_err();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Call project.ops and choose a current history entry to review.")
+    );
+}

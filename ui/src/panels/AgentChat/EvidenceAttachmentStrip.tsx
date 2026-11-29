@@ -1,23 +1,24 @@
 import type { ChatEvidenceAttachment } from '../../lib/evidenceAttachments'
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
+import { Hint } from '../../components/Hint'
 
 interface EvidenceAttachmentStripProps {
   attachments: ChatEvidenceAttachment[]
-  busy?: boolean
   turn?: boolean
   onRemove?: (evidenceId: string) => void
 }
 
-export default function EvidenceAttachmentStrip({ attachments, busy = false, turn = false, onRemove }: EvidenceAttachmentStripProps) {
+export default function EvidenceAttachmentStrip({ attachments, turn = false, onRemove }: EvidenceAttachmentStripProps) {
   if (!attachments.length) return null
   if (turn) {
     return (
       <div className="chat__turn-attachments" data-cut-chat-turn-evidence-count={attachments.length}>
         {attachments.map((attachment) => (
-          <span key={attachment.evidence_id} className="chat__turn-attachment" data-cut-chat-turn-evidence={attachment.evidence_id} title={attachment.evidence_id}>
+          <Hint key={attachment.evidence_id} className="chat__turn-attachment" data-cut-chat-turn-evidence={attachment.evidence_id} tip={attachment.evidence_id}>
             <Icon name="marker" size={14} />
             {attachment.label}
-          </span>
+          </Hint>
         ))}
       </div>
     )
@@ -25,13 +26,11 @@ export default function EvidenceAttachmentStrip({ attachments, busy = false, tur
   return (
     <div className="chat__attachments" data-cut-chat-evidence-attachments={attachments.length}>
       {attachments.map((attachment) => (
-        <span key={attachment.evidence_id} className="chat__attachment-chip" data-cut-chat-evidence={attachment.evidence_id} title={`${attachment.evidence_id} · ${attachment.index_id}`}>
+        <Hint key={attachment.evidence_id} className="chat__attachment-chip" data-cut-chat-evidence={attachment.evidence_id} tip={`${attachment.evidence_id} · ${attachment.index_id}`}>
           <Icon name="marker" size={14} />
           <span>{attachment.label}</span>
-          <button type="button" data-cut-chat-evidence-remove={attachment.evidence_id} aria-label={`Remove cited moment ${attachment.label}`} disabled={busy} onClick={() => onRemove?.(attachment.evidence_id)}>
-            <Icon name="close" size={14} />
-          </button>
-        </span>
+          <IconButton size="xs" data-cut-chat-evidence-remove={attachment.evidence_id} label={`Remove cited moment ${attachment.label}`} icon={<Icon name="close" size={14} />} onClick={() => onRemove?.(attachment.evidence_id)} />
+        </Hint>
       ))}
     </div>
   )

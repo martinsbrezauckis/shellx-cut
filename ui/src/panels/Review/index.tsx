@@ -11,14 +11,24 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { OpRecord, Project, RenderReceipt } from '../../lib/client'
+import { isEditableTarget } from '../../lib/dom'
 import { runUserVerb } from '../../lib/userActionFeedback'
+import { AvailabilityGroup, availabilitySentence } from '../../lib/availability'
+import { announceReason } from '../../lib/availability/controlRegistry'
+import { Button, IconButton, Tabs } from '../../ds/controls'
+import { Notice } from '../../ds/feedback'
 import DiffView from './DiffView'
 import OpsFeed from './OpsFeed'
 import QC from './QC'
+import RestorePointDialog from './RestorePointDialog'
 import Receipts from './Receipts'
 import Scopes from './Scopes'
 import { Icon } from '../../icons'
 import { useUndoRedoAvailability } from './useUndoRedoAvailability'
+import UndoRedoBar from './UndoRedoBar'
+import { EmptyState } from '../../ds/feedback'
+import { plainUndoNotLatest, rowFacts } from './reviewConditions'
+import { askRestore, cancelRestore, confirmRestore, type PendingRestore } from './restoreConfirmModel'
 import './review.css'
 import {
   opSeekMs,
@@ -152,6 +162,14 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
     [],
   )
 
+  // "Restore this point" asks first: the button only remembers the point; Restore runs the revert once.
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore>(null)
+  const answerRestore = useCallback((yes: boolean) => {
+    setPendingRestore(yes ? confirmRestore(pendingRestore, (opId) => void revert(opId)) : cancelRestore())
+    // Cancel returns focus to the button (the dialog does it). After Restore the notice is gone, so the rail takes it.
+    if (yes) setTimeout(() => rootRef.current?.focus(), 0)
+  }, [pendingRestore, revert])
+
   // Top Undo/Redo bar — the linear history cursor (project.undo / redo), the
   // same primitive as Ctrl+Z / Ctrl+Shift+Z. Undoing twice steps strictly
   // further back (no oscillation). Falls back to the App-provided callbacks; the
@@ -171,8 +189,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       // Let the DIFF selects / any form control keep their native keys.
-      const tag = (e.target as HTMLElement).tagName
-      if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (isEditableTarget(e.target)) return
       if (e.key === 'Escape') {
         ;(e.target as HTMLElement).blur()
         rootRef.current?.blur()
@@ -193,6 +210,12 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
         case 'x':
           if (cursor >= 0 && ops[cursor]) {
             e.preventDefault()
+            // D26: an older edit says the same sentence as its greyed x (one
+            // condition, one sentence), not the engine's refusal.
+            if (plainUndoNotLatest(rowFacts(ops[cursor], restored, tipOp?.op_id ?? null))) {
+              announceReason({ state: 'not-now', reason: availabilitySentence('review.not-latest-edit'), rule: 'review.not-latest-edit' })
+              break
+            }
             undoOperation(ops[cursor].op_id)
             setCursor((c) => Math.min(ops.length - 1, c + 1))
           }
@@ -205,7 +228,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
           break
       }
     },
-    [tab, ops, cursor, undoOperation, seek],
+    [tab, ops, cursor, undoOperation, seek, restored, tipOp],
   )
 
   // GLOBAL↔RAIL scope flag (focus model): Preview and Timeline skip their
@@ -261,8 +284,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
     const onR = (e: KeyboardEvent) => {
       if (e.key !== 'r' && e.key !== 'R') return
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
-      const t = document.activeElement as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return
+      if (isEditableTarget(document.activeElement)) return
       rootRef.current?.focus()
     }
     window.addEventListener('keydown', onR)
@@ -273,6 +295,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
     <section
       ref={rootRef}
       className={`panel rr ${railFocused ? 'rr--focused' : ''}`}
+      data-cut-review-no-project={project === null ? 'true' : undefined}
       data-panel="review"
       data-cut-panel="review"
       tabIndex={0}
@@ -286,106 +309,87 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
       <div className="panel__header rr__header">
         <span>Review</span>
         {onCollapse && (
-          <button
+          // chevrons-right: points toward the edge the rail folds to
+          <IconButton
             className="rr__collapse"
+            size="xs"
+            variant="quiet"
             data-cut-action="collapse-rail"
             onClick={onCollapse}
-            title="Collapse panel (\)"
-            aria-label="Collapse review panel"
-          >
-            {/* chevrons-right — points toward the edge it folds to */}
-            <Icon name="collapseRight" size={14} />
-          </button>
+            label="Collapse review panel"
+            tooltip="Collapse panel"
+            shortcut={"\\"}
+            icon={<Icon name="collapseRight" size={14} />}
+          />
         )}
       </div>
-      <div className="rr__tabs" role="tablist">
-        {(['ops', 'receipts', 'qc', 'scopes', 'diff'] as const).map((t) => (
-          <button
-            key={t}
-            role="tab"
-            aria-selected={tab === t}
-            className={`rr__tab ${tab === t ? 'rr__tab--active' : ''}`}
-            data-cut-tab={t}
-            data-cut-review-tab={t}
-            onClick={() => setTab(t)}
-          >
-            {{ ops: 'Edit history', receipts: 'Render history & checks', qc: 'Quality checks', scopes: 'Scopes', diff: 'Compare edits' }[t]}
-            {t === 'receipts' && receipts.length > 0 && <span className="rr__tab-count">{receipts.length}</span>}
-          </button>
-        ))}
-      </div>
-      {/* The OPS feed IS the history list; this bar adds the
-          tip-undo button + the engine's verbatim guidance when a deeper undo
-          is refused. Both wired to EXISTING verbs only (edit.restore /
-          project.revert). Only on the OPS tab — history is the op log. */}
+      <Tabs
+        className="rr__tabs"
+        label="Review"
+        variant="underline"
+        size="lg"
+        value={tab}
+        onChange={(next) => setTab(next as ReviewTab)}
+        tabs={(['ops', 'receipts', 'qc', 'scopes', 'diff'] as const).map((t) => ({
+          value: t,
+          label: { ops: 'Edit history', receipts: 'Render history & checks', qc: 'Quality checks', scopes: 'Scopes', diff: 'Compare edits' }[t],
+          count: t === 'receipts' && receipts.length > 0 ? receipts.length : undefined,
+          props: { 'data-cut-tab': t, 'data-cut-review-tab': t },
+        }))}
+      />
+      {/* D03: with no project every tab is one sentence and its starting step (the shared
+          group draws both, with [Open Projects]); the tabs above stay in place. */}
+      <AvailabilityGroup
+        id="review-project"
+        conditions={{ 'project.none': project === null }}
+        blocked="replace"
+        renderEmpty={(answer, line) => (
+          // The rail is a column: the tools panel above already says it with its button. Review below keeps its place (header and tabs) and a
+          // quiet one-line copy of the sentence that the stylesheet drops while the panel above shows the same one.
+          <EmptyState form="lane" variant="no-content" icon={false} answer={answer} group={line.group} id={line.id} data-cut-review-empty-line="" />
+        )}
+      >
+      {/* The OPS feed IS the history list; this bar adds the tip-undo button.
+          Only on the OPS tab: history is the op log. */}
       {tab === 'ops' && (
-        <div className="rr__undo" data-cut-undo-bar>
-          <button
-            className="rr__undo-btn"
-            data-cut-action="undo"
-            disabled={!avail.undo}
-            title={avail.unavailable ? 'Undo availability unavailable' : avail.undo ? 'Undo (Ctrl+Z) — step back one edit' : 'nothing to undo'}
-            onClick={doUndo}
-          >
-            {/* undo arrow */}
-            <Icon name="undo" size={14} />
-            Undo
-          </button>
-          <button
-            className="rr__undo-btn"
-            data-cut-action="redo"
-            disabled={!avail.redo}
-            title={avail.unavailable ? 'Redo availability unavailable' : avail.redo ? 'Redo (Ctrl+Shift+Z / Ctrl+Y) — step forward one edit' : 'nothing to redo'}
-            onClick={doRedo}
-          >
-            <Icon name="redo" size={14} />
-            Redo
-          </button>
-          <span className="rr__undo-tip" data-cut-undo-tip>
-            {undoTipOp ? (
-              <>
-                tip: <span className="rr__undo-verb">{undoTipOp.verb}</span>
-              </>
-            ) : (
-              <span className="rr__undo-empty">{avail.unavailable ? 'history availability unavailable' : 'nothing to undo'}</span>
-            )}
-          </span>
-        </div>
+        <UndoRedoBar availability={avail} tipVerb={undoTipOp?.verb ?? null} tipOp={undoTipOp} onUndo={doUndo} onRedo={doRedo} />
       )}
-      {/* Engine guidance verbatim — only the tip is restorable. We show
-          the engine's own message/cause/suggested_action; we do NOT paraphrase
-          and we do NOT fake the deeper restore. */}
+      {/* Engine guidance (F6): one plain lead sentence; the engine's own
+          message, cause and step stay under Details, never paraphrased. */}
       {tab === 'ops' && undoGuidance && (
-        <div className="rr__undo-guidance" data-cut-undo-guidance role="status">
-          <div className="rr__undo-guidance-head">
-            <span className="rr__undo-guidance-tag">Could not undo this edit</span>
-            <button className="rr__undo-guidance-x" data-cut-action="dismiss-guidance" title="dismiss" onClick={() => setUndoGuidance(null)}><Icon name="close" size={14} label="dismiss" /></button>
-          </div>
-          <div className="rr__undo-guidance-msg">{undoGuidance.message}</div>
-          {undoGuidance.cause && <div className="rr__undo-guidance-cause">{undoGuidance.cause}</div>}
-          {undoGuidance.suggested_action && (
-            <div className="rr__undo-guidance-action">{undoGuidance.suggested_action}</div>
-          )}
-          {/* The one suggested action the rail can fire directly: the engine's
-              project.revert escape hatch. Target = the op BEFORE the refused
-              one (revert{to} restores state AS OF `to`, inclusive), and the
-              label says plainly that later ops are dropped — this is the
-              blunt alternative the guardrail offers, not a hidden rebase. */}
-          {undoGuidance.mode === 'rebase' && undoGuidance.targetOpId && (() => {
+        <Notice
+          tone="warning"
+          className="rr__undo-guidance"
+          data-cut-undo-guidance=""
+          title="Could not undo this edit"
+          onDismiss={() => setUndoGuidance(null)}
+          dismissLabel="Dismiss"
+          dismissProps={{ 'data-cut-action': 'dismiss-guidance' }}
+          actions={undoGuidance.mode === 'rebase' && undoGuidance.targetOpId ? (() => {
             const i = ops.findIndex((o) => o.op_id === undoGuidance.targetOpId)
             const prev = i > 0 ? ops[i - 1] : null
             return prev ? (
-              <button
-                className="rr__undo-guidance-revert"
+              <Button
+                size="sm"
                 data-cut-action="guidance-revert"
-                title="Restore this point in the edit and drop every later change"
-                onClick={() => void revert(prev.op_id)}
+                tooltip="Go back to this point. Undo returns to what you have now."
+                onClick={() => setPendingRestore(askRestore(prev.op_id))}
               >
-                Restore this point (drops later edits)
-              </button>
+                Restore this point
+              </Button>
             ) : null
-          })()}
-        </div>
+          })() : undefined}
+        >
+          <div className="rr__undo-guidance-lead">
+            {undoGuidance.mode === 'rebase' ? 'Later edits use this change, so undo those first.' : 'Only the latest edit can be undone this way.'}
+          </div>
+          <details className="rr__undo-guidance-details">
+            <summary data-cut-action="undo-guidance-details">Details</summary>
+            <div className="rr__undo-guidance-msg">{undoGuidance.message}</div>
+            {undoGuidance.cause && <div className="rr__undo-guidance-cause">{undoGuidance.cause}</div>}
+            {undoGuidance.suggested_action && <div className="rr__undo-guidance-action">{undoGuidance.suggested_action}</div>}
+          </details>
+        </Notice>
       )}
       <div className="panel__body rr__body">
         {tab === 'ops' && (
@@ -403,14 +407,19 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
           />
         )}
         {tab === 'receipts' && <Receipts receipts={receipts} onSeek={seek} />}
-        {tab === 'qc' && <QC key={project?.project_identity?.origin_path_sha256 ?? 'no-project'} project={project} />}
+        {tab === 'qc' && <QC key={project?.project_identity?.origin_path_sha256 ?? 'no-project'} project={project} hasRender={receipts.length > 0} />}
         {tab === 'scopes' && <Scopes playheadMs={playheadMs} />}
         {tab === 'diff' && <DiffView project={project} ops={ops} onSeek={seek} request={reviewTabRequest?.diff ? { ...reviewTabRequest.diff, nonce: reviewTabRequest.nonce } : null} />}
       </div>
-      <div className="rr__keyhint">
-        <kbd>j</kbd>/<kbd>k</kbd> skim · <kbd>x</kbd> undo · <kbd>Enter</kbd> seek ·{' '}
-        <kbd>Esc</kbd> leave
-      </div>
+      {/* F2: the skim keys act only on the Edit history list. */}
+      {tab === 'ops' && (
+        <div className="rr__keyhint">
+          <kbd>j</kbd>/<kbd>k</kbd> skim · <kbd>x</kbd> undo · <kbd>Enter</kbd> seek ·{' '}
+          <kbd>Esc</kbd> leave
+        </div>
+      )}
+      </AvailabilityGroup>
+      <RestorePointDialog open={pendingRestore !== null} onCancel={() => answerRestore(false)} onConfirm={() => answerRestore(true)} />
     </section>
   )
 }

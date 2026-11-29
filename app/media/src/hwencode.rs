@@ -651,8 +651,36 @@ pub fn zscale_available() -> bool {
 /// AND actually encodes a 1-frame 10-bit (`yuv420p10le`, plus `-profile:v main10`
 /// for libx265) null test without failing. Memoized per `(tools_generation, ffmpeg, encoder)`.
 pub fn encoder_supports_10bit(encoder: &str) -> bool {
-    let bin = crate::toolpath::ffmpeg_for(&[crate::toolpath::FfmpegFeature::Zscale]);
+    use crate::toolpath::FfmpegFeature;
+    let feature = match encoder {
+        "libx265" => FfmpegFeature::X26510Bit,
+        "libsvtav1" => FfmpegFeature::SvtAv110Bit,
+        _ => return false,
+    };
+    let bin = crate::toolpath::ffmpeg_for(&[FfmpegFeature::Zscale, feature]);
     encoder_supports_10bit_at(&bin, encoder)
+}
+
+/// Whether an FFmpeg encoder listing positively identifies the named encoder.
+pub fn encoder_present_at(ffmpeg: &std::ffi::OsStr, encoder: &str) -> Option<bool> {
+    let listing = read_encoders_raw(ffmpeg)?;
+    listing.compiled_set.map(|names| names.contains(encoder))
+}
+
+/// Whether the encoder explicitly lists the 10-bit pixel format used by Keep HDR.
+pub fn encoder_lists_10bit_at(ffmpeg: &std::ffi::OsStr, encoder: &str) -> Option<bool> {
+    let help = format!("encoder={encoder}");
+    let out =
+        command_output_with_timeout(ffmpeg, &["-hide_banner", "-h", &help], HW_PROBE_TIMEOUT)?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Supported pixel formats:")
+            .map(|formats| formats.split_whitespace().any(|f| f == "yuv420p10le"))
+    })
 }
 
 /// Same 10-bit encoder capability probe against an explicit `ffmpeg` binary path.
@@ -662,16 +690,11 @@ pub fn encoder_supports_10bit_at(ffmpeg: &std::ffi::OsStr, encoder: &str) -> boo
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let generation = crate::toolpath::tools_generation();
     let key = (generation, ffmpeg.to_os_string(), encoder.to_string());
-    if let Ok(map) = cache.lock() {
-        if let Some(hit) = map.get(&key) {
-            return *hit;
-        }
-    }
-    let ok = probe_10bit_encoder(ffmpeg, encoder);
-    if let Ok(mut map) = cache.lock() {
-        map.insert(key, ok);
-    }
-    ok
+    let mut map = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *map.entry(key)
+        .or_insert_with(|| probe_10bit_encoder(ffmpeg, encoder))
 }
 
 fn probe_10bit_encoder(ffmpeg: &std::ffi::OsStr, encoder: &str) -> bool {
@@ -694,7 +717,7 @@ fn probe_10bit_encoder(ffmpeg: &std::ffi::OsStr, encoder: &str) -> bool {
         args.extend(["-profile:v", "main10"]);
     }
     args.extend(["-f", "null", "-"]);
-    command_status_with_timeout(ffmpeg, &args, Duration::from_secs(8))
+    command_status_with_timeout(ffmpeg, &args, Duration::from_secs(8)).unwrap_or(false)
 }
 
 /// The pixel format a render hands this encoder (see `hwencode_args::args_for`):
@@ -865,8 +888,12 @@ fn gpu_filter_chain_works_at_cancelable(
     .is_some_and(|output| output.status.success())
 }
 
-fn command_status_with_timeout(prog: &OsStr, args: &[&str], timeout: Duration) -> bool {
-    command_output_with_timeout(prog, args, timeout).is_some_and(|output| output.status.success())
+fn command_status_with_timeout(
+    prog: &OsStr,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<bool, cut_core::CutError> {
+    command_result_with_cancel(prog, args, timeout, None).map(|output| output.status.success())
 }
 
 /// Hardware capability probes are foreground work, but still own their whole
@@ -881,6 +908,15 @@ fn command_output_with_cancel(
     timeout: Duration,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Option<Output> {
+    command_result_with_cancel(prog, args, timeout, cancel).ok()
+}
+
+fn command_result_with_cancel(
+    prog: &OsStr,
+    args: &[&str],
+    timeout: Duration,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Output, cut_core::CutError> {
     let mut command = Command::new(prog);
     command.args(args);
     let control = OwnedProcessControl::bounded(timeout, move || {
@@ -888,7 +924,7 @@ fn command_output_with_cancel(
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     });
-    run_owned_command(&mut command, &control, "hardware encoder probe").ok()
+    run_owned_command(&mut command, &control, "hardware encoder probe")
 }
 
 // ── VRAM sizing for the GPU render fast-track ───────────────────────────────────
@@ -1534,46 +1570,95 @@ printf 'end %s %s\n' "$enc" "$(/bin/date +%s)" >> '{log}'
 
     #[test]
     fn command_status_with_timeout_kills_wedged_probe() {
-        use std::io::Write;
         use std::time::{Duration, Instant};
 
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join(if cfg!(windows) {
-            "sleepy-probe.cmd"
-        } else {
-            "sleepy-probe.sh"
-        });
-        if cfg!(windows) {
-            std::fs::write(
-                &script,
-                "@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nexit /b 0\r\n",
-            )
+        let pid_file = dir.path().join("probe.pid");
+        let timeout = Duration::from_secs(2);
+        #[cfg(unix)]
+        let (program, args): (&str, Vec<String>) = (
+            "sh",
+            vec![
+                "-c".into(),
+                "echo $$ > \"$1\"; exec sleep 60".into(),
+                "probe".into(),
+                pid_file.to_str().unwrap().into(),
+            ],
+        );
+        #[cfg(windows)]
+        let (program, args): (&str, Vec<String>) = (
+            "powershell.exe",
+            vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                format!(
+                    "[IO.File]::WriteAllText('{}', $PID); Start-Sleep -Seconds 60",
+                    pid_file.to_str().unwrap().replace('\'', "''")
+                ),
+            ],
+        );
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let start = Instant::now();
+        let outcome = command_status_with_timeout(OsStr::new(program), &args, timeout);
+        let elapsed = start.elapsed();
+        assert_eq!(outcome.unwrap_err().message, "operation timed out");
+        assert!(
+            elapsed >= timeout,
+            "probe returned before its timeout: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "timed-out probe did not return: {elapsed:?}"
+        );
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("probe must have started before timing out")
+            .trim()
+            .parse()
             .unwrap();
-        } else {
-            let mut f = std::fs::File::create(&script).unwrap();
-            writeln!(f, "#!/bin/sh").unwrap();
-            writeln!(f, "sleep 2").unwrap();
-            writeln!(f, "exit 0").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = std::fs::metadata(&script).unwrap().permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&script, perms).unwrap();
+        #[cfg(unix)]
+        {
+            let pid = i32::try_from(pid).unwrap();
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                -1,
+                "probe is still running or unreaped"
+            );
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+            assert_eq!(
+                unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+                -1
+            );
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ECHILD),
+                "probe was not reaped"
+            );
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+            use windows_sys::Win32::System::Threading::{
+                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            };
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if !handle.is_null() {
+                let mut code = 0;
+                let queried = unsafe { GetExitCodeProcess(handle, &mut code) };
+                unsafe { CloseHandle(handle) };
+                assert_ne!(queried, 0, "could not inspect the probe process");
+                assert_ne!(code, STILL_ACTIVE as u32, "probe is still running");
+            } else {
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(87), // ERROR_INVALID_PARAMETER: the process no longer exists.
+                    "could not open the probe process"
+                );
             }
         }
-
-        let start = Instant::now();
-        let ok = command_status_with_timeout(
-            script.as_os_str(),
-            &["ignored"],
-            Duration::from_millis(150),
-        );
-        assert!(!ok, "timed-out probe must not report success");
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "timeout should kill the wedged probe promptly"
-        );
     }
 
     /// The libass/vidstab/zscale feature probe AGREES with `ffmpeg -filters` ground

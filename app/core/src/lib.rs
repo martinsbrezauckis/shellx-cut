@@ -15,6 +15,7 @@
 pub mod test_isolation;
 crate::isolate_test_process!();
 
+pub mod asset_references;
 pub mod auto_zoom;
 pub mod beatsync;
 pub mod check_outcome;
@@ -29,6 +30,7 @@ pub mod frame_size;
 mod journal;
 pub mod keyframe_limit;
 pub mod keyframe_window;
+pub mod locked_track;
 pub mod matte_cache;
 pub mod move_placement;
 pub mod multicam;
@@ -78,8 +80,8 @@ pub use split_edit::{plan_split_edit, SplitEditKind, SplitEditPlan, SplitEditRej
 pub use store::{
     apply_edit_verb, apply_record, apply_saved_record, hash_file, rebuild_from_log,
     timeline_snapshot, AtomicGroupPreview, AtomicGroupRejectStatus, AtomicMediaInsert,
-    AtomicMediaInsertPlanResult, AtomicMediaInsertResult, AtomicMediaInsertTrack,
-    ProjectCacheHealth, ProjectOpenHealth, ProjectSnapshotHealth, ProjectStore,
+    AtomicMediaInsertPlanResult, AtomicMediaInsertResult, AtomicMediaInsertTrack, CameraStaging,
+    ProjectCacheHealth, ProjectOpenHealth, ProjectSnapshotHealth, ProjectStore, RecordingLanding,
 };
 pub use types::{
     default_speed, effect_specs, is_unit_speed, is_valid_chroma_color, is_valid_transition,

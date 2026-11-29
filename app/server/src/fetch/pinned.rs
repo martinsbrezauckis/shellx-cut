@@ -68,6 +68,9 @@ pub(super) fn install(
             "no app-data tools directory available (HOME unset)",
             "cannot determine where to install the tool",
         )
+        .with_suggested_action(
+            "Restore the account home or app-data folder, then install the tool again.",
+        )
     })?;
     install_into(tool, release, &base_url(release.base), &tools_dir, progress)
 }

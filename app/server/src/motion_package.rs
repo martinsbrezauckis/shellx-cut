@@ -25,8 +25,11 @@ pub(crate) fn revision(path: &Path) -> Result<String, CutError> {
             if field == "motion" {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
-                    "Motion package manifest has no motion document",
-                    "manifest.motion must name a package-relative JSON file",
+                    "Motion package file does not name a Motion document",
+                    "the package does not name its Motion document",
+                )
+                .with_suggested_action(
+                    "Export the editable package again from Motion and retry the import.",
                 ));
             }
             continue;
@@ -94,6 +97,9 @@ fn package_root(path: &Path) -> Result<PathBuf, CutError> {
             "Motion package source was not found",
             format!("{}: {error}", path.display()),
         )
+        .with_suggested_action(
+            "Restore the Motion package at this location or choose another package.",
+        )
     })
 }
 
@@ -104,12 +110,18 @@ fn package_file(root: &Path, relative: &str, label: &str) -> Result<PathBuf, Cut
             format!("Motion package {label} file was not found"),
             format!("{relative}: {error}"),
         )
+        .with_suggested_action(
+            "Restore the missing file or export the editable package again from Motion.",
+        )
     })?;
     if !candidate.starts_with(root) || !candidate.is_file() {
         return Err(CutError::new(
             error_codes::GUARDRAIL,
-            format!("Motion package {label} path escapes its package"),
-            relative,
+            format!("Motion package {label} path is invalid"),
+            format!("{relative} is outside the package or is not a regular file"),
+        )
+        .with_suggested_action(
+            "Export the editable package again from Motion and retry the import.",
         ));
     }
     Ok(candidate)
@@ -126,6 +138,9 @@ fn read_source_file(path: &Path, label: &str) -> Result<Vec<u8>, CutError> {
                 metadata.len(),
                 MOTION_PACKAGE_SOURCE_MAX_BYTES
             ),
+        )
+        .with_suggested_action(
+            "Export the editable package again from Motion and retry the import.",
         ));
     }
     std::fs::read(path).map_err(Into::into)
@@ -137,6 +152,9 @@ fn parse_json(bytes: &[u8], label: &str) -> Result<Value, CutError> {
             error_codes::INVALID_ARGS,
             format!("Motion package {label} is invalid JSON"),
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Export the editable package again from Motion and retry the import.",
         )
     })
 }
@@ -151,10 +169,29 @@ fn required_id(value: &Value, file: &str, label: &str) -> Result<String, CutErro
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("Motion package {file} has no identity"),
-                format!("{label} id must be a non-empty string"),
+                format!("the {label} id is missing or empty"),
+            )
+            .with_suggested_action(
+                "Export the editable package again from Motion and retry the import.",
             )
         })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod refusal_word_tests {
+    #[test]
+    fn missing_motion_names_the_package_file() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("manifest.json"), r#"{"id":"sample"}"#).unwrap();
+        let error = super::revision(root.path()).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Motion package file does not name a Motion document"
+        );
+        assert!(!error.message.contains("manifest"));
+        assert!(error.suggested_action.is_some());
+    }
+}

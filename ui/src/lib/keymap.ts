@@ -36,6 +36,7 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: 'timeline.split', label: 'Split at playhead', group: 'timeline', def: 'S' },
   { id: 'timeline.razor', label: 'Razor mode', group: 'timeline', def: 'B' },
   { id: 'timeline.snap', label: 'Snap magnet', group: 'timeline', def: 'N' },
+  { id: 'timeline.duplicate', label: 'Duplicate clip', group: 'timeline', def: 'Ctrl+D' },
   { id: 'timeline.rippleTrimStart', label: 'Ripple trim start to playhead', group: 'timeline', def: 'Q' },
   { id: 'timeline.rippleTrimEnd', label: 'Ripple trim end to playhead', group: 'timeline', def: 'W' },
   { id: 'timeline.marker', label: 'Add marker', group: 'timeline', def: 'M' },
@@ -121,14 +122,14 @@ export function replaceKeymapBindings(bindings: Record<string, string>): KeymapR
   const overrides: Record<string, string> = {}
   for (const action of KEY_ACTIONS) {
     const binding = Object.hasOwn(bindings, action.id) ? bindings[action.id] : action.def
-    if (typeof binding !== 'string' || !isSupportedBinding(binding)) {
+    if (typeof binding !== 'string' || (binding !== '' && !isSupportedBinding(binding))) {
       return { ok: false, changed: 0, reason: `${action.label} has an unsupported shortcut.` }
     }
-    const owner = owners.get(binding)
+    const owner = binding ? owners.get(binding) : undefined
     if (owner) {
       return { ok: false, changed: 0, reason: `${displayBinding(binding)} is assigned to both ${owner} and ${action.label}.` }
     }
-    owners.set(binding, action.label)
+    if (binding) owners.set(binding, action.label)
     if (binding !== action.def) overrides[action.id] = binding
   }
   if (!writeOverrides(overrides)) {
@@ -140,15 +141,15 @@ export function replaceKeymapBindings(bindings: Record<string, string>): KeymapR
 /** The live binding for an action (override ?? default). */
 export function getBinding(id: string): string {
   const ov = readOverrides()[id]
-  if (ov) return ov
+  if (typeof ov === 'string') return ov
   return KEY_ACTIONS.find((a) => a.id === id)?.def ?? ''
 }
 
 /** Set (or clear with null) one action's binding. */
 export function setBinding(id: string, binding: string | null): boolean {
   if (!KEY_ACTIONS.some((action) => action.id === id)) return false
-  if (binding !== null && !isSupportedBinding(binding)) return false
-  if (binding !== null && conflictsFor(binding, id).length > 0) return false
+  if (binding !== null && binding !== '' && !isSupportedBinding(binding)) return false
+  if (binding !== null && binding !== '' && conflictsFor(binding, id).length > 0) return false
   const map = readOverrides()
   if (binding === null) delete map[id]
   else map[id] = binding
@@ -157,7 +158,7 @@ export function setBinding(id: string, binding: string | null): boolean {
 
 /** Drop every override (back to defaults). */
 export function resetKeymap() {
-  writeOverrides({})
+  return writeOverrides({})
 }
 
 /** True when the action carries a non-default binding. */

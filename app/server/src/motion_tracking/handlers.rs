@@ -129,7 +129,10 @@ pub(crate) async fn apply(
         .iter()
         .any(|layer| layer.id == request.layer_id)
     {
-        return Err(invalid("layer_id must name a current visual Motion layer"));
+        return Err(invalid(
+            "layer_id must name a current visual Motion layer",
+            "Choose a current visual Motion layer and try again.",
+        ));
     }
     let output = output_package(&source.project_dir, &request.clip, "stabilized")?;
     let mutation = command::apply(
@@ -283,7 +286,6 @@ fn lifecycle_summary(result: &Value) -> Value {
         "lastGood": lifecycle.get("lastGood").map(tracking_analysis_summary).unwrap_or(Value::Null),
     })
 }
-
 fn tracking_analysis_summary(analysis: &Value) -> Value {
     json!({
         "status": analysis.get("status").cloned().unwrap_or(Value::Null),
@@ -294,7 +296,6 @@ fn tracking_analysis_summary(analysis: &Value) -> Value {
         "warnings": string_list(analysis.get("warnings")),
     })
 }
-
 fn source_summary(result: &Value) -> Value {
     let source = result.get("source").unwrap_or(&Value::Null);
     json!({
@@ -304,7 +305,6 @@ fn source_summary(result: &Value) -> Value {
         "byteLength": source.get("byteLength").cloned().unwrap_or(Value::Null),
     })
 }
-
 fn plan_summary(result: &Value) -> Value {
     let plan = result.get("plan").unwrap_or(&Value::Null);
     json!({
@@ -314,7 +314,6 @@ fn plan_summary(result: &Value) -> Value {
         "warnings": string_list(plan.get("warnings")),
     })
 }
-
 fn receipt_summary(result: &Value) -> Value {
     let receipt = result.get("receipt").unwrap_or(&Value::Null);
     json!({
@@ -323,7 +322,6 @@ fn receipt_summary(result: &Value) -> Value {
         "status": receipt.get("status").cloned().unwrap_or(Value::Null),
     })
 }
-
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -334,7 +332,6 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .take(32)
         .collect()
 }
-
 fn parse<T: DeserializeOwned>(args: Value, verb: &str) -> Result<T, CutError> {
     serde_json::from_value(args).map_err(|error| {
         CutError::new(
@@ -342,9 +339,12 @@ fn parse<T: DeserializeOwned>(args: Value, verb: &str) -> Result<T, CutError> {
             format!("{verb} arguments are invalid"),
             error.to_string(),
         )
+        .with_suggested_action(format!(
+            "Check the argument types for {verb} and try again."
+        ))
     })
 }
-
-fn invalid(detail: &str) -> CutError {
+fn invalid(detail: &str, action: &str) -> CutError {
     CutError::new(error_codes::INVALID_ARGS, INVALID_REQUEST_MESSAGE, detail)
+        .with_suggested_action(action)
 }

@@ -97,7 +97,7 @@ test('Record export keeps one admitted job through status and cancel transport f
   await page.locator('[data-test-export]').click()
   await reply(await waitFor(submitted, 3), { ok: true, result: { job_id: 'e3', status: 'queued' } })
   await reply(await waitFor(status, 6), { ok: true, result: record('e3', 'failed', { outcome: 'cancelled' }) })
-  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Export cancelled'))
+  await page.waitForFunction(() => document.querySelector('[data-test-note]')?.textContent?.includes('Export canceled'))
 
   await page.locator('[data-test-export]').click()
   const staleSubmission = await waitFor(submitted, 4)

@@ -1,13 +1,24 @@
 import { engineMediaUrl } from '../../lib/mediaUrl'
 import type { GenerateFromPromptResult } from '../../lib/client'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
+import { Badge, Button } from '../../ds/controls'
+import { NumberField, Select, TextArea } from '../../ds/inputs'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { renderNoProject } from './NoProjectState'
+import AssistantSetup from './AssistantSetup'
+import ResultDetails, { ResultList } from './ResultDetails'
 import {
+  assistantLabel,
   optionValue,
   PROMPT_AGENTS,
   PROMPT_POLICIES,
+  statusLabel,
+  type Failure,
   type PromptAgent,
   type PromptPolicy,
 } from './model'
+import { Hint } from '../../components/Hint'
 
 interface PromptPanelProps {
   projectReady: boolean
@@ -16,10 +27,9 @@ interface PromptPanelProps {
   promptPolicy: PromptPolicy
   promptAgent: PromptAgent
   atMs: number
-  canRunPrompt: boolean
   promptBusy: boolean
   promptResult: GenerateFromPromptResult | null
-  error: string | null
+  error: Failure | null
   onPromptText: (value: string) => void
   onPromptPolicy: (policy: PromptPolicy) => void
   onPromptAgent: (agent: PromptAgent) => void
@@ -38,6 +48,26 @@ function templateName(id: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Generated design'
 }
 
+/** The one action of this tab. It lives inside the project group, so it exists only with a project. */
+function PromptRun({ empty, busy, onRun }: { empty: boolean; busy: boolean; onRun: () => void }) {
+  const run = useControl('generate-prompt-run', { 'generate.prompt-describe': empty })
+  return (
+    <Button
+      variant="primary"
+      className="gt-prompt__run"
+      data-cut-action="generate-prompt-run"
+      data-cut-generate-prompt-run
+      busy={busy}
+      availability={run}
+      reasonPlace="inline"
+      icon={<Icon name="agent" size={14} />}
+      onClick={() => onRun()}
+    >
+      {busy ? 'Generating...' : 'Generate from prompt'}
+    </Button>
+  )
+}
+
 export default function PromptPanel({
   projectReady,
   selectedId,
@@ -45,7 +75,6 @@ export default function PromptPanel({
   promptPolicy,
   promptAgent,
   atMs,
-  canRunPrompt,
   promptBusy,
   promptResult,
   error,
@@ -57,125 +86,138 @@ export default function PromptPanel({
 }: PromptPanelProps) {
   return (
     <div className="gt-prompt" data-cut-generate-prompt-panel>
-      <section className="gt-prompt__compose" aria-label="Generate from prompt">
-        <label className="gt-field">
-          <span className="gt-field__label">Describe the result</span>
-          <textarea
-            className="gt-input gt-prompt__input"
+      <AvailabilityGroup
+        id="generate-prompt-project"
+        conditions={{ 'project.none': !projectReady }}
+        blocked="replace"
+        renderEmpty={renderNoProject('rail')}
+      >
+        <section className="gt-prompt__compose" aria-label="Generate from prompt">
+          <TextArea prose
+            label="Describe the result"
+            className="gt-prompt__input"
             data-cut-generate-prompt-input
             value={promptText}
             onChange={(e) => onPromptText(e.target.value)}
             placeholder="Create a clean lower third for Marta"
           />
-        </label>
 
-        <div className="gt-prompt__controls">
-          <label className="gt-field">
-            <span className="gt-field__label">Result</span>
-            <select
-              className="gt-input"
+          <div className="gt-dock" data-cut-generate-prompt-dock>
+            <PromptRun empty={promptText.trim().length === 0} busy={promptBusy} onRun={onRun} />
+          </div>
+
+          <div className="gt-prompt__controls">
+            <Select
+              label="Result"
               data-cut-generate-prompt-policy
               value={promptPolicy}
-              onChange={(e) => onPromptPolicy(optionValue(PROMPT_POLICIES, e.target.value, promptPolicy))}
-            >
-              {PROMPT_POLICIES.map((p) => <option key={p} value={p}>{PROMPT_POLICY_LABEL[p]}</option>)}
-            </select>
-          </label>
-          <label className="gt-field">
-            <span className="gt-field__label">agent</span>
-            <select
-              className="gt-input"
+              options={PROMPT_POLICIES.map((p) => ({ value: p, label: PROMPT_POLICY_LABEL[p] }))}
+              onChange={(value) => onPromptPolicy(optionValue(PROMPT_POLICIES, value, promptPolicy))}
+            />
+            <Select
+              label="Assistant"
               data-cut-generate-prompt-agent
               value={promptAgent}
-              onChange={(e) => onPromptAgent(optionValue(PROMPT_AGENTS, e.target.value, promptAgent))}
-            >
-              {PROMPT_AGENTS.map((a) => <option key={a} value={a}>{a === 'auto' ? 'Choose automatically' : a.charAt(0).toUpperCase() + a.slice(1)}</option>)}
-            </select>
-          </label>
-          <label className="gt-field">
-            <span className="gt-field__label">timeline start</span>
-            <input
-              className="gt-input"
-              data-cut-generate-prompt-at-ms
-              type="number"
-              min={0}
-              value={atMs}
-              onChange={(e) => onAtMs(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+              options={PROMPT_AGENTS.map((a) => ({ value: a, label: assistantLabel(a) }))}
+              onChange={(value) => onPromptAgent(optionValue(PROMPT_AGENTS, value, promptAgent))}
             />
-          </label>
-        </div>
-
-        <div className="gt-prompt__hint">
-          <span>Template hint</span>
-          <code>{selectedId ?? 'auto'}</code>
-        </div>
-
-        <button
-          type="button"
-          className="gt-btn gt-btn--primary gt-prompt__run"
-          data-cut-generate-prompt-run
-          disabled={!canRunPrompt}
-          onClick={() => onRun()}
-        >
-          {promptBusy ? 'Generating...' : <><Icon name="agent" size={14} /> Generate from prompt</>}
-        </button>
-
-        {!projectReady && <div className="gt-note">Open a project to run prompt preview or insert policies.</div>}
-        {error && <div className="gt-error" data-cut-generate-prompt-error role="alert">{error}</div>}
-      </section>
-
-      <aside className="gt-prompt__evidence" aria-label="Generate prompt evidence">
-        <div className="gt-prompt__status" data-cut-generate-prompt-status>
-          <span>{promptResult ? promptResult.status : 'idle'}</span>
-          <span>{promptResult?.backend ? String(promptResult.backend.provider ?? 'backend') : promptAgent}</span>
-        </div>
-
-        {promptResult?.reason && (
-          <div className={promptResult.status === 'completed' ? 'gt-note' : 'gt-error'}>
-            {promptResult.reason}
+            <div className="gt-field">
+              <span className="gt-field__label">Timeline start</span>
+              <NumberField
+                data-cut-generate-prompt-at-ms
+                aria-label="Timeline start in milliseconds"
+                value={atMs}
+                min={0}
+                unit="ms"
+                integer
+                errorText="Enter a whole number of milliseconds."
+                onPreview={onAtMs}
+                onCommit={onAtMs}
+              />
+            </div>
           </div>
-        )}
 
-        {promptResult?.plan && (
-          <dl className="gt-result" data-cut-generate-prompt-plan>
-            <dt>Design</dt><dd>{templateName(promptResult.plan.template_id)}</dd>
-            <dt>Confidence</dt><dd>{promptResult.plan.confidence == null ? 'Not scored' : `${Math.round(promptResult.plan.confidence * 100)}%`}</dd>
-          </dl>
-        )}
+          <div className="gt-prompt__hint">
+            <span>Template</span>
+            <Hint as="code" tip={selectedId ?? undefined}>{selectedId ? templateName(selectedId) : 'Chosen automatically'}</Hint>
+          </div>
 
-        <div className="gt-preview" data-cut-generate-prompt-preview-pane>
-          {promptResult?.preview?.url ? (
-            <img
-              data-cut-generate-prompt-preview-img
-              src={engineMediaUrl(promptResult.preview.url)}
-              alt={`${promptResult.plan?.template_id ?? 'Generate'} prompt preview`}
-            />
-          ) : promptResult?.preview ? (
-            <div className="gt-note">Preview unavailable. Check the preview details and try again.</div>
-          ) : (
-            <div className="gt-empty">Your preview will appear here.</div>
+
+          {error && (
+            <Notice tone="error" live="assertive" data-cut-generate-prompt-error data-cut-error-code={error.code}>
+              {error.message}
+            </Notice>
           )}
-        </div>
+        </section>
 
-        {promptResult?.preview && (
-          <dl className="gt-result" data-cut-generate-prompt-preview-result>
-            <dt>Preview</dt><dd>{promptResult.preview.preview_id}</dd>
-            <dt>Size</dt><dd>{promptResult.preview.width}x{promptResult.preview.height}</dd>
-            <dt>Lowering</dt><dd>{promptResult.preview.lowering.verb}</dd>
-          </dl>
-        )}
+        <aside className="gt-prompt__evidence" aria-label="Generate prompt evidence">
+          <div className="gt-prompt__status" data-cut-generate-prompt-status>
+            <Badge status={promptResult?.status === 'completed' ? 'success' : promptResult?.status === 'error' ? 'error' : 'neutral'}>
+              {statusLabel(promptResult?.status)}
+            </Badge>
+            <span>{promptResult?.backend ? String(promptResult.backend.provider ?? 'assistant') : promptAgent === 'auto' ? 'Chosen automatically' : promptAgent}</span>
+          </div>
 
-        {promptResult?.insert && (
-          <dl className="gt-result" data-cut-generate-prompt-insert-evidence>
-            <dt>Checkpoint</dt><dd>{String(promptResult.insert.checkpoint.id ?? '')}</dd>
-            <dt>Ops</dt><dd>{promptResult.insert.op_ids.join(', ')}</dd>
-            <dt>Clips</dt><dd>{promptResult.insert.clips.join(', ') || 'none'}</dd>
-            <dt>Assets</dt><dd>{promptResult.insert.assets.join(', ') || 'none'}</dd>
-            <dt>Lowering</dt><dd>{promptResult.insert.lowering.verb}</dd>
-            <dt>Restore</dt><dd>{promptResult.insert.restore_hint}</dd>
-          </dl>
-        )}
-      </aside>
+          {promptResult?.reason && (
+            <Notice
+              tone={promptResult.status === 'completed' ? 'neutral' : promptResult.status === 'not_run' ? 'warning' : 'error'}
+              live="polite"
+            >
+              {promptResult.reason}
+            </Notice>
+          )}
+          {promptResult?.status === 'not_run' && <AssistantSetup id="generate-prompt-assistant" />}
+
+          {promptResult?.plan && (
+            <ResultList
+              data-cut-generate-prompt-plan
+              items={[
+                { label: 'Design', value: templateName(promptResult.plan.template_id) },
+                { label: 'Confidence', value: promptResult.plan.confidence == null ? 'Not scored' : `${Math.round(promptResult.plan.confidence * 100)}%` },
+              ]}
+            />
+          )}
+
+          <div className="gt-preview" data-cut-generate-prompt-preview-pane>
+            {promptResult?.preview?.url ? (
+              <img
+                data-cut-generate-prompt-preview-img
+                src={engineMediaUrl(promptResult.preview.url)}
+                alt={`${promptResult.plan?.template_id ?? 'Generate'} prompt preview`}
+              />
+            ) : promptResult?.preview ? (
+              <div className="gt-note">Preview unavailable. Check the preview details and try again.</div>
+            ) : (
+              <EmptyState form="rail" variant="no-content" icon={false} text="Your preview will appear here." />
+            )}
+          </div>
+
+          {promptResult?.preview && (
+            <ResultDetails
+              listProps={{ 'data-cut-generate-prompt-preview-result': true }}
+              items={[
+                { label: 'Preview', value: promptResult.preview.preview_id },
+                { label: 'Size', value: `${promptResult.preview.width}x${promptResult.preview.height}` },
+                { label: 'Built with', value: promptResult.preview.lowering.verb },
+              ]}
+            />
+          )}
+
+          {promptResult?.insert && (
+            <ResultDetails
+              listProps={{ 'data-cut-generate-prompt-insert-evidence': true }}
+              items={[
+                { label: 'Undo point', value: String(promptResult.insert.checkpoint.id ?? '') },
+                { label: 'Steps', value: promptResult.insert.op_ids.join(', ') },
+                { label: 'Clips', value: promptResult.insert.clips.join(', ') || 'none' },
+                { label: 'Assets', value: promptResult.insert.assets.join(', ') || 'none' },
+                { label: 'Built with', value: promptResult.insert.lowering.verb },
+                { label: 'How to undo', value: promptResult.insert.restore_hint },
+              ]}
+            />
+          )}
+        </aside>
+      </AvailabilityGroup>
     </div>
   )
 }

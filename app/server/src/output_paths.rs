@@ -360,8 +360,8 @@ fn shared_folder_refusal(error: CutError) -> CutError {
     CutError::new(
         error_codes::IO,
         format!("export folder can be written by anyone on this computer: {folder}"),
-        "exports stage in a private user-only folder first, and a cross-volume export briefly places a verified copy in the folder; a folder everyone on this computer can write to without the sticky bit is refused",
-    )
+        "the selected folder allows anyone on this computer to change its files",
+    ).with_suggested_action("Choose a folder that only trusted users can write to, or change its permissions before exporting.")
 }
 
 /// Prove the chosen export folder still exists and accepts files; otherwise the
@@ -663,7 +663,10 @@ pub(crate) fn ensure_plain_project_relative_dir(
                     "project output directory {} is not relative",
                     relative.display()
                 ),
-                "project output directories must use literal child components",
+                "the output folder path contains a non-child component",
+            )
+            .with_suggested_action(
+                "Report the project output folder path and the action that produced it.",
             ));
         };
         let child = current.join(component);
@@ -703,7 +706,10 @@ pub(crate) fn existing_plain_project_relative_dir(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("project directory {} is not relative", relative.display()),
-                "project directories must use literal child components",
+                "the project folder path contains a non-child component",
+            )
+            .with_suggested_action(
+                "Report the project folder path and the action that produced it.",
             ));
         };
         current.push(component);
@@ -721,7 +727,10 @@ fn require_plain_project_dir(path: &Path) -> Result<(), CutError> {
                 "project output directory {} is not a plain directory",
                 path.display()
             ),
-            "project output components cannot be symlinks or Windows junctions",
+            "a folder in the project output path is a link or is not a plain folder",
+        )
+        .with_suggested_action(
+            "Restore the named project folder as a regular folder, then try again.",
         )),
         Err(error) => Err(output_directory_error(path, error)),
     }
@@ -735,6 +744,9 @@ fn output_directory_error(path: &Path, error: impl std::fmt::Display) -> CutErro
             path.display()
         ),
         error.to_string(),
+    )
+    .with_suggested_action(
+        "Check disk space and write access to the named project folder, then try again.",
     )
 }
 
@@ -772,7 +784,14 @@ pub(crate) fn publish_output_atomic(tmp: &Path, path: &Path) -> Result<(), CutEr
 /// directory, flush to disk, and publish atomically into its parent-pinned
 /// destination directory without following links at the target or ancestors.
 pub(crate) fn write_output_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), CutError> {
-    cut_media::write_bytes_privately_and_publish(path, bytes.as_ref())
+    cut_media::write_bytes_privately_and_publish(path, bytes.as_ref()).map_err(|mut error| {
+        error.message = format!(
+            "Could not write the file '{}': {}",
+            path.display(),
+            error.message
+        );
+        error
+    })
 }
 
 fn reserve_next_available_output_path(
@@ -904,9 +923,10 @@ fn try_reserve_output_path(path: &Path) -> Result<Option<OutputReservation>, Cut
         Err(error) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("could not reclaim output reservation {}", marker.display()),
+                format!("could not prepare output in {}", path.display()),
                 error.to_string(),
-            ));
+            )
+            .with_suggested_action("Check write access to the output folder and try again."));
         }
     }
     std::fs::OpenOptions::new()
@@ -918,6 +938,9 @@ fn try_reserve_output_path(path: &Path) -> Result<Option<OutputReservation>, Cut
                 error_codes::IO,
                 format!("could not reserve output name {}", path.display()),
                 error.to_string(),
+            )
+            .with_suggested_action(
+                "Check disk space and write access to the output folder, then try again.",
             )
         })?;
     hide_reservation_artifact(&marker);
@@ -950,8 +973,11 @@ fn lock_named_lease(
         }
         CutError::new(
             error_codes::IO,
-            format!("could not open output lease {}", lease_path.display()),
+            format!("could not prepare output in {}", lease_path.display()),
             error.to_string(),
+        )
+        .with_suggested_action(
+            "Check disk space and write access to the output folder, then try again.",
         )
     })?;
     hide_reservation_artifact(lease_path);
@@ -966,9 +992,9 @@ fn lock_named_lease(
         Err(error) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("could not lock output lease {}", lease_path.display()),
+                format!("could not prepare output in {}", lease_path.display()),
                 error.to_string(),
-            ));
+            ).with_suggested_action("Check access to the output folder and try again; report the folder if the problem continues."));
         }
     }
     if lease_identity::still_named(&lease, lease_path) {
@@ -1228,8 +1254,9 @@ pub(crate) async fn project_set_output_dir(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "conditional export folder needs a directory",
-            "only_if_empty requires a nonempty dir",
-        ));
+            "only_if_empty was set without a folder in dir",
+        )
+        .with_suggested_action("Pass a nonempty folder path in dir, or omit only_if_empty."));
     }
     let cleared = match a.dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => {
@@ -1241,10 +1268,15 @@ pub(crate) async fn project_set_output_dir(
                 cut_media::folder_access::folder_error("output folder", Path::new(d), &e)
             })?;
             if !path.is_dir() {
+                // Say the path as it was given: the canonical form carries a
+                // Windows "\\?\" prefix a person never typed.
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
-                    "output path is not a directory",
-                    path.display().to_string(),
+                    format!("output folder is a file, not a folder: {}", cut_core::error::refusal_value(d, 240)),
+                    "the chosen path is a file, so exports cannot be written inside it",
+                )
+                .with_suggested_action(
+                    "choose the folder that holds this file, or any other folder (Export > Choose folder, or project.set_output_dir with a folder path)",
                 ));
             }
             // An existing folder that refuses new files would only fail later,
@@ -1278,6 +1310,55 @@ pub(crate) async fn project_set_output_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_chosen_export_folder_that_is_a_file_is_named_so_with_the_next_step() {
+        let _fixture = test_fixture::SessionOutputDirFixture::new();
+        let state = crate::state::AppState::new();
+        let parent = tempfile::tempdir().unwrap();
+        let file = parent.path().join("notes.txt");
+        std::fs::write(&file, b"not a folder").unwrap();
+        let given = file.display().to_string();
+        let error = project_set_output_dir(&state, json!({ "dir": given }))
+            .await
+            .expect_err("a file is not an export folder");
+        assert_eq!(error.code, error_codes::INVALID_ARGS);
+        assert_eq!(
+            error.message,
+            format!("output folder is a file, not a folder: {given}")
+        );
+        let action = error.suggested_action.as_deref().unwrap_or_default();
+        assert!(action.contains("choose the folder"), "{action}");
+        assert!(
+            chosen_session_output_dir().is_none(),
+            "a refused choice changes nothing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_refusal_bounds_and_cleans_the_given_path() {
+        let _fixture = test_fixture::SessionOutputDirFixture::new();
+        let state = crate::state::AppState::new();
+        let root = tempfile::tempdir().unwrap();
+        let parent = root
+            .path()
+            .join(format!("part\n\u{1b}{}", "a".repeat(85)))
+            .join("b".repeat(90))
+            .join("c".repeat(90));
+        std::fs::create_dir_all(&parent).unwrap();
+        let file = parent.join("file.txt");
+        std::fs::write(&file, b"file").unwrap();
+        let error = project_set_output_dir(&state, json!({"dir":file.display().to_string()}))
+            .await
+            .unwrap_err();
+        assert!(!error.message.contains('\n') && !error.message.contains('\u{1b}'));
+        assert!(error.message.ends_with('…'));
+        assert!(
+            error.message.chars().count()
+                <= "output folder is a file, not a folder: ".chars().count() + 240
+        );
+    }
 
     #[tokio::test]
     async fn conditional_folder_carry_over_preserves_a_newer_choice_and_sets_when_empty() {
@@ -2335,5 +2416,24 @@ mod tests {
         let name = tmp.file_name().and_then(|s| s.to_str()).unwrap();
         assert!(name.starts_with(".range_0_4000."));
         assert!(name.ends_with(".tmp.mp4"));
+    }
+}
+
+#[cfg(test)]
+mod refusal_path_tests {
+    #[test]
+    fn output_failure_names_the_requested_file() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("not-a-folder");
+        std::fs::write(&parent, b"file").unwrap();
+        let path = parent.join("timeline.xml");
+        let error = super::write_output_atomic(&path, b"data").unwrap_err();
+        assert!(
+            error.message.contains(&path.display().to_string()),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("write"), "{}", error.message);
+        assert!(error.suggested_action.is_some());
     }
 }

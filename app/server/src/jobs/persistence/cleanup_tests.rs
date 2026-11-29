@@ -11,15 +11,28 @@ fn cleanup_retry_recovers_before_a_fresh_promotion() {
     let mut promotion_attempts = 0;
     let mut cleanup_attempts = 0;
     let mut slept = Vec::new();
+    let mut failed_temporary = None;
 
     write_atomically_with_retry_and_cleanup(
         &path,
         b"new record",
         &delays,
-        |_| Ok(()),
+        |temporary| {
+            let name = temporary.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(".cut-job-") && name.ends_with(".tmp"));
+            Ok(())
+        },
         |temporary, destination| {
             promotion_attempts += 1;
             if promotion_attempts == 1 {
+                failed_temporary = Some(temporary.path().to_path_buf());
+                eprintln!(
+                    "first promotion: {:?}",
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name())
+                        .collect::<Vec<_>>()
+                );
                 Err(PromotionFailure {
                     temporary,
                     error: io::Error::from_raw_os_error(32),
@@ -33,7 +46,15 @@ fn cleanup_retry_recovers_before_a_fresh_promotion() {
             if cleanup_attempts == 1 {
                 Err(io::Error::from_raw_os_error(5))
             } else {
-                std::fs::remove_file(temporary)
+                let result = std::fs::remove_file(temporary);
+                eprintln!(
+                    "cleanup: {:?}",
+                    std::fs::read_dir(dir.path())
+                        .unwrap()
+                        .map(|e| e.unwrap().file_name())
+                        .collect::<Vec<_>>()
+                );
+                result
             }
         },
         |delay| slept.push(delay),
@@ -44,7 +65,12 @@ fn cleanup_retry_recovers_before_a_fresh_promotion() {
     assert_eq!(cleanup_attempts, 2);
     assert_eq!(slept, vec![Duration::from_millis(25); 2]);
     assert_eq!(std::fs::read(&path).unwrap(), b"new record");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let entries = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<Vec<_>>();
+    eprintln!("after promotion: {entries:?}; failed temporary: {failed_temporary:?}");
+    assert_eq!(entries, vec![path.file_name().unwrap()]);
 }
 
 #[test]
@@ -116,7 +142,9 @@ fn nontransient_cleanup_failure_blocks_promotion_retry() {
     )
     .unwrap_err();
 
-    assert_eq!(error.to_string(), "job record temporary cleanup failed");
+    assert!(error
+        .to_string()
+        .contains("job record temporary cleanup failed"));
     assert_eq!(promotion_attempts, 1);
     assert_eq!(cleanup_attempts, 1);
     assert_eq!(std::fs::read(&path).unwrap(), b"old record");
@@ -157,7 +185,7 @@ fn transient_cleanup_exhaustion_preserves_old_json_and_reports_the_remnant() {
     )
     .unwrap_err();
 
-    assert_eq!(error.to_string(), "job record temporary cleanup failed");
+    assert!(error.to_string().contains("os error 5"), "{error}");
     assert_eq!(promotion_attempts, 1);
     assert_eq!(cleanup_attempts, delays.len() + 1);
     assert_eq!(slept, delays);

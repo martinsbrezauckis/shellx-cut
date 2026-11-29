@@ -197,8 +197,9 @@ pub(crate) async fn migrate_legacy(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "legacy_key must not be empty",
-            "provide the source localStorage key string",
-        ));
+            "the source key was empty",
+        )
+        .with_suggested_action("pass the source localStorage key in legacy_key"));
     }
     let existing_ids = storage::scan_chat_ids(project_dir)?;
     for id in &existing_ids {
@@ -331,8 +332,9 @@ pub(crate) async fn patch_conversation(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "cannot delete a conversation while a turn is running",
-                "wait for the running turn to finish",
-            ));
+                "this conversation still has a running turn",
+            )
+            .with_suggested_action("wait for the running turn to finish, then call agent.chat_patch with operation delete"));
         }
         let removed = storage::delete_conversation_file(project_dir, conversation_id)?;
         if removed {
@@ -365,8 +367,9 @@ pub(crate) async fn patch_conversation(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "turn_id is required for mark_reverted",
-                    "pass turn_id",
+                    "mark_reverted needs a turn to mark",
                 )
+                .with_suggested_action("pass turn_id from agent.chat_get in agent.chat_patch")
             })?;
             let Some(turn) = record.turns.iter_mut().find(|t| t.id == target_id) else {
                 return Err(CutError::new(
@@ -395,8 +398,9 @@ pub(crate) async fn patch_conversation(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "title is required for set_title",
-                    "pass title",
+                    "set_title has no new title",
                 )
+                .with_suggested_action("pass a title in agent.chat_patch with operation set_title")
             })?;
             record.title = storage::make_title(next);
             record.updated_at = storage::now_ts();
@@ -406,7 +410,10 @@ pub(crate) async fn patch_conversation(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown chat patch operation '{other}'"),
-                "use mark_reverted, set_title, or delete",
+                "the operation is not one this conversation can apply",
+            )
+            .with_suggested_action(
+                "use mark_reverted, set_title, or delete as the agent.chat_patch operation",
             ));
         }
     }

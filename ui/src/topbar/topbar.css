@@ -1,8 +1,8 @@
 /* topbar/topbar.css — 54px top bar.
    Brand mark + title left · jobs chip + Render/Export right. Bar surface =
    --surface with a bottom hairline (family bar pattern); buttons follow
-   (.btn vocabulary: primary = white bg/dark text hover --warm, secondary =
-   outline); dropdown uses the --z-dropdown/--shadow-dropdown tokens, with
+   (.btn vocabulary: primary = white bg/dark text hover --accent-hover, secondary =
+   outline); dropdown uses the --z-dropdown/--shadow-pop tokens, with
    shadows on floating overlays only. Tokens from theme.css. */
 
 .tb {
@@ -40,8 +40,8 @@
 }
 .tb-wordmark {
   flex: none;               /* the product wordmark never shrinks */
-  font-size: var(--fs-ui-sm);
-  font-weight: 600;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.04em;
   color: var(--ink);
   white-space: nowrap;
@@ -56,8 +56,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
-  margin-left: 8px;
-  font: 400 var(--fs-mono) var(--mono);
+  margin-left: var(--space-2);
+  font: var(--fw-regular) var(--fs-sm) var(--mono);
   color: var(--ink-2);
   letter-spacing: 0;
 }
@@ -66,233 +66,96 @@
 .tb-proj--btn {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-sm);
   padding: 1px 5px;
   cursor: text;
 }
 .tb-proj--btn:hover { background: var(--surface-2); border-color: var(--hairline-2); color: var(--ink); }
 .tb-proj--editing { display: inline-flex; align-items: center; }
 .tb-proj-input {
-  font: 400 var(--fs-mono) var(--mono);
+  font: var(--fw-regular) var(--fs-sm) var(--mono);
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--cut);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-sm);
   padding: 1px 5px;
   margin: 0 1px;
   width: 12ch;
-  outline: none;
 }
+.tb-proj-input:focus { outline: none; border-color: var(--cut); } /* the cut border is the visible focus */
 
-/* Sequence context sits beside project identity. The trigger stays compact;
-   management expands downward without consuming permanent topbar width. */
+/* Sequence context sits beside project identity. The trigger is the shared Button and stays compact; the
+   list opens in the shared Popover, which places itself inside the window. Only layout is set here. */
 .tb-sequences {
   position: relative;
   flex: none;
 }
-.tb-sequence-trigger {
-  height: 30px;
-  max-width: 150px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font: 600 var(--fs-ui-xs) / 1 var(--sans);
-  cursor: pointer;
-}
-.tb-sequence-trigger > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tb-sequence-trigger:hover,
-.tb-sequence-trigger--open {
-  color: var(--ink);
-  border-color: var(--border);
-}
-.tb-sequence-menu {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: var(--z-dropdown);
-  width: 320px;
-  max-width: calc(100vw - 24px);
-  padding: 8px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-panel);
-  background: var(--surface);
-  box-shadow: var(--shadow-dropdown);
-  color: var(--ink);
-  white-space: normal;
-}
-.tb-sequence-head {
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 4px 6px 8px;
-  border-bottom: 1px solid var(--hairline);
-  color: var(--ink-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-}
+.tb-sequence-trigger { max-width: 150px; }
+.tb-sequence-trigger > .ds-btn__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tb-sequence-menu { width: 320px; max-width: calc(100vw - var(--space-6)); }
+.tb-sequence-head { display: flex; justify-content: flex-end; padding-bottom: var(--space-1); border-bottom: 1px solid var(--hairline); }
 .tb-sequence-list {
   display: grid;
-  gap: 2px;
-  padding: 6px 0;
+  gap: var(--space-0_5);
+  padding: var(--space-1_5) 0;
   max-height: min(340px, 52vh);
   overflow-y: auto;
 }
 .tb-sequence-row {
   min-height: 40px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px 28px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 2px;
-  border-radius: var(--radius-chip);
+  gap: var(--space-0_5);
+  border-radius: var(--radius-sm);
 }
 .tb-sequence-row:hover,
-.tb-sequence-row--active {
-  background: var(--surface-2);
-}
+.tb-sequence-row--active { background: var(--surface-2); }
 .tb-sequence-main {
   min-width: 0;
   height: 40px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: 1fr 1fr;
-  column-gap: 8px;
+  column-gap: var(--space-2);
   align-items: center;
-  padding: 5px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
   text-align: left;
-  cursor: pointer;
 }
-.tb-sequence-main:disabled { cursor: default; }
 .tb-sequence-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 600 var(--fs-ui-sm) / 1.15 var(--sans);
 }
-.tb-sequence-meta {
-  grid-column: 1;
-  color: var(--ink-3);
-  font: var(--fs-mono-xs) / 1 var(--mono);
-}
-.tb-sequence-main > svg {
-  grid-column: 2;
-  grid-row: 1 / span 2;
-}
-.tb-sequence-icon {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-chip);
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-}
-.tb-sequence-icon:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--surface-3);
-}
-.tb-sequence-icon--danger:hover:not(:disabled) { color: var(--err); }
-.tb-sequence-icon:disabled { opacity: 0.35; cursor: not-allowed; }
+.tb-sequence-meta { grid-column: 1; color: var(--ink-3); }
+.tb-sequence-main > svg { grid-column: 2; grid-row: 1 / span 2; }
 .tb-sequence-rename {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 30px;
-  gap: 4px;
-  padding: 4px;
-}
-.tb-sequence-rename input,
-.tb-sequence-create input {
-  width: 100%;
-  min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--cut);
-  border-radius: var(--radius-chip);
-  outline: none;
-  background: var(--surface);
-  color: var(--ink);
-  font: 500 var(--fs-ui-sm) / 1 var(--sans);
-}
-.tb-sequence-rename button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  background: var(--surface-2);
-  color: var(--ink);
-  cursor: pointer;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1);
+  padding: var(--space-1);
 }
 .tb-sequence-create {
   display: grid;
-  gap: 8px;
-  padding: 8px;
+  gap: var(--space-2);
+  padding: var(--space-2) 0 0;
   border-top: 1px solid var(--hairline);
 }
-.tb-sequence-source {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 2px;
-  border-radius: var(--radius-chip);
-  background: var(--surface-2);
-}
-.tb-sequence-source button,
-.tb-sequence-create-actions button {
-  min-height: 28px;
-  border: 0;
-  border-radius: var(--radius-chip);
-  background: transparent;
-  color: var(--ink-2);
-  font: 600 var(--fs-ui-xs) / 1 var(--sans);
-  cursor: pointer;
-}
-.tb-sequence-source button.is-selected {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 0 0 1px var(--hairline-2);
-}
-.tb-sequence-create-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
-}
-.tb-sequence-create-actions button { padding: 0 9px; }
-.tb-sequence-create-actions .is-primary {
-  background: var(--cut);
-  color: #fff;
-}
-.tb-sequence-create-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.tb-sequence-create-actions { display: flex; justify-content: flex-end; gap: var(--space-1); }
 .tb-sequence-status,
 .tb-sequence-error {
-  padding: 8px;
+  padding: var(--space-2);
   color: var(--ink-3);
-  font: var(--fs-mono-xs) / 1.35 var(--mono);
+  font: var(--fs-micro) var(--mono);
+  line-height: 1.35;
 }
 .tb-sequence-error { color: var(--err); }
 
 .tb-spacer { flex: 1 1 0; min-width: 0; }
 
-/* Every group except the brand holds its intrinsic size (flex:none) so it never
-   shrinks below its content and overlaps a neighbour. When the row is tight, the
-   spacer collapses to 0, then the brand alone yields (its project name
-   ellipsizes). The condense breakpoint below trims gaps/padding so the full
-   control set still fits a single row down to 1366×768. */
+/* Every group except the brand holds its intrinsic size (flex:none) so it never shrinks below its content and
+   overlaps a neighbour. When the row is tight the spacer collapses to 0, then the brand alone yields. */
 .tb-modes,
 .tb-sequences,
 .tb-nav,
@@ -300,130 +163,22 @@
 .tb-tools,
 .tb-render,
 .tb-export { flex: none; }
-
-/* --- transient verb feedback (mono = fact) --------------------------- */
-.tb-note {
-  font: var(--fs-mono-xs) var(--mono);
-  color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 380px;
-}
-/* --- quiet update nudge (topbar/UpdateButton) ------------------------ */
-/* Same pill family as .tb-jobs / .tb-ffmpeg-setup: hairline pill, small
-   type, a green dot for "good news waiting" — visible without shouting. */
-.tb-update {
-  height: 24px;
-  padding: 0 10px;
-  gap: 6px;
-  border: 1px solid color-mix(in srgb, var(--green) 42%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--green) 9%, transparent);
-  color: var(--ink-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-}
-.tb-update:hover:not(:disabled) {
-  border-color: var(--green-soft);
-  color: var(--ink);
-}
+/* The two workspace tabs are drawn whole and never squeezed. The shared tab strip measures its own width to decide
+   whether a tab goes into its More menu; a wrapper that can shrink makes that width depend on whether More is drawn,
+   so the strip flips between the two states forever (an endless render loop). A wrapper that holds its size cannot. */
+.tb > :has(> .tb-modes) { flex: none; max-width: none; }
 .tb-update-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--green-soft);
+  border-radius: var(--radius-round);
+  background: var(--green);
   flex: none;
 }
 
-.tb-ffmpeg-setup {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 3px 6px;
-  border: 1px solid color-mix(in srgb, var(--amber, #d9a441) 38%, transparent);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--amber, #d9a441) 10%, transparent);
-  color: var(--ink-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-}
-.tb-ffmpeg-setup button {
-  all: unset;
-  box-sizing: border-box;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  background: var(--surface);
-  color: var(--ink-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-}
-.tb-ffmpeg-setup button:hover {
-  color: var(--ink);
-  border-color: var(--border);
-  background: var(--surface-2);
-}
-
-.tb-pregate {
-  position: fixed;
-  top: 64px;
-  right: 16px;
-  z-index: var(--z-dropdown);
-  width: min(460px, calc(100vw - 32px));
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-panel);
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-dropdown);
-  white-space: normal;
-}
-.tb-pregate--blocked {
-  border-color: color-mix(in srgb, var(--err, #ef4444) 46%, var(--hairline-2));
-}
-.tb-pregate--over-modal { z-index: calc(var(--z-modal) + 1); }
-.tb-pregate-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.tb-pregate-kicker {
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
-  color: var(--ink-3);
-}
-.tb-pregate-close {
-  all: unset;
-  box-sizing: border-box;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  color: var(--ink-3);
-  cursor: pointer;
-}
-.tb-pregate-close:hover {
-  color: var(--ink);
-  border-color: var(--border);
-  background: var(--surface-2);
-}
-.tb-pregate h2 {
-  margin: 0;
-  font: 700 var(--fs-ui-lg) / 1.15 var(--sans);
-}
-.tb-pregate p {
-  margin: 0;
-  color: var(--ink-2);
-  font: 500 var(--fs-ui-sm) / 1.45 var(--sans);
-}
+/* The export-checks warning is the shared Dialog; only the risk list and the details below are set here. */
+.tb-pregate { width: min(560px, calc(100vw - var(--space-5))); }
+.tb-pregate-body { display: flex; flex-direction: column; gap: var(--space-2); }
+.tb-pregate-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-3); }
 .tb-pregate-risks {
   margin: 0;
   padding: 0;
@@ -434,18 +189,19 @@
 .tb-pregate-risks li {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
-  gap: 8px;
+  gap: var(--space-2);
   align-items: start;
   color: var(--ink-2);
-  font: 500 var(--fs-ui-sm) / 1.35 var(--sans);
+  font: var(--fw-medium) var(--fs-md) var(--sans);
+  line-height: 1.35;
 }
 .tb-pregate-risks b {
   color: var(--ink);
-  font-weight: 700;
+  font-weight: var(--fw-bold);
 }
 .tb-pregate-risks small {
   display: block;
-  margin-top: 2px;
+  margin-top: var(--space-0_5);
   color: var(--ink-2);
   line-height: 1.35;
 }
@@ -453,36 +209,36 @@
   justify-self: start;
   padding: 3px 6px;
   border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-sm);
   color: var(--ink-3);
   background: var(--surface-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
+  font: var(--fw-bold) var(--fs-xs) / var(--lh-none) var(--sans);
 }
 .tb-pregate-risks [data-severity="high"] .tb-pregate-sev {
   color: var(--err);
-  border-color: color-mix(in srgb, var(--err, #ef4444) 45%, var(--hairline-2));
-  background: color-mix(in srgb, var(--err, #ef4444) 9%, transparent);
+  border-color: color-mix(in srgb, var(--err) 45%, var(--hairline-2));
+  background: color-mix(in srgb, var(--err) 9%, transparent);
 }
 .tb-pregate-risks [data-severity="med"] .tb-pregate-sev {
   color: var(--amber);
-  border-color: color-mix(in srgb, var(--amber, #d9a441) 45%, var(--hairline-2));
-  background: color-mix(in srgb, var(--amber, #d9a441) 10%, transparent);
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--hairline-2));
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
 }
 .tb-pregate-details {
   border-top: 1px solid var(--hairline);
-  padding-top: 8px;
+  padding-top: var(--space-2);
   color: var(--ink-3);
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
 }
 .tb-pregate-details summary {
   cursor: pointer;
   color: var(--ink-2);
-  font: 700 var(--fs-ui-xs) / 1 var(--sans);
+  font: var(--fw-bold) var(--fs-xs) / var(--lh-none) var(--sans);
 }
 .tb-pregate-details dl {
   margin: 8px 0 0;
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .tb-pregate-details div {
   display: flex;
@@ -495,15 +251,10 @@
 }
 .tb-pregate-detail-list {
   margin: 0;
-  padding-left: 16px;
+  padding-left: var(--space-4);
 }
 .tb-pregate-detail-list li + li {
-  margin-top: 4px;
-}
-.tb-pregate-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  margin-top: var(--space-1);
 }
 
 /* --- jobs chip --------------------------------------------------------------- */
@@ -514,211 +265,57 @@
   padding: 3px 10px;
   border: 1px solid var(--hairline-2);
   border-radius: var(--radius-pill);
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-4);
+  /* The chip may be narrower than its words (a download adds the tool's own progress line): it gives way after the
+     video-tools note and ends its words with an ellipsis, so it never paints over a neighbour. The words are the tooltip. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(var(--space-7) * 6);
 }
+.tb-jobs-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-jobs--active { color: var(--ink-2); }
 .tb-jobs-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: var(--radius-round);
   background: var(--ink-4);
   flex: none;
 }
 .tb-jobs--active .tb-jobs-dot {
   background: var(--orange); /* family semantics: orange = running */
-  animation: tb-pulse 1.2s ease-in-out infinite;
+  animation: tb-pulse var(--pulse-duration) ease-in-out infinite;
 }
-@keyframes tb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-
-/* --- buttons (.btn set) -------------------------------------------------- */
-.tb-btn {
-  all: unset;
-  box-sizing: border-box;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 14px;
-  border-radius: var(--radius-button);
-  font-size: var(--fs-ui-sm);
-  font-weight: 600;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.tb-btn:focus-visible { outline: 2px solid var(--cut); outline-offset: 2px; }
-.tb-btn:disabled { opacity: 0.45; cursor: default; }
-
-/* primary = --accent fill / --accent-ink text, hover --accent-hover. In DARK the
-   accent is white (the strongest accent on near-black); in LIGHT it flips to
-   near-black with white ink — the same idiom, both legible. */
-.tb-btn--primary { background: var(--accent); color: var(--accent-ink); }
-.tb-btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-
-/* GPU acceleration toggle — visible header chip (sits just left of Render). A
-   status dot + ON/OFF label make the state legible at a glance; ON glows green
-   (acceleration active), OFF is a muted outline (deterministic software). */
-.tb-gpu {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--hairline-2);
-  color: var(--ink-3);
-  font-weight: 600;
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  margin-right: 8px;
-}
-.tb-gpu .tb-gpu-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ink-4);
-  flex: none;
-}
-.tb-gpu--on {
-  color: #052e16;
-  background: #34d399;
-  border-color: #10b981;
-}
-.tb-gpu--on .tb-gpu-dot {
-  background: #052e16;
-  box-shadow: 0 0 6px rgba(5, 46, 22, 0.5);
-}
-.tb-gpu:hover:not(:disabled) { border-color: var(--accent); }
-
-/* secondary = outline */
-.tb-btn--secondary {
-  border: 1px solid var(--hairline-2);
-  color: var(--ink-2);
-  background: transparent;
-}
-.tb-btn--secondary:hover:not(:disabled) { border-color: var(--border); color: var(--ink); }
-.tb-nav--active {
-  border-color: var(--cut);
-  color: var(--cut-soft);
-  background: var(--cut-dim);
-}
-
-/* icon-only square button (e.g. the theme toggle) — same height as .tb-btn, equal
-   padding so the glyph is centred. Pairs with .tb-btn--secondary for the outline. */
-.tb-icon-btn { padding: 0; width: 30px; justify-content: center; }
-.tb-icon-btn .cut-ic { color: var(--ink-2); }
-.tb-icon-btn:hover:not(:disabled) .cut-ic { color: var(--ink); }
-/* pressed/active toggle for the Review button when the rail is open */
-.tb-btn--on {
-  border-color: var(--cut);
-  color: var(--cut-soft);
-  background: var(--cut-dim);
-}
+@keyframes tb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } } /* ds-allow: opacity a pulse animation of the running-jobs dot, not a dimmed state */
 /* count badge inside a topbar button (open review comments) */
 .tb-badge {
   font-family: var(--mono);
-  font-size: var(--fs-mono-xs);
-  line-height: 1;
-  color: var(--cut-soft);
+  font-size: var(--fs-micro);
+  line-height: var(--lh-none);
+  color: var(--cut-ink);
   background: var(--cut-dim);
   border-radius: var(--radius-pill);
   padding: 2px 6px;
 }
-.tb-btn--on .tb-badge { background: rgba(0, 0, 0, 0.25); }
 /* Disclosure caret is now an <Icon name="chevronDown">; its colour comes from the
    .cut-ic daylight floor (--ink-2), not the old washed-out --ink-3. Keep only the
    slight negative offset so it tucks against its label. */
-.tb-caret { margin-left: -1px; opacity: 0.85; }
-
-/* New-project affordance + its inline dialog */
-.tb-new { position: relative; }
-.tb-new-dialog {
-  display: flex; flex-direction: column; gap: 7px;
-  padding: 10px; width: 220px;
-}
-.tb-new-label {
-  font: 600 var(--fs-ui-xs) var(--sans); text-transform: uppercase;
-  letter-spacing: 0.08em; color: var(--ink-3);
-}
-.tb-new-input {
-  all: unset; box-sizing: border-box; width: 100%;
-  font: var(--fs-ui-sm) var(--sans); color: var(--ink);
-  background: var(--surface-2); border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip); padding: 6px 8px;
-}
-.tb-new-input::placeholder { color: var(--ink-4); }
-.tb-new-input:focus { border-color: var(--cut); }
-.tb-new-create { justify-content: center; height: 28px; }
-.tb-import-browse { width: 100%; justify-content: center; height: 30px; }
-.tb-new-err { font-size: var(--fs-ui-xs); color: var(--receipt-fail); }
-.tb-new-hint { font-size: var(--fs-mono-xs); color: var(--ink-4); }
-
-/* in-button busy spinner (Storyboard generation) — editor blue = active cue */
-.tb-spinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid var(--hairline-2);
-  border-top-color: var(--cut);
-  animation: tb-spin 0.8s linear infinite;
-  flex: none;
-}
-@keyframes tb-spin { to { transform: rotate(360deg); } }
-
-/* --- render group: preset/profile pickers + the primary button -------------- */
-.tb-render-group { display: flex; align-items: center; gap: 6px; }
-.tb-sel {
-  height: 30px;
-  background: var(--surface-2);
-  color: var(--ink-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  font: 500 var(--fs-ui-xs) var(--sans);
-  padding: 0 4px;
-  outline: none;
-  cursor: pointer;
-  transition: border-color 120ms ease, color 120ms ease;
-}
-.tb-sel:hover:not(:disabled), .tb-sel:focus { border-color: var(--border); color: var(--ink); }
-.tb-sel:disabled { opacity: 0.45; cursor: default; }
+.tb-caret { margin-left: -1px; }
 
 /* --- iconized tool launchers (grouped, tooltipped) -------------------------- */
 .tb-tools { display: flex; align-items: center; gap: 3px; }
-.tb-iconbtn {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  background: transparent;
-  color: var(--ink-2);
-  border: 1px solid transparent;
-  border-radius: var(--radius-chip);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.tb-iconbtn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--hairline-2); color: var(--ink); }
-.tb-iconbtn:disabled { opacity: 0.4; cursor: default; }
-.tb-iconbtn--on { background: var(--cut-dim); border-color: var(--cut); color: var(--cut); }
 .tb-divider { width: 1px; height: 18px; margin: 0 4px; background: var(--hairline-2); }
 
 /* --- render zone: primary button + an attached ▾ options popover ------------- */
 .tb-render { position: relative; display: flex; align-items: center; }
-.tb-render-go { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.tb-render-opts {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(0, 0, 0, 0.28);
-  padding: 0 7px;
-  min-width: 0;
-}
 .tb-render-menu {
   width: min(360px, calc(100vw - 24px));
   min-width: 212px;
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 10px;
   white-space: normal;
 }
@@ -727,262 +324,141 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font: 500 var(--fs-ui-sm) var(--sans);
+  font: var(--fw-medium) var(--fs-md) var(--sans);
   color: var(--ink-2);
 }
 .tb-render-field > span { flex: none; }
-.tb-render-field .tb-sel { flex: 1; min-width: 0; height: 28px; }
-/* GPU toggle row: label left, native checkbox right (encoder tier → hardware). */
-.tb-render-field--check { cursor: pointer; }
-.tb-render-field--check > span { flex: 1; }
-.tb-render-field--check input[type='checkbox'] { flex: none; width: 15px; height: 15px; margin: 0; cursor: pointer; accent-color: var(--cut); }
-.tb-render-note { margin: 2px 0 0; font: var(--fs-ui-xs) var(--sans); line-height: 1.4; color: var(--ink-3); }
+.tb-render-note { margin: 2px 0 0; font: var(--fs-xs) var(--sans); line-height: var(--lh-ui); color: var(--ink-3); }
 .tb-render-note--reason { color: var(--ink-3); }
-.tb-render-note--warn { color: color-mix(in srgb, var(--amber, #d9a441) 82%, var(--ink)); }
-.tb-render-color-seg {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-}
-.tb-menu .tb-render-color-seg button {
-  all: unset;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--hairline-2);
-  background: var(--surface);
-  color: var(--ink-2);
-  font: 600 var(--fs-ui-xs) var(--sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.tb-menu .tb-render-color-seg button:hover:not(:disabled) {
-  background: var(--surface-3);
-  color: var(--ink);
-}
-.tb-menu .tb-render-color-seg button.tb-seg--on {
-  background: var(--cut);
-  border-color: var(--cut);
-  color: #fff;
-}
-.tb-menu .tb-render-color-seg button.tb-seg--on:hover:not(:disabled) {
-  background: var(--cut);
-  color: #fff;
-}
-.tb-menu .tb-render-color-seg button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-  color: var(--ink-3);
-}
-.tb-render-timeline {
-  margin-top: 2px;
-  padding-top: 7px;
-  border-top: 1px solid var(--hairline-2);
-}
-.tb-render-timeline > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 26px;
-  color: var(--ink-2);
-  font: var(--fs-ui-xs) var(--sans);
-  cursor: pointer;
-  list-style: none;
-}
-.tb-render-timeline > summary::-webkit-details-marker { display: none; }
-.tb-render-timeline > summary::before {
-  content: '›';
-  flex: none;
-  color: var(--ink-3);
-  transform: rotate(0deg);
-  transition: transform 120ms ease;
-}
-.tb-render-timeline[open] > summary::before { transform: rotate(90deg); }
-.tb-render-timeline > summary > span { margin-right: auto; font-weight: 600; }
-.tb-render-timeline > summary > small {
-  color: var(--ink-3);
-  font: inherit;
-  white-space: nowrap;
-}
-.tb-render-timeline__body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 7px;
-}
-/* "Direct…" — opens the director-model reframe surface. */
-.tb-direct-btn {
-  all: unset; cursor: pointer; margin-top: 8px; width: 100%; box-sizing: border-box;
-  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px;
-  font: var(--fs-ui-sm) var(--mono); color: var(--ink-1);
-  background: color-mix(in srgb, var(--cut) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--cut) 45%, transparent);
-}
-.tb-direct-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--cut) 26%, transparent); border-color: var(--cut); }
-.tb-direct-btn:disabled { opacity: 0.5; cursor: default; }
-.tb-direct-tag { color: var(--ink-3); font: var(--fs-ui-xs) var(--sans); }
+.tb-render-note--warn { color: color-mix(in srgb, var(--amber) 82%, var(--ink)); }
+.tb-render-timeline { margin-top: var(--space-0_5); }
 
 /* --- export dropdown ---------------------------------------------------------- */
 .tb-export { position: relative; }
 .tb-export-warnings {
   position: absolute;
   right: 0;
-  top: calc(100% + 6px);
+  top: calc(100% + var(--space-1_5));
   z-index: var(--z-dropdown);
-  width: min(440px, calc(100vw - 24px));
+  width: min(440px, calc(100vw - var(--space-5)));
   max-height: min(50vh, 360px);
   overflow: auto;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--hairline-2));
-  border-radius: var(--radius-panel);
-  background: var(--surface);
-  box-shadow: var(--shadow-dropdown);
-  color: var(--ink);
-  font: var(--fs-ui-xs) var(--sans);
   white-space: normal;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.tb-export-warnings strong { display: block; font-size: var(--fs-ui-sm); }
-.tb-export-warnings__file { display: block; margin-top: 4px; color: var(--ink-3); }
+.tb-export-warnings strong { display: block; font-size: var(--fs-md); }
+.tb-export-warnings__file { display: block; margin-top: var(--space-1); color: var(--ink-3); }
 .tb-export-warnings ul { margin: 8px 0 0; padding-left: 18px; }
-.tb-export-warnings li + li { margin-top: 6px; }
-.tb-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: var(--z-dropdown);
-  min-width: 190px;
-  padding: 4px;
-  background: var(--surface-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button);
-  box-shadow: var(--shadow-dropdown);
-}
-.tb-export .tb-menu {
-  width: min(360px, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 72px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.tb-menu button {
-  all: unset;
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  cursor: pointer;
-  padding: 7px 10px;
-  border-radius: 6px;
-  font-size: var(--fs-ui-sm);
-  color: var(--ink-2);
-  transition: background 120ms ease, color 120ms ease;
-}
-.tb-menu button:hover { background: var(--surface-3); color: var(--ink); }
+.tb-export-warnings li + li { margin-top: var(--space-1_5); }
 
 /* Export destination header. */
 .tb-menu-dest {
   padding: 4px 4px 6px;
-  margin-bottom: 4px;
+  margin-bottom: var(--space-1);
   border-bottom: 1px solid var(--hairline-2);
 }
 .tb-menu-dest-label {
   display: block;
   padding: 2px 6px 6px;
-  font-size: var(--fs-ui-xs, 11px);
+  font-size: var(--fs-xs);
   color: var(--ink-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.tb-menu-dest-label b { color: var(--ink-2); font-weight: 600; }
-.tb-menu-dest button { font-size: var(--fs-ui-xs, 11px); padding: 5px 8px; }
-.tb-export-group + .tb-export-group { margin-top: 4px; }
+.tb-menu-dest-label b { color: var(--ink-2); font-weight: var(--fw-semibold); }
+.tb-export-group + .tb-export-group { margin-top: var(--space-1); }
 .tb-export-group-label {
   display: block;
   padding: 5px 10px 2px;
   color: var(--ink-3);
-  font-size: var(--fs-ui-xs);
-  font-weight: 600;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
   text-transform: uppercase;
 }
 .tb-export-option-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 32px;
   align-items: stretch;
-  gap: 2px;
+  gap: var(--space-0_5);
 }
-.tb-export-option-row > button:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+
+/* Shared-component places: the popovers hold the options and the export list; the buttons keep the shared look. */
+.tb-render-menu-body, .tb-export-body { display: flex; flex-direction: column; gap: var(--space-2); white-space: normal; }
+.tb-menu .ds-pop__body, .tb-render-menu .ds-pop__body { max-height: calc(100vh - var(--space-7)); overflow-y: auto; overscroll-behavior: contain; }
+.tb-export-option { justify-content: flex-start; text-align: left; min-width: 0; width: 100%; }
+.tb-menu { width: min(440px, calc(100vw - var(--space-5))); }
+.tb-render-menu { width: min(400px, calc(100vw - var(--space-5))); }
+.tb-comments { position: relative; display: inline-flex; }
+.tb-comments .tb-badge { position: absolute; top: calc(var(--space-0_5) * -1); right: calc(var(--space-0_5) * -1); }
+.tb-render-go { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.tb-render-opts { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.tb-nav-status { flex: none; width: 7px; height: 7px; border-radius: var(--radius-round); background: var(--ink-4); }
+[data-cut-setup-dot="ok"] { background: var(--green); }
+[data-cut-setup-dot="degraded"] { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+[data-cut-setup-dot="missing"] { background: var(--err); box-shadow: 0 0 6px var(--err); }
+
+/* Video-tools note: ONE line that never lies over a neighbour. The slot is the note's room: it asks for 400 px
+   (space-7 x 8 + space-4), gives way to the brand and the tools when the bar is tight, and never goes under 120 px
+   (icon, words cut with an ellipsis, the More menu). The note then shows what fits in the room it really got
+   (container width of the slot), not the window width:
+     under 300 px  the words and the More menu (Install, Guide, Re-check)
+     300 to 399    the words, Install, the More menu
+     400 or more   the words, Install, Guide, Re-check
+   Widths: icon 20 + padding 28 + gaps 8 each; the words 120; Install 56; More 28; Guide 50; Re-check 70. A browser
+   without container queries keeps the first, the narrowest form. At 1279 px and below the bar has two rows and the
+   words are never cut: the narrowest form is kept there too. */
+.tb-ffmpeg-slot {
+  flex: 0 1 calc(var(--space-7) * 8 + var(--space-4));
+  min-width: calc(var(--space-7) * 2 + var(--space-5));
+  display: flex;
+  container: tb-ffmpeg / inline-size;
 }
-.tb-menu .tb-export-saveas {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  min-height: 30px;
-  color: var(--ink-3);
+.tb-ffmpeg-slot > .ds-notice { flex: 1 1 auto; min-width: 0; }
+.tb-ffmpeg-install, .tb-ffmpeg-inline { display: none; }
+.tb-ffmpeg-inline { gap: var(--space-1_5); }
+.tb-ffmpeg-overflow { display: inline-flex; }
+@container tb-ffmpeg (min-width: 300px) {
+  .tb-ffmpeg-install { display: inline-flex; }
 }
-.tb-menu .tb-export-saveas:hover {
-  color: var(--ink);
+@container tb-ffmpeg (min-width: 400px) {
+  .tb-ffmpeg-inline { display: inline-flex; }
+  .tb-ffmpeg-overflow { display: none; }
+}
+@media (max-width: 1279px) {
+  .tb-ffmpeg-install, .tb-ffmpeg-inline { display: none; }
+  .tb-ffmpeg-overflow { display: inline-flex; }
+  .tb-ffmpeg-slot { flex-basis: auto; width: calc(var(--space-7) * 6); }
 }
 
 /* ----- responsive: <=1700px (condense, stay single-row) --------------------
-   The installed-app verification viewport is 1600px wide, and the current
-   topbar control set is wider than the old "full" band. Without a reserved
-   project slot, the title collapses to a clipped dot and the click-to-rename
-   affordance becomes unreachable. Hide the redundant wordmark and reserve a
-   bounded project-name hit area before shrinking the action controls. */
+   The wordmark goes first and the Faster switch keeps only its icon; the project name keeps room for
+   24 characters (it was cut to 16 and its rename click target was a stub). */
 @media (max-width: 1700px) {
+  .tb-nav { padding: 0 var(--space-3); }
   .tb { gap: var(--space-2); padding: 0 var(--space-3); }
-  .tb-modes { margin: 0 6px; }
-  .tb-btn { padding: 0 10px; }
-  .tb-gpu { margin-right: 4px; }
-  .tb-tools { gap: 2px; }
-  .tb-icon-btn { width: 28px; }
-  .tb-note { display: none; }
+  .tb-tools { gap: var(--space-0_5); }
   .tb-wordmark { display: none; }
-  .tb-brand { flex: 0 0 150px; min-width: 150px; max-width: 150px; }
+  .tb-brand { flex: 0 1 auto; min-width: 150px; }
   .tb-title { flex: 1 1 auto; }
-  .tb-proj { max-width: 16ch; }
+  .tb-proj { max-width: 24ch; }
+  .tb-gpu-label { display: none; }
 }
 
 /* ----- responsive: <=1536px (icon-compact secondary nav) -------------------
-   1536/1440/1366 laptop widths need one more reduction after the project title
-   is protected. Secondary nav switches to explicit icon-only controls while
-   preserving button names and tooltips. */
+   Secondary navigation switches to icon-only controls while keeping its names and tooltips. */
 @media (max-width: 1536px) {
-  .tb { gap: 6px; padding: 0 8px; }
-  .tb-modes { margin: 0 4px; }
-  .tb-btn { padding: 0 8px; }
-  .tb-nav { position: relative; width: 34px; max-width: 34px; padding: 0; justify-content: center; }
+  .tb { gap: var(--space-1_5); padding: 0 var(--space-2); }
+  .tb-nav { position: relative; width: 34px; max-width: 34px; padding: 0; }
   .tb-nav-label { display: none; }
-  .tb-nav-status { position: absolute; top: 6px; right: 3px; margin-left: 0 !important; }
-  .tb-gpu { width: 34px; padding: 0; justify-content: center; margin-right: 2px; }
-  .tb-gpu-label { display: none; }
+  .tb-nav-status { position: absolute; top: 6px; right: 3px; }
+  .tb-gpu { width: 34px; padding: 0; }
   .tb-tools { gap: 1px; }
-  .tb-ffmpeg-label { display: none; }
   .tb-sequence-trigger { max-width: 112px; }
 }
 
-/* ----- responsive: <=1440px (project name wins the scarce space) -----------
-   On the tightest common laptops the condensed bar still leaves the project
-   name almost no room. Drop the "ShellX CUT" wordmark TEXT (the brand mark stays
-   as the app's identity) and hand that ~95px to the project name — the project
-   is what the user is working in, so it beats a redundant wordmark here. */
-@media (max-width: 1440px) {
-  .tb-wordmark { display: none; }
-}
-
 /* ----- responsive: <1280px ------------------------------------------------
-   The native 1100px minimum uses two rows: workspace/navigation on the first,
-   job/tool/render actions on the second. The zero-height spacer creates the
-   deliberate row break without spending a third row on the brand alone. */
+   The native 1100px minimum uses two rows: workspace and navigation on the first, jobs, tools and render
+   actions on the second. The zero-height spacer creates the deliberate row break. */
 @media (max-width: 1279px) {
   .tb {
     flex-wrap: wrap;
@@ -992,62 +468,13 @@
     padding: var(--space-2) var(--space-3);
     column-gap: var(--space-2);
   }
-  /* the spacer forces the action group onto a new wrapped line */
   .tb-spacer { flex-basis: 100%; height: 0; }
-  .tb-brand { flex: 0 1 180px; min-width: 150px; max-width: 180px; }
-  .tb-wordmark { display: none; }
-  .tb-sequence-menu { top: calc(100% + 54px); }
-  /* drop the transient note under ~1280px — it's non-essential vs the actions */
-  .tb-note { display: none; }
-}
-
-/* Separator between the Timeline (project) format and the per-render options
-   in the render popover (project resolution/fps vs this-export reframe). */
-.tb-render-divider { height: 1px; margin: 5px 0 3px; background: var(--hairline-2); }
-
-/* Workspace mode switch: Edit, Record, Color, Audio, and Export. */
-.tb-modes {
-  display: inline-flex;
-  gap: 2px;
-  margin: 0 12px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--surface-2, #1b1e24);
-}
-.tb-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  color: var(--ink-3, #aab1bd);
-  font: 600 var(--fs-ui-sm)/1 var(--sans);
-  padding: 6px 12px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
-}
-.tb-mode:hover { color: var(--ink, #f2f3f5); }
-.tb-mode--on {
-  background: var(--cut, #2563eb);
-  color: #fff;
-}
-/* keep the ACTIVE tab's text white on its blue fill even while hovered — the
-   .tb-mode:hover rule (color:--ink) has higher specificity than .tb-mode--on, and
-   in the light theme --ink is dark, which would put dark text on the blue fill.
-   This more-specific rule restores white-on-blue for the hovered active tab. */
-.tb-mode--on:hover { color: #fff; }
-/* Record uses the same selected blue as Edit; red is reserved for capture. */
-.tb-mode--record .tb-mode-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #ef4444;
+  .tb-brand { flex: 0 1 180px; min-width: 150px; max-width: 220px; }
 }
 
 /* Recording Studio keeps the shared Edit | Record switch and global utilities;
    timeline edit and export actions stay in Edit where they have an effect. */
-.tb--recording { border-bottom-color: var(--hairline, #1f1f1d); }
+.tb--recording { border-bottom-color: var(--hairline); }
 .tb--recording .tb-proj {
   padding: 1px 5px;
   border: 1px solid transparent;
@@ -1064,7 +491,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-2);
-  font: 600 var(--fs-ui-xs) / 1.25 var(--sans);
+  font: var(--fw-semibold) var(--fs-xs) var(--sans);
+  line-height: 1.25;
 }
 
 @media (max-width: 1279px) {
@@ -1083,4 +511,12 @@
     height: auto;
   }
   .tb--recording .tb-nav-label { display: none; }
-}
+}tail
+
+/* Recording bar order: the exit group's one visible line is drawn by the shared group before its controls in the markup;
+   it moves to sit after the spacer and before the global utilities. */
+.tb--recording > .tb-spacer { order: 1; }
+.tb--recording > .tb-recording-back-reason { order: 2; }
+.tb--recording > .tb-spacer ~ :not(.tb-recording-back-reason) { order: 3; }
+.tb-proj-ext { display: inline; }
+@media (max-width: 1700px) { .tb-proj-ext { display: none; } }

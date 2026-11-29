@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Effect marker of a `project.revert` that is ONE history step (a restore a
+/// person or an agent asked for). Records without it keep their old meaning.
+pub(super) const RESTORE_STEP: &str = "history_step";
+/// Effect marker of an internal rollback revert: its recorded `cursor` is the
+/// step before the failed operation, and the steps after it are dropped.
+pub(super) const ROLLBACK: &str = "rollback";
+
 #[derive(Default)]
 struct HistoryState {
     ids: Vec<String>,
@@ -43,9 +50,10 @@ impl ProjectStore {
             if first.verb != "project.create" {
                 return Err(CutError::new(
                     codes::INVALID_ARGS,
-                    "op log does not start with project.create",
-                    format!("first op is '{}'", first.verb),
-                ));
+                    "The project history cannot be read",
+                    format!("the first history entry is '{}' rather than project creation", first.verb),
+                )
+                .with_suggested_action("Restore an earlier project copy, and report the first history entry shown in this message."));
             }
             histories.insert(
                 current.clone(),
@@ -67,9 +75,10 @@ impl ProjectStore {
                         .ok_or_else(|| {
                             CutError::new(
                                 codes::INVALID_ARGS,
-                                "sequence-create op is missing its recorded sequence id",
-                                format!("op '{}' cannot seed sequence history", op.op_id),
+                                "A sequence is missing from project history",
+                                format!("history entry '{}' has no sequence ID", op.op_id),
                             )
+                            .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message.")
                         })?;
                     current = id.to_string();
                     histories.insert(
@@ -85,9 +94,10 @@ impl ProjectStore {
                     let id = op.args.get("id").and_then(Value::as_str).ok_or_else(|| {
                         CutError::new(
                             codes::INVALID_ARGS,
-                            "sequence-switch op is missing id",
-                            format!("op '{}' cannot reconstruct sequence history", op.op_id),
+                            "A sequence change is missing from project history",
+                            format!("history entry '{}' has no sequence ID", op.op_id),
                         )
+                        .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message.")
                     })?;
                     current = id.to_string();
                     histories.entry(current.clone()).or_default().last_group = None;
@@ -100,11 +110,17 @@ impl ProjectStore {
                     )?;
                     continue;
                 }
-                "project.revert" => {
+                // A restore that is a history step is pushed below like any
+                // edit; an older revert (and an internal rollback) only moves
+                // the cursor it recorded, as it did when it was written.
+                "project.revert" if !Self::is_history_restore(op) => {
                     let history = histories.entry(current.clone()).or_default();
                     if let Some(cursor) = Self::recorded_cursor(op) {
                         Self::validate_cursor(history, op, cursor, "revert")?;
                         history.pos = cursor;
+                        if Self::has_marker(op, ROLLBACK) {
+                            history.ids.truncate(cursor + 1);
+                        }
                     }
                     history.last_group = None;
                     continue;
@@ -153,13 +169,14 @@ impl ProjectStore {
         }
         Err(CutError::new(
             codes::INVALID_ARGS,
-            format!("{kind} cursor is outside the reconstructed history"),
+            format!("The {kind} history position cannot be read"),
             format!(
-                "op '{}' records cursor {cursor} for {} history entries",
+                "history entry '{}' records position {cursor} for {} history entries",
                 op.op_id,
                 history.ids.len()
             ),
-        ))
+        )
+        .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message."))
     }
 
     fn apply_navigation_record(history: &mut HistoryState, op: &OpRecord) -> Result<(), CutError> {
@@ -173,12 +190,13 @@ impl ProjectStore {
             .ok_or_else(|| {
                 CutError::new(
                     codes::INVALID_ARGS,
-                    "history navigation op has no reconstructable cursor",
+                    "The saved history position cannot be read",
                     format!(
-                        "op '{}' does not identify its target history position",
+                        "history entry '{}' does not identify its target position",
                         op.op_id
                     ),
                 )
+                .with_suggested_action("Restore an earlier project copy, and report the history entry ID shown in this message.")
             })?;
         Self::validate_cursor(history, op, cursor, "history navigation")?;
         history.pos = cursor;
@@ -188,9 +206,21 @@ impl ProjectStore {
 
     /// True when `op` is a forward timeline edit that advances history. The
     /// generated mutation class folds metadata and durable navigation records
-    /// out of the cursor without another local verb list.
+    /// out of the cursor without another local verb list; a restore marked as
+    /// a history step is the one navigation record that is pushed.
     pub(super) fn is_history_edit(op: &OpRecord) -> Result<bool, CutError> {
-        Ok(op.mutation_class()? == crate::MutationClass::Timeline)
+        Ok(op.mutation_class()? == crate::MutationClass::Timeline || Self::is_history_restore(op))
+    }
+
+    /// A `project.revert` written as one history step.
+    pub(super) fn is_history_restore(op: &OpRecord) -> bool {
+        op.verb == "project.revert" && Self::has_marker(op, RESTORE_STEP)
+    }
+
+    fn has_marker(op: &OpRecord, marker: &str) -> bool {
+        op.effects
+            .iter()
+            .any(|effect| effect.detail.get(marker) == Some(&Value::Bool(true)))
     }
 
     pub(super) fn record_history_commit(&mut self, op: &OpRecord, is_history_edit: bool) {
@@ -210,5 +240,31 @@ impl ProjectStore {
             self.undo_pos = self.undo_history.len() - 1;
         }
         self.tip_group = group.map(str::to_string);
+    }
+}
+
+#[cfg(test)]
+#[path = "history_restore_tests.rs"]
+mod restore_tests;
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn history_start_error_suggests_recovery() {
+        let op = OpRecord {
+            op_id: "op_000001".into(),
+            ts: String::new(),
+            actor: Actor::system(),
+            verb: "edit.insert".into(),
+            args: json!({}),
+            rationale: None,
+            effects: Vec::new(),
+            inverse: None,
+            status: OpStatus::Applied,
+        };
+        let error = ProjectStore::history_state_from_records(&[op], "main", None).unwrap_err();
+        assert_eq!(error.suggested_action.as_deref(), Some("Restore an earlier project copy, and report the first history entry shown in this message."));
     }
 }

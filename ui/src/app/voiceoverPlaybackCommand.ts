@@ -3,11 +3,8 @@ import type { Project } from '../lib/client'
 import type { UiObservableState } from './uiControlState'
 import { waitForCommittedState, waitForUiCommitTick } from './uiCommandCommit'
 import { activeVoiceoverOwner } from './voiceoverOwnerRuntime'
+import { pageRefusals, type PageRefusal } from './uiCommandGate'
 
-type VoiceoverCommandError = {
-  code: 'invalid_args' | 'not_found' | 'conflict' | 'no_ui_client'
-  message: string
-}
 
 interface VoiceoverPlaybackCommand {
   args: Record<string, unknown>
@@ -25,7 +22,7 @@ interface VoiceoverPlaybackCommandArgs {
     state: UiObservableState,
     identity: { request_id: string; request_fingerprint: string; bridge_epoch: number },
   ) => void
-  reject: (requested: Record<string, unknown>, error: VoiceoverCommandError) => void
+  reject: (requested: Record<string, unknown>, error: PageRefusal) => void
 }
 
 /** Validates, seeks, starts Preview, and only then returns the exact current
@@ -52,11 +49,11 @@ export async function handleVoiceoverPlaybackCommand({
     || !Number.isSafeInteger(bridgeEpoch) || Number(bridgeEpoch) < 1
     || !acceptedRevision || !audioTrack || !Number.isSafeInteger(startMs) || Number(startMs) < 0
     || (outMs !== null && outMs !== undefined && (!Number.isSafeInteger(outMs) || Number(outMs) <= Number(startMs)))) {
-    reject(requested, { code: 'invalid_args', message: 'voiceover playback request has an invalid correlated identity or range' })
+    reject(requested, pageRefusals.voiceoverInvalid())
     return
   }
   if (project?.project_revision !== acceptedRevision) {
-    reject(requested, { code: 'conflict', message: 'voiceover playback request is stale for the current project revision' })
+    reject(requested, pageRefusals.voiceoverStale())
     return
   }
   const owner = activeVoiceoverOwner()
@@ -66,12 +63,12 @@ export async function handleVoiceoverPlaybackCommand({
     || owner.audio_track !== audioTrack
     || owner.start_ms !== Number(startMs)
     || owner.out_ms !== (typeof outMs === 'number' ? outMs : null)) {
-    reject(requested, { code: 'conflict', message: 'this Preview tab does not own the active voiceover take' })
+    reject(requested, pageRefusals.voiceoverNotOwner())
     return
   }
   const track = project.tracks.find((candidate) => candidate.id === audioTrack)
   if (!track || track.kind !== 'audio' || track.locked) {
-    reject(requested, { code: track ? 'conflict' : 'not_found', message: 'voiceover playback target is no longer an unlocked audio track' })
+    reject(requested, pageRefusals.voiceoverTrackGone(Boolean(track)))
     return
   }
   const atMs = Number(startMs)
@@ -87,7 +84,7 @@ export async function handleVoiceoverPlaybackCommand({
       (current) => current.playhead_ms === atMs,
     )
   if (!state) {
-    reject(requested, { code: 'conflict', message: 'voiceover playhead did not commit before playback' })
+    reject(requested, pageRefusals.voiceoverPlayheadNotCommitted())
     return
   }
   document.dispatchEvent(new CustomEvent('cut:voiceover-playback', {
@@ -105,7 +102,7 @@ export async function handleVoiceoverPlaybackCommand({
   }))
   await waitForUiCommitTick()
   if (!document.querySelector('[data-cut-panel="preview"][data-cut-playing="true"]')) {
-    reject(requested, { code: 'conflict', message: 'Preview did not begin voiceover playback' })
+    reject(requested, pageRefusals.voiceoverNotPlaying())
     return
   }
   answer(requested, state, {

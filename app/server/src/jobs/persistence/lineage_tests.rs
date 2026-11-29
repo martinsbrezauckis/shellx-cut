@@ -29,6 +29,7 @@ fn record(job_id: &str, state: JobState) -> JobRecord {
         result: None,
         error: None,
         persistence_error: None,
+        rationale: None,
     }
 }
 
@@ -464,4 +465,41 @@ fn standalone_ineligible_root_without_a_descriptor_remains_readable() {
         .unwrap()
         .descriptor
         .is_none());
+}
+
+#[test]
+fn busy_retry_parent_keeps_related_history_without_repair() {
+    let project = tempfile::tempdir().unwrap();
+    let jobs = project.path().join("jobs");
+    std::fs::create_dir(&jobs).unwrap();
+    let mut parent_retry =
+        JobRetry::screen_record_export(screen_record_retry_descriptor("plans/a.json"));
+    parent_retry.root_job_id = "job_001".into();
+    let child_retry = parent_retry.admitted_child("job_001");
+    let parent =
+        serde_json::to_vec(&retry_record("job_001", JobState::Failed, parent_retry)).unwrap();
+    let child =
+        serde_json::to_vec(&retry_record("job_002", JobState::Queued, child_retry)).unwrap();
+    let parent_path = jobs.join("job_001.json");
+    let child_path = jobs.join("job_002.json");
+    std::fs::write(&parent_path, &parent).unwrap();
+    std::fs::write(&child_path, &child).unwrap();
+    let recovered = super::recover_with_read(
+        project.path(),
+        super::LoadBudget::default(),
+        |p| std::fs::remove_file(p),
+        true,
+        |p, _| {
+            if p == parent_path {
+                Err(std::io::Error::from_raw_os_error(32))
+            } else {
+                cut_core::store::read_bounded_cache_detailed(p, super::MAX_JOB_RECORD_BYTES)
+            }
+        },
+    )
+    .unwrap();
+    assert!(recovered.records.is_empty());
+    assert_eq!(recovered.notices.len(), 2);
+    assert_eq!(std::fs::read(parent_path).unwrap(), parent);
+    assert_eq!(std::fs::read(child_path).unwrap(), child);
 }

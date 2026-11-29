@@ -49,6 +49,10 @@ fn plan(disposition: &str) -> RelinkPlan {
 fn metadata_or_ambiguous_rows_are_never_applyable() {
     let error = accepted_changes(&plan("metadata_review"), &["a1".into()]).unwrap_err();
     assert_eq!(error.code, error_codes::CONFLICT);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose a folder with one exact matching file for 'a.mov', then run media.relink_preview again.")
+    );
     let accepted = accepted_changes(&plan("eligible_exact_hash"), &["a1".into()]).unwrap();
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0].chosen_path, "/safe/a.mov");
@@ -186,6 +190,26 @@ async fn request_guarded_apply_writes_one_receipt_and_reopens_without_jobs() {
             )
             .unwrap();
     }
+    {
+        let mut project = state.project.write().await;
+        let store = project.as_mut().unwrap();
+        store
+            .apply(
+                "edit.insert",
+                json!({"asset":"a1","track":"v1","at_ms":0,"src_range_ms":[0,1000],"ripple":false}),
+                actor(),
+                None,
+            )
+            .unwrap();
+        store
+            .apply(
+                "edit.track_lock",
+                json!({"track":"v1","on":true}),
+                actor(),
+                None,
+            )
+            .unwrap();
+    }
     let preview = crate::dispatch::dispatch(
         &state,
         "media.relink_preview",
@@ -211,6 +235,11 @@ async fn request_guarded_apply_writes_one_receipt_and_reopens_without_jobs() {
     let receipt = applied.result.as_ref().unwrap();
     assert_eq!(receipt["schema"], RECEIPT_SCHEMA);
     assert_eq!(receipt["immutable"], true);
+    assert_eq!(receipt["content_changed"], false);
+    assert_eq!(
+        receipt["locked_tracks_affected"],
+        json!([{"id":"v1","name":"v1","clip_count":1}])
+    );
     assert_eq!(receipt["assets"][0]["expected_hash"], expected_hash);
     assert_eq!(receipt["assets"][0]["disposition"], "relinked");
     assert!(receipt["grouped_op_id"].as_str().is_some());
@@ -250,6 +279,10 @@ async fn request_guarded_apply_writes_one_receipt_and_reopens_without_jobs() {
     let reopened = ProjectStore::open(&dir).unwrap();
     assert_eq!(reopened.log.read_all().unwrap().len(), op_count);
     assert_eq!(reopened.project.assets["a1"].path, canonical_candidate);
+    assert_eq!(
+        reopened.current_relink_receipt().unwrap().as_ref(),
+        Some(receipt)
+    );
 }
 
 #[tokio::test]
@@ -464,5 +497,87 @@ async fn relink_apply_pins_a_project_through_commit_before_project_open() {
             .iter()
             .all(|op| op.verb != "media.relink_apply"),
         "B must not receive A's relink operation or identity"
+    );
+}
+
+#[tokio::test]
+async fn apply_reports_locked_nested_matte_background() {
+    let root = tempfile::tempdir().unwrap();
+    let recovery = root.path().join("recovery");
+    fs::create_dir(&recovery).unwrap();
+    let candidate = recovery.join("background.bin");
+    fs::write(&candidate, b"nested matte exact match").unwrap();
+    let expected_hash = full_sha256(&candidate).unwrap();
+    let state = AppState::new();
+    let created = crate::dispatch::dispatch(
+        &state,
+        "project.create",
+        json!({"name":"matte-relink", "dir":root.path().join("matte-relink.cutproj")}),
+        actor(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        store
+            .record_import(
+                Some("background".into()),
+                cut_core::Asset {
+                    path: root
+                        .path()
+                        .join("missing.bin")
+                        .to_string_lossy()
+                        .into_owned(),
+                    hash: expected_hash,
+                    probe: None,
+                    transcript: None,
+                    perception: None,
+                    proxy: None,
+                    filmstrip: None,
+                },
+                actor(),
+                None,
+            )
+            .unwrap();
+        let mut track = store.project.tracks[0].clone();
+        track.id = "nested-video".into();
+        track.locked = true;
+        track.clips.push(cut_core::Clip::Media(
+            serde_json::from_value(json!({
+                "id":"foreground-clip", "asset":"foreground", "src_in_ms":0, "src_out_ms":1000,
+                "matte":{"mode":"replace", "bg":{"type":"asset", "asset":"background"}}
+            }))
+            .unwrap(),
+        ));
+        store.project.nests.push(cut_core::Nest {
+            id: "nest".into(),
+            name: None,
+            tracks: vec![track],
+        });
+    }
+    let preview = crate::dispatch::dispatch(
+        &state,
+        "media.relink_preview",
+        json!({"root":recovery}),
+        actor(),
+    )
+    .await;
+    assert!(preview.ok, "{:?}", preview.error);
+    let body = preview.result.unwrap();
+    let applied = crate::dispatch::dispatch(
+        &state,
+        "media.relink_apply",
+        json!({
+            "root":recovery, "plan_hash":body["plan_hash"], "accept":["background"],
+            "request_id":"nested-background", "expected_revision":body["project_revision"]
+        }),
+        actor(),
+    )
+    .await;
+    assert!(applied.ok, "{:?}", applied.error);
+    assert_eq!(
+        applied.result.unwrap()["locked_tracks_affected"],
+        json!([{"id":"nested-video","name":"nested-video","clip_count":1}])
     );
 }

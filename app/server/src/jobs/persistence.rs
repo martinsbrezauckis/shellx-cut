@@ -6,17 +6,25 @@
 
 mod cleanup;
 mod lineage;
+pub(crate) mod owned_temp;
 mod paths;
+mod quarantine;
+mod read_retry;
 mod retry;
+mod sweep;
 
 use super::{outcome::restart_interrupted, JobRecord};
 use cut_core::CutError;
 use lineage::reconcile_retry_lineage;
-use retry::write_atomically_with;
+use quarantine::quarantine;
+use read_retry::read_record_with_retry;
+use retry::{
+    is_transient_windows_replace_error, platform_replace_retry_delays, write_atomically_with,
+};
 #[cfg(test)]
 use retry::{
-    is_transient_windows_replace_error, platform_replace_retry_delays, promote_temporary,
-    write_atomically_with_retry, write_atomically_with_retry_and_cleanup, PromotionFailure,
+    promote_temporary, write_atomically_with_retry, write_atomically_with_retry_and_cleanup,
+    PromotionFailure,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -49,13 +57,43 @@ pub(super) fn recover(project_dir: &Path) -> Result<RecoveredJobs, CutError> {
     recover_within(project_dir, LoadBudget::default())
 }
 
-fn recover_within(project_dir: &Path, mut history: LoadBudget) -> Result<RecoveredJobs, CutError> {
+fn recover_within(project_dir: &Path, history: LoadBudget) -> Result<RecoveredJobs, CutError> {
+    recover_with_sweep(project_dir, history, |path| std::fs::remove_file(path))
+}
+
+fn recover_with_sweep(
+    project_dir: &Path,
+    history: LoadBudget,
+    remove: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<RecoveredJobs, CutError> {
+    recover_with_read(
+        project_dir,
+        history,
+        remove,
+        cfg!(windows),
+        read_record_with_retry,
+    )
+}
+
+fn recover_with_read(
+    project_dir: &Path,
+    mut history: LoadBudget,
+    remove: impl FnMut(&Path) -> io::Result<()>,
+    recognize_busy: bool,
+    mut read: impl FnMut(
+        &Path,
+        &mut std::time::Duration,
+    ) -> io::Result<cut_core::store::BoundedCacheRead>,
+) -> Result<RecoveredJobs, CutError> {
     cut_core::store::validate_job_output_roots(project_dir)?;
     let dir = project_dir.join("jobs");
     paths::prepare_jobs_dir(&dir)?;
+    let mut retry_budget = std::time::Duration::from_millis(1550);
+    sweep::sweep_with_budget(&dir, remove, &mut retry_budget);
     let mut records = Vec::new();
     let mut record_ids = HashSet::new();
     let mut next_seq = 0;
+    let mut has_busy_record = false;
 
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
@@ -82,9 +120,9 @@ fn recover_within(project_dir: &Path, mut history: LoadBudget) -> Result<Recover
         }
         // A received project may hold a huge or linked file at a record name;
         // it is set aside unread instead of being loaded.
-        let text = match cut_core::store::read_bounded_cache(&path, MAX_JOB_RECORD_BYTES) {
-            cut_core::store::BoundedCacheRead::Bytes(bytes) => bytes,
-            cut_core::store::BoundedCacheRead::Oversized => {
+        let text = match read(&path, &mut retry_budget) {
+            Ok(cut_core::store::BoundedCacheRead::Bytes(bytes)) => bytes,
+            Ok(cut_core::store::BoundedCacheRead::Oversized) => {
                 history.set_aside(
                     &dir,
                     &path,
@@ -93,9 +131,29 @@ fn recover_within(project_dir: &Path, mut history: LoadBudget) -> Result<Recover
                 )?;
                 continue;
             }
-            cut_core::store::BoundedCacheRead::Unavailable => {
+            Ok(cut_core::store::BoundedCacheRead::Unavailable) => {
                 history.set_aside(&dir, &path, &filename, "job record could not be read: it is a link, a file shared with another path, or not an ordinary file")?;
                 continue;
+            }
+            Err(error) if recognize_busy && is_transient_windows_replace_error(&error) => {
+                has_busy_record = true;
+                history.notices.push(JobPersistenceNotice {
+                    code: "job_record_busy".into(),
+                    record: filename.clone(),
+                    message: format!("{filename} is in use by another program and was left in place. Reopen the project to load it."),
+                    quarantine: String::new(),
+                });
+                continue;
+            }
+            Err(error) => {
+                return Err(CutError::new(
+                    cut_core::error::codes::IO,
+                    format!("could not read job record '{filename}'"),
+                    error.to_string(),
+                )
+                .with_suggested_action(
+                    "Check access to the project folder, then reopen the project.",
+                ))
             }
         };
         history.bytes += text.len() as u64;
@@ -132,6 +190,9 @@ fn recover_within(project_dir: &Path, mut history: LoadBudget) -> Result<Recover
     // the process stops in that window, repair only a fully validated pair.
     // Validate the complete recovered graph before changing any record, so an
     // inconsistent lineage cannot cause recovery to rewrite related history.
+    if has_busy_record {
+        read_retry::defer_retry_history(&mut records, &mut history.notices);
+    }
     reconcile_retry_lineage(&dir, &mut records)?;
 
     for record in &mut records {
@@ -168,6 +229,7 @@ struct LoadBudget {
     max_records: usize,
     max_bytes: u64,
     max_quarantined: usize,
+    quarantined: usize,
     notices: Vec<JobPersistenceNotice>,
     bytes: u64,
     left: usize,
@@ -189,6 +251,7 @@ impl LoadBudget {
             max_records,
             max_bytes,
             max_quarantined,
+            quarantined: 0,
             notices: Vec::new(),
             bytes: 0,
             left: 0,
@@ -206,11 +269,12 @@ impl LoadBudget {
         filename: &str,
         reason: &str,
     ) -> Result<(), CutError> {
-        if self.notices.len() >= self.max_quarantined {
+        if self.quarantined >= self.max_quarantined {
             self.left += 1;
             return Ok(());
         }
         self.notices.push(quarantine(dir, path, filename, reason)?);
+        self.quarantined += 1;
         Ok(())
     }
 
@@ -234,15 +298,22 @@ pub(super) fn persist(path: &Path, record: &JobRecord) -> Result<(), CutError> {
     let json = serde_json::to_string_pretty(record).map_err(|error| {
         CutError::new(
             cut_core::error::codes::IO,
-            format!("could not serialize job '{}'", record.job_id),
+            format!("could not save job '{}'", record.job_id),
             error.to_string(),
         )
+        .with_suggested_action(format!(
+            "Report the failure to save job {} and include its id.",
+            record.job_id
+        ))
     })?;
     write_atomically(path, json.as_bytes()).map_err(|error| {
         CutError::new(
             cut_core::error::codes::IO,
             format!("could not persist job '{}'", record.job_id),
             format!("job record write failed: {error}"),
+        )
+        .with_suggested_action(
+            "Check disk space and write access to the project folder, then try again.",
         )
     })
 }
@@ -265,49 +336,15 @@ fn sequence_from_job_id(job_id: &str) -> Option<u64> {
         .filter(|sequence| *sequence <= MAX_JOB_SEQUENCE)
 }
 
-fn quarantine(
-    jobs_dir: &Path,
-    source: &Path,
-    filename: &str,
-    reason: &str,
-) -> Result<JobPersistenceNotice, CutError> {
-    let quarantine_dir = paths::prepare_quarantine_dir(jobs_dir)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let destination = quarantine_dir.join(format!(
-        "{filename}.corrupt.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    paths::validate_jobs_dir(jobs_dir)?;
-    std::fs::rename(source, &destination).map_err(|error| {
-        CutError::new(
-            cut_core::error::codes::IO,
-            format!("could not quarantine corrupt job record '{filename}'"),
-            format!("{}: {error}", source.display()),
-        )
-    })?;
-    let quarantine = destination
-        .strip_prefix(jobs_dir)
-        .unwrap_or(&destination)
-        .to_string_lossy()
-        .into_owned();
-    tracing::warn!(record = %filename, quarantine = %quarantine, reason, "quarantined corrupt job record");
-    Ok(JobPersistenceNotice {
-        code: "job_record_quarantined".into(),
-        record: filename.into(),
-        message: reason.into(),
-        quarantine,
-    })
-}
-
 #[cfg(test)]
 mod cleanup_tests;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(test)]
 mod paths_tests;
+#[cfg(test)]
+mod read_tests;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;

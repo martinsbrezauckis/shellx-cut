@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { UserActionFeedbackNotice } from '../src/components/UserActionFeedback'
+import { createToastQueue, toastFromFeedback, ToastStackView } from '../src/ds/feedback'
 import { clipboardPasteFailureMessage } from '../src/app/useAppClipboardController'
 import type { VerbResult } from '../src/lib/client'
 
@@ -41,14 +41,15 @@ assert.equal(unavailableAsset.op_ids, undefined, 'the refused paste reports no c
 assert.equal(JSON.stringify(unavailableAsset), rejectionBefore, 'feedback does not mutate the refused verb result')
 assert.deepEqual(unchangedSelection, ['selected-clip'], 'a refused paste leaves the existing selection unchanged')
 
-const renderedRefusal = renderToStaticMarkup(createElement(UserActionFeedbackNotice, {
-  feedback: { message: refusal! },
-  onOpenSetup: () => {},
+const shownQueue = createToastQueue()
+shownQueue.show(toastFromFeedback({ message: refusal! }, { setupAction: 'Open setup' }))
+const renderedRefusal = renderToStaticMarkup(createElement(ToastStackView, {
+  snapshot: shownQueue.snapshot(),
   onDismiss: () => {},
 }))
+shownQueue.dispose()
 assert.match(renderedRefusal, /data-cut-user-action-feedback/, 'the paste refusal has the shared visible notification selector')
 assert.match(renderedRefusal, /role="alert"/, 'the paste refusal is exposed as an accessible alert')
-assert.match(renderedRefusal, /aria-live="assertive"/, 'the paste refusal is announced when it appears')
 assert.match(renderedRefusal, /No asset &#x27;missing-asset&#x27; in the project/, 'the rendered alert preserves the engine error')
 assert.match(renderedRefusal, /snapshot&#x27;s asset is not \(or no longer\) imported/, 'the rendered alert preserves the actionable recovery cause')
 

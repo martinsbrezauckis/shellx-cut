@@ -16,9 +16,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { OpRecord } from '../../lib/client'
 import { Icon } from '../../icons'
-import { mutatesTimeline } from '../../lib/ops'
+import { announceReason } from '../../lib/availability/controlRegistry'
+import { availabilitySentence, useControl } from '../../lib/availability'
+import { Badge, Button, IconButton } from '../../ds/controls'
+import { EmptyState } from '../../ds/feedback'
+import { keepLaterUndoShown, plainUndoNotLatest, plainUndoShown, rowFacts, type RowFacts } from './reviewConditions'
+import { viaLabel } from './reviewText'
 import {
-  editActionLabel,
+  operationLabel,
+  operationNote,
+  operationNoteIsOptional,
   groupOperations,
   operationGroupHeading,
   type IndexedOperation,
@@ -99,25 +106,19 @@ export default function OpsFeed({
   }
 
   if (ops.length === 0) {
-    return <div className="rr__empty">No edits yet — timeline changes and automated actions appear here.</div>
+    // D12: no edits yet. One sentence, no action: editing starts elsewhere.
+    return <EmptyState form="rail" variant="no-content" text="No edits yet. Your timeline changes appear here." data-cut-ops-empty="" />
   }
 
   const renderRow = ({ op, index }: IndexedOperation) => {
-    const isRejected = restored.has(op.op_id) || op.status === 'rejected'
-    const canRebase =
-      op.status === 'applied' &&
-      op.verb !== 'edit.restore' &&
-      mutatesTimeline(op.verb) &&
-      op.op_id !== tipOpId &&
-      !isRejected
+    const facts = rowFacts(op, restored, tipOpId)
     return (
       <OpRow
         key={op.op_id}
         op={op}
         idx={index}
         focused={index === cursor}
-        rejected={isRejected}
-        canRebase={canRebase}
+        facts={facts}
         isDependent={highlightedDeps.has(op.op_id)}
         isKept={keptOps.has(op.op_id)}
         onCursor={onCursor}
@@ -137,9 +138,9 @@ export default function OpsFeed({
         return (
           <details className="rr-op-group" key={group.key} data-cut-op-group={first.op_id}>
             <summary data-cut-action="op-group-toggle" data-cut-op-group-toggle={first.op_id}>
-              <span className={`rr-badge rr-badge--${first.actor?.kind ?? 'system'}`}>
+              <Badge className={`rr-badge rr-badge--${first.actor?.kind ?? 'system'}`} status={first.actor?.kind === 'agent' ? 'info' : 'neutral'} size="sm">
                 {(first.actor?.kind ?? 'system').toUpperCase()}
-              </span>
+              </Badge>
               <span className="rr-op-group__heading">{operationGroupHeading(group)}</span>
               <span className="rr-op-group__count">{group.entries.length} ops</span>
               <span className="rr-op-group__age">{timeAgo(last.ts)}</span>
@@ -161,10 +162,8 @@ interface OpRowProps {
   op: OpRecord
   idx: number
   focused: boolean
-  /** Restored or rejected by engine-backed history. */
-  rejected: boolean
-  /** This op can be rebased out (applied, mutating, non-tip, not rejected). */
-  canRebase: boolean
+  /** What the edit is: undone, an undo, a timeline edit, the latest one (reviewConditions). */
+  facts: RowFacts
   /** This op blocks a refused rebase (a named dependent) — highlight it. */
   isDependent: boolean
   /** This op was just re-based OVER and kept — flash a transient KEPT badge. */
@@ -176,12 +175,15 @@ interface OpRowProps {
 }
 
 function OpRow({
-  op, idx, focused, rejected, canRebase, isDependent, isKept,
+  op, idx, focused, facts, isDependent, isKept,
   onCursor, onReject, onRebaseReject, onSeek,
 }: OpRowProps) {
   const effects = useMemo(() => effectsSummary(op), [op])
   const actorKind = op.actor?.kind ?? 'system'
-  const isRestore = op.verb === 'edit.restore'
+  const rejected = facts.undone
+  const canRebase = keepLaterUndoShown(op, facts)
+  // D19: the plain x is greyed on an older edit; D16..D18: not drawn on an undone edit, an undo or a non-timeline edit.
+  const plainUndo = useControl('reject-op', { 'review.not-latest-edit': plainUndoNotLatest(facts) })
   // Confirm-step for selective undo: one extra click, no modal. The button
   // flips into a "Rebase out? [yes] [no]" inline confirm before firing — this
   // is history surgery, so it never goes off on a single stray click.
@@ -210,40 +212,45 @@ function OpRow({
       onDoubleClick={() => {
         const ms = opSeekMs(op)
         if (ms !== null) onSeek(ms)
+        else announceReason({ state: 'not-now', reason: availabilitySentence('history.seek'), rule: 'history.seek' }) // D14
       }}
       onMouseEnter={() => highlightOpTargets(op.op_id, true)}
       onMouseLeave={() => highlightOpTargets(op.op_id, false)}
     >
       <div className="rr-op__l1">
-        <span className={`rr-badge rr-badge--${actorKind}`}>{actorKind.toUpperCase()}</span>
-        <span className="rr-op__via">via {op.actor?.via ?? '?'}</span>
-        <span className="rr-op__verb" title={op.verb}>{editActionLabel(op.verb)}</span>
+        <Badge className={`rr-badge rr-badge--${actorKind}`} status={actorKind === 'agent' ? 'info' : 'neutral'} size="sm">{actorKind.toUpperCase()}</Badge>
+        <span className="rr-op__via" data-cut-op-via={op.actor?.via ?? ''}>{viaLabel(op.actor?.via)}</span>
+        <span className="rr-op__verb" data-cut-op-verb={op.verb}>{operationLabel(op)}</span>
+        {/* F8: an undone edit says so in words */}
+        {rejected && <span className="rr-op__undone-badge" data-cut-undone-badge={op.op_id}>Undone</span>}
         {/* transient KEPT badge — this op was re-based OVER and kept intact */}
         {isKept && <span className="rr-op__kept-badge" data-cut-kept-badge={op.op_id}>kept</span>}
         {/* dependent marker — this later edit blocked the requested selective undo */}
         {isDependent && <span className="rr-op__dep-badge" data-cut-dep-badge={op.op_id}>blocked by later edits</span>}
         <span className="rr-op__age">{timeAgo(op.ts)}</span>
       </div>
-      <div className={`rr-op__rationale ${op.rationale ? '' : 'rr-op__rationale--none'}`}>
-        {op.rationale ?? 'No note'}
-      </div>
+      {(operationNote(op) || !operationNoteIsOptional(op)) && (
+        <div className={`rr-op__rationale ${operationNote(op) ? '' : 'rr-op__rationale--none'}`}>
+          {operationNote(op) ?? 'No note'}
+        </div>
+      )}
       {effects && <div className="rr-op__effects">{effects}</div>}
       {/* Engine-backed restore mark + inline recovery actions. */}
       <div className="rr-op__edge">
         {rejected && <span className="rr-op__cross"><Icon name="close" size={14} tone="danger" label="undone" /></span>}
       </div>
-      {!rejected && !isRestore && (
+      {plainUndoShown(facts) && (
         <div className="rr-op__actions">
           {confirming ? (
-            // Confirm step — distinct, deliberate, one extra click. The label
-            // names the consequence so the user knows exactly what the
-            // selective undo keeps and removes.
+            // Confirm step: one extra click, no modal. The label names the consequence.
             <div className="rr-op__confirm" data-cut-rebase-confirm={op.op_id}>
               <span className="rr-op__confirm-q">Undo this edit?</span>
-              <button
+              <Button
+                size="sm"
+                variant="secondary"
                 className="rr-op__act rr-op__act--rebase-go"
                 data-cut-action="rebase-confirm"
-                title="Undo this change while keeping later edits"
+                tooltip="Undo this change while keeping later edits"
                 onClick={(e) => {
                   e.stopPropagation()
                   setConfirming(false)
@@ -251,46 +258,53 @@ function OpRow({
                 }}
               >
                 Undo (keep later edits)
-              </button>
-              <button
+              </Button>
+              <IconButton
+                size="xs"
+                variant="quiet"
                 className="rr-op__act rr-op__act--cancel"
                 data-cut-action="rebase-cancel"
-                title="cancel"
+                label="Cancel"
+                icon={<Icon name="close" size={14} />}
                 onClick={(e) => {
                   e.stopPropagation()
                   setConfirming(false)
                 }}
-              >
-                ✕
-              </button>
+              />
             </div>
           ) : (
             <>
-              <button
+              <IconButton
+                size="xs"
+                variant="quiet"
                 className="rr-op__act rr-op__act--reject"
                 data-cut-action="reject-op"
-                title="Undo this edit (X)"
+                data-cut-op-target={op.op_id}
+                label="Undo this edit"
+                tooltip="Undo this edit"
+                shortcut="X"
+                icon={<Icon name="close" size={14} />}
+                availability={plainUndo}
                 onClick={(e) => {
                   e.stopPropagation()
                   onReject(op.op_id)
                 }}
-              >
-                ✕
-              </button>
-              {/* Selective undo: non-tip only — undo THIS op,
-                  keeping later ops. Distinct glyph + label; opens the confirm. */}
+              />
+              {/* Selective undo: older edits only; undo THIS edit and keep the later ones. */}
               {canRebase && (
-                <button
+                <Button
+                  size="sm"
+                  variant="secondary"
                   className="rr-op__act rr-op__act--rebase"
                   data-cut-action="rebase-reject-op"
-                  title="Undo this change while keeping later edits"
+                  tooltip="Undo this change while keeping later edits"
                   onClick={(e) => {
                     e.stopPropagation()
                     setConfirming(true)
                   }}
                 >
                   Undo (keep later edits)
-                </button>
+                </Button>
               )}
             </>
           )}

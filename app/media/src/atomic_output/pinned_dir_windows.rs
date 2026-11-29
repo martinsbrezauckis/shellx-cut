@@ -89,7 +89,7 @@ fn validate_component(name: &OsStr) -> Result<String, CutError> {
             error_codes::INVALID_ARGS,
             format!("invalid Windows path component: {s}"),
             "expected a single safe directory entry name",
-        ));
+        ).with_suggested_action("choose one folder or filename without slashes, a colon, or an empty name for the export path"));
     }
     Ok(s.into_owned())
 }
@@ -119,8 +119,8 @@ fn handle_dir_identity(handle: HANDLE, sofar: &Path) -> Result<DirIdentity, CutE
                     "output directory is not a local plain directory: {}",
                     sofar.display()
                 ),
-                "export publication refuses Windows symlinks and junctions",
-            ));
+                "this path leads through a Windows link or junction",
+            ).with_suggested_action("choose the real local folder instead of a shortcut or junction in Export > Choose folder"));
         }
     }
     if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 {
@@ -130,8 +130,8 @@ fn handle_dir_identity(handle: HANDLE, sofar: &Path) -> Result<DirIdentity, CutE
                 "output directory is not a local plain directory: {}",
                 sofar.display()
             ),
-            "expected a directory",
-        ));
+            "one part of the output path is a file, not a folder",
+            ).with_suggested_action("choose an existing local folder in Export > Choose folder; a file cannot hold the export"));
     }
     Ok(DirIdentity {
         volume: info.dwVolumeSerialNumber,
@@ -295,8 +295,8 @@ impl WindowsPinnedDir {
                     "export directory identity changed while exporting: {}",
                     normalized_path.display()
                 ),
-                "refusing publication into a replaced directory handle",
-            ));
+                "the open export folder no longer has its original identity",
+            ).with_suggested_action("choose the intended export folder again and restart the export after the folder stops changing"));
         }
         let current = walk_no_follow(normalized_path)?;
         if current.identity != self.identity || current.chain != self.chain {
@@ -306,8 +306,8 @@ impl WindowsPinnedDir {
                     "export directory parent was moved or replaced while exporting: {}",
                     normalized_path.display()
                 ),
-                "export publication refuses a parent directory that changed mid-export",
-            ));
+                "a parent of the export folder changed while rendering",
+            ).with_suggested_action("choose the intended export folder again after its parent folder stops moving, then restart export"));
         }
         Ok(())
     }

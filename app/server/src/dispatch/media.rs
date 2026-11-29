@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod cache_cleanup;
 mod decode_check;
 mod format_adoption;
+pub(super) use format_adoption::adopt_first_clip_format;
 mod picture_check;
 mod placement_turn;
 mod probe_recheck;
@@ -21,6 +22,8 @@ mod picture_check_tests;
 mod unprobed_import;
 use cache_cleanup::{remove_asset_receipts, remove_owned_cache_outputs_locked};
 pub(super) use picture_check::media_check;
+#[cfg(test)]
+pub(super) use placement_turn::delay_probe_of;
 pub(crate) use placement_turn::PlacementTurns;
 
 fn plain_generated_file(path: &Path) -> bool {
@@ -54,8 +57,8 @@ async fn pin_media_project<'a>(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the open project changed before media work started",
-            "retry the media request against the current project",
-        ));
+            "a different project became active before media work was admitted",
+        ).with_suggested_action("Call project.state to confirm the intended project, then repeat the media command for its current asset ids."));
     }
     drop(project);
     Ok(transition)
@@ -114,7 +117,7 @@ pub(crate) async fn asset_info(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no asset '{asset_id}'"),
-            "asset ids come from media.import results / project.state assets",
+            "the requested asset id is absent from the open project",
         )
         .with_suggested_action("call project.state and use an existing asset id")
     })?;
@@ -218,6 +221,8 @@ async fn persist_probe_file(state: &AppState, asset_id: &str, probe: &Value) {
         return;
     };
     if let Ok(text) = serde_json::to_string(probe) {
+        // Safe to discard: the project file already holds this probe; the copy only
+        // helps a rebuild of the project log, and the doc above says it is best-effort.
         let _ = crate::output_paths::write_output_atomic(
             &receipts.join(format!("{asset_id}.probe.json")),
             text,
@@ -285,7 +290,7 @@ pub(super) fn load_capture_manifest_with_limit(
             error_codes::NOT_FOUND,
             format!("capture manifest not readable: {}", path.display()),
             e.to_string(),
-        )
+        ).with_suggested_action("Check that the capture manifest file still exists and is readable, then run media.import again.")
     })?;
     let mut bytes = Vec::new();
     file.take(max_bytes + 1)
@@ -295,6 +300,9 @@ pub(super) fn load_capture_manifest_with_limit(
                 error_codes::IO,
                 format!("capture manifest could not be read: {}", path.display()),
                 e.to_string(),
+            )
+            .with_suggested_action(
+                "Restore read access to the capture manifest file, then run media.import again.",
             )
         })?;
     if bytes.len() as u64 > max_bytes {
@@ -306,6 +314,9 @@ pub(super) fn load_capture_manifest_with_limit(
                 path.display()
             ),
             "capture manifest JSON is too large to process safely",
+        )
+        .with_suggested_action(
+            "Choose a capture manifest under the stated size limit, then run media.import again.",
         ));
     }
     let m: CaptureManifest = serde_json::from_slice(&bytes).map_err(|e| {
@@ -313,7 +324,7 @@ pub(super) fn load_capture_manifest_with_limit(
             error_codes::INVALID_ARGS,
             format!("capture manifest is not valid JSON: {}", path.display()),
             e.to_string(),
-        )
+        ).with_suggested_action("Repair the capture manifest JSON or select a valid manifest, then run media.import again.")
     })?;
     if m.schema != CAPTURE_MANIFEST_SCHEMA {
         return Err(CutError::new(
@@ -494,8 +505,8 @@ pub(crate) async fn media_import(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "the open project changed before media import started",
-                "retry the import against the current project",
-            ));
+                "a different project became active before the import was admitted",
+            ).with_suggested_action("Confirm the intended project with project.state, then repeat media.import for that project."));
         }
     }
     media_import_admitted(state, args, actor, had_project).await
@@ -536,6 +547,11 @@ async fn media_import_admitted(
         /// calls this handler directly after verifying an artifact descriptor.
         expected_sha256: Option<String>,
         expected_byte_length: Option<u64>,
+        /// Internal caller guard. Public dispatch rejects this field through
+        /// the schema. `false` is used only by the recording landing: the
+        /// file stays off the timeline because the landing places it itself,
+        /// in one history step, and the import job says so.
+        auto_place: Option<bool>,
     }
     let a: Args = parse_args(args.clone())?;
     let src = PathBuf::from(&a.path);
@@ -543,7 +559,7 @@ async fn media_import_admitted(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{} is a folder, not a media file", src.display()),
-            "media.import takes one file",
+            "path points to a folder rather than one media file",
         )
         .with_suggested_action(
             "import the video, audio or image files inside the folder one by one",
@@ -552,7 +568,9 @@ async fn media_import_admitted(
     if !src.is_file() {
         return Err(media_path_error(&src));
     }
-    let src = src.canonicalize()?;
+    let src = src
+        .canonicalize()
+        .map_err(|error| CutError::file_operation("open the media file", &src, error))?;
     // An empty file can never be media: refuse it now, before anything is
     // registered. Everything else is judged by the probe in the import job.
     if std::fs::metadata(&src).is_ok_and(|m| m.len() == 0) {
@@ -565,7 +583,7 @@ async fn media_import_admitted(
                 error_codes::INVALID_ARGS,
                 "internal expected_byte_length guard is missing",
                 "attested imports require both SHA-256 and byte-length evidence",
-            )
+            ).with_suggested_action("Retry the generated media import from the job that supplied the file and its verification details.")
         })?;
         verify_attested_media_source(&src, expected_sha256, expected_byte_length)?.1
     } else {
@@ -603,7 +621,7 @@ async fn media_import_admitted(
                         expected,
                         store.dir.display()
                     ),
-                ));
+                ).with_suggested_action("Open the project that started this generated media job, then retry its import."));
             }
         }
     }
@@ -614,7 +632,7 @@ async fn media_import_admitted(
         cut_media::picture_decode::check_if_picture(&picture)
     })
     .await?;
-    let (asset_id, op) = {
+    let (asset_id, op, import_project_dir) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
         // A person who chose no proxy keeps that choice: a later open does not make one.
@@ -623,10 +641,12 @@ async fn media_import_admitted(
         } else {
             Value::Null
         };
-        guard_call("media.import", || {
+        let (asset_id, op) = guard_call("media.import", || {
             store.record_import_with(None, asset, actor, rationale, choice)
-        })?
+        })?;
+        (asset_id, op, store.dir.clone())
     };
+    crate::source_attestation::remember(&import_project_dir, &src, &hash);
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op: op.clone() });
     #[cfg(test)]
@@ -636,14 +656,18 @@ async fn media_import_admitted(
     let manifest_meta = manifest
         .as_ref()
         .map(|(p, m)| json!({"path": p.display().to_string(), "events": m.events.len()}));
-    let job = spawn_import_chain(
+    let job = spawn_import_chain_placing(
         state.clone(),
         asset_id.clone(),
         src.clone(),
         hash,
         manifest,
         a.proxy.unwrap_or(true),
-        true,
+        if a.auto_place == Some(false) {
+            ImportPlacement::ByRecording
+        } else {
+            ImportPlacement::FirstImport
+        },
     );
     #[cfg(test)]
     wait_for_media_import_admission_gate(&src).await;
@@ -669,6 +693,9 @@ pub(crate) fn verify_attested_media_source(
             error_codes::INVALID_ARGS,
             "internal expected_sha256 guard is invalid",
             "expected a lowercase 64-character SHA-256 digest",
+        )
+        .with_suggested_action(
+            "Retry the generated media job so it supplies fresh file verification details.",
         ));
     }
     let canonical = path.canonicalize()?;
@@ -698,7 +725,7 @@ fn hash_file_exact(path: &Path) -> Result<(u64, String), CutError> {
             error_codes::INVALID_ARGS,
             "attested media is not a regular file",
             path.display().to_string(),
-        ));
+        ).with_suggested_action("Select a regular media file for media.import; folders and links cannot be verified as generated media."));
     }
     let mut file = std::fs::File::open(path)?;
     let before = file.metadata()?;
@@ -707,6 +734,9 @@ fn hash_file_exact(path: &Path) -> Result<(u64, String), CutError> {
             error_codes::CONFLICT,
             "attested media changed before Cut opened it",
             path.display().to_string(),
+        )
+        .with_suggested_action(
+            "Wait until the generated media file is finished, then retry its import.",
         ));
     }
     let mut hasher = Sha256::new();
@@ -795,31 +825,10 @@ pub(super) async fn media_remove(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}'", a.asset),
-                "list assets via project.state (project.assets)".to_string(),
-            ));
-        }
-        // SAFE DEFAULT: refuse while any timeline clip still references this asset —
-        // removing it would orphan those clips (and the rebuild would have no asset to
-        // resolve them against). The UI's linked-delete clears the clips cleanly first.
-        let used_by = store
-            .project
-            .all_sequence_tracks()
-            .flat_map(|t| &t.clips)
-            .filter(|c| matches!(c, cut_core::Clip::Media(m) if m.asset == a.asset))
-            .count();
-        if used_by > 0 {
-            let scope = if store.project.sequences.is_empty() {
-                "timeline"
-            } else {
-                "project sequence"
-            };
-            return Err(CutError::new(
-                error_codes::CONFLICT,
-                format!("asset '{}' is still used by {used_by} {scope} clip(s)", a.asset),
-                format!("{used_by} clip(s) reference it; removing the asset would orphan them"),
+                "this asset id is absent from the open project",
             )
             .with_suggested_action(
-                "delete those clips from every sequence first (switch sequences from the topbar; clip deletion is undoable), then media.remove",
+                "Call project.state and choose an id from project.assets for media.remove.",
             ));
         }
         // Capture the derived-file roots before the mutating borrow.
@@ -976,14 +985,17 @@ pub(super) async fn media_relink(
     // See media.remove: acquire before committing the source change so a cache
     // rebuild cannot race from old input bytes into a new asset revision.
     let _cache_lease = state.cache_lifecycle_lease.write().await;
-    let (old, op, mut warnings, dir) = {
+    let (old, op, mut warnings, dir, locked_tracks_affected, locked_tracks_affected_more) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
         let old = store.project.assets.get(&a.asset).cloned().ok_or_else(|| {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}'", a.asset),
-                "list assets via project.state (project.assets)".to_string(),
+                "this asset id is absent from the open project",
+            )
+            .with_suggested_action(
+                "Call project.state and choose an id from project.assets for media.relink.",
             )
         })?;
         // KIND GUARD: only when the old kind is known (probed). video→video,
@@ -1009,17 +1021,16 @@ pub(super) async fn media_relink(
             }
         }
         // DURATION WARNING: find the furthest source point any clip uses.
-        let max_used = store
-            .project
-            .all_sequence_tracks()
-            .flat_map(|t| &t.clips)
-            .filter_map(|c| match c {
-                cut_core::Clip::Media(m) if m.asset == a.asset => {
-                    Some((m.id.clone(), m.src_out_ms))
-                }
-                _ => None,
-            })
+        let references = cut_core::asset_references::references(&store.project, &a.asset);
+        let max_used = references
+            .iter()
+            .filter(|r| r.primary)
+            .map(|r| (r.clip.id.clone(), r.clip.src_out_ms))
             .max_by_key(|(_, out)| *out);
+        let locked_tracks_affected =
+            cut_core::asset_references::locked_tracks_affected(&store.project, &[&a.asset]);
+        let locked_tracks_affected_more =
+            cut_core::asset_references::locked_tracks_affected_more(&store.project, &[&a.asset]);
         let mut warnings: Vec<cut_core::VerbWarning> = Vec::new();
         if let (Some((clip_id, used_ms)), Some(new_dur)) = (&max_used, new_probe.duration_ms) {
             if new_dur < *used_ms {
@@ -1045,8 +1056,16 @@ pub(super) async fn media_relink(
                 rationale,
             )
         })?;
-        (old, op, warnings, store.dir.clone())
+        (
+            old,
+            op,
+            warnings,
+            store.dir.clone(),
+            locked_tracks_affected,
+            locked_tracks_affected_more,
+        )
     };
+    crate::source_attestation::remember(&dir, &src, &new_hash);
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op: op.clone() });
     let hash_changed = new_hash != old.hash;
@@ -1103,6 +1122,9 @@ pub(super) async fn media_relink(
         "path": src.display().to_string(),
         "old_path": old.path,
         "hash_changed": hash_changed,
+        "content_changed": hash_changed,
+        "locked_tracks_affected": locked_tracks_affected,
+        "locked_tracks_affected_more": locked_tracks_affected_more,
         "derived_cleared": hash_changed,
         "freed": freed,
         "op": op_for_result(&op, wants_legacy_inverse(&args)),
@@ -1249,7 +1271,8 @@ pub(super) async fn media_bin_save(
             error_codes::INVALID_ARGS,
             "smart bin needs a non-empty name",
             "the name is the bin's key (re-save replaces)",
-        ));
+        )
+        .with_suggested_action("Pass a non-empty name to media.bin_save."));
     }
     if a.kind.is_none()
         && a.text.is_none()
@@ -1264,6 +1287,9 @@ pub(super) async fn media_bin_save(
             error_codes::INVALID_ARGS,
             "smart bin needs at least one criterion",
             "a bin matching everything is just the tray",
+        )
+        .with_suggested_action(
+            "Pass at least one filter, such as kind or text, to media.bin_save.",
         ));
     }
     if let Some(k) = &a.kind {
@@ -1272,6 +1298,9 @@ pub(super) async fn media_bin_save(
                 error_codes::INVALID_ARGS,
                 format!("unknown kind '{k}'"),
                 "kind must be video | audio | image",
+            )
+            .with_suggested_action(
+                "Pass kind:video, kind:audio, or kind:image to media.bin_save.",
             ));
         }
     }
@@ -1279,14 +1308,20 @@ pub(super) async fn media_bin_save(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "min_width must be greater than zero",
-            "omit min_width or pass a positive pixel width",
+            "min_width was set to zero",
+        )
+        .with_suggested_action(
+            "Omit min_width or pass a positive pixel width to media.bin_save.",
         ));
     }
     if matches!(a.min_height, Some(0)) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "min_height must be greater than zero",
-            "omit min_height or pass a positive pixel height",
+            "min_height was set to zero",
+        )
+        .with_suggested_action(
+            "Omit min_height or pass a positive pixel height to media.bin_save.",
         ));
     }
     if let (Some(after), Some(before)) = (a.modified_after_ms, a.modified_before_ms) {
@@ -1294,7 +1329,10 @@ pub(super) async fn media_bin_save(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "modified_after_ms must be before modified_before_ms",
-                "pass a valid source-file date range",
+                "modified_after_ms is later than modified_before_ms",
+            )
+            .with_suggested_action(
+                "Pass modified_after_ms at or before modified_before_ms to media.bin_save.",
             ));
         }
     }
@@ -1366,12 +1404,8 @@ pub(super) async fn media_bin_list(state: &AppState, _args: Value) -> Result<Ver
     let dir = store.dir.clone();
     // asset id → timeline reference count (for the `unused` criterion).
     let mut refs: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for t in store.project.all_sequence_tracks() {
-        for c in &t.clips {
-            if let cut_core::Clip::Media(m) = c {
-                *refs.entry(m.asset.as_str()).or_default() += 1;
-            }
-        }
+    for reference in cut_core::asset_references::all(&store.project) {
+        *refs.entry(reference.asset).or_default() += 1;
     }
     let bins: Vec<Value> = store
         .project
@@ -1453,7 +1487,10 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}'", a.asset),
-                "asset ids come from project.state",
+                "this asset id is absent from the open project",
+            )
+            .with_suggested_action(
+                "Call project.state and choose an id from project.assets for media.filmstrip.",
             )
         })?;
         let probe = asset.probe.as_ref();
@@ -1490,13 +1527,19 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
                     "asset '{}' is kind={kind} — a still image is one frame at any zoom",
                     a.asset
                 ),
+            )
+            .with_suggested_action(
+                "Omit range_ms for this image in media.filmstrip, or choose a video asset.",
             ));
         }
         if !has_proxy || dur == 0 {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "asset has no proxy/duration yet",
-                "wait for the import chain's proxy step, then retry",
+                "the video has no ready proxy or known duration",
+            )
+            .with_suggested_action(
+                "Wait for the asset's import job in jobs.status, then call media.filmstrip again.",
             ));
         }
         // Clamp the window into the asset's real source span; keep it non-empty.
@@ -1506,8 +1549,8 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("empty window after clamping to asset duration {dur}ms"),
-                "pass range_ms within [0, asset duration) with end > start",
-            ));
+                "range_ms is empty after limiting it to this video",
+            ).with_suggested_action("Pass a range_ms within this video's duration with end greater than start to media.filmstrip."));
         }
         let count = a.count.unwrap_or(12);
         let h = a.h.unwrap_or(80);
@@ -1559,7 +1602,10 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "asset has no proxy/duration yet",
-                "wait for the import chain's proxy step, then retry",
+                "the video has no ready proxy or known duration",
+            )
+            .with_suggested_action(
+                "Wait for the asset's import job in jobs.status, then call media.filmstrip again.",
             ));
         }
         let proxy_path = identity.proxy_input(&dir).await?;
@@ -1572,6 +1618,9 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
             error_codes::INVALID_ARGS,
             "filmstrip is for video or image assets",
             format!("asset '{}' is kind={kind}", a.asset),
+        )
+        .with_suggested_action(
+            "Choose a video or image asset from project.state for media.filmstrip.",
         ));
     };
     let rel = format!(
@@ -1605,6 +1654,76 @@ pub(super) fn spawn_import_chain(
     make_proxy: bool,
     allow_auto_place: bool,
 ) -> String {
+    let who_places = if allow_auto_place {
+        ImportPlacement::FirstImport
+    } else {
+        ImportPlacement::Never
+    };
+    spawn_import_chain_placing(state, asset_id, src, hash, manifest, make_proxy, who_places)
+}
+
+/// Who puts an imported file on the timeline. The import job's
+/// `placement.reason` says which, so a person or an agent reading the job
+/// is told the truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImportPlacement {
+    /// The first import requested into an empty timeline becomes the timeline.
+    FirstImport,
+    /// Never placed automatically (a relink, an interchange import, a reuse).
+    Never,
+    /// A finished recording registered this file and places it itself, in its
+    /// one landing step (`screen_record_handlers/landing.rs`).
+    ByRecording,
+}
+
+impl ImportPlacement {
+    /// Why this import's own job did not place the file.
+    fn not_placed_reason(self) -> &'static str {
+        match self {
+            Self::FirstImport => {
+                "The timeline already has media, so this import waits in Assets. Place it with edit.insert."
+            }
+            Self::Never => {
+                "This kind of import is never placed automatically. Place it with edit.insert."
+            }
+            Self::ByRecording => {
+                "This file is part of a recording, and the recording places it on the timeline itself, in one Undo step with the rest of the recording."
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod import_placement_tests {
+    use super::ImportPlacement;
+
+    #[test]
+    fn each_import_says_who_places_it() {
+        assert_eq!(
+            ImportPlacement::Never.not_placed_reason(),
+            "This kind of import is never placed automatically. Place it with edit.insert."
+        );
+        assert_eq!(
+            ImportPlacement::FirstImport.not_placed_reason(),
+            "The timeline already has media, so this import waits in Assets. Place it with edit.insert."
+        );
+        let recording = ImportPlacement::ByRecording.not_placed_reason();
+        assert!(recording.contains("the recording places it on the timeline itself"));
+        assert!(!recording.contains("never placed"));
+    }
+}
+
+/// [`spawn_import_chain`] with an explicit [`ImportPlacement`].
+pub(super) fn spawn_import_chain_placing(
+    state: AppState,
+    asset_id: String,
+    src: PathBuf,
+    hash: String,
+    manifest: Option<(PathBuf, CaptureManifest)>,
+    make_proxy: bool,
+    who_places: ImportPlacement,
+) -> String {
+    let allow_auto_place = who_places == ImportPlacement::FirstImport;
     let job = state.jobs.create("import_chain");
     let job_id = job.job_id.clone();
     if let Some(error) = job.persistence_error {
@@ -1811,11 +1930,7 @@ pub(super) fn spawn_import_chain(
                         let duration = probe.get("duration_ms").and_then(|v| v.as_u64());
                         match (any_media_clips, duration) {
                             (true, _) => {
-                                declined = Some(if allow_auto_place {
-                                    "The timeline already has media, so this import waits in Assets. Place it with edit.insert."
-                                } else {
-                                    "This kind of import is never placed automatically. Place it with edit.insert."
-                                });
+                                declined = Some(who_places.not_placed_reason());
                                 vec![]
                             }
                             (_, None) => {
@@ -1855,6 +1970,22 @@ pub(super) fn spawn_import_chain(
                 declined = Some("The project has no video or audio track to place it on.");
             }
             let placed_tracks: Vec<String> = targets.iter().map(|(t, _)| t.clone()).collect();
+            {
+                let guard = state.project.read().await;
+                if let Some(store) = guard.as_ref() {
+                    for (track, _) in &targets {
+                        if let Some(track) = store.project.track(track) {
+                            if let Err(error) = cut_core::locked_track::require_unlocked(track) {
+                                return state.jobs.fail(&jid, error);
+                            }
+                        }
+                    }
+                }
+            }
+            // One Undo step for the whole first placement: the video and its
+            // sound (and the capture markers below) share one group tag, as a
+            // linked insert does.
+            let first_import_group = format!("first-import-{asset_id}");
             for (track, src_range) in targets {
                 // ripple: false EXPLICITLY — auto-place puts the SAME source
                 // on v1 and a1t at the same position; a base-track default
@@ -1864,6 +1995,7 @@ pub(super) fn spawn_import_chain(
                     "asset": asset_id, "track": track, "at_ms": 0,
                     "src_range_ms": src_range, "ripple": false,
                     "rationale": "auto-place: first import becomes the timeline",
+                    "group_id": first_import_group,
                 });
                 if let Err(e) = crate::screen_record::clip_markers::commit_insert_dispatch(
                     &state,
@@ -1873,12 +2005,7 @@ pub(super) fn spawn_import_chain(
                 )
                 .await
                 {
-                    return state.jobs.fail(
-                        &jid,
-                        e.with_suggested_action(format!(
-                            "auto-place of '{asset_id}' onto '{track}' failed — timeline left empty"
-                        )),
-                    );
+                    return state.jobs.fail(&jid, e);
                 }
             }
             // The decision is made (the clips are on the timeline, or this import
@@ -1921,19 +2048,21 @@ pub(super) fn spawn_import_chain(
                     let anchors = clock_anchors(m);
                     let mut created = 0u64;
                     let mut skipped: Vec<String> = Vec::new();
+                    let mut marker_errors: Vec<CutError> = Vec::new();
                     for ev in &m.events {
                         match manifest_event_to_marker(ev, &anchors) {
                             Ok(mut args) => {
                                 args["rationale"] =
                                     json!(format!("capture-manifest ingest from {mname}"));
+                                args["group_id"] = json!(first_import_group);
                                 match commit_core(&state, "edit.add_marker", args, Actor::system())
                                     .await
                                 {
                                     Ok(_) => created += 1,
-                                    Err(e) => skipped.push(format!(
-                                        "marker op failed: {} ({})",
-                                        e.message, e.cause
-                                    )),
+                                    Err(e) => {
+                                        skipped.push(format!("marker op failed: {} ({})", e.message, e.cause));
+                                        marker_errors.push(e);
+                                    },
                                 }
                             }
                             Err(why) => skipped.push(why),
@@ -1943,6 +2072,7 @@ pub(super) fn spawn_import_chain(
                         "markers_created": created,
                         "events_skipped": skipped.len(),
                         "skipped": skipped,
+                        "errors": marker_errors,
                         "note": "markers are confidence-tagged claims from the capture agent (full event payload in each marker note); automated pixel cross-checking is not yet implemented",
                     })
                 } else {
@@ -2394,7 +2524,7 @@ fn spawn_enrich_chain(
         state.jobs.progress(
             &jid,
             0.6,
-            Some("analysing… (background, keep editing)".into()),
+            Some("analyzing… (background, keep editing)".into()),
         );
         let set = cut_perception::InstrumentSet::for_kind(&kind);
         let (s, rd, aid, h) = (
@@ -2412,7 +2542,7 @@ fn spawn_enrich_chain(
                 st_cb2.jobs.progress(
                     &jid_cb2,
                     0.6 + frac * 0.4,
-                    Some(format!("analysing {clean}… (keep editing)")),
+                    Some(format!("analyzing {clean}… (keep editing)")),
                 );
             };
             let control = owned_job_process_control(sidecar_cancellation);
@@ -2562,16 +2692,19 @@ pub(super) async fn media_waveform(state: &AppState, args: Value) -> Result<Verb
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}'", a.asset),
-                "asset ids come from project.state",
+                "this asset id is absent from the open project",
+            )
+            .with_suggested_action(
+                "Call project.state and choose an id from project.assets for media.waveform.",
             )
         })?;
         let probe = asset.probe.as_ref().ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("asset '{}' is not probed yet", a.asset),
-                "media.waveform needs the asset probe duration to choose a bounded decode rate",
+                "the asset has no checked duration for a waveform",
             )
-            .with_suggested_action("wait for the import chain to finish or call media.probe first")
+            .with_suggested_action("Wait for the asset's import job in jobs.status to finish, then call media.waveform again.")
         })?;
         let duration = probe
             .get("duration_ms")

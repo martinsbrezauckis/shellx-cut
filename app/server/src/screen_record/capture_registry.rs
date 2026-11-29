@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use cut_core::{error_codes, CutError};
@@ -24,8 +23,6 @@ static CAPTURE_SESSIONS: OnceLock<Mutex<HashMap<String, CaptureSessionEntry>>> =
 // take this gate before examining/altering either side, so a preview cannot
 // pass an empty-registry check between preview release and capture reservation.
 static PREVIEW_CAPTURE_GATE: OnceLock<Mutex<()>> = OnceLock::new();
-static CAMERA_OWNERS: OnceLock<Mutex<HashMap<String, CameraOwnerEntry>>> = OnceLock::new();
-static CAMERA_OWNER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 // The process-local registry deliberately admits just one capture. Tests that
 // exercise an active reservation therefore need one shared gate as well; a
 // test-local mutex cannot protect against a reservation created by another
@@ -36,23 +33,6 @@ static CAPTURE_TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 #[cfg(test)]
 pub(crate) fn capture_test_lock() -> &'static tokio::sync::Mutex<()> {
     CAPTURE_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-#[derive(Debug, Clone)]
-struct CameraOwnerEntry {
-    token: u64,
-    reservation: CaptureSessionControl,
-}
-
-/// Process-local capability for exactly one private camera owner. It has no
-/// Drop release: a native runtime may still need an explicit terminal Stop
-/// after ordinary worker cleanup. The owner releases this only after a
-/// terminal no-media outcome or a retained sealed placement is durable.
-#[derive(Debug)]
-pub(super) struct CameraOwnerClaim {
-    capture_id: String,
-    token: u64,
-    released: bool,
 }
 
 pub(super) fn capture_sessions() -> &'static Mutex<HashMap<String, CaptureSessionEntry>> {
@@ -96,17 +76,9 @@ pub(crate) fn is_capture_active(capture_id: &str) -> bool {
         .contains_key(capture_id)
 }
 
-fn camera_owners() -> &'static Mutex<HashMap<String, CameraOwnerEntry>> {
-    CAMERA_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Return the exact still-reserved control for one capture. Private sidecars
 /// use this to reject a stale capture id rather than borrowing a new capture's
 /// Stop signal after a project switch or worker finalization.
-#[allow(
-    dead_code,
-    reason = "the only consumer is the Windows-private camera owner"
-)]
 pub(super) fn active_capture_control(capture_id: &str) -> Option<CaptureSessionControl> {
     capture_sessions()
         .lock()
@@ -122,122 +94,6 @@ pub(super) fn active_capture_project_dir(capture_id: &str) -> Option<PathBuf> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(capture_id)
         .and_then(|entry| entry.project_dir.clone())
-}
-
-/// Atomically claim the exact active screen reservation before constructing a
-/// private native camera runtime. The session lock is acquired before the
-/// camera map everywhere, so release/Stop cannot interleave a claim with a
-/// different capture reservation.
-#[allow(
-    dead_code,
-    reason = "the only consumer is the Windows-private camera owner"
-)]
-pub(super) fn reserve_camera_owner(
-    capture_id: &str,
-) -> Result<(CameraOwnerClaim, CaptureSessionControl), CutError> {
-    let sessions = capture_sessions()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let reservation = sessions
-        .get(capture_id)
-        .map(|entry| entry.control.clone())
-        .ok_or_else(|| {
-            CutError::new(
-                error_codes::CONFLICT,
-                "private camera requires an active screen capture reservation",
-                "the exact screen capture must remain reserved before camera use",
-            )
-        })?;
-    let mut owners = camera_owners()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if owners.contains_key(capture_id) {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            "private camera is already owned for this screen capture",
-            "wait for the existing camera owner to reach a terminal outcome",
-        ));
-    }
-    let token = CAMERA_OWNER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    owners.insert(
-        capture_id.to_owned(),
-        CameraOwnerEntry {
-            token,
-            reservation: reservation.clone(),
-        },
-    );
-    Ok((
-        CameraOwnerClaim {
-            capture_id: capture_id.to_owned(),
-            token,
-            released: false,
-        },
-        reservation,
-    ))
-}
-
-/// Return the current matching screen control for an unreleased camera claim.
-/// `None` distinguishes a stale/cancelled reservation from the normal
-/// stop-dominant case, where the exact control remains live but its Stop flag
-/// is set.
-#[allow(
-    dead_code,
-    reason = "the only consumer is the Windows-private camera owner"
-)]
-pub(super) fn active_camera_owner_control(
-    claim: &CameraOwnerClaim,
-) -> Option<CaptureSessionControl> {
-    if claim.released {
-        return None;
-    }
-    let sessions = capture_sessions()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let owners = camera_owners()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let owner = owners.get(&claim.capture_id)?;
-    let current = sessions.get(&claim.capture_id)?;
-    (owner.token == claim.token && owner.reservation.same_reservation(&current.control))
-        .then(|| current.control.clone())
-}
-
-/// A sealed artifact may outlive ordinary screen-worker cleanup while its one
-/// placement retry is pending. This predicate intentionally does not require
-/// a live screen control, but still refuses a released/replaced claim.
-#[allow(
-    dead_code,
-    reason = "the only consumer is the Windows-private camera owner"
-)]
-pub(super) fn camera_owner_claim_is_held(claim: &CameraOwnerClaim) -> bool {
-    !claim.released
-        && camera_owners()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&claim.capture_id)
-            .is_some_and(|owner| owner.token == claim.token)
-}
-
-/// Release an exact claim after a retry-safe terminal outcome. This is
-/// idempotent and never removes a newer claim for the same capture id.
-#[allow(
-    dead_code,
-    reason = "the only consumer is the Windows-private camera owner"
-)]
-pub(super) fn release_camera_owner(claim: &mut CameraOwnerClaim) {
-    if claim.released {
-        return;
-    }
-    let mut owners = camera_owners()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if owners
-        .get(&claim.capture_id)
-        .is_some_and(|owner| owner.token == claim.token)
-    {
-        owners.remove(&claim.capture_id);
-    }
-    claim.released = true;
 }
 
 #[derive(Debug)]

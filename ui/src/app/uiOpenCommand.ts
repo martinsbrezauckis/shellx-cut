@@ -4,8 +4,8 @@ import { blockingOverlayConflict } from './uiBlockingOverlay'
 import { UI_COMMAND_CONFIRM_TIMEOUT_MS, waitForCommittedState } from './uiCommandCommit'
 import type { UiObservableState } from './uiControlState'
 import { uiSurface } from './uiSurfaceRegistry'
+import { pageRefusals, type PageRefusal } from './uiCommandGate'
 
-type UiCommandError = NonNullable<UiCommandResult['error']>
 
 function queryTarget(selector: string): HTMLElement | null {
   try {
@@ -34,7 +34,7 @@ export async function handleUiOpenCommand({
   ) => void
   reject: (
     requested: Record<string, unknown>,
-    error: UiCommandError,
+    error: PageRefusal,
     extra?: Pick<UiCommandResult, 'surface' | 'selector'>,
   ) => void
 }): Promise<void> {
@@ -42,24 +42,24 @@ export async function handleUiOpenCommand({
   const requested = { panel }
   const definition = uiSurface(panel)
   if (!definition?.action) {
-    reject(requested, { code: 'not_found', message: `surface '${panel || '(empty)'}' is not agent-openable` }, { surface: panel || undefined })
+    reject(requested, pageRefusals.openUnknownSurface(panel), { surface: panel || undefined })
     return
   }
   const blocking = blockingOverlayConflict(panel, definition.action, before)
   if (blocking) {
     reject(
       requested,
-      { code: 'conflict', message: blocking.message, suggested_action: blocking.suggested_action },
+      pageRefusals.openBlocked(blocking.message, blocking.suggested_action),
       { surface: panel, selector: blocking.selector ?? definition.selector },
     )
     return
   }
   if (definition.action.kind !== 'focus' && before.open_surface_ids.includes(panel)) {
-    reject(requested, { code: 'conflict', message: `surface '${panel}' is already open` }, { surface: panel, selector: definition.selector })
+    reject(requested, pageRefusals.openAlreadyOpen(panel), { surface: panel, selector: definition.selector })
     return
   }
   if (!openSurface(panel)) {
-    reject(requested, { code: 'not_found', message: `surface '${panel}' has no available opener` }, { surface: panel, selector: definition.selector })
+    reject(requested, pageRefusals.openNoOpener(panel), { surface: panel, selector: definition.selector })
     return
   }
   const rightTab = definition.action.kind === 'right' ? definition.action.tab : null
@@ -91,13 +91,5 @@ export async function handleUiOpenCommand({
   const blocked = rightTab !== null
     && current.right.active_tab === rightTab
     && (current.right.body_status === 'blocked' || current.right.body_status === 'failed')
-  reject(requested, {
-    code: 'conflict',
-    message: blocked
-      ? `surface '${panel}' body is ${current.right.body_status}; use the recovery control to load it`
-      : `surface '${panel}' was not confirmed in time`,
-    suggested_action: blocked
-      ? undefined
-      : `inspect ui.state and verify '${panel}' is not obstructed, then retry ui.open`,
-  }, { surface: panel, selector: blocked ? current.right.recovery_selector ?? definition.selector : definition.selector })
+  reject(requested, blocked ? pageRefusals.openBodyBlocked(panel, String(current.right.body_status)) : pageRefusals.openNotConfirmed(panel), { surface: panel, selector: blocked ? current.right.recovery_selector ?? definition.selector : definition.selector })
 }

@@ -2,6 +2,11 @@ import type { ReactNode } from 'react'
 import ThemeToggle from '../../components/ThemeToggle'
 import { FIXED_KEY_ACTIONS, displayBinding } from '../../lib/keymap'
 import type { DoctorReport } from '../../lib/doctor'
+import { Button, Kbd } from '../../ds/controls'
+import { Card, Disclosure, FactList } from '../../ds/containers'
+import { EmptyState, Notice } from '../../ds/feedback'
+import { AvailabilityGroup } from '../../lib/availability'
+import { machineCheckConditions } from './settingsConditions'
 import About from './About'
 import AgentControl from './AgentControl'
 import EnvCards, { type EnvCardGroup } from './EnvCards'
@@ -17,6 +22,8 @@ import './settings-sections.css'
 interface SettingsCategoryContentProps {
   active: SettingsCategoryId
   report: DoctorReport | null
+  /** The last machine check answered with nothing. */
+  scanFailed?: boolean
   onRefresh: () => Promise<DoctorReport | null>
   onNavigate: (category: SettingsCategoryId) => void
   onOpenRecording: () => void
@@ -53,23 +60,35 @@ function Section({
 
 function CardGroups({
   report,
+  scanFailed = false,
   onRefresh,
   groups,
 }: {
   report: DoctorReport | null
+  scanFailed?: boolean
   onRefresh: () => Promise<DoctorReport | null>
   groups: readonly EnvCardGroup[]
 }) {
   return report ? (
     <EnvCards report={report} onChanged={onRefresh} groups={groups} showMeta={false} />
+  ) : scanFailed ? (
+    <EmptyState
+      variant="error"
+      text="The machine check did not finish."
+      data-cut-env-scan-failed
+      action={<Button data-cut-action="settings-scan-retry" data-cut-settings-scan-retry data-cut-env-scan-retry onClick={() => void onRefresh()}>Re-scan</Button>}
+    />
   ) : (
-    <div className="env-empty">Checking this machine…</div>
+    <div className="env-empty" data-cut-env-checking>
+      <AvailabilityGroup id="settings-machine-check" conditions={machineCheckConditions({ loading: true })} blocked="replace" />
+    </div>
   )
 }
 
 export default function SettingsCategoryContent({
   active,
   report,
+  scanFailed = false,
   onRefresh,
   onNavigate,
   onOpenRecording,
@@ -80,7 +99,7 @@ export default function SettingsCategoryContent({
 }: SettingsCategoryContentProps) {
   switch (active) {
     case 'overview':
-      return <SettingsOverview report={report} onNavigate={onNavigate} onOpenRecording={onOpenRecording} />
+      return <SettingsOverview report={report} scanFailed={scanFailed} onNavigate={onNavigate} onOpenRecording={onOpenRecording} onRescan={() => void onRefresh()} />
     case 'health-recovery':
       return <HealthRecovery assetPaths={assetPaths} hasProject={hasProject} projectSession={projectSession} onRefreshDoctor={onRefresh} onOpenAssets={onOpenAssets} onOpenRecording={onOpenRecording} onOpenToolchain={() => onNavigate('video-performance')} />
     case 'general':
@@ -92,51 +111,56 @@ export default function SettingsCategoryContent({
       )
     case 'editing':
       return (
-        <Section id={active} eyebrow="Editor" title="Editing" description="Customise editor keys without changing fixed app or recording controls.">
+        <Section id={active} eyebrow="Editor" title="Editing" description="Customize editor keys without changing fixed app or recording controls.">
           <KeymapEditor />
         </Section>
       )
     case 'video-performance':
       return (
         <Section id={active} eyebrow="Local tools" title="Video & performance" description="Check the tools that power import, preview and export on this machine.">
-          <CardGroups report={report} onRefresh={onRefresh} groups={['tools']} />
+          <CardGroups report={report} scanFailed={scanFailed} onRefresh={onRefresh} groups={['tools']} />
           <MotionManagement />
         </Section>
       )
     case 'ai-transcription':
       return (
         <Section id={active} eyebrow="Optional local AI" title="AI & transcription" description="Set up speech analysis, captions and background removal only when you need them.">
-          <CardGroups report={report} onRefresh={onRefresh} groups={['perception', 'matte']} />
+          <CardGroups report={report} scanFailed={scanFailed} onRefresh={onRefresh} groups={['perception', 'matte']} />
         </Section>
       )
     case 'recording': {
       const recordingKeys = FIXED_KEY_ACTIONS.filter((action) => action.group === 'recording')
       return (
         <Section id={active} eyebrow="Capture" title="Recording" description="Permissions and sources are checked live inside the Record workspace.">
-          <div className="settings-callout">
-            <div>
-              <strong>Run the live readiness check</strong>
-              <p>Open Record to verify screens, windows, microphone and system-audio support on this machine.</p>
-            </div>
-            <button type="button" className="env-btn env-btn--primary" data-cut-settings-open-recording onClick={onOpenRecording}>
-              Open Record workspace
-            </button>
-          </div>
-          <details className="settings-advanced" data-cut-settings-recording-keys>
-            <summary data-cut-settings-recording-keys-toggle>Fixed recording shortcuts ({recordingKeys.length})</summary>
-            <dl>
-              {recordingKeys.map((action) => (
-                <div key={action.id}><dt>{action.label}</dt><dd><kbd>{displayBinding(action.binding)}</kbd></dd></div>
-              ))}
-            </dl>
-          </details>
+          <Card
+            as="article"
+            className="settings-callout"
+            data-cut-settings-recording-callout
+            title="Run the live readiness check"
+            actions={(
+              <Button variant="cut" className="settings-callout-action" data-cut-settings-open-recording onClick={onOpenRecording}>
+                Open Record workspace
+              </Button>
+            )}
+          >
+            <p>Open Record to verify screens, windows, microphone and system-audio support on this machine.</p>
+          </Card>
+          <Disclosure
+            variant="details"
+            title={`Fixed recording shortcuts (${recordingKeys.length})`}
+            className="settings-advanced"
+            data-cut-settings-recording-keys-toggle
+            containerProps={{ 'data-cut-settings-recording-keys': '' }}
+          >
+            <FactList items={recordingKeys.map((action) => ({ key: action.id, label: action.label, value: <Kbd keys={displayBinding(action.binding)} /> }))} />
+          </Disclosure>
         </Section>
       )
     }
     case 'services-integrations':
       return (
         <Section id={active} eyebrow="Optional connections" title="Services & integrations" description="Connect only the external speech and review tools your workflow uses.">
-          <CardGroups report={report} onRefresh={onRefresh} groups={['services', 'judges']} />
+          <CardGroups report={report} scanFailed={scanFailed} onRefresh={onRefresh} groups={['services', 'judges']} />
         </Section>
       )
     case 'agent-control':
@@ -148,12 +172,11 @@ export default function SettingsCategoryContent({
     case 'storage-privacy':
       return (
         <Section id={active} eyebrow="Local-first" title="Storage & privacy" description="Understand what stays local before enabling optional external workflows.">
-          <div className="settings-privacy-note">
-            <strong>Projects and edit history stay on this machine.</strong>
-            <p>Media leaves the machine only when you deliberately use an external generation, dubbing, review, or agent workflow.</p>
-          </div>
+          <Notice tone="info" form="panel" className="settings-privacy-note" title="Projects and edit history stay on this machine.">
+            Media leaves the machine only when you deliberately use an external generation, dubbing, review, or agent workflow.
+          </Notice>
           <UpdateNetworkSettings />
-          <CardGroups report={report} onRefresh={onRefresh} groups={['disk']} />
+          <CardGroups report={report} scanFailed={scanFailed} onRefresh={onRefresh} groups={['disk']} />
         </Section>
       )
     case 'about':

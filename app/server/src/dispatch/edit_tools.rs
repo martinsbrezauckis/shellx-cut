@@ -11,7 +11,9 @@ use linked_move::resolve_linked_media;
 mod linked_insert;
 
 mod edit_point;
-pub(super) use edit_point::{edit_insert, edit_insert_linked, edit_move, edit_paste, edit_split};
+pub(super) use edit_point::{
+    edit_insert, edit_insert_linked, edit_move, edit_paste, edit_split, snap_args,
+};
 
 mod timeline;
 pub(super) use timeline::{
@@ -122,6 +124,21 @@ pub(super) async fn captions_kinetic(
         rationale: Option<String>,
     }
     let a: Args = parse_args(args.clone())?;
+    if a.replace_static {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        if let Some(track) = store.project.track("cap1") {
+            let affected = track.clips.iter().any(|clip| match clip {
+                cut_core::Clip::Caption(caption) => a.range_ms.is_none_or(|[start, end]| {
+                    caption.range_ms[1] > start && caption.range_ms[0] < end
+                }),
+                _ => false,
+            });
+            if affected {
+                cut_core::locked_track::require_unlocked(track)?;
+            }
+        }
+    }
     let color = a.color.as_deref().unwrap_or("#FFFFFF").to_string();
     let pos_y = match a.position.as_deref() {
         Some("top") => 0.08,
@@ -155,8 +172,8 @@ pub(super) async fn captions_kinetic(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     "no caption track to animate",
-                    "run captions.generate first (kinetic captions animate the existing cues), or pass per_word:true to animate the transcript word-by-word",
-                )
+                    "kinetic captions need an existing caption track, and this project has none",
+                ).with_suggested_action("Run captions.generate first, or pass per_word:true to animate transcript words.")
             })?;
         let cues: Vec<(u64, u64, String)> = cap
             .clips
@@ -194,11 +211,16 @@ pub(super) async fn captions_kinetic(
                 "no caption cues in range"
             },
             if a.per_word {
-                "transcribe the footage first (per_word animates transcript words), or widen range_ms"
+                "the selected range contains no transcribed words"
             } else {
-                "captions.generate first, or widen range_ms"
+                "the selected range contains no caption cues"
             },
-        ));
+        )
+        .with_suggested_action(if a.per_word {
+            "Transcribe the footage or widen range_ms to include transcribed words."
+        } else {
+            "Generate captions or widen range_ms to include caption cues."
+        }));
     }
     cues.sort_by_key(|(cs, _, _)| *cs);
     let t0 = cues.first().unwrap().0;

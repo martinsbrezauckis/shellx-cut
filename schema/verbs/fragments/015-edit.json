@@ -61,7 +61,7 @@
     {
       "name": "edit.color_match",
       "domain": "edit",
-      "description": "Match a media clip's COLOUR/tonality to a REFERENCE clip — the colorist \"make this shot match that shot\" tool. Samples ONE representative mid-clip frame from each of clip (target) and reference, computes per-channel mean+std (RGB Reinhard-style transfer), and DERIVES an edit.grade correction: brightness from the luma-mean delta, contrast from the luma-std ratio, saturation from the chroma ratio, temperature_k from the warm/cool (R-B) mean delta — scaled by strength (0 = identity/no-op, 1.0 = full match, default 1.0). The correction is APPLIED through the normal edit.grade path, so it composes / undoes / replays like any per-clip grade (it OVERWRITES any existing grade on the clip). The colour ANALYSIS is live (it decodes frames once); the COMMITTED op is a plain, replay-safe grade (concrete params, no resampling on replay). Matching a clip to itself derives an identity grade (clears the grade). v1 LIMITATIONS: single mid-clip frame per side; plain RGB (LAB is the perceptual fast-follow); edit.grade has no green-magenta tint knob, so only the warm/cool axis is corrected. Video media clips only.",
+      "description": "Match a media clip's COLOR/tonality to a REFERENCE clip — the colorist \"make this shot match that shot\" tool. Samples ONE representative mid-clip frame from each of clip (target) and reference, computes per-channel mean+std (RGB Reinhard-style transfer), and DERIVES an edit.grade correction: brightness from the luma-mean delta, contrast from the luma-std ratio, saturation from the chroma ratio, temperature_k from the warm/cool (R-B) mean delta — scaled by strength (0 = identity/no-op, 1.0 = full match, default 1.0). The correction is APPLIED through the normal edit.grade path, so it composes / undoes / replays like any per-clip grade (it OVERWRITES any existing grade on the clip). The color ANALYSIS is live (it decodes frames once); the COMMITTED op is a plain, replay-safe grade (concrete params, no resampling on replay). Matching a clip to itself derives an identity grade (clears the grade). v1 LIMITATIONS: single mid-clip frame per side; plain RGB (LAB is the perceptual fast-follow); edit.grade has no green-magenta tint knob, so only the warm/cool axis is corrected. Video media clips only.",
       "args": {
         "type": "object",
         "required": [
@@ -112,7 +112,7 @@
     {
       "name": "edit.auto_balance",
       "domain": "edit",
-      "description": "ONE-CLICK REFERENCE-FREE auto white-balance + exposure on a media clip — a standard 'Auto Color' / 'Balance Color' workflow. Unlike edit.color_match it needs NO reference clip: it samples ONE representative mid-clip frame of clip, NEUTRALISES the frame's OWN colour cast and NUDGES exposure toward a mid-luma target, then DERIVES an edit.grade correction — brightness from the luma-mean delta toward the mid target, contrast a gentle deadbanded pull of the luma spread toward a sane value, temperature_k from the warm/cool (R-B) cast pushed toward neutral (a warm cast cools, a cool cast warms) — scaled by strength (0 = identity/no-op, 1.0 = full correction, default 1.0). mode 'gray_world' (default) assumes the WHOLE-frame average should be neutral grey; mode 'white_patch' measures the cast from the bright NEAR-NEUTRAL region (the highlights that 'should be' white) — more robust when a big saturated object would skew the gray-world average (falls back to gray-world when no such highlights exist). The correction is APPLIED through the normal edit.grade path, so it composes / undoes / replays like any per-clip grade (it OVERWRITES any existing grade). The colour ANALYSIS is live (decodes one frame); the COMMITTED op is a plain, replay-safe grade (concrete params, no resampling on replay). An already-neutral, well-exposed frame derives a near-identity grade (a clean no-op), NOT an error. v1 LIMITATIONS: single mid-clip frame; plain RGB (LAB is the perceptual fast-follow); the derived grade uses identity saturation (no principled reference-free target); edit.grade has no green-magenta tint knob, so only the warm/cool axis of the cast is corrected. Video media clips only.",
+      "description": "ONE-CLICK REFERENCE-FREE auto white-balance + exposure on a media clip — a standard 'Auto Color' / 'Balance Color' workflow. Unlike edit.color_match it needs NO reference clip: it samples ONE representative mid-clip frame of clip, NEUTRALIZES the frame's OWN color cast and NUDGES exposure toward a mid-luma target, then DERIVES an edit.grade correction — brightness from the luma-mean delta toward the mid target, contrast a gentle deadbanded pull of the luma spread toward a sane value, temperature_k from the warm/cool (R-B) cast pushed toward neutral (a warm cast cools, a cool cast warms) — scaled by strength (0 = identity/no-op, 1.0 = full correction, default 1.0). mode 'gray_world' (default) assumes the WHOLE-frame average should be neutral gray; mode 'white_patch' measures the cast from the bright NEAR-NEUTRAL region (the highlights that 'should be' white) — more robust when a big saturated object would skew the gray-world average (falls back to gray-world when no such highlights exist). The correction is APPLIED through the normal edit.grade path, so it composes / undoes / replays like any per-clip grade (it OVERWRITES any existing grade). The color ANALYSIS is live (decodes one frame); the COMMITTED op is a plain, replay-safe grade (concrete params, no resampling on replay). An already-neutral, well-exposed frame derives a near-identity grade (a clean no-op), NOT an error. v1 LIMITATIONS: single mid-clip frame; plain RGB (LAB is the perceptual fast-follow); the derived grade uses identity saturation (no principled reference-free target); edit.grade has no green-magenta tint knob, so only the warm/cool axis of the cast is corrected. Video media clips only.",
       "args": {
         "type": "object",
         "required": [
@@ -136,7 +136,7 @@
               "gray_world",
               "white_patch"
             ],
-            "description": "White-balance method: 'gray_world' (default — the whole-frame average should be neutral grey) or 'white_patch' (the bright near-neutral highlights should be white; robust to a big colour object)"
+            "description": "White-balance method: 'gray_world' (default — the whole-frame average should be neutral gray) or 'white_patch' (the bright near-neutral highlights should be white; robust to a big color object)"
           },
           "rationale": {
             "type": "string"
@@ -166,7 +166,7 @@
     {
       "name": "edit.matte",
       "domain": "edit",
-      "description": "AI BACKGROUND REMOVAL/REPLACE on a media clip — a straight-alpha subject cutout WITHOUT a green screen for talking-head workflows. Stores a per-clip MATTE intent; the alpha is baked by the matting sidecar (RVM by default — portable, automatic, license-clean as a user-side runtime) and cached content-addressed by the source. mode 'remove' (default) DROPS the background to reveal the track BELOW — OVERLAY clips ONLY (refused on the base track: nothing under the canvas to reveal; put the subject on a video track ABOVE the background). mode 'replace' fills behind the subject with bg (a solid colour or an asset) and is allowed on any video clip. model 'rvm' (default) | 'matanyone' (opt-in, NVIDIA + non-commercial, user-fetched). quality 'good' (default, native edges) | 'fast' (coarser, quicker). enabled:false CLEARS the matte. Matte routes the timeline to the SOFTWARE renderer (baked-alpha alphamerge composite). Media clips on video tracks only (audio/captions have no pixels).",
+      "description": "AI BACKGROUND REMOVAL/REPLACE on a media clip — a straight-alpha subject cutout WITHOUT a green screen for talking-head workflows. Stores a per-clip MATTE intent; the alpha is baked by the matting sidecar (RVM by default — portable, automatic, license-clean as a user-side runtime) and cached content-addressed by the source. mode 'remove' (default) DROPS the background to reveal the track BELOW — OVERLAY clips ONLY (refused on the base track: nothing under the canvas to reveal; put the subject on a video track ABOVE the background). mode 'replace' fills behind the subject with bg (a solid color or an asset) and is allowed on any video clip. model 'rvm' (default) | 'matanyone' (opt-in, NVIDIA + non-commercial, user-fetched). quality 'good' (default, native edges) | 'fast' (coarser, quicker). enabled:false CLEARS the matte. Matte routes the timeline to the SOFTWARE renderer (baked-alpha alphamerge composite). Media clips on video tracks only (audio/captions have no pixels).",
       "args": {
         "type": "object",
         "required": [
@@ -234,7 +234,7 @@
           },
           "bg": {
             "type": "object",
-            "description": "Replace-mode background (mode=replace only): a solid colour or an asset painted behind the subject.",
+            "description": "Replace-mode background (mode=replace only): a solid color or an asset painted behind the subject.",
             "properties": {
               "type": {
                 "type": "string",
@@ -246,7 +246,7 @@
               },
               "color": {
                 "type": "string",
-                "description": "ffmpeg colour name ('black') or '0xRRGGBB' (type=color)."
+                "description": "ffmpeg color name ('black') or '0xRRGGBB' (type=color)."
               },
               "asset": {
                 "type": "string",
@@ -348,7 +348,7 @@
                 },
                 "levels": {
                   "type": "number",
-                  "description": "posterize colour levels per channel 2..64 (fewer = more banded; default 8). invert + emboss take no params."
+                  "description": "posterize color levels per channel 2..64 (fewer = more banded; default 8). invert + emboss take no params."
                 },
                 "radius": {
                   "type": "number",

@@ -444,7 +444,7 @@
               "cover"
             ],
             "default": "contain",
-            "description": "Framing fit for sources whose aspect differs from the output frame. contain (DEFAULT, including explicit width and height) = letterbox/pillarbox (scale to fit inside, pad black, no pixels lost), matching preview. cover = crop-to-fill (scale to cover the frame, centre-crop the overflow). Independent of the quality preset. Rectangle camera overlays keep their source aspect and saved width without internal bars or crop."
+            "description": "Framing fit for sources whose aspect differs from the output frame. contain (DEFAULT, including explicit width and height) = letterbox/pillarbox (scale to fit inside, pad black, no pixels lost), matching preview. cover = crop-to-fill (scale to cover the frame, center-crop the overflow). Independent of the quality preset. Rectangle camera overlays keep their source aspect and saved width without internal bars or crop."
           },
           "resolution": {
             "type": "string",

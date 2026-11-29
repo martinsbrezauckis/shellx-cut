@@ -2,6 +2,7 @@ import { recordingNotice } from './recordingUiModel'
 import type { ScreenRecordStatusResult } from '../../lib/clientResults'
 import { recordingCaptureSafetyPresentation } from './recordingCaptureSafetyModel'
 import './recordingCaptureSafetyStatus.css'
+import { Hint } from '../../components/Hint'
 
 type SourceLifecycle = ScreenRecordStatusResult['source_lifecycle']
 type ControllerPlacement = ScreenRecordStatusResult['controller_placement']
@@ -23,16 +24,16 @@ export function RecordingCaptureSafetyStatus({
   const presentation = recordingCaptureSafetyPresentation(sourceLifecycle, controllerPlacement)
   return (
     <div className="rec-capture-safety" data-cut-rec-capture-safety>
-      <span data-cut-rec-source-lifecycle title={recordingNotice(sourceLifecycle.reason)}>
+      <Hint data-cut-rec-source-lifecycle tip={recordingNotice(sourceLifecycle.reason)}>
         {presentation.sourceLabel}
-      </span>
-      <span
+      </Hint>
+      <Hint
         data-cut-rec-controller-placement={controllerPlacement.state}
         className={`rec-capture-safety__controller rec-capture-safety__controller--${presentation.controllerTone}`}
-        title={recordingNotice(controllerPlacement.reason)}
+        tip={recordingNotice(controllerPlacement.reason)}
       >
         {presentation.controllerLabel}
-      </span>
+      </Hint>
     </div>
   )
 }

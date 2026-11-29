@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { shouldPublishPlaybackTick, playbackBindingKey } from '../src/panels/Preview/playbackClock'
+import { playbackBindingKey } from '../src/panels/Preview/playbackClock'
 import { activeVideo } from '../src/panels/Preview/model'
-import { PlaybackHandoff, PlaybackSeekTracker, PlaybackSessionClock, MediaProgressMonitor, acceptPlaybackFrame, canStartPreviewMedia, nextPlaybackBoundaryMs, normalizePlayheadMs, forwardPlaybackPosition, playbackVideoKey } from '../src/panels/Preview/playbackClock'
+import { PlaybackHandoff, PlaybackSeekTracker, PlaybackSessionClock, MediaProgressMonitor, acceptPlaybackFrame, canStartPreviewMedia, nextPlaybackBoundaryMs, normalizePlayheadMs, playbackVideoKey } from '../src/panels/Preview/playbackClock'
 import { shouldSeekMonitorAudio } from '../src/panels/Preview/audioSync'
 import { resolveOverlays } from '../src/panels/Preview/composite'
 import { previewPlaybackClockPosition } from '../src/panels/Preview/useVoiceoverPlayback'
@@ -35,9 +35,24 @@ assert.notEqual(playbackVideoKey(a), playbackVideoKey(b), 'same source cuts rear
 assert.equal(acceptPlaybackFrame(playbackVideoKey(a), b, 30000, 30000, true, false, 42), false)
 const faster = {...b, speed: 2}
 assert.equal(acceptPlaybackFrame(playbackVideoKey(faster), faster, 30200, 30000, true, false, 42), true)
-assert.equal(forwardPlaybackPosition(59960,60000,60000),60000, 'decoded frame before cut cannot cross back into gap')
-assert.equal(forwardPlaybackPosition(60200,60300,60000),60300, 'out-of-order frames cannot rewind')
-assert.equal(forwardPlaybackPosition(60500,60300,60000),60500)
+// The timeline position is the session clock's wall-clock reading, never a
+// decoded frame's time, so a frame decoded just before a cut or delivered out
+// of order cannot move it (this replaces the old forwardPlaybackPosition guard).
+{
+  const session = new PlaybackSessionClock(60000, 1000, 1, 0)
+  assert.equal(session.position(990), 60000, 'a clock reading older than the anchor cannot put the timeline behind it')
+  assert.equal(session.position(1040), 60040)
+  const mon = new MediaProgressMonitor(1000)
+  mon.sample(60300, 60300, 1300, false, false)
+  mon.sample(60400, 60400, 1400, false, false)
+  assert.equal(mon.lastProgressAt, 1400)
+  mon.sample(60200, 60400, 1410, false, false)
+  assert.equal(mon.lastProgressAt, 1400, 'an out-of-order (older) frame is not progress')
+  mon.sample(59960, 60410, 1420, false, false)
+  assert.equal(mon.following, 'media', 'a frame just before the cut does not flip the monitor')
+  assert.equal(mon.lastProgressAt, 1400, 'a frame before the cut is not progress either')
+  assert.equal(session.position(1040), 60040, 'media samples never move the session clock')
+}
 const tracker = new PlaybackSeekTracker(1000)
 tracker.published(1100); tracker.published(1200)
 assert.equal(tracker.external(1100), false)
@@ -46,10 +61,24 @@ assert.equal(tracker.external(7000), true, 'same-clip user seek starts a new epo
 tracker.published(7100)
 assert.equal(tracker.external(7100), false)
 assert.equal(tracker.external(500), true, 'backward external seek detected')
-assert.equal(shouldPublishPlaybackTick(199, 100, 2399, 1, 2400), false, 'inside a gap the usual cadence is sufficient')
-assert.equal(shouldPublishPlaybackTick(199, 100, 2401, 1, 2400), true, 'crossing the next clip start must publish before the next 100 ms tick')
-assert.equal(shouldPublishPlaybackTick(199, 100, 2401, -1, 2400), false, 'reverse playback keeps its cadence')
-assert.equal(shouldPublishPlaybackTick(200, 100, 2399, 1, null), true, 'ordinary publication keeps its cadence')
+// Publication cadence of the real path (PlaybackSessionClock.shouldPublish, 32 ms).
+{
+  const gap = new PlaybackSessionClock(2300, 0, 1, 0)
+  gap.markPublished(100, 2350)
+  const boundary = nextPlaybackBoundaryMs(1, null, 2400)
+  assert.equal(boundary, 2400, 'inside a gap the next clip start is the boundary')
+  assert.equal(gap.shouldPublish(120, 2399, boundary), false, 'inside a gap the usual cadence is sufficient')
+  assert.equal(gap.shouldPublish(120, 2401, boundary), true, 'crossing the next clip start must publish before the next cadence tick')
+  assert.equal(gap.shouldPublish(132, 2399, boundary), true, 'ordinary publication keeps its cadence')
+  const reverse = new PlaybackSessionClock(2500, 0, -1, 0)
+  reverse.markPublished(100, 2450)
+  assert.equal(nextPlaybackBoundaryMs(-1, null, 2400), null, 'reverse playback in a gap has no boundary')
+  assert.equal(reverse.shouldPublish(120, 2440, nextPlaybackBoundaryMs(-1, null, 2400)), false, 'reverse playback keeps its cadence')
+  assert.equal(reverse.shouldPublish(132, 2440, null), true)
+  const reverseInClip = new PlaybackSessionClock(2500, 0, -1, 0)
+  reverseInClip.markPublished(100, 2410)
+  assert.equal(reverseInClip.shouldPublish(120, 2399, nextPlaybackBoundaryMs(-1, { startMs: 2400, durMs: 500 }, null)), true, 'reverse playback publishes when it crosses the start of the clip')
+}
 console.log('PASS preview playback clock guards')
 
 // Boundary update and a same-clip user seek can be batched before React renders

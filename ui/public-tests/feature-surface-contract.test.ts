@@ -19,7 +19,7 @@ const agentDocs = readFileSync(resolve(repoRoot, 'scripts/lib/agent-docs.mjs'), 
 const agentApi = readFileSync(resolve(repoRoot, 'app/server/src/http.rs'), 'utf8')
 const stockPanel = [
   'src/panels/Stock/index.tsx',
-  'src/panels/Stock/StockResults.tsx',
+  'src/panels/Stock/StockResults.tsx', 'src/panels/Stock/StockForm.tsx',
   'src/components/NativeFolderPicker.tsx',
 ].map((path) => readFileSync(resolve(uiRoot, path), 'utf8')).join('\n')
 const assemblePanel = [
@@ -100,7 +100,7 @@ const stockImportCoordinator = readFileSync(new URL('../src/panels/Stock/importC
 const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 assert.match(stockPanel, /importCoordinator\.begin\(projectScope, hit\.id\)/, 'Find media synchronously admits every import through its app-owned coordinator before dispatch')
 assert.match(stockPanel, /if \(!requestStateAfterStart\) return/, 'a queued second-hit handler must not dispatch assets.fetch after admission is refused')
-assert.match(stockPanel, /disabled=\{importDisabled\}/, 'every Import button is disabled while any import is in flight')
+assert.match(stockPanel, /'drawers\.import-running': importing && !importingThisHit/, 'every other Import button is greyed with its reason while any import is in flight')
 assert.match(stockPanel, /data-cut-stock-import-status/, 'Find media exposes an accessible all-import busy reason')
 assert.match(appSource, /createStockImportCoordinator\(\)/, 'App creates exactly one lifetime-owned Find-media import coordinator')
 assert.match(appSource, /stockImportCoordinator\.setProjectScope\(projectSessionRef\.current\)/, 'a project switch clears old Find-media presentation state without opening an old in-flight request')

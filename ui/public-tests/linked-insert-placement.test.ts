@@ -56,7 +56,7 @@ assert.match(
 )
 assert.match(
   timelineDrop,
-  /Could not place this asset:/,
+  /publishUserActionMessage\(humanFailureReason\(result\.error, SENTENCES\.mediaNotPlaced\)\)/,
   'Timeline drops surface a rejected atomic placement instead of silently ignoring it',
 )
 

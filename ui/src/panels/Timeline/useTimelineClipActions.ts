@@ -1,11 +1,13 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
 import { callVerb, type Marker, type Project } from '../../lib/client'
 import { runUserVerb } from '../../lib/userActionFeedback'
+import { checkedReplaceSourceArgs } from '../../lib/replaceSource'
 import { adjacentGapSlot, editorialTransitionAtMs, exactTimelineAudioTarget, isContiguousRun } from './ClipContextMenuModel'
 import { isMediaContentClass, laidToEditorialMs, linkedSiblings, planLinkedSplit, shortDur, timecode, type LaidItem, type Seam, type TrackRow } from './layout'
 import { planRippleTrimAtPlayhead, sourceTrimAtTimelinePosition, type RippleTrimSide } from './rippleTrim'
 import { timelineEditFailureMessage } from './editFeedback'
 import { runOrderedTimelineDeletes } from './orderedDelete'
+import { SENTENCES, clipPhraseById, ruleSentence, couldNotBe, trackAdded, trimmedTo, type ClipNames } from './timelineSentences'
 
 // Per-CLIP mute level: a clip has NO `muted` flag in the model, so the context-menu
 // "mute clip" sets the clip's gain to nearly silence. This is separate from
@@ -13,6 +15,7 @@ import { runOrderedTimelineDeletes } from './orderedDelete'
 const MUTE_DB = -100
 
 export interface TimelineActionConfig {
+  project: Project | null
   allItems: LaidItem[]
   markers: Marker[]
   playheadMs: number
@@ -20,6 +23,8 @@ export interface TimelineActionConfig {
   rows: TrackRow[]
   onSeek: (atMs: number) => void
   onSelect: (clipIds: string[]) => void
+  /** asset id -> file name, so a message names a clip the way the person knows it. */
+  names?: ClipNames
 }
 
 interface UseTimelineClipActionsArgs {
@@ -29,6 +34,8 @@ interface UseTimelineClipActionsArgs {
 
 export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipActionsArgs) {
   const [syncNote, setSyncNote] = useState<string | null>(null)
+  /** The clip's name as a sentence start: The clip “name” (never an id). */
+  const nm = (id: string) => clipPhraseById(id, cfg.current.allItems, cfg.current.names)
 
   const showNote = useCallback((message: string, durationMs = 6000) => {
     setSyncNote(message)
@@ -59,7 +66,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
         await runUserVerb(
           'edit.remove_track',
           { track: t.id, force: true, rationale: 'auto-clean: removed an emptied overlay track', group_id: groupId },
-          `Could not remove empty track ${t.id}.`,
+          'The empty track could not be removed. Try again.',
         )
       }
     }
@@ -71,18 +78,17 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       rationale: `user: add ${kind} track from timeline toolbar`,
     })
     if (!result.ok) {
-      showNote(result.error?.message ?? `Could not add ${kind} track.`)
+      showNote(result.error?.message ?? couldNotBe(`The ${kind} track`, 'added'))
       return
     }
-    const trackId = (result.result as { track_id?: string } | undefined)?.track_id
-    showNote(`${kind === 'video' ? 'Video' : 'Audio'} track ${trackId ?? ''} added.`.trim(), 4000)
+    showNote(trackAdded(kind), 4000)
   }, [showNote])
 
   const rippleTrimAtPlayhead = useCallback(async (side: RippleTrimSide) => {
     const c = cfg.current
     const plan = planRippleTrimAtPlayhead(c.allItems, c.selectedClipIds, c.playheadMs, side)
     if (!plan) {
-      showNote('Move the playhead onto a video or audio clip first.')
+      showNote(SENTENCES.playheadOntoClip)
       return
     }
     const anchor = c.allItems.find((item) => item.id === plan.clipId)
@@ -92,13 +98,13 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     // (same criteria the server's resolve_linked_media applies).
     const linked = linkedSiblings(anchor, c.allItems)
     if (linked.length > 1) {
-      showNote('This clip has multiple linked-media candidates; detach the duplicate before trimming.')
+      showNote(SENTENCES.detachDuplicate)
       return
     }
     const targets = [anchor, ...linked]
     const locked = targets.find((item) => c.rows.some((row) => row.id === item.trackId && row.locked))
     if (locked) {
-      showNote(`Unlock track ${locked.trackId} before trimming linked media.`)
+      showNote(SENTENCES.unlockLinked)
       return
     }
 
@@ -128,11 +134,11 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       })
     }
     if (!result?.ok) {
-      showNote(result?.error?.message ?? `Could not ripple trim the clip ${side}.`)
+      showNote(result?.error?.message ?? couldNotBe(nm(plan.clipId), 'trimmed'))
       return
     }
     c.onSeek(plan.seekMs)
-    showNote(`Ripple trimmed clip ${side} to the playhead.`, 4000)
+    showNote(trimmedTo(side), 4000)
   }, [cfg, showNote])
 
   /**
@@ -153,7 +159,15 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     const c = cfg.current
     const locked = (trackId: string) => c.rows.some((row) => row.id === trackId && row.locked)
     const sel = c.allItems.filter((i) => c.selectedClipIds.includes(i.id) && i.kind !== 'gap' && !locked(i.trackId))
-    if (!sel.length) return
+    if (!c.allItems.some((i) => c.selectedClipIds.includes(i.id) && i.kind !== 'gap')) {
+      showNote(ruleSentence('selection.no-clip'))
+      return
+    }
+    const leftLocked = c.allItems.some((i) => c.selectedClipIds.includes(i.id) && i.kind !== 'gap' && locked(i.trackId))
+    if (!sel.length) {
+      if (leftLocked) showNote(ruleSentence('track.locked'))
+      return
+    }
     // Dedup by track + editorial start so a clip and its linked audio (or a
     // multi-select that already includes both halves) aren't queued twice.
     const ranges = new Map<string, { track: string; start: number; dur: number; id: string }>()
@@ -162,12 +176,12 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       if (i.kind !== 'video') continue
       const sibs = linkedSiblings(i, c.allItems)
       if (sibs.length > 1) {
-        showNote(`Clip ${i.id} has multiple linked-media candidates; detach the duplicate before deleting.`)
+        showNote(SENTENCES.detachDuplicate)
         return
       }
       const sib = sibs[0]
       if (sib && locked(sib.trackId)) {
-        showNote(`Unlock track ${sib.trackId} before deleting linked media.`)
+        showNote(SENTENCES.unlockLinked)
         return
       }
       if (sib) {
@@ -184,11 +198,12 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
           ? `user ripple-delete: ${r.id} on ${r.track} (gap closes) @ ${timecode(r.start)}`
           : `user lift-delete: ${r.id} on ${r.track} (gap stays open) @ ${timecode(r.start)}`,
         group_id: delGroup,
-      }, `Could not ${ripple ? 'ripple-delete' : 'lift'} clip ${r.id}.`)
+      }, couldNotBe(nm(r.id), ripple ? 'deleted' : 'lifted'))
       return !!result?.ok
     })
     if (!completed) return
     c.onSelect([])
+    if (leftLocked) showNote(SENTENCES.leftLocked)
     await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup)
   }, [cfg, cleanupEmptyTracks, showNote])
 
@@ -201,7 +216,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     if (!it || it.kind === 'gap') return
     const locked = (trackId: string) => c.rows.some((row) => row.id === trackId && row.locked)
     if (locked(it.trackId)) {
-      showNote(`Unlock track ${it.trackId} before deleting this clip.`)
+      showNote(ruleSentence('track.locked'))
       return
     }
     const ranges = new Map<string, { track: string; start: number; dur: number; id: string }>()
@@ -209,13 +224,13 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     if (it.kind === 'video') {
       const sibs = linkedSiblings(it, c.allItems)
       if (sibs.length > 1) {
-        showNote(`Clip ${it.id} has multiple linked-media candidates; detach the duplicate before deleting.`)
+        showNote(SENTENCES.detachDuplicate)
         return
       }
       const sib = sibs[0]
       if (sib) {
         if (locked(sib.trackId)) {
-          showNote(`Unlock track ${sib.trackId} before deleting linked media.`)
+          showNote(SENTENCES.unlockLinked)
           return
         }
         ranges.set(`${sib.trackId}:${sib.editorialStartMs}`, { track: sib.trackId, start: sib.editorialStartMs, dur: sib.durMs, id: sib.id })
@@ -228,17 +243,41 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       ripple,
       rationale: `${ripple ? 'remove' : 'lift'} clip ${r.id} on ${r.track} @ ${timecode(r.start)} (context menu)`,
       group_id: delGroup,
-    }, `Could not ${ripple ? 'remove' : 'lift'} clip ${r.id}.`)))
+    }, couldNotBe(nm(r.id), ripple ? 'deleted' : 'lifted'))))
     if (results.some((result) => !result?.ok)) return
     c.onSelect([])
     await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup)
   }, [cfg, cleanupEmptyTracks, showNote])
 
+  /** Duplicate the clips right after themselves (edit.duplicate: the copy keeps every
+   * attribute and its linked audio). Ctrl/Cmd+D and the clip menu both call this.
+   * Refuses in words: nothing selected, or every clip on a locked track. */
+  const duplicateClips = useCallback(async (clipIds?: string[]) => {
+    const c = cfg.current
+    const ids = clipIds && clipIds.length ? clipIds : c.selectedClipIds
+    const picked = c.allItems.filter((i) => ids.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'))
+    if (!picked.length) { showNote(ruleSentence('selection.no-clip')); return false }
+    const lockedRow = (trackId: string) => c.rows.some((row) => row.id === trackId && row.locked)
+    const editable = picked.filter((i) => !lockedRow(i.trackId))
+    if (!editable.length) { showNote(ruleSentence('track.locked')); return false }
+    // A video clip's linked audio is copied by the verb itself, so an audio sibling picked
+    // together with its video is not copied twice. One at a time: each copy ripples the track.
+    const skip = new Set<string>()
+    for (const i of editable) if (i.kind === 'video') for (const s of linkedSiblings(i, c.allItems)) skip.add(s.id)
+    let all = true
+    for (const i of editable.filter((x) => !skip.has(x.id))) {
+      const r = await runUserVerb('edit.duplicate', { clip: i.id, rationale: `user duplicate ${i.id} (Ctrl/Cmd+D)` }, couldNotBe(nm(i.id), 'duplicated'))
+      if (!r?.ok) all = false
+    }
+    if (editable.length < picked.length) showNote(SENTENCES.leftLocked)
+    return all
+  }, [cfg, showNote])
+
   const removeTrackById = useCallback(async (trackId: string) => {
     const result = await runUserVerb(
       'edit.remove_track',
       { track: trackId, force: true, rationale: 'remove track + its clips (context menu)' },
-      `Could not remove track ${trackId}.`,
+      'The track could not be removed. Try again.',
     )
     if (!result?.ok) return
     cfg.current.onSelect([])
@@ -259,11 +298,11 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     const c = cfg.current
     const plan = planLinkedSplit(anchor, c.allItems, laidCutMs, (trackId) => c.rows.some((row) => row.id === trackId && row.locked))
     if (plan.kind === 'ambiguous') {
-      showNote(`Clip ${anchor.id} has multiple linked-media candidates; detach the duplicate before splitting.`)
+      showNote(SENTENCES.detachDuplicate)
       return false
     }
     if (plan.kind === 'locked') {
-      showNote(`Unlock track ${plan.trackId} before splitting linked media.`)
+      showNote(SENTENCES.unlockLinked)
       return false
     }
     const groupId = plan.targets.length > 1 ? `grp-split-${crypto.randomUUID()}` : undefined
@@ -274,7 +313,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       at_ms: t.atMs,
       rationale: `${why}: split ${t.clipId} on ${t.track} @ ${timecode(t.atMs)}`,
       ...(groupId ? { group_id: groupId } : {}),
-    }, `Could not split clip ${t.clipId}.`)))
+    }, couldNotBe(nm(t.clipId), 'split'))))
     return results.every((result) => result?.ok)
   }, [cfg, showNote])
 
@@ -320,7 +359,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
           track,
           at_ms: Math.round(laidToEditorialMs(trackItems, c.playheadMs)),
           rationale: 'split (S / Cmd-B)',
-        }, `Could not split track ${track} at the playhead.`)
+        }, SENTENCES.playheadOntoClip)
         continue
       }
       seen.add(track)
@@ -337,7 +376,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     void runUserVerb(
       'edit.fade',
       { ...args, kind: 'both', rationale: `fade ${which} ${ms}ms ${itemId} (context menu)` },
-      `Could not fade clip ${itemId}.`,
+      couldNotBe(nm(itemId), 'faded'),
     )
   }, [])
 
@@ -356,20 +395,20 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       ...args,
       linked: true,
       rationale: `trim ${edge} of ${it.id} to playhead @ ${timecode(atMs)} (context menu)`,
-    }).then((result) => showVerbFailure(result, `Could not trim the linked clip ${edge}.`))
-      .catch(() => showVerbFailure({ ok: false }, `Could not trim the linked clip ${edge}: server unreachable.`))
+    }).then((result) => showVerbFailure(result, SENTENCES.linkedStartNotTrimmed))
+      .catch(() => showVerbFailure({ ok: false }, SENTENCES.linkedStartNotTrimmed))
   }, [cfg, showVerbFailure])
 
   const reverseItem = useCallback((itemId: string) => {
-    void runUserVerb('edit.reverse', { clip: itemId, rationale: `play ${itemId} backward (context menu)` }, `Could not reverse clip ${itemId}.`)
+    void runUserVerb('edit.reverse', { clip: itemId, rationale: `play ${itemId} backward (context menu)` }, couldNotBe(nm(itemId), 'reversed'))
   }, [])
 
   const freezeItem = useCallback((itemId: string) => {
-    void runUserVerb('edit.freeze', { clip: itemId, rationale: `freeze-frame ${itemId} (context menu)` }, `Could not freeze clip ${itemId}.`)
+    void runUserVerb('edit.freeze', { clip: itemId, rationale: `freeze-frame ${itemId} (context menu)` }, couldNotBe(nm(itemId), 'frozen'))
   }, [])
 
   const stabilizeItem = useCallback((itemId: string) => {
-    void runUserVerb('edit.stabilize', { clip: itemId, rationale: `stabilize ${itemId} (context menu)` }, `Could not stabilize clip ${itemId}.`)
+    void runUserVerb('edit.stabilize', { clip: itemId, rationale: `stabilize ${itemId} (context menu)` }, couldNotBe(nm(itemId), 'stabilized'))
   }, [])
 
   const speedItem = useCallback((itemId: string, factor: number) => {
@@ -379,7 +418,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       rationale: factor === 1
         ? `user reset ${itemId} to normal speed (context menu)`
         : `user set ${itemId} speed to ${factor}× (context menu)`,
-    }, `Could not change the speed of clip ${itemId}.`)
+    }, couldNotBe(nm(itemId), 'retimed'))
   }, [])
 
   const crossfadeAdjacent = useCallback((itemId: string) => {
@@ -397,7 +436,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       duration_ms: 500,
       transition: 'dissolve',
       rationale: `crossfade at seam @ ${timecode(atMs)} (context menu)`,
-    }, 'Could not apply the crossfade.')
+    }, SENTENCES.crossfadeNotChanged)
   }, [cfg])
 
   /** Audio verbs accept audio tracks only. The shared resolver refuses a
@@ -412,13 +451,13 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
   const muteItem = useCallback((itemId: string) => {
     const target = audioHalfOf(itemId)
     if (!target) return
-    void runUserVerb('edit.gain', { clip: target, db: MUTE_DB, rationale: `mute clip ${target} (context menu)` }, `Could not mute clip ${target}.`)
+    void runUserVerb('edit.gain', { clip: target, db: MUTE_DB, rationale: `mute clip ${target} (context menu)` }, couldNotBe(nm(target), 'muted'))
   }, [audioHalfOf])
 
   const cleanVoiceItem = useCallback((itemId: string) => {
     const target = audioHalfOf(itemId)
     if (!target) return
-    void runUserVerb('audio.cleanup_voice', { clip: target, rationale: `clean voice on ${target} (context menu)` }, `Could not clean the voice on clip ${target}.`)
+    void runUserVerb('audio.cleanup_voice', { clip: target, rationale: `clean voice on ${target} (context menu)` }, couldNotBe(nm(target), 'cleaned'))
   }, [audioHalfOf])
 
   const blurFacesItem = useCallback((itemId: string, atMs: number) => {
@@ -434,7 +473,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       mode: 'blur',
       at_ms: localMs,
       rationale: `auto-blur faces in ${it.id} @ ${timecode(frameMs)} (context menu)`,
-    }, `Could not blur faces in clip ${it.id}.`)
+    }, couldNotBe(nm(it.id), 'blurred'))
   }, [cfg])
 
   const syncByAudio = useCallback(async () => {
@@ -442,14 +481,14 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     const sel = c.allItems.filter(
       (i) => c.selectedClipIds.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'),
     )
-    if (sel.length < 2) { setSyncNote('Select 2+ media clips to sync.'); window.setTimeout(() => setSyncNote(null), 5000); return }
+    if (sel.length < 2) { setSyncNote(SENTENCES.selectTwoToSync); window.setTimeout(() => setSyncNote(null), 5000); return }
     setSyncNote('Measuring audio sync…')
     const r = await callVerb('edit.multicam_sync', {
       clips: sel.map((i) => i.id),
       rationale: `user: sync ${sel.length} clips by audio`,
     })
     if (!r.ok || !r.result) {
-      setSyncNote(r.error?.message ?? 'could not measure audio sync')
+      setSyncNote(r.error?.message ?? SENTENCES.syncNotMeasured)
       window.setTimeout(() => setSyncNote(null), 6000)
       return
     }
@@ -486,7 +525,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     if (!it || it.kind !== 'video') return
     setSyncNote('Detaching audio…')
     const r = await callVerb('edit.detach_audio', { clip: itemId, rationale: `detach audio from ${itemId} (context menu)` })
-    if (!r.ok) { setSyncNote(r.error?.message ?? 'could not detach audio'); window.setTimeout(() => setSyncNote(null), 6000); return }
+    if (!r.ok) { setSyncNote(r.error?.message ?? SENTENCES.audioNotDetached); window.setTimeout(() => setSyncNote(null), 6000); return }
     const res = r.result as { detached?: boolean; audio_track?: string; reason?: string } | undefined
     setSyncNote(res?.detached
       ? `Audio detached → ${res.audio_track ?? 'a new audio track'}`
@@ -509,27 +548,29 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     const endNeighbour = onTrack.find((i) => i.id !== it.id && i.startMs === endMs)
     const startNeighbour = onTrack.find((i) => i.id !== it.id && i.startMs + i.durMs === it.startMs)
     const atMs = endNeighbour ? endMs : startNeighbour ? it.startMs : null
-    if (atMs === null) { setSyncNote('Need an adjacent video cut for a J/L edit.'); window.setTimeout(() => setSyncNote(null), 6000); return }
+    if (atMs === null) { setSyncNote(SENTENCES.placeVideoBeside); window.setTimeout(() => setSyncNote(null), 6000); return }
     setSyncNote(`Rolling ${kind.toUpperCase()}-cut audio…`)
     const r = await callVerb('edit.split_edit', { at_ms: Math.round(atMs), kind, offset_ms: 200, video_track: it.trackId, rationale: `${kind}-cut at ${timecode(atMs)} (context menu)` })
-    setSyncNote(r.ok ? `${kind.toUpperCase()}-cut applied — audio rolled 200ms` : (r.error?.message ?? 'could not apply split edit'))
+    setSyncNote(r.ok ? `${kind.toUpperCase()}-cut applied.` : (r.error?.message ?? SENTENCES.splitEditNotApplied))
     window.setTimeout(() => setSyncNote(null), 7000)
   }, [cfg])
 
-  const replaceClipSource = useCallback((itemId: string, asset: string) => {
-    void runUserVerb('edit.replace', {
-      target_clip: itemId,
-      asset,
+  const replaceClipSource = useCallback(async (itemId: string, asset: string) => {
+    const project = cfg.current.project
+    const clip = project?.tracks.flatMap((track) => track.clips).find((item) => 'id' in item && item.id === itemId)
+    if (!clip || !('asset' in clip)) return
+    await runUserVerb('edit.replace', {
+      ...await checkedReplaceSourceArgs(clip, asset, project?.assets?.[asset]),
       rationale: `replace ${itemId} source with ${asset} (context menu)`,
-    }, `Could not replace clip ${itemId}.`)
-  }, [])
+    }, couldNotBe(nm(itemId), 'replaced'))
+  }, [cfg])
 
   const fitToFillAdjacent = useCallback(async (itemId: string, asset: string) => {
     const c = cfg.current
     const it = c.allItems.find((i) => i.id === itemId)
     if (!it) return
     const slot = adjacentGapSlot(it, c.allItems)
-    if (!slot) { setSyncNote('No adjacent gap to fill — delete a clip to open one, or use Replace.'); window.setTimeout(() => setSyncNote(null), 6000); return }
+    if (!slot) { setSyncNote(SENTENCES.noGapBeside); window.setTimeout(() => setSyncNote(null), 6000); return }
     setSyncNote('Fitting footage to the gap…')
     const r = await callVerb('edit.fit_to_fill', {
       track: slot.track,
@@ -538,7 +579,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       asset,
       rationale: `fit ${asset} to the ${slot.duration_ms}ms gap @ ${timecode(slot.at_ms)} (context menu)`,
     })
-    if (!r.ok) { setSyncNote(r.error?.message ?? 'could not fit footage to the gap'); window.setTimeout(() => setSyncNote(null), 7000); return }
+    if (!r.ok) { setSyncNote(r.error?.message ?? SENTENCES.gapNotFilled); window.setTimeout(() => setSyncNote(null), 7000); return }
     const speed = (r.result as { speed?: number } | undefined)?.speed
     setSyncNote(speed ? `Filled the gap — speed-fit ${speed.toFixed(2)}×` : 'Filled the gap (speed-fit)')
     window.setTimeout(() => setSyncNote(null), 6000)
@@ -548,7 +589,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     const c = cfg.current
     const sel = c.allItems.filter((i) => c.selectedClipIds.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'))
     if (!isContiguousRun(sel, c.allItems)) {
-      setSyncNote('Select 2+ adjacent clips on ONE track to nest.')
+      setSyncNote(SENTENCES.selectToNest)
       window.setTimeout(() => setSyncNote(null), 6000)
       return
     }
@@ -557,20 +598,20 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       clips: sel.map((i) => i.id),
       rationale: `nest ${sel.length} clips on ${sel[0].trackId} (context menu)`,
     })
-    if (!r.ok) { setSyncNote(r.error?.message ?? 'could not nest the selection'); window.setTimeout(() => setSyncNote(null), 7000); return }
+    if (!r.ok) { setSyncNote(r.error?.message ?? SENTENCES.notNested); window.setTimeout(() => setSyncNote(null), 7000); return }
     const res = r.result as { clip_id?: string; nest_id?: string } | undefined
     if (res?.clip_id) c.onSelect([res.clip_id])
-    setSyncNote(`Nested ${sel.length} clips → ${res?.nest_id ?? 'a nest'}`)
+    setSyncNote(`Nested ${sel.length} clips.`)
     window.setTimeout(() => setSyncNote(null), 6000)
   }, [cfg])
 
   const cutToBeat = useCallback(async () => {
     const c = cfg.current
     const hasBeats = (c.markers ?? []).some((m) => m.label === 'beat')
-    if (!hasBeats) { setSyncNote('Add a music bed with beat markers first (audio.add_music).'); window.setTimeout(() => setSyncNote(null), 6000); return }
+    if (!hasBeats) { setSyncNote(SENTENCES.addBeatsFirst); window.setTimeout(() => setSyncNote(null), 6000); return }
     setSyncNote('Cutting to beat…')
     const r = await callVerb('edit.cut_to_beat', { mode: 'split', rationale: 'user: cut to beat' })
-    if (!r.ok) { setSyncNote(r.error?.message ?? 'could not cut to beat'); window.setTimeout(() => setSyncNote(null), 7000); return }
+    if (!r.ok) { setSyncNote(r.error?.message ?? SENTENCES.beatCutsNotMade); window.setTimeout(() => setSyncNote(null), 7000); return }
     const res = r.result as { cuts?: number[]; beats_used?: number } | undefined
     const n = res?.cuts?.length ?? 0
     setSyncNote(n > 0 ? `Cut to beat: ${n} cut${n === 1 ? '' : 's'} on ${res?.beats_used ?? 0} beats` : 'No new cuts (already on the beats / no clips in range)')
@@ -580,7 +621,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
   const multicamSwitch = useCallback(async () => {
     setSyncNote('Auto-switching multicam…')
     const r = await callVerb('edit.multicam_switch', { rationale: 'user: auto multicam switch' })
-    if (!r.ok) { setSyncNote(r.error?.message ?? 'could not auto-switch'); window.setTimeout(() => setSyncNote(null), 7000); return }
+    if (!r.ok) { setSyncNote(r.error?.message ?? SENTENCES.multicamNotSwitched); window.setTimeout(() => setSyncNote(null), 7000); return }
     const res = r.result as { switches?: number; shots?: unknown[] } | undefined
     const shots = res?.shots?.length ?? 0
     const sw = res?.switches ?? 0
@@ -588,19 +629,22 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     window.setTimeout(() => setSyncNote(null), 7000)
   }, [])
 
-  const applySpeed = useCallback((factor: number) => {
+  const applySpeed = useCallback((factor: number, expectedClipIds?: readonly string[]) => {
     const c = cfg.current
     const sel = c.allItems.filter(
       (i) => c.selectedClipIds.includes(i.id) && (i.kind === 'video' || i.kind === 'audio'),
     )
     if (!sel.length) return
+    // An open speed field belongs to the clips it was drawn for. A selection
+    // changed by an agent must not retarget its unfinished draft.
+    if (expectedClipIds && (sel.length !== expectedClipIds.length || sel.some((item) => !expectedClipIds.includes(item.id)))) return
     sel.forEach((i) => void runUserVerb('edit.speed', {
       clip: i.id,
       factor,
       rationale: factor === 1
         ? `user reset ${i.id} to normal speed`
         : `user set ${i.id} speed to ${factor}× @ ${timecode(i.startMs)}`,
-    }, `Could not change the speed of clip ${i.id}.`))
+    }, couldNotBe(nm(i.id), 'retimed')))
   }, [cfg])
 
   const applyCrossfade = useCallback((seam: Seam, durationMs: number, transition = 'dissolve') => {
@@ -616,7 +660,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
         durationMs > 0
           ? `user crossfade: ${seam.leftId}→${seam.rightId} ${shortDur(durationMs)} ${transition} @ ${timecode(seam.atMs)}`
           : `user crossfade: clear ${seam.leftId}→${seam.rightId} @ ${timecode(seam.atMs)} (back to hard cut)`,
-    }, 'Could not update the crossfade.')
+    }, SENTENCES.crossfadeNotChanged)
     setActiveSeam(null)
   }, [setActiveSeam])
 
@@ -627,6 +671,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     rippleTrimAtPlayhead,
     cleanupEmptyTracks,
     deleteSelection,
+    duplicateClips,
     removeItemById,
     removeTrackById,
     splitItemAt,

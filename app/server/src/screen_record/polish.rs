@@ -39,6 +39,7 @@ pub(super) fn read_bounded_json(
                 format!("cannot read the {label} at {}: {e}", path.display()),
                 format!("reading the {label} JSON failed"),
             )
+            .with_suggested_action(suggested_action)
         })?;
     if bytes.len() as u64 > max_bytes {
         return Err(CutError::new(
@@ -49,7 +50,8 @@ pub(super) fn read_bounded_json(
                 max_bytes / (1024 * 1024)
             ),
             format!("the {label} JSON is too large to process safely"),
-        ));
+        )
+        .with_suggested_action(suggested_action));
     }
     Ok(bytes)
 }
@@ -86,7 +88,7 @@ pub(crate) async fn screen_record_autoedit(
     let track_path = resolve_existing_project_file(
         &dir,
         &a.track,
-        "EventTrack",
+        "recording events file",
         "run screen_record.stop first and pass the returned events path",
     )?;
     let scene_receipt = a
@@ -137,20 +139,22 @@ pub(crate) async fn screen_record_autoedit(
             &serde_json::to_vec_pretty(&plan).map_err(|e| {
                 CutError::new(
                     error_codes::IO,
-                    format!("could not serialize the Recording Scenes EditPlan: {e}"),
-                    "EditPlan serialization failed after applying Recording Scenes",
+                    "could not prepare the Recording Scenes edit",
+                    e.to_string(),
                 )
+                .with_suggested_action("Report this message to support, then try screen_record.autoedit again.")
             })?,
         )
         .map_err(|e| {
             CutError::new(
                 error_codes::IO,
                 format!(
-                    "could not write the Recording Scenes EditPlan to {}: {e}",
+                    "could not write the Recording Scenes edit to {}: {e}",
                     out.display()
                 ),
                 "writing the plan file failed after applying Recording Scenes",
             )
+            .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
         })?;
         summary = format!("{summary}; Recording Scenes replay");
     }
@@ -173,20 +177,22 @@ pub(crate) async fn screen_record_autoedit(
             &serde_json::to_vec_pretty(&plan).map_err(|e| {
                 CutError::new(
                     error_codes::IO,
-                    format!("could not serialize the Studio-patched EditPlan: {e}"),
-                    "EditPlan serialization failed after applying Studio events",
+                    "could not prepare the Studio recording edit",
+                    e.to_string(),
                 )
+                .with_suggested_action("Report this message to support, then try screen_record.autoedit again.")
             })?,
         )
         .map_err(|e| {
             CutError::new(
                 error_codes::IO,
                 format!(
-                    "could not write the Studio-patched EditPlan to {}: {e}",
+                    "could not write the Studio recording edit to {}: {e}",
                     out.display()
                 ),
                 "writing the plan file failed after applying Studio events",
             )
+            .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
         })?;
         if studio_event_count > 0 {
             summary = format!("{summary}; {studio_event_count} Studio camera event(s)");
@@ -219,7 +225,10 @@ pub(super) fn parse_autoedit_config(
         CutError::new(
             error_codes::INVALID_ARGS,
             "screen_record.autoedit config must be an object",
-            "config overrides the recorder EngineConfig by field name",
+            "config is not an object",
+        )
+        .with_suggested_action(
+            "Pass config as an object of settings, or omit it to use the defaults.",
         )
     })?;
     let allowed = [
@@ -240,14 +249,21 @@ pub(super) fn parse_autoedit_config(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown screen_record.autoedit config key '{key}'"),
-            format!("allowed keys: {}", allowed.join(", ")),
-        ));
+            format!("the config contains the unrecognized key '{key}'"),
+        )
+        .with_suggested_action(format!(
+            "Remove '{key}' or use one of these settings: {}.",
+            allowed.join(", ")
+        )));
     }
     let mut merged = serde_json::to_value(record_engine::EngineConfig::default()).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            "could not serialize default recorder EngineConfig",
+            "could not prepare the default recording settings",
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Report this message to support, then try screen_record.autoedit again.",
         )
     })?;
     if let Value::Object(base) = &mut merged {
@@ -261,36 +277,35 @@ pub(super) fn parse_autoedit_config(
             "screen_record.autoedit config has an invalid value",
             e.to_string(),
         )
+        .with_suggested_action("Correct the named config value or omit it to use the default, then call screen_record.autoedit again.")
     })?;
     validate_autoedit_config(&cfg)?;
     Ok(cfg)
 }
 
 pub(super) fn validate_autoedit_config(cfg: &record_engine::EngineConfig) -> Result<(), CutError> {
-    let invalid = |field: &str, cause: String| {
+    let invalid = |field: &str, action: String| {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("screen_record.autoedit config.{field} is invalid"),
-            cause,
+            format!("the supplied {field} value is outside its allowed range"),
         )
+        .with_suggested_action(action)
     };
     if !cfg.max_zoom.is_finite() || !(1.0..=8.0).contains(&cfg.max_zoom) {
         return Err(invalid(
             "max_zoom",
-            "max_zoom must be finite and between 1.0 and 8.0".into(),
+            "Pass max_zoom between 1.0 and 8.0.".into(),
         ));
     }
     if cfg.cursor_window == 0 || cfg.cursor_window > 121 {
         return Err(invalid(
             "cursor_window",
-            "cursor_window must be between 1 and 121 samples".into(),
+            "Pass cursor_window between 1 and 121 samples.".into(),
         ));
     }
     if !cfg.out_fps.is_finite() || !(1.0..=240.0).contains(&cfg.out_fps) {
-        return Err(invalid(
-            "out_fps",
-            "out_fps must be finite and between 1 and 240".into(),
-        ));
+        return Err(invalid("out_fps", "Pass out_fps between 1 and 240.".into()));
     }
     for (field, value) in [
         ("zoom_in_ms", cfg.zoom_in_ms),
@@ -305,7 +320,7 @@ pub(super) fn validate_autoedit_config(cfg: &record_engine::EngineConfig) -> Res
         if value > 60 * 60 * 1000 {
             return Err(invalid(
                 field,
-                "duration tunables must be at most one hour".into(),
+                format!("Pass {field} at most 3600000 milliseconds."),
             ));
         }
     }
@@ -317,7 +332,7 @@ pub(crate) fn plan_cache_tag(plan_path: &Path) -> Result<String, CutError> {
     use sha2::{Digest, Sha256};
     let bytes = read_bounded_json(
         plan_path,
-        "EditPlan",
+        "recording edit plan",
         MAX_EDIT_PLAN_JSON_BYTES,
         "run screen_record.autoedit first to produce the plan",
     )?;
@@ -329,7 +344,7 @@ pub(crate) fn plan_cache_tag(plan_path: &Path) -> Result<String, CutError> {
 pub(super) fn load_plan(plan_path: &Path) -> Result<record_core::EditPlan, CutError> {
     let bytes = read_bounded_json(
         plan_path,
-        "EditPlan",
+        "recording edit plan",
         MAX_EDIT_PLAN_JSON_BYTES,
         "run screen_record.autoedit first to produce the plan",
     )?;
@@ -337,18 +352,19 @@ pub(super) fn load_plan(plan_path: &Path) -> Result<record_core::EditPlan, CutEr
         CutError::new(
             error_codes::INVALID_ARGS,
             format!(
-                "the EditPlan at {} is not valid JSON: {e}",
+                "the recording edit plan at {} is not valid JSON: {e}",
                 plan_path.display()
             ),
-            "the plan file is not a valid Cut recorder EditPlan",
+            "the plan file is not a valid recording edit plan",
         )
+        .with_suggested_action("Run screen_record.autoedit again to make a new plan, then retry.")
     })
 }
 
 pub(super) fn load_events(track_path: &Path) -> Result<record_core::EventTrack, CutError> {
     let bytes = read_bounded_json(
         track_path,
-        "EventTrack",
+        "recording events file",
         MAX_EVENT_TRACK_JSON_BYTES,
         "run screen_record.stop to write events.json first",
     )?;
@@ -356,10 +372,13 @@ pub(super) fn load_events(track_path: &Path) -> Result<record_core::EventTrack, 
         CutError::new(
             error_codes::INVALID_ARGS,
             format!(
-                "the EventTrack at {} is not valid JSON: {e}",
+                "the recording events file at {} is not valid JSON: {e}",
                 track_path.display()
             ),
-            "the events file is not a valid Cut recorder EventTrack",
+            "the events file is not valid recording data",
+        )
+        .with_suggested_action(
+            "Restore the recording events file from a matching backup, or make a new recording.",
         )
     })
 }
@@ -377,19 +396,23 @@ pub fn autoedit(
     let json = serde_json::to_vec_pretty(&plan).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            format!("could not serialize the EditPlan: {e}"),
-            "EditPlan serialization failed",
+            "could not prepare the recording edit plan",
+            e.to_string(),
+        )
+        .with_suggested_action(
+            "Report this message to support, then try screen_record.autoedit again.",
         )
     })?;
     super::cache_output::write(out_plan, &json).map_err(|e| {
         CutError::new(
             error_codes::IO,
             format!(
-                "could not write the EditPlan to {}: {e}",
+                "could not write the recording edit plan to {}: {e}",
                 out_plan.display()
             ),
             "writing the plan file failed",
         )
+        .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
     })?;
     let summary = format!(
         "autoedit: {} zoom keyframe(s), {} click effect(s), {} key-cast chip(s)",
@@ -549,8 +572,11 @@ pub fn mux_raw_with_control(
         let last = tail.lines().last().unwrap_or("ffmpeg failed").to_string();
         return Err(CutError::new(
             error_codes::FFMPEG,
-            format!("raw mux failed: {last}"),
-            "ffmpeg stream-copy of the raw recording failed",
+            "could not prepare the original recording",
+            format!("the recording video and audio could not be combined: {last}"),
+        )
+        .with_suggested_action(
+            "Keep the original recording, check its video and audio files, then try again.",
         ));
     }
     Ok(())

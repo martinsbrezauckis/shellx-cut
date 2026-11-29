@@ -1,13 +1,14 @@
-// KeymapOverlay.tsx — the `?` keyboard-map modal:
-// "`?` | any | keyboard map overlay (modal, --z-modal)").
+// KeymapOverlay.tsx — the `?` keyboard shortcuts list (a shared Dialog).
 // Role: self-contained — listens for `?` globally (ignored while typing in
-// form fields), renders the table grouped by scope, closes on Esc / scrim
-// click / `?` again. Pure view: no verbs, no state mutation.
-// Callers: App.tsx (mounted once). Deps: react + keymap.css only.
+// form fields), draws the table with an area name per row, closes on Esc, the
+// visible Close, a press outside, or `?` again. Pure view: no verbs, no state
+// mutation. Words are plain: what the key does, never the engine's verb name.
+// Callers: App.tsx (mounted once). Deps: the shared Dialog + keymap.css.
 
 import { useEffect, useState } from 'react'
 import { FIXED_KEY_ACTIONS, KEY_ACTIONS, displayBinding, getBinding, isRemapped } from './lib/keymap'
-import { useBlockingOverlay } from './components/overlay/useBlockingOverlay'
+import { Dialog } from './ds/overlays'
+import { isEditableTarget } from './lib/dom'
 import './keymap.css'
 
 /** REMAPPABLE actions: rows DERIVED live from lib/keymap.ts — the single
@@ -17,7 +18,7 @@ function liveRows(): Array<[scope: string, keys: string[], action: string]> {
   return KEY_ACTIONS.map((a) => [
     a.group,
     [getBinding(a.id) + (isRemapped(a.id) ? ' (remapped)' : '')],
-    `${a.label} — remappable in Settings › Keyboard`,
+    a.label,
   ])
 }
 
@@ -29,46 +30,48 @@ const ROWS: Array<[scope: string, keys: string[], action: string]> = [
   ['global', ['Home', 'End'], 'playhead to start / end'],
   ['global', ['+', '−', 'Ctrl/Cmd+=', 'Ctrl/Cmd+−'], 'timeline zoom in / out (anchor playhead)'],
   ['global', ['Shift+Z'], 'fit the whole timeline to the window'],
-  ['global', ['Ctrl/Cmd+B'], 'edit.split at playhead (fixed twin of the remappable split key)'],
-  ['global', ['Del'], 'ripple-delete selected clip (close the gap)'],
-  ['global', ['Alt+Del', 'Shift+Del'], 'lift-delete selected clip (leave the gap)'],
+  ['global', ['Ctrl/Cmd+B'], 'Split the clip at the playhead (a second key for Split)'],
+  ['global', ['Del'], 'Delete the selected clip and close the gap'],
+  ['global', ['Alt+Del', 'Shift+Del'], 'Delete the selected clip and leave a gap'],
   ['global', ['Ctrl/Cmd+click'], 'add / remove a clip from the selection'],
   ['global', ['drag empty lane', 'Shift+drag'], 'marquee select the clips inside the rectangle / add them to the selection'],
-  ['global', ['drag a clip'], 'move it as Overwrite: replaces what is under it, nothing else moves'],
-  ['global', ['Alt+drag a clip'], 'move it as Insert: pushes the rest of every track right'],
+  ['global', ['drag a clip'], 'Move it as Overwrite: it replaces what is under it, nothing else moves'],
+  ['global', ['Alt+drag a clip'], 'Move it as Insert: it pushes everything after it to the right'],
   ['global', ['Ctrl/Cmd+A'], 'select all clips (then delete / speed / grade as one)'],
-  ['global', ['Ctrl/Cmd+T'], 'default transition (500ms dissolve) at the selected / nearest cut'],
-  ['global', ['Ctrl/Cmd+Alt+V'], 'paste ATTRIBUTES of the copied clip onto the selection (dialog)'],
-  ['global', ['Alt+←', 'Alt+→'], 'SLIP the selected clip ±1 frame (Shift+Alt = ±10) — content shifts, position stays'],
-  ['global', ['Ctrl/Cmd+Z'], 'undo — step back one edit (project.undo)'],
-  ['global', ['Ctrl/Cmd+Shift+Z', 'Ctrl/Cmd+Y'], 'redo — step forward one edit (project.redo)'],
-  ['global', ['Ctrl/Cmd+S'], 'project.save'],
-  ['global', ['R'], 'focus review rail'],
-  ['global', ['\\'], 'collapse / expand review rail'],
-  ['rail', ['j', 'k'], 'op cursor down / up'],
-  ['rail', ['x'], 'undo current operation'],
-  ['rail', ['Enter'], 'seek playhead to op location'],
-  ['any', ['Esc'], 'clear selection / leave rail / close overlay'],
-  ['any', ['?'], 'this keyboard map'],
+  ['global', ['Ctrl/Cmd+T'], 'Add the default transition (a half-second dissolve) at the selected or nearest cut'],
+  ['global', ['Ctrl/Cmd+Alt+V'], 'Paste the copied clip\'s settings onto the selected clips (opens a choice)'],
+  ['global', ['Alt+←', 'Alt+→'], 'Slip the selected clip by 1 frame (Shift+Alt: 10 frames): the picture moves, the clip stays in place'],
+  ['global', ['Ctrl/Cmd+Z'], 'Undo the last edit'],
+  ['global', ['Ctrl/Cmd+Shift+Z', 'Ctrl/Cmd+Y'], 'Redo the edit you undid'],
+  ['global', ['Ctrl/Cmd+S'], 'Save the project'],
+  ['global', ['R'], 'Go to the Edit history panel'],
+  ['global', ['\\'], 'Show or hide the tools and history rail'],
+  ['rail', ['j', 'k'], 'Move down or up the edit list'],
+  ['rail', ['x'], 'Undo the selected edit'],
+  ['rail', ['Enter'], 'Go to where the selected edit happened'],
+  ['any', ['Esc'], 'Clear the selection, leave the rail, or close what is open'],
+  ['any', ['?'], 'Open or close this list'],
 ]
 
 function fixedRows(): Array<[scope: string, keys: string[], action: string]> {
   return FIXED_KEY_ACTIONS.map((action) => [
     action.group,
     [displayBinding(action.binding)],
-    `${action.label} — fixed app${action.group === 'recording' ? ' / OS' : ''} shortcut`,
+    action.group === 'recording' ? `${action.label} (works in other apps too)` : action.label,
   ])
 }
+
+/** What the person reads for a scope: an area of the app, not a code name. */
+const AREA: Record<string, string> = { global: 'Everywhere', any: 'Everywhere', rail: 'Edit history' }
+const areaOf = (scope: string): string => AREA[scope] ?? `${scope.slice(0, 1).toUpperCase()}${scope.slice(1)}`
 
 export default function KeymapOverlay() {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
-  const overlay = useBlockingOverlay<HTMLDivElement>(close, open)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return
+      if (isEditableTarget(e.target)) return
       if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault()
         setOpen((o) => !o)
@@ -80,36 +83,27 @@ export default function KeymapOverlay() {
 
   if (!open) return null
   return (
-    <div className="km__scrim" onMouseDown={overlay.onScrimMouseDown}>
-      <div
-        ref={overlay.dialogRef}
-        className="km"
-        role="dialog"
-        aria-modal="true"
-        aria-label="keyboard map"
-        data-cut-keymap=""
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-      >
-        <div className="km__title">
-          Keyboard map
-          <span className="km__hint">every shortcut dispatches a public verb</span>
-        </div>
-        <div className="km__rows">
-          {[...liveRows(), ...fixedRows(), ...ROWS].map(([scope, keys, action], i) => (
-            <div className="km__row" key={i}>
-              <span className={`km__scope km__scope--${scope}`}>{scope}</span>
-              <span className="km__keys">
-                {keys.map((k) => (
-                  <kbd key={k}>{k}</kbd>
-                ))}
-              </span>
-              <span className="km__action">{action}</span>
-            </div>
-          ))}
-        </div>
+    <Dialog
+      size="md"
+      title="Keyboard shortcuts"
+      description="Change a key in Settings > Keyboard. Keys marked (remapped) are yours."
+      onClose={close}
+      closeProps={{ 'data-cut-shortcuts-close': '' }}
+      data-cut-keymap=""
+    >
+      <div className="km__rows">
+        {[...liveRows(), ...fixedRows(), ...ROWS].map(([scope, keys, action], i) => (
+          <div className="km__row" key={i}>
+            <span className={`km__scope km__scope--${scope}`}>{areaOf(scope)}</span>
+            <span className="km__keys">
+              {keys.map((k) => (
+                <kbd key={k} className="ds-kbd">{k}</kbd>
+              ))}
+            </span>
+            <span className="km__action">{action}</span>
+          </div>
+        ))}
       </div>
-    </div>
+    </Dialog>
   )
 }

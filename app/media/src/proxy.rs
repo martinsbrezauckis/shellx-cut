@@ -203,9 +203,10 @@ fn validate_proxy_output(path: &Path) -> Result<(), CutError> {
     if !metadata.file_type().is_file() {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            format!("proxy output is not a regular file: {}", path.display()),
-            "proxy cache entries must be completed regular files",
-        ));
+            format!("The preview copy is not a regular file: {}", path.display()),
+            "the preview copy is not a completed regular file",
+        )
+        .with_suggested_action("Call project.cache_preview for this file and follow its repair step, then rebuild the preview copy.") );
     }
     let probe = crate::probe(path)?;
     if probe.kind != crate::probe::kinds::VIDEO
@@ -219,7 +220,7 @@ fn validate_proxy_output(path: &Path) -> Result<(), CutError> {
                 "expected a {PROXY_WIDTH}x{PROXY_HEIGHT} video proxy; ffprobe reported kind={}, width={:?}, height={:?}",
                 probe.kind, probe.width, probe.height
             ),
-        ));
+        ).with_suggested_action("call project.cache_preview for this asset and follow its repair step; rebuild an owned proxy with project.cache_rebuild"));
     }
     Ok(())
 }

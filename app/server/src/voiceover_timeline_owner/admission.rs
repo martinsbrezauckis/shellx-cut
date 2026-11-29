@@ -51,7 +51,10 @@ pub(crate) fn admit(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "voiceover request_id must contain 1 to 128 characters",
-            "the request identity is required for a future durable take commit",
+            "the request id is empty or longer than 128 characters",
+        )
+        .with_suggested_action(
+            "Pass a new request_id of 1 to 128 characters to voiceover.start.",
         ));
     }
     if request.expected_revision != current_revision {
@@ -69,15 +72,19 @@ pub(crate) fn admit(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("audio track '{}' no longer exists", request.audio_track),
-            "voiceover must target one current audio track",
+            "the selected audio track is no longer in the project",
+        )
+        .with_suggested_action(
+            "Choose a current audio track from project.state and start the take again.",
         )
     })?;
     if track.kind != TrackKind::Audio {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("track '{}' is not an audio track", request.audio_track),
-            "voiceover clips can only be placed on an audio track",
-        ));
+            "the selected track is not an audio track",
+        )
+        .with_suggested_action("Choose an unlocked audio track and start the take again."));
     }
     if track.locked {
         return Err(CutError::new(
@@ -93,7 +100,8 @@ pub(crate) fn admit(
                 error_codes::INVALID_ARGS,
                 "voiceover Out must be after In",
                 format!("received In {in_ms}ms and Out {out_ms}ms"),
-            ));
+            )
+            .with_suggested_action("Move Out after In, then start the voiceover again."));
         }
     }
     Ok(AcceptedVoiceoverTimeline {

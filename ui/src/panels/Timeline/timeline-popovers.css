@@ -1,0 +1,91 @@
+/* panels/Timeline/timeline-popovers.css — what is left of the timeline's menu, popover and dialog styling.
+   The clip, lane, gap, track and marker menus, the Automate menu, the crossfade and trim popovers and the paste-attributes
+   dialog are the shared components (ui/src/ds/overlays) and draw nothing here. What stays:
+   - the `tl-ctx` shell (backdrop, surface, item, label, separator), used by the context menus of Assets, Preview, Projects and
+     the Record composition menu through components/ContextMenuFrame.tsx until those packages move (wave 3 deletes it);
+   - the few rows the timeline's own content needs inside the shared surfaces (marker colour swatches, rename and note rows,
+     custom speed row, trim steppers, the dialog's checkbox list, the crossfade note).
+   Every value is a token (npm run check:tokens). Part of the former timeline.css; imported last. */
+
+/* ---- The context-menu shell the other packages still use ------------------------------------------------ */
+.tl-ctx-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+}
+.tl-ctx {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 1);
+  min-width: calc(var(--space-7) * 3);
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  /* A tall menu never exceeds the viewport: it scrolls inside itself and its caller clamps top and left. */
+  max-height: calc(100vh - var(--space-4));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  /* WKWebView can strand a menu at an entrance keyframe's opacity:0 when one menu replaces another in one React batch. */
+  animation: none;
+}
+.tl-ctx__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1_5) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: var(--type-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.tl-ctx__item:hover { background: var(--surface-3); }
+.tl-ctx__item--danger { color: var(--err); }
+.tl-ctx__item--danger:hover { background: var(--err-bg); }
+.tl-ctx__item:disabled { color: var(--disabled-ink); cursor: not-allowed; }
+.tl-ctx__item:disabled:hover { background: transparent; }
+.tl-ctx__sep { display: block; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--hairline-2); }
+.tl-ctx__label {
+  padding: var(--space-1) var(--space-3) var(--space-0_5);
+  font: var(--type-micro);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+/* ---- Rows the timeline's content needs inside the shared menu ------------------------------------------- */
+/* Marker menu: rename and note rows (a field with its confirm button) and the colour swatches. */
+.tl-ctx__rename { display: flex; align-items: flex-start; gap: var(--space-1_5); }
+.tl-ctx__rename > :first-child { flex: 1 1 auto; min-width: 0; }
+.tl-ctx__note { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1_5); align-items: start; }
+.tl-ctx__swatches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
+.tl-ctx__swatch {
+  flex: none; box-sizing: border-box; width: var(--space-4); height: var(--space-4); min-height: var(--space-4); padding: 0;
+  border: 1px solid transparent; border-radius: var(--radius-round);
+  cursor: pointer;
+}
+.tl-ctx__swatch:hover { transform: scale(1.15); }
+.tl-ctx__swatch--active { border-color: var(--ink); }
+.tl-ctx__swatch--none { background: transparent; border: 1px dashed var(--ink-3); }
+
+/* Custom speed row of the clip menu: the field and its Apply button. */
+.tl-ctx__speed-editor { display: flex; align-items: flex-start; gap: var(--space-1_5); }
+.tl-ctx__speed-editor > :first-child { flex: 1 1 auto; min-width: 0; }
+
+/* Trim popover: one row per trim (label, four steppers). */
+.tl-trimpop__row { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1); border-radius: var(--radius-sm); }
+.tl-trimpop__row:hover { background: var(--surface-3); }
+.tl-trimpop__label { flex: 1; font: var(--type-ui); color: var(--ink); white-space: nowrap; }
+.tl-trimpop__btns { display: flex; gap: var(--space-1); }
+
+/* Paste-attributes dialog: the five checkboxes; the crossfade popover's note. */
+.tl-pa__list { display: flex; flex-direction: column; gap: var(--space-1_5); }
+.tl-xfade-pop__note { margin: var(--space-1_5) 0 0; font: var(--type-caption); color: var(--ink-3); }

@@ -46,7 +46,7 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Scoped to a single `doctor::scan()` call so `ffmpeg_cards`, `gpu_encode_card`,
+/// Scoped to a single `doctor::scan()` call so `ffmpeg_cards_with_pool`, `gpu_encode_card_with_pool`,
 /// and `ffmpeg_selection_using` never probe the same binary multiple times, while
 /// every explicit re-scan still probes cleanly without cross-scan staleness.
 pub(super) struct FfmpegScanPool {

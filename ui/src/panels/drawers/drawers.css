@@ -1,0 +1,52 @@
+/* The drawers and left-panel surfaces of wp15a (Find media, Find moment, Sequence index, Music bed, Clips,
+   Autopilot, Assemble, Recipes, Comments). Tokens only; every control comes from the shared layer. */
+
+/* A surface that fills the Find tab / a drawer body. */
+.dr-embed { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; flex-direction: column; background: var(--surface); overflow: hidden; }
+.dr-embed__body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-4); }
+.dr-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: var(--space-4); }
+.dr-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+.dr-field { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.dr-field__label { font: var(--type-caption-strong); color: var(--ink-2); }
+.dr-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; }
+.dr-row > * { flex: 1 1 8rem; min-width: 0; }
+.dr-note { margin: 0; font: var(--type-caption); color: var(--ink-3); }
+.dr-select {
+  appearance: none;
+  width: 100%;
+  min-height: var(--control-md);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: var(--type-control);
+}
+.dr-select:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: 1px; }
+.dr-select:disabled { opacity: var(--opacity-disabled); }
+
+/* A group of controls with a form above its reason line (the line is drawn at the end by linePlace="end"). */
+.dr-group { display: flex; flex-direction: column; gap: var(--space-3); }
+
+.dr-folder { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.dr-folder__label { font: var(--type-caption-strong); color: var(--ink-2); }
+.dr-folder__note { font: var(--type-caption); color: var(--ink-3); }
+
+.dr-link { color: var(--ink-2); font: var(--type-caption); text-decoration: underline; }
+.dr-link:hover { color: var(--ink); }
+
+/* Result rows of Find media. */
+.dr-hits { display: flex; flex: none; flex-direction: column; gap: var(--space-2); }
+.dr-hit { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface-2); }
+.dr-hit__main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.dr-hit__title { font: var(--type-ui-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-hit__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.dr-hit__credit { font: var(--type-caption); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dr-val { font: var(--type-mono-micro); font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0; color: var(--ink-2); }
+.dr-result { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--green-line); border-radius: var(--radius-md); background: var(--green-bg); }
+.dr-result__head { font: var(--type-ui-strong); color: var(--ink); }
+.dr-result__grid { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); margin: 0; font: var(--type-caption); }
+.dr-result__grid dt { color: var(--ink-3); }
+.dr-result__grid dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; }

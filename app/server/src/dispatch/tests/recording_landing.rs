@@ -1,0 +1,769 @@
+//! A finished polished recording is ONE history step in every row: camera off,
+//! in the picture, or on its own track; a new empty project or one with clips
+//! and edits; with or without the take's events, clip markers, microphone and
+//! system sound. One Undo gives back the timeline from before the recording,
+//! one Redo the landed one, Restore this point reaches both, and the step
+//! replays after a reopen. Each row prints `LANDED <row> <state>` so the landed
+//! state can be compared with an earlier build.
+use super::super::dispatch;
+use super::test_actor;
+use crate::state::AppState;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Camera {
+    Off,
+    InPicture,
+    OwnTrack,
+}
+
+fn ffmpeg(inputs: &[&str], out: &Path) {
+    let mut command = std::process::Command::new("ffmpeg");
+    command.args(["-nostats", "-loglevel", "error"]);
+    for input in inputs {
+        command.args(["-f", "lavfi", "-i", input]);
+    }
+    if out.extension().is_some_and(|e| e == "mp4") {
+        command.args(["-pix_fmt", "yuv420p"]);
+    }
+    let status = command.arg("-y").arg(out).status().unwrap();
+    assert!(status.success(), "ffmpeg fixture {}", out.display());
+}
+
+const CAPTURE_ID: &str = "cap_landing";
+const CAMERA_ID: &str = "camera_landing";
+
+/// The capture folder a finished recording leaves behind.
+fn capture(project_dir: &Path, camera: Camera, extras: bool) -> (PathBuf, PathBuf, PathBuf) {
+    use sha2::{Digest, Sha256};
+    let dir = crate::screen_record::screen_record_cache_dir(project_dir)
+        .unwrap()
+        .join(CAPTURE_ID);
+    std::fs::create_dir_all(dir.join("camera")).unwrap();
+    let source = dir.join("source.mp4");
+    ffmpeg(&["testsrc=size=320x240:rate=30:duration=3"], &source);
+    if extras {
+        ffmpeg(
+            &["sine=frequency=330:duration=3:sample_rate=48000"],
+            &dir.join("mic.wav"),
+        );
+        ffmpeg(
+            &["sine=frequency=440:duration=5:sample_rate=48000"],
+            &dir.join("system.wav"),
+        );
+        std::fs::write(
+            dir.join("system-audio.json"),
+            br#"{"schema":"shellx-cut/system-audio-timing/1","first_packet_offset_ms":400}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("events.json"), b"[]").unwrap();
+        let mut lines = String::new();
+        for (index, (t_ms, label)) in [(750u64, "Step 1"), (2_200, "Step 2")].iter().enumerate() {
+            let event = json!({"logical_ts": index + 1, "t_ms": t_ms, "source": "recording", "kind": "marker", "label": label});
+            lines.push_str(
+                &json!({"version": 1, "logical_ts": index + 1, "event": event}).to_string(),
+            );
+            lines.push('\n');
+        }
+        std::fs::write(dir.join("studio-events.jsonl"), lines).unwrap();
+    }
+    if camera != Camera::Off {
+        let video = dir.join("camera/camera.mp4");
+        ffmpeg(&["color=c=red:size=320x240:rate=30:duration=1"], &video);
+        let hash = format!("{:x}", Sha256::digest(std::fs::read(&video).unwrap()));
+        std::fs::write(dir.join("project.json"), serde_json::to_vec(&json!({
+            "source_video": source.display().to_string(),
+            "camera_artifact": {"schema":"shellx-record/camera-artifact/1", "capture_id":CAPTURE_ID, "artifact_id":CAMERA_ID, "video":"camera/camera.mp4", "clock":{"first_frame_offset_ms":500,"end_frame_offset_ms":1500}, "media":{"width":320,"height":240,"fps_num":30,"fps_den":1,"frame_count":30,"duration_ms":1000,"sha256":hash}, "terminal_state":"complete"}
+        })).unwrap()).unwrap();
+    }
+    let plan = dir.join("plan.json");
+    std::fs::write(
+        &plan,
+        serde_json::to_vec(&record_core::EditPlan::empty(320, 240, 3000, 30.0)).unwrap(),
+    )
+    .unwrap();
+    (dir, source, plan)
+}
+
+fn polish_args(source: &Path, plan: &Path, camera: Camera) -> Value {
+    let mut args = json!({"source": source, "plan": plan});
+    match camera {
+        Camera::Off => {}
+        Camera::InPicture => args["camera"] = json!("baked"),
+        Camera::OwnTrack => args["camera"] = json!("separate"),
+    }
+    args
+}
+
+async fn call(state: &AppState, verb: &str, args: Value) -> Value {
+    let reply = dispatch(state, verb, args, test_actor()).await;
+    assert!(reply.ok, "{verb}: {:?}", reply.error);
+    reply.result.unwrap_or_default()
+}
+
+async fn settle(state: &AppState) {
+    use crate::jobs::JobState;
+    let busy = |state: &AppState| {
+        state
+            .jobs
+            .list()
+            .iter()
+            .any(|job| matches!(job.state, JobState::Queued | JobState::Running))
+    };
+    for _ in 0..1200 {
+        if !busy(state) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("jobs did not finish");
+}
+
+async fn new_project(root: &Path, existing: bool) -> (AppState, PathBuf) {
+    let state = AppState::new();
+    call(
+        &state,
+        "project.create",
+        json!({"name": "landing", "dir": root.join("landing.cutproj")}),
+    )
+    .await;
+    if existing {
+        let older = root.join("older.mp4");
+        ffmpeg(
+            &[
+                "testsrc2=size=640x360:rate=25:duration=2",
+                "sine=frequency=220:duration=2",
+            ],
+            &older,
+        );
+        call(&state, "media.import", json!({"path": older})).await;
+        settle(&state).await;
+        call(
+            &state,
+            "edit.add_marker",
+            json!({"at_ms": 100, "label": "older edit"}),
+        )
+        .await;
+    }
+    let dir = state.project.read().await.as_ref().unwrap().dir.clone();
+    (state, dir)
+}
+
+/// Tracks, clips, markers, takes and the project format.
+async fn timeline(state: &AppState) -> String {
+    let guard = state.project.read().await;
+    let project = &guard.as_ref().unwrap().project;
+    let mut value = cut_core::timeline_snapshot(project).args;
+    value["format"] = json!([
+        project.settings.width,
+        project.settings.height,
+        project.settings.fps
+    ]);
+    value.to_string()
+}
+
+async fn history(state: &AppState) -> (Vec<String>, usize) {
+    let guard = state.project.read().await;
+    let store = guard.as_ref().unwrap();
+    (store.undo_history.clone(), store.undo_pos)
+}
+
+async fn landed_state(state: &AppState, root: &Path) -> String {
+    let guard = state.project.read().await;
+    let project = &guard.as_ref().unwrap().project;
+    let assets: Vec<(String, String)> = project
+        .assets
+        .iter()
+        .map(|(id, asset)| (id.clone(), asset.path.clone()))
+        .collect();
+    let mut value = cut_core::timeline_snapshot(project).args;
+    value["format"] = json!([
+        project.settings.width,
+        project.settings.height,
+        project.settings.fps
+    ]);
+    value["assets"] = json!(assets);
+    value
+        .to_string()
+        .replace(&root.display().to_string(), "<root>")
+}
+
+fn on_big_stack(test: impl std::future::Future<Output = ()> + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test)
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn row(camera: Camera, existing: bool, extras: bool) {
+    on_big_stack(async move {
+        let name = format!(
+            "{camera:?}/{}/{}",
+            if existing { "existing" } else { "empty" },
+            if extras { "events+sound" } else { "plain" }
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, existing).await;
+        let (_capture, source, plan) = capture(&dir, camera, extras);
+        let before = timeline(&state).await;
+        let (before_ids, _) = history(&state).await;
+        let reply = call(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, camera),
+        )
+        .await;
+        settle(&state).await;
+        eprintln!("LANDED {name} {}", landed_state(&state, &root).await);
+        let landed = timeline(&state).await;
+        assert_ne!(landed, before, "{name}: the recording landed");
+        assert_eq!(
+            reply["camera_clip_id"].is_string(),
+            camera != Camera::Off,
+            "{name}: {reply}"
+        );
+        if extras {
+            assert!(reply["system_clip_id"].is_string(), "{name}: {reply}");
+            assert_eq!(reply["clip_markers_added"], 2, "{name}: {reply}");
+            assert_eq!(
+                state
+                    .project
+                    .read()
+                    .await
+                    .as_ref()
+                    .unwrap()
+                    .project
+                    .recordings
+                    .len(),
+                1,
+                "{name}"
+            );
+        }
+
+        // Every import job the landing started says the recording places
+        // its file, never "never placed automatically".
+        let reasons: Vec<String> = state
+            .jobs
+            .list()
+            .into_iter()
+            .filter(|job| job.kind == "import_chain")
+            .filter_map(|job| job.result)
+            .filter(|result| result["placement"]["placed"] == json!(false))
+            .map(|result| {
+                result["placement"]["reason"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        let expected = 1 + usize::from(camera != Camera::Off) + usize::from(extras);
+        assert_eq!(reasons.len(), expected, "{name}: {reasons:?}");
+        assert!(
+            reasons
+                .iter()
+                .all(|reason| reason.contains("the recording places it on the timeline itself")),
+            "{name}: {reasons:?}"
+        );
+
+        // Exactly one new history step, named in plain words.
+        let (ids, pos) = history(&state).await;
+        assert_eq!(
+            ids.len(),
+            before_ids.len() + 1,
+            "{name}: one history step, got {ids:?} after {before_ids:?}"
+        );
+        assert_eq!(
+            &ids[..before_ids.len()],
+            &before_ids[..],
+            "{name}: older history kept"
+        );
+        assert_eq!(pos, ids.len() - 1);
+        {
+            let guard = state.project.read().await;
+            let ops = guard.as_ref().unwrap().log.read_all().unwrap();
+            let op = ops.iter().find(|op| op.op_id == ids[pos]).unwrap();
+            assert_eq!(
+                (op.verb.as_str(), op.rationale.as_deref()),
+                ("edit.insert", Some("Recording added")),
+                "{name}"
+            );
+            // The real step count stays within the 16 the replay cap is
+            // derived from (the cap itself is 64).
+            let steps = op
+                .effects
+                .iter()
+                .find_map(|effect| effect.detail.get("recording_landing"))
+                .and_then(|detail| detail["steps"].as_array())
+                .map(Vec::len)
+                .unwrap();
+            eprintln!("LANDING-STEPS {name} {steps}");
+            assert!((1..=16).contains(&steps), "{name}: {steps} steps");
+        }
+
+        // One Undo gives back the timeline before; Assets and files stay.
+        call(&state, "project.undo", json!({})).await;
+        let mut undone = timeline(&state).await;
+        if !existing {
+            // The adopted first-clip format is project metadata, as for any first import.
+            undone = undone.replace("\"format\":[320,240,30.0]", "\"format\":[1920,1080,30.0]");
+        }
+        assert_eq!(
+            undone, before,
+            "{name}: one undo removes the whole recording"
+        );
+        {
+            let guard = state.project.read().await;
+            let assets = &guard.as_ref().unwrap().project.assets;
+            for key in ["asset_id", "camera_asset_id"] {
+                if let Some(id) = reply[key].as_str() {
+                    assert!(assets.contains_key(id), "{name}: {key} stays in Assets");
+                }
+            }
+        }
+        assert!(source.exists() && PathBuf::from(reply["baked"].as_str().unwrap()).exists());
+        call(&state, "project.redo", json!({})).await;
+        assert_eq!(
+            timeline(&state).await,
+            landed,
+            "{name}: one redo restores all of it"
+        );
+
+        // Restore this point, before and after the recording.
+        call(&state, "project.revert", json!({"to": ids[pos - 1]})).await;
+        let reverted = timeline(&state).await;
+        assert!(
+            !reverted.contains(&reply["asset_id"].to_string()),
+            "{name}: revert before"
+        );
+        call(&state, "project.revert", json!({"to": ids[pos]})).await;
+        assert_eq!(timeline(&state).await, landed, "{name}: revert after");
+
+        // Save, close, reopen: the same state and the same single step.
+        let history_live = history(&state).await;
+        call(&state, "project.close", json!({})).await;
+        let reopened = AppState::new();
+        call(&reopened, "project.open", json!({"path": dir})).await;
+        assert_eq!(
+            timeline(&reopened).await,
+            landed,
+            "{name}: replay after reopen"
+        );
+        assert_eq!(
+            history(&reopened).await,
+            history_live,
+            "{name}: history after reopen"
+        );
+        call(&reopened, "project.undo", json!({})).await;
+        let reopened_undone = timeline(&reopened).await;
+        assert!(
+            !reopened_undone.contains(&reply["asset_id"].to_string()),
+            "{name}: undo after reopen"
+        );
+        settle(&reopened).await;
+    });
+}
+
+#[test]
+fn recording_landing_camera_off_empty_plain() {
+    row(Camera::Off, false, false);
+}
+#[test]
+fn recording_landing_camera_off_empty_events_and_sound() {
+    row(Camera::Off, false, true);
+}
+#[test]
+fn recording_landing_camera_off_existing_plain() {
+    row(Camera::Off, true, false);
+}
+#[test]
+fn recording_landing_camera_off_existing_events_and_sound() {
+    row(Camera::Off, true, true);
+}
+#[test]
+fn recording_landing_camera_in_picture_empty_plain() {
+    row(Camera::InPicture, false, false);
+}
+#[test]
+fn recording_landing_camera_in_picture_empty_events_and_sound() {
+    row(Camera::InPicture, false, true);
+}
+#[test]
+fn recording_landing_camera_in_picture_existing_plain() {
+    row(Camera::InPicture, true, false);
+}
+#[test]
+fn recording_landing_camera_in_picture_existing_events_and_sound() {
+    row(Camera::InPicture, true, true);
+}
+#[test]
+fn recording_landing_camera_own_track_empty_plain() {
+    row(Camera::OwnTrack, false, false);
+}
+#[test]
+fn recording_landing_camera_own_track_empty_events_and_sound() {
+    row(Camera::OwnTrack, false, true);
+}
+#[test]
+fn recording_landing_camera_own_track_existing_plain() {
+    row(Camera::OwnTrack, true, false);
+}
+#[test]
+fn recording_landing_camera_own_track_existing_events_and_sound() {
+    row(Camera::OwnTrack, true, true);
+}
+
+/// The own camera track the landing would use, created and locked first, so
+/// the camera step fails after the screen clip was staged.
+#[test]
+fn recording_landing_failed_camera_placement_leaves_no_step() {
+    on_big_stack(async {
+        use sha2::{Digest, Sha256};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, true).await;
+        let (capture_dir, source, plan) = capture(&dir, Camera::OwnTrack, true);
+        // The camera track identity: schema, capture and artifact ids (camera_foundation).
+        let identity = [
+            b"shellx-record/camera-artifact/1".as_slice(),
+            &[0],
+            CAPTURE_ID.as_bytes(),
+            &[0],
+            CAMERA_ID.as_bytes(),
+        ]
+        .concat();
+        let digest = format!("{:x}", Sha256::digest(identity));
+        let track = format!("Camera_{}", &digest[..32]);
+        call(
+            &state,
+            "edit.add_track",
+            json!({"kind": "video", "id": track}),
+        )
+        .await;
+        call(
+            &state,
+            "edit.track_lock",
+            json!({"track": track, "on": true}),
+        )
+        .await;
+        let before = timeline(&state).await;
+        let before_history = history(&state).await;
+        let reply = dispatch(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+            test_actor(),
+        )
+        .await;
+        let error = reply
+            .error
+            .expect("the locked camera track refuses the recording");
+        assert_eq!(error.code, cut_core::error_codes::CONFLICT, "{error:?}");
+        assert!(
+            error.message.contains("Nothing was added to the timeline"),
+            "{error:?}"
+        );
+        assert!(
+            error.message.contains(&capture_dir.display().to_string()),
+            "{error:?}"
+        );
+        assert!(
+            error.cause.contains("is locked"),
+            "the cause stays the lock's own: {error:?}"
+        );
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        settle(&state).await;
+        assert_eq!(timeline(&state).await, before, "no partial timeline change");
+        assert_eq!(history(&state).await, before_history, "no history step");
+        assert!(source.exists() && capture_dir.join("camera/camera.mp4").exists());
+    });
+}
+
+/// A missing camera video refuses before anything is prepared.
+#[test]
+fn recording_landing_missing_camera_file_leaves_no_step() {
+    on_big_stack(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, false).await;
+        let (capture_dir, source, plan) = capture(&dir, Camera::OwnTrack, false);
+        std::fs::remove_file(capture_dir.join("camera/camera.mp4")).unwrap();
+        let before = timeline(&state).await;
+        let before_history = history(&state).await;
+        let reply = dispatch(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+            test_actor(),
+        )
+        .await;
+        let error = reply.error.expect("a missing camera video refuses");
+        assert!(
+            !error.cause.is_empty() && error.suggested_action.is_some(),
+            "{error:?}"
+        );
+        settle(&state).await;
+        assert_eq!(timeline(&state).await, before);
+        assert_eq!(history(&state).await, before_history);
+    });
+}
+
+/// An edit made while the recording's files are prepared is its own earlier
+/// step and survives an Undo of the recording.
+#[test]
+fn recording_landing_keeps_an_edit_made_during_preparation() {
+    on_big_stack(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, false).await;
+        let (capture_dir, source, plan) = capture(&dir, Camera::OwnTrack, true);
+        let system = capture_dir.join("system.wav").canonicalize().unwrap();
+        crate::dispatch::media::delay_probe_of(
+            system.clone(),
+            std::time::Duration::from_millis(2_500),
+        );
+        let before_history = history(&state).await;
+        let polish = dispatch(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+            test_actor(),
+        );
+        let edit = async {
+            for _ in 0..600 {
+                let registered = state
+                    .project
+                    .read()
+                    .await
+                    .as_ref()
+                    .unwrap()
+                    .project
+                    .assets
+                    .values()
+                    .any(|a| Path::new(&a.path) == system);
+                if registered {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let on_timeline = state
+                .project
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .project
+                .tracks
+                .iter()
+                .any(|t| !t.clips.is_empty());
+            assert!(
+                !on_timeline,
+                "the timeline is untouched while the recording is prepared"
+            );
+            call(
+                &state,
+                "edit.add_marker",
+                json!({"at_ms": 1_000, "label": "made meanwhile"}),
+            )
+            .await;
+        };
+        let (reply, ()) = tokio::join!(polish, edit);
+        assert!(reply.ok, "{:?}", reply.error);
+        settle(&state).await;
+        let (ids, _) = history(&state).await;
+        assert_eq!(
+            ids.len(),
+            before_history.0.len() + 2,
+            "the edit and the recording are two steps"
+        );
+        call(&state, "project.undo", json!({})).await;
+        let after_undo = timeline(&state).await;
+        assert!(
+            after_undo.contains("made meanwhile"),
+            "the edit survives undo of the recording"
+        );
+        assert!(
+            !after_undo.contains("\"clips\":[{"),
+            "the recording is gone: {after_undo}"
+        );
+        call(&state, "project.undo", json!({})).await;
+        assert!(!timeline(&state).await.contains("made meanwhile"));
+    });
+}
+
+/// A person cancels the system sound's import while the recording is being
+/// prepared: the landing stops with that job's own refusal and the timeline
+/// and history stay exactly as they were.
+#[test]
+fn recording_landing_cancelled_import_leaves_no_step() {
+    on_big_stack(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, true).await;
+        let (capture_dir, source, plan) = capture(&dir, Camera::Off, true);
+        let system = capture_dir.join("system.wav").canonicalize().unwrap();
+        crate::dispatch::media::delay_probe_of(
+            system.clone(),
+            std::time::Duration::from_millis(3_000),
+        );
+        let before = timeline(&state).await;
+        let before_history = history(&state).await;
+        let polish = dispatch(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::Off),
+            test_actor(),
+        );
+        let cancel = async {
+            let mut job = None;
+            for _ in 0..600 {
+                let registered = state
+                    .project
+                    .read()
+                    .await
+                    .as_ref()
+                    .unwrap()
+                    .project
+                    .assets
+                    .values()
+                    .any(|a| Path::new(&a.path) == system);
+                job = state
+                    .jobs
+                    .list()
+                    .into_iter()
+                    .find(|j| {
+                        j.kind == "import_chain"
+                            && matches!(
+                                j.state,
+                                crate::jobs::JobState::Running | crate::jobs::JobState::Queued
+                            )
+                    })
+                    .map(|j| j.job_id);
+                if registered && job.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            call(
+                &state,
+                "jobs.cancel",
+                json!({"job_id": job.expect("the system sound import is running")}),
+            )
+            .await;
+        };
+        let (reply, ()) = tokio::join!(polish, cancel);
+        let error = reply
+            .error
+            .expect("a cancelled import stops the recording landing");
+        assert!(
+            error
+                .message
+                .starts_with("System audio could not be imported"),
+            "{error:?}"
+        );
+        assert!(error.suggested_action.is_some(), "{error:?}");
+        settle(&state).await;
+        assert_eq!(timeline(&state).await, before, "no partial timeline change");
+        assert_eq!(history(&state).await, before_history, "no history step");
+        assert!(source.exists() && system.exists());
+    });
+}
+
+/// RAW MP4 "Add to timeline" as `ui/src/panels/Record/addRawRecordingToTimeline.ts`
+/// calls the verbs: `media.import {proxy:false}`, then (only when no clip
+/// appeared) one linked placement at the end of the video track. Prints the
+/// number of history steps each case makes; each must be one.
+#[test]
+fn recording_raw_mp4_add_to_timeline_history_steps() {
+    on_big_stack(async {
+        let mut split = Vec::new();
+        for (existing, with_sound) in [(false, false), (false, true), (true, false), (true, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let (state, _dir) = new_project(&root, existing).await;
+            let raw = root.join("raw.mp4");
+            let mut inputs = vec!["testsrc=size=320x240:rate=30:duration=3"];
+            if with_sound {
+                inputs.push("sine=frequency=330:duration=3");
+            }
+            ffmpeg(&inputs, &raw);
+            let before = history(&state).await.0.len();
+            let imported = call(&state, "media.import", json!({"path": raw, "proxy": false})).await;
+            settle(&state).await;
+            let asset = imported["asset_id"].as_str().unwrap().to_string();
+            let placed = {
+                let guard = state.project.read().await;
+                guard.as_ref().unwrap().project.tracks.iter().any(|t| {
+                    t.clips
+                        .iter()
+                        .any(|c| matches!(c, cut_core::Clip::Media(m) if m.asset == asset))
+                })
+            };
+            if !placed {
+                let end = {
+                    let guard = state.project.read().await;
+                    let project = &guard.as_ref().unwrap().project;
+                    project
+                        .track("v1")
+                        .map(|t| {
+                            t.clips
+                                .iter()
+                                .map(cut_core::Clip::timeline_duration_ms)
+                                .sum::<u64>()
+                        })
+                        .unwrap_or(0)
+                };
+                let verb = if with_sound {
+                    "edit.insert_linked"
+                } else {
+                    "edit.insert"
+                };
+                let mut args = json!({"asset": asset, "at_ms": end, "ripple": true, "rationale": "add the saved raw recording to the timeline"});
+                if with_sound {
+                    args["video_track"] = json!("v1");
+                    args["audio_track"] = json!("a1t");
+                } else {
+                    args["track"] = json!("v1");
+                }
+                call(&state, verb, args).await;
+            }
+            let steps = history(&state).await.0.len() - before;
+            eprintln!(
+                "RAWMP4 project={} sound={with_sound} auto_placed={placed} history_steps={steps}",
+                if existing { "existing" } else { "empty" }
+            );
+            if steps != 1 {
+                split.push(format!(
+                    "existing={existing} sound={with_sound}: {steps} steps"
+                ));
+                continue;
+            }
+            call(&state, "project.undo", json!({})).await;
+            let left = {
+                let guard = state.project.read().await;
+                guard.as_ref().unwrap().project.tracks.iter().any(|t| {
+                    t.clips
+                        .iter()
+                        .any(|c| matches!(c, cut_core::Clip::Media(m) if m.asset == asset))
+                })
+            };
+            assert!(
+                !left,
+                "one undo takes the whole raw recording off the timeline"
+            );
+        }
+        assert!(
+            split.is_empty(),
+            "a raw recording added to the timeline is one Undo step: {split:?}"
+        );
+    });
+}

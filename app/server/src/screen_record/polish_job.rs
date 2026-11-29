@@ -103,7 +103,10 @@ pub(crate) fn bake_work(input: BakeInput) -> BakeWork {
             (None, false) => Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "the polish has no admitted plan",
-                "a normal polish needs its EditPlan",
+                "the recording edit has no admitted plan",
+            )
+            .with_suggested_action(
+                "reopen this recording in Edit, then call screen_record.polish again",
             )),
         })
         .map(|_| ())
@@ -137,8 +140,9 @@ impl Drop for Polish {
             let _ = sender.send(Err(CutError::new(
                 error_codes::JOB_FAILED,
                 "the polished clip was not placed",
-                "screen_record.polish ended before it placed the clip",
-            )));
+                "the polish ended before the clip was added to the project",
+            )
+            .with_suggested_action("check jobs.status for the polish job, then retry screen_record.polish while this project stays open")));
         }
     }
 }
@@ -222,8 +226,9 @@ pub(crate) async fn bake(
                 CutError::new(
                     error_codes::JOB_FAILED,
                     "the polished clip was not placed",
-                    "screen_record.polish did not report its placement",
-                ),
+                    "the polish finished without confirming that the clip was added",
+                )
+                .with_suggested_action("check jobs.status for the polish job and project.state for the clip, then retry screen_record.polish if it is absent"),
             ),
         }
         let _ = ended_tx.send(());

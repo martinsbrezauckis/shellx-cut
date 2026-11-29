@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { frameUrl } from '../../lib/client'
 import { previewFrameMs } from './model'
+import { FRAME_DETAIL_LIMIT, PreviewPoster, type PreviewFrameFailure } from './PreviewPoster'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
 
 /** The playhead has to rest this long before the exact frame is requested:
  * scrubbing and stepping stay on the instant live preview and never queue
@@ -25,18 +27,11 @@ interface Request { key: string; atMs: number; url: string; startedAt: number }
 
 const keyOf = (atMs: number, op: string | undefined) => `${atMs}|${op ?? ''}`
 
-/** Read the engine's own error words for a failed frame (one extra request,
- * only after a failure). */
-async function failureReason(url: string): Promise<string> {
-  try {
-    const response = await fetch(url)
-    if (response.ok) return 'the frame loaded on a second try; move the playhead to refresh it'
-    const body = await response.json().catch(() => null) as { error?: { message?: string } } | null
-    return body?.error?.message || `the engine answered ${response.status}`
-  } catch {
-    // fetch rejects only when no answer came at all ("Load failed", "Failed to fetch").
-    return 'the engine could not be reached'
-  }
+/** What the person reads when the exact picture could not be shown: one plain sentence and what to do. The engine's own
+ * words (`detail`: a status, an ffmpeg line) stay in the monitor's state for the agent (`ui.state`) and in the log. */
+export function frameFailureSentence(detail: string): string {
+  if (detail.startsWith('the frame loaded on a second try')) return 'The exact picture was slow to load. Move the playhead to show it.'
+  return 'The exact picture for this frame could not be loaded. Showing the playback preview instead; move the playhead to try again.'
 }
 
 /** The exact composed frame, drawn ON TOP of the still-mounted live preview
@@ -47,41 +42,42 @@ async function failureReason(url: string): Promise<string> {
  * failure is said on the picture. State is published on the element for
  * ui.state (preview.composed_frame). */
 export function ComposedFrameOverlay({
-  enabled, playheadMs, headOpId, durationMs, frameMs, onShownChange,
+  enabled, playheadMs, headOpId, durationMs, frameMs, toolRevision = 0, onShownChange,
 }: {
   enabled: boolean
   playheadMs: number
   headOpId?: string
   durationMs: number
   frameMs: number
+  toolRevision?: number
   /** The exact frame is (true) or is not (false) what the person sees now. */
   onShownChange?: (shown: boolean) => void
 }) {
   const atMs = previewFrameMs(playheadMs, durationMs, frameMs)
-  const wantKey = enabled ? keyOf(atMs, headOpId) : null
+  const wantKey = enabled ? `${keyOf(atMs, headOpId)}|${toolRevision}` : null
   const [request, setRequest] = useState<Request | null>(null)
   const [shownKey, setShownKey] = useState<string | null>(null)
   const [failed, setFailed] = useState<{ key: string; reason: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const requests = useRef(0)
+  const [requests, setRequests] = useState(0)
   // The key whose rest timer has fired, and when: a request for it may start.
   const rested = useRef<{ key: string | null; at: number }>({ key: null, at: 0 })
   const inFlight = useRef<Request | null>(null)
-  const want = useRef<{ key: string | null; atMs: number; op?: string }>({ key: null, atMs: 0 })
-  want.current = { key: wantKey, atMs, op: headOpId }
+  const want = useRef<{ key: string | null; atMs: number; op?: string; tools: number }>({ key: null, atMs: 0, tools: 0 })
+  want.current = { key: wantKey, atMs, op: headOpId, tools: toolRevision }
 
   const start = useCallback(() => {
     const target = want.current
     if (!target.key || inFlight.current) return
-    const next = { key: target.key, atMs: target.atMs, url: frameUrl(target.atMs, target.op, true), startedAt: performance.now() }
+    const next = { key: target.key, atMs: target.atMs, url: `${frameUrl(target.atMs, target.op, true)}&t=${target.tools}`, startedAt: performance.now() }
     inFlight.current = next
-    requests.current += 1
     setRequest(next)
   }, [])
 
   // A new position, edit or mode: drop the old picture at once, then wait for rest.
   useEffect(() => {
+    inFlight.current = null
     setShownKey(null)
     setFailed(null)
     setBusy(false)
@@ -97,19 +93,20 @@ export function ComposedFrameOverlay({
     }
   }, [wantKey, start])
 
-  const settle = (done: Request, ok: boolean) => {
-    if (inFlight.current?.key !== done.key) return
+  const settle = (done: Request, ok: boolean, failure?: PreviewFrameFailure) => {
+    if (inFlight.current?.key !== done.key && done.key !== want.current.key) return
     inFlight.current = null
     if (done.key === want.current.key) {
       setBusy(false)
       if (ok) {
+        setFailed(null)
         setShownKey(done.key)
         const restAt = rested.current.key === done.key ? rested.current.at : done.startedAt
         setLatencyMs(Math.round(performance.now() - restAt))
       } else {
-        void failureReason(done.url).then((reason) => {
-          if (want.current.key === done.key) setFailed({ key: done.key, reason })
-        })
+        const reason = humanFailureMessage(failure?.error, 'The exact picture could not be loaded.')
+        console.warn('[cut] exact preview frame failed', failure)
+        setFailed({ key: done.key, reason })
       }
     } else if (want.current.key && rested.current.key === want.current.key) {
       // The playhead moved on and came to rest while this one rendered: now
@@ -126,14 +123,15 @@ export function ComposedFrameOverlay({
   return (
     <div
       className="pv-composed-frame"
+      data-cut-frame-visible={visible || undefined}
       data-cut-composed-frame-state={state}
       data-cut-composed-frame-at={wantKey ? atMs : undefined}
-      data-cut-composed-frame-error={failedHere ?? undefined}
+      data-cut-composed-frame-error={failedHere?.slice(0, FRAME_DETAIL_LIMIT)}
       data-cut-composed-frame-latency={latencyMs ?? undefined}
-      data-cut-composed-frame-requests={requests.current}
+      data-cut-composed-frame-requests={requests}
     >
       {request && (
-        <img
+        <PreviewPoster
           // A new element per request: asking again for the same position and
           // edit gives the same URL, and an <img> whose src does not change
           // never fires load again (it stayed "pending" for ever).
@@ -141,16 +139,19 @@ export function ComposedFrameOverlay({
           src={request.url}
           alt=""
           data-cut-poster
-          data-cut-composed-frame
+          composed
+          active={request.key === wantKey}
           style={{ opacity: visible && request.key === wantKey ? 1 : 0 }}
+          onRequest={() => setRequests(n => n + 1)}
           onLoad={() => settle(request, true)}
-          onError={() => settle(request, false)}
+          onError={(failure) => settle(request, false, failure)}
+          onBusy={() => { if (request.key === want.current.key) { setFailed(null); setBusy(true); inFlight.current = request } }}
         />
       )}
       {busy && state === 'pending' && <div className="pv-spinner" data-cut-spinner />}
       {failedHere && (
         <div className="pv-chip pv-chip--warn pv-composed-frame-error" role="status" data-cut-composed-frame-failure>
-          Exact frame not available: {failedHere}. Showing the playback preview.
+          {frameFailureSentence(failedHere)}
         </div>
       )}
     </div>

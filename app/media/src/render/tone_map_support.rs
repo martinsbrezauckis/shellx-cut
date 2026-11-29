@@ -53,7 +53,7 @@ pub fn missing_tone_map_error(files: &[String]) -> CutError {
     error.cause = "HDR (HLG/PQ) clips are tone-mapped to SDR BT.709 in every export, preview and \
                    composed frame. Without zimg they cannot be converted. To use them anyway, tag \
                    them rec709 with edit.color_space (they are then shown unconverted and their \
-                   colours look flat), or remove them."
+                   colors look flat), or remove them."
         .into();
     error
 }

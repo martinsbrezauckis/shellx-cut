@@ -3,8 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
+import { createRequire } from 'node:module'
+const ts = createRequire(import.meta.url)('typescript')
+// Node 26 refuses stripTypeScriptTypes mode 'transform', so the test removes types with the project's own
+// TypeScript compiler (a devDependency), which behaves the same on Node 22 and later.
+const stripTypes = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const root = process.env.CUT_AUDIO_LIFECYCLE_SOURCE_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 function harness(panel, { failSource = false, failAnalyser = false, failDisconnect = false, pendingDecode = false, tracks = ['track'] } = {}) {
@@ -35,7 +39,7 @@ function harness(panel, { failSource = false, failAnalyser = false, failDisconne
     useEffect: fn => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
     audioRef: { current: {} }, doctor: {}, isFfmpegMissing: () => false, openVideoToolsSettings() {},
     performance: { now: () => 1 }, requestAnimationFrame: () => 1, cancelAnimationFrame() {},
-    playheadMs: 0, audioTrackIds: tracks, headOpId: 'op', measurementKey: 'current',
+    playheadMs: 0, audioTrackIds: tracks, meterTrackIds: tracks, headOpId: 'op', measurementKey: 'current',
     currentMeasurementKey: { current: 'current' }, mixerProjectScope: () => 'project', project: {},
     MAX_METER_MS: 10000, AbortController, mixerSnapshotMatches: () => true,
     exportUrl: path => path, fetch: async () => ({ arrayBuffer: async () => new ArrayBuffer(1) }),
@@ -43,7 +47,7 @@ function harness(panel, { failSource = false, failAnalyser = false, failDisconne
   }
   const output = panel === 'Preview' ? '\n globalThis.setup = usePreviewAudioMeter(audioRef).setupMeter' : ''
   const owningCode = source.slice(start, end).replace(/^import .* from 'react'\n/m, '').replace('export function usePreviewAudioMeter', 'function usePreviewAudioMeter')
-  vm.runInNewContext(stripTypeScriptTypes(owningCode + output, { mode: 'transform' }), globals)
+  vm.runInNewContext(stripTypes(owningCode + output), globals)
   return { contexts, writes, verbs, setup: globals.setup,
     unmount() { for (const cleanup of cleanups) cleanup() }, finishDecode() { assert.ok(decodeComplete); decodeComplete() } }
 }

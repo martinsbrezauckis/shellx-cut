@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.122",
+  "appVersion": "0.6.200",
   "featureCount": 201,
   "features": [
     {
@@ -10,7 +10,7 @@
       "title": "Why FFmpeg is required",
       "where": "First-run setup and Settings",
       "description": "FFmpeg powers probing, preview media, proxies, screen recording, and final renders. If it is missing, the first start opens the Welcome setup window and Preview shows a setup notice that opens the Video processing card.",
-      "requirement": "On Windows/Linux x86_64 and Apple silicon Macs, choose Download in the Video processing card; the publisher, version, size, licence and source are shown beside it. The Apple silicon build cannot stabilize video: for Stabilize, and on Intel Macs, the card shows the Homebrew steps (install Homebrew, then run brew install ffmpeg-full, with Copy buttons). Check again finds a new install without a restart; you can also choose an ffmpeg that has ffprobe beside it. With several FFmpeg builds installed, Cut uses one that can encode with the graphics hardware; the Video processing card's Why this ffmpeg line says which build is in use and why, and Choose ffmpeg overrides it.",
+      "requirement": "On Windows/Linux x86_64 and Apple silicon Macs, choose Download in the Video processing card; the publisher, version, size, license and source are shown beside it. The Apple silicon build cannot stabilize video: for Stabilize, and on Intel Macs, the card shows the Homebrew steps (install Homebrew, then run brew install ffmpeg-full, with Copy buttons). Check again finds a new install without a restart; you can also choose an ffmpeg that has ffprobe beside it. With several FFmpeg builds installed, Cut uses one that can encode with the graphics hardware; the Video processing card's Why this ffmpeg line says which build is in use and why, and Choose ffmpeg overrides it.",
       "api": "system.doctor, system.set_ffmpeg, system.fetch_tool"
     },
     {
@@ -70,7 +70,7 @@
       "title": "Record workspace",
       "where": "Top bar",
       "description": "Open Record to choose a display or, on Windows and macOS, an application window; confirm readiness, preview actual source pixels, choose Raw MP4 or Polished clip, and start capture. On Linux, Start opens the system picker for a display. On Wayland, screen and sound recording work without input-device access; Show keystrokes, click highlights and click-based automatic zoom need it: run sudo usermod -aG input $USER, then log out and back in to enable them. F9 can also start from Edit using your current Record choices, or the saved setup when Record has not been opened, after fresh source, device, permission, and project checks.",
-      "requirement": "Requires screen recording support and FFmpeg. Opening Record shows the last readiness check without starting a capture; on macOS the screen-recording prompt can appear only when you check again or start. Record shows whether F9 works outside Cut or only while Cut has focus.",
+      "requirement": "Requires screen recording support and FFmpeg. Opening Record shows the last readiness check without starting a capture; on macOS the screen-recording prompt can appear when you check again or start. When permission is missing, the readiness card also offers a button, Ask and open privacy settings: on a Mac it asks macOS once for screen recording access (if Cut has not already asked since it started and access is not yet granted) and opens the privacy page; allowing Cut there is always your choice, and Cut must then be quit and reopened. Record shows whether F9 works outside Cut or only while Cut has focus.",
       "api": "ui.open {panel:\"record\"}, screen_record.doctor, screen_record.preview_capability"
     },
     {
@@ -99,7 +99,7 @@
       "group": "top",
       "title": "Settings and editing cache",
       "where": "Top bar",
-      "description": "Configure tools, environment readiness, agents, paths, and editor preferences. Settings > About shows the third-party notices: every library in the app with its licence. Health & recovery can estimate and rebuild missing Cut-owned proxies and filmstrips, then separately preview aged unreferenced cache before an explicit cancellable cleanup with before/removed/after reconciliation. The Motion card can find an existing ShellX Motion installation and show its status. Connecting, installing, repairing, or updating Motion from Cut is not ready yet.",
+      "description": "Configure tools, environment readiness, agents, paths, and editor preferences. Settings > About shows the third-party notices: every library in the app with its license. Health & recovery can estimate and rebuild missing Cut-owned proxies and filmstrips, then separately preview aged unreferenced cache before an explicit cancellable cleanup with before/removed/after reconciliation. The Motion card can find an existing ShellX Motion installation and show its status. Connecting, installing, repairing, or updating Motion from Cut is not ready yet.",
       "requirement": "Some checks require FFmpeg or CLI tools installed locally. Rebuild and cleanup require an open project; review the complete cache preview before cleanup. Cut refuses files it cannot safely identify as its own. Motion status only checks an existing installation; it does not change it or sign you in. On Linux, removing the DEB or RPM package keeps your projects, settings and downloaded tools; after quitting Cut, you can optionally erase settings and downloaded tools at ~/.shellx-cut, ~/.config/lv.shellx.cut, ~/.local/share/lv.shellx.cut and ~/.local/share/shellx-cut (use your custom XDG_CONFIG_HOME and XDG_DATA_HOME locations if set). Delete project folders (normally ~/ShellX Cut Projects) only if you also want to erase those projects. On macOS, moving ShellX Cut.app to the Trash keeps your projects, settings and downloaded tools; after quitting Cut, you can optionally erase settings and downloaded tools at ~/.shellx-cut, ~/Library/Application Support/lv.shellx.cut and ~/Library/Application Support/ShellX Cut. Delete project folders (normally ~/ShellX Cut Projects) only if you also want to erase those projects.",
       "api": "system.doctor, system.mcp_test, system.motion_status, project.cache_rebuild, project.cache_preview, project.cache_purge, jobs.cancel"
     },
@@ -909,7 +909,7 @@
       "group": "left",
       "title": "Needs action filter",
       "where": "Assets tab",
-      "description": "Show only media that needs a user decision, such as relinking a missing file or handling a large source-only clip.",
+      "description": "Open the Show list on the Assets tab and choose Needs action to see only media that needs a user decision, such as relinking a missing file or handling a large source-only clip.",
       "requirement": "Requires imported media. The filter is view-only and does not change project media.",
       "api": "media.check, proxy preference"
     },
@@ -1339,7 +1339,7 @@
       "group": "timeline",
       "title": "Lock track edits",
       "where": "Timeline track header",
-      "description": "Lock a lane when it should stay in place. Drag/drop, trim, move, split targets, delete, and context-menu edits skip locked tracks until you unlock them.",
+      "description": "Lock a lane when it should stay in place. Drag/drop, trim, move, split targets, delete, and context-menu edits skip locked tracks until you unlock them. The lock holds for everything: agents and the command palette cannot change a locked track's clips either, and a ripple that would move them is refused with the reason.",
       "requirement": "Works on any timeline track.",
       "api": "edit.track_lock"
     },
@@ -1489,7 +1489,7 @@
       "group": "context",
       "title": "Timeline clip menu",
       "where": "Timeline clip",
-      "description": "Right-click inside a timeline clip for target-specific edits. Footage exposes Match Frame, which opens Source Monitor on the exact normal/reverse/freeze source frame under the playhead; speed ramps and unavailable sources remain disabled instead of guessed. Its Reveal in Project / Library entries focus the exact registered asset in an existing surface. Reveal Source File is desktop-only and re-resolves that asset in the native shell; browser, missing, offline, and non-file cases tell you why they refuse. Media clips also expose split, trim, copy/cut/paste attributes, source replacement or fitting, transitions and fades, Audio, Speed & time, picture controls, and the two remove choices. Caption clips keep only caption edit, seek, and remove; generated titles and shapes keep Inspector edit, Transform, split, and remove so rendered overlays cannot be treated as ordinary footage.",
+      "description": "Right-click inside a timeline clip for target-specific edits. Footage exposes Match Frame, which opens Source Monitor on the exact normal/reverse/freeze source frame under the playhead; speed ramps and unavailable sources remain disabled instead of guessed. Its Reveal in Project / Library entries focus the exact registered asset in an existing surface. Reveal Source File is desktop-only and re-resolves that asset in the native shell; browser, missing, offline, and non-file cases tell you why they refuse. Media clips also expose split, trim, copy/cut/paste attributes, Duplicate (Ctrl+D, or Cmd+D on a Mac), which puts a copy of the clip with its linked sound right after it, source replacement or fitting, transitions and fades, Audio, Speed & time, picture controls, and the two remove choices. Caption clips keep only caption edit, seek, and remove; generated titles and shapes keep Inspector edit, Transform, split, and remove so rendered overlays cannot be treated as ordinary footage.",
       "requirement": "Focus a clip and press the Context Menu key or Shift+F10 for the keyboard route. Some entries depend on clip kind, a valid seam or click point, selected clips, an adjacent gap, imported compatible media, or timeline audio.",
       "api": "UI-only source navigation plus edit operations retain the exact clip target"
     },
@@ -1629,7 +1629,7 @@
       "group": "inspector",
       "title": "Transform",
       "where": "Inspector Properties",
-      "description": "Adjust position, scale, crop, and related visual transform settings. For a new recording, select its Camera track clip and open the Camera section: choose a corner or centre, size, Circle, Rounded or Rectangle, and ring. Move it on the preview, or split at both ends and delete a piece to hide it for a stretch. Back to as recorded restores its recorded look and placement. Undo works for camera edits.",
+      "description": "Adjust position, scale, crop, and related visual transform settings. For a new recording, select its Camera track clip and open the Camera section: choose a corner or center, size, Circle, Rounded or Rectangle, and ring. Move it on the preview, or split at both ends and delete a piece to hide it for a stretch. Back to as recorded restores its recorded look and placement. Undo works for camera edits.",
       "requirement": "Requires a selected visual clip.",
       "api": "edit.transform, edit.effect"
     },
@@ -1780,7 +1780,7 @@
       "title": "Recording hotkeys",
       "where": "Record transport",
       "description": "F9 starts or stops recording in Cut, including Edit. It also works while another app is focused when your operating system allows the global shortcut. Start uses the open project when one exists; otherwise Cut creates a new recording project before capture. It checks your current Record choices, or the saved setup when Record has not been opened; first use without saved settings offers screen-only capture. Invalid setup reports a reason and starts no capture without switching workspaces. F12 adds a marker. Record shows whether F9 works globally or only while Cut has focus, and explains any limitation.",
-      "requirement": "Windows and macOS try to enable the global shortcut automatically; GNOME Wayland tries on first launch. Availability depends on your operating system and shortcut permissions. You can turn it off in Settings.",
+      "requirement": "Windows and macOS try to enable the global shortcut automatically. On GNOME under Wayland, Cut tries at every launch unless you switched it off. The Record page there has a switch, Record key works in every app; it is offered only while Cut can change GNOME's key settings and is hidden while a finished take's result is shown. Switching it on adds Cut's own entry to GNOME's custom shortcuts and remembers the choice; switching it off removes that entry and remembers that Cut must not add it again. The key counts as global once Cut has seen the first F9 press from another app. Availability depends on your operating system and shortcut permissions. Turn the switch off before uninstalling on GNOME to remove the shortcut from your account.",
       "api": "project.create, screen_record.start, screen_record.status, screen_record.stop, screen_record.studio_event"
     },
     {
@@ -1879,7 +1879,7 @@
       "group": "workflow",
       "title": "Compare and place generated media",
       "where": "Generate tab",
-      "description": "Choose registered references, request a labelled variation, compare completed takes, select one, and insert or replace it from verified project history. Codex and Antigravity generate images; Grok Imagine also supports video. A cancelled placement can be retried explicitly.",
+      "description": "Choose registered references, request a labeled variation, compare completed takes, select one, and insert or replace it from verified project history. Codex and Antigravity generate images; Grok Imagine also supports video. A canceled placement can be retried explicitly.",
       "requirement": "Requires a configured generation provider and an open project; a provider call may spend quota only after the second confirmation click.",
       "api": "assets.generate, assets.generated_list, edit.insert, edit.replace"
     },

@@ -1,4 +1,5 @@
 import type { MotionClipLink, MotionEffectLayerSummary } from '../../lib/motionLinkModel'
+import { Hint } from '../../components/Hint'
 
 export interface MotionEffectsSectionProps {
   link: MotionClipLink
@@ -26,8 +27,8 @@ export default function MotionEffectsSection({ link }: MotionEffectsSectionProps
   if (!effects.available) {
     return (
       <section className="insp__motion-effects" data-cut-motion-effects data-cut-motion-effects-state="unavailable">
-        <div className="insp__subhead">Key & roto</div>
-        <p className="insp__motion-warning">The linked package exists, but its authored Motion document cannot be inspected safely. The last rendered fallback remains usable.</p>
+        <div className="insp__subhead">Key and roto</div>
+        <p className="insp__motion-warning">This package cannot be read right now. The last render still plays.</p>
       </section>
     )
   }
@@ -38,12 +39,12 @@ export default function MotionEffectsSection({ link }: MotionEffectsSectionProps
   const hidden = Math.max(0, (effects.layers?.length ?? 0) - layers.length)
   return (
     <section className="insp__motion-effects" data-cut-motion-effects data-cut-motion-effects-state={link.state === 'source-dirty' ? 'render-stale' : 'current'}>
-      <div className="insp__subhead">Key & roto</div>
+      <div className="insp__subhead">Key and roto</div>
       {keyed === 0 && roto === 0 ? (
-        <p className="insp__hint">No bounded chroma key or animated roto is authored on this package.</p>
+        <p className="insp__hint">This clip has no chroma key or roto layers.</p>
       ) : (
         <>
-          <div className="insp__motion-effect-counts" aria-label="Motion keying and rotoscope summary">
+          <div className="insp__motion-effect-counts" aria-label="Key and roto summary">
             <span>{countLabel(keyed, 'keyed layer')}</span>
             <span>{countLabel(roto, 'roto layer')}</span>
             {tracked > 0 && <span>{tracked} tracked</span>}
@@ -53,7 +54,7 @@ export default function MotionEffectsSection({ link }: MotionEffectsSectionProps
               const spill = percent(layer.keying?.spillSuppression)
               return (
                 <li key={`${layer.id || 'layer'}-${index}`} data-cut-motion-effect-layer={layer.id || index}>
-                  <strong title={layer.id || undefined}>{layerName(layer)}</strong>
+                  <Hint as="strong" tip={layer.id || undefined}>{layerName(layer)}</Hint>
                   <span className="insp__motion-effect-tags">
                     {layer.keying && <span>Chroma{layer.keying.keyColor ? ` · ${layer.keying.keyColor}` : ''}</span>}
                     {spill && <span>Spill {spill}</span>}
@@ -65,13 +66,13 @@ export default function MotionEffectsSection({ link }: MotionEffectsSectionProps
               )
             })}
           </ul>
-          {(effects.truncated || hidden > 0) && <p className="insp__hint">Additional affected layers are summarized by the counts above. Open Motion for the full stack.</p>}
+          {(effects.truncated || hidden > 0) && <p className="insp__hint">More layers exist. Open ShellX Motion to see them all.</p>}
         </>
       )}
       <p className={link.state === 'source-dirty' ? 'insp__motion-warning' : 'insp__hint'}>
         {link.state === 'source-dirty'
-          ? 'The source effects changed after this render. Refresh render to update Cut’s pixels.'
-          : 'Motion owns key color, spill, matte cleanup, and roto geometry; Cut keeps a stable rendered fallback.'}
+          ? 'The source changed after this render. Refresh the render to update the picture.'
+          : 'ShellX Motion owns the key color, spill and matte settings; Cut keeps a rendered picture.'}
       </p>
     </section>
   )

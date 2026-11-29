@@ -21,13 +21,17 @@ import ProjectsPanel from '../Projects'
 import StockDrawer from '../Stock'
 import type { StockImportCoordinator } from '../Stock/importCoordinator'
 import SearchDrawer from '../Search'
+import type { useMediaIntelligence } from '../Search/useMediaIntelligence'
 import SequenceIndex from '../SequenceIndex'
 import { Icon } from '../../icons'
+import { panelIdOf, Tabs } from '../../ds/controls'
+import { LeftTabs, TAB_ID_BASE } from './LeftTabs'
 import './leftpanel.css'
 
 export interface LeftPanelProps {
   project: Project | null
   projectScope: number
+  searchSession: ReturnType<typeof useMediaIntelligence>
   doctor: DoctorReport | null
   /** App-owned complete durable history; shared with Review and Transcript. */
   ops: OpRecord[]
@@ -62,6 +66,7 @@ export interface LeftPanelProps {
 export default function LeftPanel({
   project,
   projectScope,
+  searchSession,
   doctor,
   ops,
   playheadMs,
@@ -83,6 +88,7 @@ export default function LeftPanel({
   stockImportCoordinator,
 }: LeftPanelProps) {
   const assetCount = Object.keys(project?.assets ?? {}).length
+  const paneClass = (name: LeftTab) => `lp__pane${tab === name ? '' : ' lp__pane--hidden'}`
 
   // Find Moment and Sequence Index both open media through the shared Source
   // Monitor event. Assets stays mounted so it can receive the payload; reveal
@@ -96,73 +102,11 @@ export default function LeftPanel({
 
   return (
     <div className="leftpanel" data-cut-leftpanel>
-      <div className="lp__tabs" role="tablist" aria-label="Sidebar">
-        <button
-          role="tab"
-          aria-selected={tab === 'projects'}
-          className={`lp__tab ${tab === 'projects' ? 'lp__tab--active' : ''}`}
-          data-cut-left-tab="projects"
-          data-cut-manual-id="cut.top.projects"
-          onClick={() => onTab('projects')}
-        >
-          Projects
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === 'assets'}
-          className={`lp__tab ${tab === 'assets' ? 'lp__tab--active' : ''}`}
-          data-cut-left-tab="assets"
-          data-cut-manual-id="cut.left.assets"
-          onClick={() => onTab('assets')}
-        >
-          Assets
-          {assetCount > 0 && <span className="lp__tab-badge" data-cut-asset-badge={assetCount}>{assetCount}</span>}
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === 'transcript'}
-          className={`lp__tab ${tab === 'transcript' ? 'lp__tab--active' : ''}`}
-          data-cut-left-tab="transcript"
-          data-cut-manual-id="cut.left.transcript"
-          onClick={() => onTab('transcript')}
-        >
-          Transcript
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === 'generate'}
-          className={`lp__tab ${tab === 'generate' ? 'lp__tab--active' : ''}`}
-          data-cut-left-tab="generate"
-          data-cut-manual-id="cut.left.generate"
-          onClick={() => onTab('generate')}
-        >
-          Generate
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === 'find'}
-          className={`lp__tab ${tab === 'find' ? 'lp__tab--active' : ''}`}
-          data-cut-left-tab="find"
-          data-cut-manual-id="cut.left.find"
-          onClick={() => onTab('find')}
-        >
-          Find
-        </button>
-        <span className="lp__tabs-spacer" />
-        <button
-          className="lp__collapse"
-          data-cut-action="collapse-left"
-          onClick={onCollapse}
-          title="Collapse sidebar"
-          aria-label="Collapse sidebar"
-        >
-          <Icon name="collapseLeft" size={14} />
-        </button>
-      </div>
+      <LeftTabs tab={tab} onTab={onTab} assetCount={assetCount} onCollapse={onCollapse} />
 
       <div className="lp__body">
         {/* Both panes stay mounted; display toggles so neither loses its state. */}
-        <div className="lp__pane" style={{ display: tab === 'transcript' ? 'flex' : 'none' }}>
+        <div className={paneClass('transcript')} id={panelIdOf(TAB_ID_BASE, 'transcript')}>
           <Transcript
             project={project}
             ops={ops}
@@ -175,7 +119,7 @@ export default function LeftPanel({
             onProjectChanged={onProjectChanged}
           />
         </div>
-        <div className="lp__pane" style={{ display: tab === 'assets' ? 'flex' : 'none' }}>
+        <div className={paneClass('assets')} id={panelIdOf(TAB_ID_BASE, 'assets')}>
           <Assets
             project={project}
             projectScope={projectScope}
@@ -185,7 +129,7 @@ export default function LeftPanel({
             sourceNavigation={sourceNavigation}
           />
         </div>
-        <div className="lp__pane lp__pane--generate" style={{ display: tab === 'generate' ? 'flex' : 'none' }}>
+        <div className={`${paneClass('generate')} lp__pane--generate`} id={panelIdOf(TAB_ID_BASE, 'generate')}>
           <GenerateTemplatesWorkspace
             project={project}
             projectScope={projectScope}
@@ -196,7 +140,7 @@ export default function LeftPanel({
             onTab={onGenerateTab}
           />
         </div>
-        <div className="lp__pane" style={{ display: tab === 'projects' ? 'flex' : 'none' }}>
+        <div className={paneClass('projects')} id={panelIdOf(TAB_ID_BASE, 'projects')}>
           <ProjectsPanel
             onReopen={onReopenProject}
             currentName={project?.name ?? null}
@@ -208,54 +152,32 @@ export default function LeftPanel({
         </div>
         {/* The Find pane — a sub-toggle over the embedded media, moment, and
             cross-sequence metadata search surfaces. The tab is permanent; its body mounts only
-            when active so embedded search inputs do not steal focus while hidden.
+            when active except Find moment, which keeps project search state.
             Generated-media placement: Generate used to be a third Find sub-tab, but it CREATES media
             (assets.generate) rather than searching — it is now a permanent left tab
             beside project-local Assets. */}
-        {tab === 'find' ? (
-          <div className="lp__pane lp__pane--find" style={{ display: 'flex' }}>
-            <div className="lp__subtabs" role="tablist" aria-label="Find" data-cut-find-surface={findSurface}>
-              <button
-                role="tab"
-                aria-selected={findSurface === 'find-media'}
-                className={`lp__subtab ${findSurface === 'find-media' ? 'lp__subtab--active' : ''}`}
-                data-cut-find-tab="find-media"
-                data-cut-manual-id="cut.left.find.media"
-                onClick={() => onFindSurface('find-media')}
-              >
-                <Icon name="search" size={14} tone="brand" /> Find media
-              </button>
-              <button
-                role="tab"
-                aria-selected={findSurface === 'find-moment'}
-                className={`lp__subtab ${findSurface === 'find-moment' ? 'lp__subtab--active' : ''}`}
-                data-cut-find-tab="find-moment"
-                data-cut-manual-id="cut.left.find.moment"
-                onClick={() => onFindSurface('find-moment')}
-              >
-                <Icon name="search" size={14} tone="asset" /> Find moment
-              </button>
-              <button
-                role="tab"
-                aria-selected={findSurface === 'sequence-index'}
-                className={`lp__subtab ${findSurface === 'sequence-index' ? 'lp__subtab--active' : ''}`}
-                data-cut-find-tab="sequence-index"
-                data-cut-manual-id="cut.left.sequence_index"
-                title="Search clips and markers across every sequence"
-                onClick={() => onFindSurface('sequence-index')}
-              >
-                <Icon name="list" size={14} tone="brand" /> Sequence
-              </button>
+        <div className={`${paneClass('find')} lp__pane--find`} id={panelIdOf(TAB_ID_BASE, 'find')}>
+            <div className="lp__subtabs" data-cut-find-surface={findSurface}>
+              <Tabs
+                label="Find"
+                variant="pill"
+                value={findSurface}
+                onChange={(value) => onFindSurface(value as FindSurface)}
+                tabs={[
+                  { value: 'find-media', label: 'Find media', icon: <Icon name="search" size={14} tone="brand" />, props: { 'data-cut-find-tab': 'find-media', 'data-cut-manual-id': 'cut.left.find.media' } },
+                  { value: 'find-moment', label: 'Find moment', icon: <Icon name="search" size={14} tone="asset" />, props: { 'data-cut-find-tab': 'find-moment', 'data-cut-manual-id': 'cut.left.find.moment' } },
+                  { value: 'sequence-index', label: 'In timeline', icon: <Icon name="list" size={14} tone="brand" />, tooltip: 'Search clips and markers in every timeline of this project.', props: { 'data-cut-find-tab': 'sequence-index', 'data-cut-manual-id': 'cut.left.sequence_index' } },
+                ]}
+              />
             </div>
             <div className="lp__find-body">
-              {findSurface === 'find-media'
-                ? <StockDrawer project={project} projectScope={projectScope} importCoordinator={stockImportCoordinator} />
-                : findSurface === 'find-moment'
-                  ? <SearchDrawer project={project} playheadMs={playheadMs} />
-                  : <SequenceIndex project={project} onProjectChanged={onProjectChanged} />}
+              {tab === 'find' && findSurface === 'find-media' && <StockDrawer project={project} projectScope={projectScope} importCoordinator={stockImportCoordinator} />}
+              <div className={tab === 'find' && findSurface === 'find-moment' ? 'lp__find-moment' : 'lp__pane--hidden'}>
+                <SearchDrawer project={project} playheadMs={playheadMs} session={searchSession} active={tab === 'find' && findSurface === 'find-moment'} />
+              </div>
+              {tab === 'find' && findSurface === 'sequence-index' && <SequenceIndex project={project} onProjectChanged={onProjectChanged} />}
             </div>
           </div>
-        ) : null}
       </div>
     </div>
   )

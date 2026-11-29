@@ -172,8 +172,8 @@ pub(super) async fn assemble_repurpose(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("transcript for '{}' has no words", a.asset),
-            "assemble.repurpose needs a speech transcript; this asset transcribed empty (no speech?)",
-        ));
+            "the transcript for this asset contains no recognized words",
+        ).with_suggested_action("Choose a source with spoken words or transcribe the source again before calling assemble.repurpose."));
     }
     let segs = repurpose_segments(&t.words, count, target_ms, a.prompt.as_deref());
     let selected_ranges: Vec<[usize; 2]> = segs.iter().map(|segment| segment.word_range).collect();
@@ -321,8 +321,9 @@ pub(super) async fn assemble_shorts(
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("unsupported aspect '{aspect}'"),
-            "aspect must be one of \"9:16\", \"1:1\", \"4:5\", \"16:9\"",
+            "the requested aspect is outside the four supported shapes",
         )
+        .with_suggested_action("Pass 9:16, 1:1, 4:5, or 16:9 as aspect to assemble.shorts.")
     })?;
 
     // Transcript is REQUIRED — identical honest degradation to assemble.repurpose.
@@ -331,8 +332,8 @@ pub(super) async fn assemble_shorts(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("transcript for '{}' has no words", a.asset),
-            "assemble.shorts needs a speech transcript; this asset transcribed empty (no speech?)",
-        ));
+            "the transcript for this asset contains no recognized words",
+        ).with_suggested_action("Choose a source with spoken words or transcribe the source again before calling assemble.shorts."));
     }
     let segs = repurpose_segments(&t.words, count, target_ms, a.prompt.as_deref());
 
@@ -416,8 +417,8 @@ pub(super) async fn assemble_shorts(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "the reviewed short plan has no usable source crop",
-                "run media.probe, review the short plan again, then apply it",
-            )
+                "the reviewed short has no source crop that can be applied",
+            ).with_suggested_action("Call media.probe for the source, review a new assemble.shorts plan, then apply it.")
         })?;
         return apply_planned_ranges(
             state,
@@ -510,8 +511,11 @@ pub(super) async fn load_perception_report(
         CutError::new(
             error_codes::NOT_FOUND,
             format!("no asset '{asset_id}'"),
-            "unknown asset id",
+            "the asset id is absent from the open project",
         )
+        .with_suggested_action(format!(
+            "Choose an asset id from project.state instead of '{asset_id}', then try again."
+        ))
     })?;
     let rel = asset.perception.as_ref().ok_or_else(|| {
         CutError::new(
@@ -642,7 +646,10 @@ fn score_range(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "empty range",
-            "range must have hi > lo",
+            "the requested range ends at or before its start",
+        )
+        .with_suggested_action(
+            "Choose a later end point for the score range, then score the clip again.",
         ));
     }
     let secs = range as f64 / 1000.0;
@@ -803,8 +810,8 @@ pub(super) async fn score_clip(state: &AppState, args: Value) -> Result<VerbResu
                     CutError::new(
                         error_codes::NOT_FOUND,
                         format!("no clip '{clip_id}'"),
-                        "unknown timeline clip id",
-                    )
+                        "the clip id is absent from the open timeline",
+                    ).with_suggested_action(format!("Choose a clip id from project.state instead of '{clip_id}', then call score.clip again."))
                 })?;
             (mc.asset.clone(), mc.src_in_ms, mc.src_out_ms)
         } else {
@@ -812,15 +819,18 @@ pub(super) async fn score_clip(state: &AppState, args: Value) -> Result<VerbResu
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "score.clip needs `clip` or `asset`",
-                    "pass a timeline clip id or an asset id",
+                    "neither clip nor asset was supplied for scoring",
+                )
+                .with_suggested_action(
+                    "Pass a clip id or asset id from project.state to score.clip.",
                 )
             })?;
             let asset = store.project.assets.get(&asset_id).ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no asset '{asset_id}'"),
-                    "unknown asset id",
-                )
+                    "the asset id is absent from the open project",
+                ).with_suggested_action(format!("Choose an asset id from project.state instead of '{asset_id}', then call score.clip again."))
             })?;
             let (lo, hi) = match a.range_ms {
                 Some([l, h]) => (l, h),
@@ -1012,7 +1022,10 @@ pub(super) async fn assemble_from_script(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "empty script",
-            "pass a non-empty `script` (one talking point per line)",
+            "script contains no words to assemble",
+        )
+        .with_suggested_action(
+            "Pass a nonempty script with one talking point per line to assemble.from_script.",
         ));
     }
     let transcript = load_transcript(state, &a.asset).await?;
@@ -1260,6 +1273,19 @@ mod score_tests {
         let r = empty_report();
         assert!(score_range(&r, 0, 10_000).is_err());
     }
+
+    #[test]
+    fn empty_score_range_names_the_next_step() {
+        let error = match score_range(&empty_report(), 2_000, 2_000) {
+            Ok(_) => panic!("empty score range must be refused"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, error_codes::INVALID_ARGS);
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Choose a later end point for the score range, then score the clip again.")
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1376,8 +1402,9 @@ pub(super) async fn transcript_search(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "query is empty",
-            "pass a word or phrase to find in the transcript",
-        ));
+            "query contains no searchable words",
+        )
+        .with_suggested_action("Pass a word or phrase in query to transcript.search."));
     }
     let t = load_transcript(state, &a.asset).await?;
     let words: Vec<String> = t.words.iter().map(|w| norm(&w.word)).collect();
@@ -1840,8 +1867,8 @@ pub(super) async fn transcript_chapters(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("transcript for '{}' has no words", a.asset),
-            "transcript.chapters needs a speech transcript; this asset transcribed empty (no speech?)",
-        ));
+            "the transcript for this asset contains no recognized words",
+        ).with_suggested_action("Choose a source with spoken words or transcribe the source again before calling transcript.chapters."));
     }
     let chapters = segment_chapters(&t.words, max_chapters, min_gap_ms);
     let out: Vec<Value> = chapters
@@ -2190,6 +2217,20 @@ async fn ripple_ranges(
     }
     ranges.sort_by_key(|(r, _)| *r);
     ranges.dedup_by_key(|(r, _)| *r);
+    // Check the whole sequence before the first cut commits. Each preview uses
+    // the same live guard and the state left by the preceding previewed cut.
+    {
+        let guard = state.project.read().await;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        let mut preview = store.project.clone();
+        for (range, _) in ranges.iter().rev() {
+            cut_core::apply_edit_verb(
+                &mut preview,
+                "edit.ripple_delete",
+                &json!({"range_ms": range}),
+            )?;
+        }
+    }
     let total_removed_ms: u64 = ranges.iter().map(|(r, _)| r[1].saturating_sub(r[0])).sum();
     let mut op_ids = Vec::new();
     for (range, extra) in ranges.iter().rev() {
@@ -2242,7 +2283,7 @@ pub(super) async fn transcript_cut_words(
                 t.words.len(),
                 t.words.len().saturating_sub(1)
             ),
-        ));
+        ).with_suggested_action(format!("Pass word_range with a first index at or before the last and both below {} to transcript.cut_words.", t.words.len())));
     }
     // Source span padded to word edges ±40ms (cut OUTSIDE the words).
     let src = [
@@ -2343,7 +2384,7 @@ pub(super) async fn transcript_ignore_words(
                 t.words.len(),
                 t.words.len().saturating_sub(1)
             ),
-        ));
+        ).with_suggested_action(format!("Pass word_range with a first index at or before the last and both below {} to transcript.ignore_words.", t.words.len())));
     }
     let text: String = t.words[lo..=hi]
         .iter()
@@ -2467,7 +2508,7 @@ pub(super) async fn transcript_mute_words(
                 t.words.len(),
                 t.words.len().saturating_sub(1)
             ),
-        ));
+        ).with_suggested_action(format!("Pass word_range with a first index at or before the last and both below {} to transcript.mute_words.", t.words.len())));
     }
     // Padded SOURCE span — mute OUTSIDE the word edges (public verb contract, same as cut).
     let src = [
@@ -2636,9 +2677,8 @@ pub(super) async fn transcript_assemble(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "nothing to assemble",
-                    "pass `sources:[{asset, word_ranges}]` (multi-source) or \
-                     `asset`+`word_ranges` (single source)",
-                ));
+                    "no asset and word ranges were supplied for assembly",
+                ).with_suggested_action("Pass sources:[{asset,word_ranges}] or asset with word_ranges to transcript.assemble."));
             }
         },
     };
@@ -2669,7 +2709,7 @@ pub(super) async fn transcript_assemble(
                         t.words.len(),
                         t.words.len().saturating_sub(1)
                     ),
-                ));
+                ).with_suggested_action(format!("Pass ordered word_ranges with indices below {} for asset '{}' to transcript.assemble.", t.words.len(), s.asset)));
             }
             for [seg_lo, seg_hi] in
                 split_word_range_by_ignores(&transcript_ignores, &s.asset, [lo, hi])
@@ -2688,7 +2728,10 @@ pub(super) async fn transcript_assemble(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "no spans to assemble",
-            "every source had empty word_ranges",
+            "the supplied sources have no usable word ranges",
+        )
+        .with_suggested_action(
+            "Pass at least one source with a nonempty word_ranges list to transcript.assemble.",
         ));
     }
 
@@ -2708,8 +2751,8 @@ pub(super) async fn transcript_assemble(
                     CutError::new(
                         error_codes::NOT_FOUND,
                         "no video track to assemble onto",
-                        "create a project first (project.create makes v1 + a1t)",
-                    )
+                        "the open project has no video track for the assembled clips",
+                    ).with_suggested_action("Call edit.add_track with kind:\"video\", then pass its track id in track to transcript.assemble.")
                 })?,
         };
         // Audio mirror target: explicit arg, else the base (first) audio track.
@@ -2812,8 +2855,8 @@ fn silence_preset(name: &str) -> Result<(u64, u64), CutError> {
         other => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("Unknown pause removal amount '{other}'"),
-            "Choose Light (calm), Standard (natural), or Strong (jumpy).",
-        )),
+            "aggressiveness is not calm, natural, or jumpy",
+        ).with_suggested_action("Pass aggressiveness:\"calm\", \"natural\", or \"jumpy\" to transcript.remove_silences.")),
     }
 }
 
@@ -3218,7 +3261,10 @@ impl RetakeKeep {
             Some(other) => Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown keep policy '{other}'"),
-                "keep must be one of: \"last\" (default), \"first\", \"longest\"",
+                "keep names an unsupported retake choice",
+            )
+            .with_suggested_action(
+                "Pass keep:\"last\", \"first\", or \"longest\" to transcript.remove_retakes.",
             )),
         }
     }
@@ -3768,8 +3814,9 @@ pub(super) async fn transcript_translate(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "target_lang is empty",
-            "pass the language to translate INTO, e.g. \"es\"",
-        ));
+            "target_lang has no language code after trimming",
+        )
+        .with_suggested_action("Pass a target_lang code such as \"es\" to transcript.translate."));
     }
     validate_path_component_arg("target_lang", &target_lang)?;
 
@@ -3793,15 +3840,18 @@ pub(super) async fn transcript_translate(
                     return Err(CutError::new(
                         error_codes::NOT_FOUND,
                         "no transcribed asset in the project",
-                        "media.transcribe an asset first",
-                    ));
+                        "the project contains no asset with a saved transcript",
+                    ).with_suggested_action("Transcribe an asset in this project, then call transcript.translate again."));
                 }
                 many => {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
                         "several assets have transcripts — name one",
-                        format!("pass asset; candidates: {many:?}"),
-                    ));
+                        "more than one asset has a transcript, so no default can be chosen",
+                    )
+                    .with_suggested_action(format!(
+                        "Pass one of these asset ids in asset to transcript.translate: {many:?}."
+                    )));
                 }
             }
         };
@@ -3814,8 +3864,8 @@ pub(super) async fn transcript_translate(
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             format!("asset '{asset_id}' transcript has no words"),
-            "nothing to translate (silent footage / 0-word transcript)",
-        ));
+            "the selected transcript contains zero recognized words",
+        ).with_suggested_action(format!("Transcribe asset '{asset_id}' again using speech footage, or choose another transcribed asset.")));
     }
     let source_lang = a.source_lang.clone().or_else(|| src.language.clone());
 
@@ -3871,14 +3921,14 @@ pub(super) async fn transcript_translate(
     write_output_atomic(
         &path,
         serde_json::to_vec_pretty(&translated)
-            .map_err(|e| CutError::new(error_codes::IO, "serialize transcript", e.to_string()))?,
+            .map_err(|e| CutError::new(error_codes::IO, format!("could not prepare translated transcript for asset '{asset_id}'"), e.to_string()).with_suggested_action(format!("Report this translation save failure for asset '{asset_id}'; the transcript could not be prepared.")))?,
     )
     .map_err(|e| {
         CutError::new(
             error_codes::IO,
             "write translated transcript",
             e.to_string(),
-        )
+        ).with_suggested_action("Free space or restore write access to the project folder, then translate the transcript again.")
     })?;
 
     Ok(VerbResult::ok(json!({
@@ -3929,8 +3979,9 @@ pub(super) async fn captions_add_text(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "text must not be empty",
-            "an empty caption clip would render nothing",
-        ));
+            "the supplied text has no visible characters",
+        )
+        .with_suggested_action("Enter visible text before adding this caption."));
     }
     if a.range_ms[0] >= a.range_ms[1] {
         return Err(CutError::new(
@@ -3939,7 +3990,10 @@ pub(super) async fn captions_add_text(
                 "range_ms [{}, {}) is empty or inverted",
                 a.range_ms[0], a.range_ms[1]
             ),
-            "range start must be strictly less than range end",
+            "range_ms ends at or before its start",
+        )
+        .with_suggested_action(
+            "Pass range_ms with an end later than its start to captions.add_text.",
         ));
     }
     let mut guard = state.project.write().await;
@@ -3952,7 +4006,10 @@ pub(super) async fn captions_add_text(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "pass either style_ref or position, not both",
-                "a style already carries its position (pos field)",
+                "both a saved style and a separate position were supplied",
+            )
+            .with_suggested_action(
+                "Pass either style_ref or position to captions.add_text, leaving the other out.",
             ));
         }
         (Some(r), None) => {
@@ -3973,7 +4030,10 @@ pub(super) async fn captions_add_text(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("unknown position '{pos}'"),
-                    "must be bottom|top|center",
+                    "the position is outside bottom, top, and center",
+                )
+                .with_suggested_action(
+                    "Pass bottom, top, or center as position to captions.add_text.",
                 ));
             }
             let key = format!("txt_{pos}");
@@ -4147,21 +4207,28 @@ pub(super) async fn captions_save_style(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "preset needs a non-empty name",
-            "the name is the gallery key (re-save replaces)",
-        ));
+            "the supplied look name is blank after trimming",
+        )
+        .with_suggested_action("Give the caption look a nonempty name, then save it again."));
     }
     if caption_style_builtins().iter().any(|(n, _)| *n == name) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("'{name}' is a built-in look"),
-            "built-in catalog names are reserved; pick another name",
+            "this name belongs to a built-in caption look",
+        )
+        .with_suggested_action(
+            "Choose another name for the project look, then call captions.save_style again.",
         ));
     }
     if a.style_ref.is_some() == a.style.is_some() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "captions.save_style needs exactly one of `ref` or `style`",
-            "ref snapshots an existing project style key; style saves an inline object",
+            "the request supplies both ref and style, or neither",
+        )
+        .with_suggested_action(
+            "Pass one existing ref or one style object to captions.save_style.",
         ));
     }
     let mut guard = state.project.write().await;
@@ -4176,8 +4243,8 @@ pub(super) async fn captions_save_style(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no caption style '{r}' in the project"),
-                    "project.state lists caption_styles keys; captions.set_style creates them",
-                )
+                    "the named caption style is absent from the open project",
+                ).with_suggested_action(format!("Choose a caption style key from project.state instead of '{r}', or create it with captions.set_style."))
             })?,
         (None, Some(s)) => s,
         _ => unreachable!(),
@@ -4242,8 +4309,12 @@ pub(super) async fn captions_apply_style(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no caption style preset '{}'", a.name),
-                    "captions.list_styles shows saved + built-in looks",
+                    "the named look is absent from saved and built-in caption styles",
                 )
+                .with_suggested_action(format!(
+                    "Choose a look shown by captions.list_styles instead of '{}'.",
+                    a.name
+                ))
             })?;
         let refs: Vec<String> = match &a.style_ref {
             Some(r) => vec![r.clone()],
@@ -4271,8 +4342,8 @@ pub(super) async fn captions_apply_style(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 "no caption clips carry a style_ref — nothing to restyle",
-                "generate/import captions first, or pass `ref` to create/update a specific style key",
-            ));
+                "no caption clip in this project refers to a saved look",
+            ).with_suggested_action("Generate or import captions, or pass ref for a specific saved look to captions.apply_style."));
         }
         (style, refs)
     };
@@ -4372,4 +4443,47 @@ pub(super) async fn captions_set_style(
         json!({"style_ref": a.style_ref, "replaced": replaced, "op": op_for_result(&op, include_legacy_inverse)}),
         vec![op_id],
     ))
+}
+
+#[cfg(test)]
+mod locked_ripple_ranges_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_later_refusal_does_not_commit_an_earlier_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = cut_core::ProjectStore::create(dir.path(), "ripple", None).unwrap();
+        let locked = store.project.track_mut("v1").unwrap();
+        locked
+            .clips
+            .push(cut_core::Clip::Gap(cut_core::GapClip::new(5000)));
+        locked.locked = true;
+        store
+            .project
+            .track_mut("a1t")
+            .unwrap()
+            .clips
+            .push(cut_core::Clip::Gap(cut_core::GapClip::new(10000)));
+        let before = serde_json::to_vec(&store.project).unwrap();
+        let state = AppState::new();
+        *state.project.write().await = Some(store);
+        let ranges = vec![([1000, 2000], vec![]), ([7000, 8000], vec![])];
+        let error = ripple_ranges(
+            &state,
+            "transcript.remove_silences",
+            &json!({}),
+            Actor::system(),
+            ranges,
+            "spans_removed",
+        )
+        .await
+        .expect_err("earlier range reaches the locked track");
+        assert_eq!(error.code, "guardrail");
+        assert!(error.cause.contains("v1"));
+        let guard = state.project.read().await;
+        assert_eq!(
+            before,
+            serde_json::to_vec(&guard.as_ref().unwrap().project).unwrap()
+        );
+    }
 }

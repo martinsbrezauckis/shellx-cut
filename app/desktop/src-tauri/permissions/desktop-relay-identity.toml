@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-desktop-relay-identity"
+description = "Allows the selected main window to identify its desktop connection."
+commands.allow = ["desktop_relay_identity"]

@@ -1,4 +1,6 @@
 import type { DoctorCard } from '../../lib/doctor'
+import { Badge, Button } from '../../ds/controls'
+import { Disclosure, FactList } from '../../ds/containers'
 
 interface ServiceRuntimeInfo {
   model: string
@@ -83,27 +85,29 @@ export function ServiceRuntimeActions({
   if (busy || !svc) return null
   if (card.status === 'ok') {
     return (
-      <button
-        className="env-btn env-btn--primary env-btn--sm"
+      <Button
+        size="sm"
+
         data-cut-env-service-primary={card.id}
         data-cut-env-service-transcript={card.id}
+        tooltip={svc.readyActionTitle}
         onClick={openTranscriptTools}
-        title={svc.readyActionTitle}
       >
         {svc.readyActionLabel}
-      </button>
+      </Button>
     )
   }
   return (
     <div className="env-service-actions" data-cut-env-service-primary={card.id}>
-      <button
-        className="env-btn env-btn--primary env-btn--sm"
+      <Button
+        size="sm"
+
         data-cut-env-service-connect={card.id}
+        tooltip="Show the short connection steps for this optional service"
         onClick={() => onOpenSetup(card.id)}
-        title="Show the short connection steps for this optional model runtime"
       >
         Connect service
-      </button>
+      </Button>
     </div>
   )
 }
@@ -131,69 +135,73 @@ export function ServiceRuntimeDetail({
           <em>{card.status === 'ok' ? svc.readyCopy : svc.setupCopy}</em>
         </span>
       </div>
-      <details
+      <Disclosure
+        variant="details"
+        keepMounted title="Connection steps"
         className="env-service-setup"
-        data-cut-env-service-setup={card.id}
         open={open}
-        onToggle={(e) => onOpenChange(e.currentTarget.open)}
+        onOpenChange={onOpenChange}
+        data-cut-env-service-setup-toggle={card.id}
+        containerProps={{ 'data-cut-env-service-setup': card.id }}
       >
-        <summary className="env-service-setup-summary" data-cut-env-service-setup-toggle={card.id}>Connection steps</summary>
         <ol className="env-service-setup-list">
-          {!connectorReady && <li data-cut-env-service-setup-step={card.id}>Install or repair the ShellX Cut perception connector, then Re-scan.</li>}
+          {!connectorReady && <li data-cut-env-service-setup-step={card.id}>Install or repair the ShellX Cut speech connector, then Re-scan.</li>}
           {svc.setupSteps.map((step) => (
             <li key={step} data-cut-env-service-setup-step={card.id}>{step}</li>
           ))}
         </ol>
-        <dl className="env-advanced-list">
-          <div className="env-advanced-row"><dt>Runtime</dt><dd>{svc.model}</dd></div>
-          <div className="env-advanced-row"><dt>Capability</dt><dd data-cut-env-service-powered-by={card.id}>{svc.verb}</dd></div>
-          <div className="env-advanced-row">
-            <dt>Requirement</dt>
-            <dd className="env-service-requirement" data-cut-env-service-requirement={card.id}>
-              <span>{svc.requirementCopy}</span>
-              <span>{svc.connectorCopy}</span>
-            </dd>
-          </div>
-          <div className="env-advanced-row">
-            <dt>Connection</dt>
-            <dd className="env-service-metrics">
-              <span
-                className={`env-service-state ${connectorReady ? 'env-service-state--ok' : 'env-service-state--missing'}`}
-                data-cut-env-service-connector={card.id}
-                data-cut-env-service-runner={card.id}
-              >
-                Connector {connectorReady ? 'ready' : 'missing'}
-              </span>
-              <span
-                className={`env-service-state ${runtimeReady ? 'env-service-state--ok' : 'env-service-state--missing'}`}
-                data-cut-env-service-runtime={card.id}
-              >
-                External service {runtimeReady ? 'ready' : 'not connected'}
-              </span>
-            </dd>
-          </div>
-        </dl>
+        <FactList
+          className="env-advanced-list"
+          items={[
+            { label: 'Runtime', value: svc.model },
+            { label: 'Feature', value: <span data-cut-env-service-powered-by={card.id} data-cut-env-service-verb={svc.verb}>{card.id === 'dub' ? 'Dubbing' : 'Speaker labels'}</span> },
+            {
+              label: 'Requirement',
+              value: (
+                <span className="env-service-requirement" data-cut-env-service-requirement={card.id}>
+                  <span>{svc.requirementCopy}</span>
+                  <span>{svc.connectorCopy}</span>
+                </span>
+              ),
+            },
+            {
+              label: 'Connection',
+              value: (
+                <span className="env-service-metrics">
+                  <Badge status={connectorReady ? 'success' : 'error'} data-cut-env-service-connector={card.id} data-cut-env-service-runner={card.id}>
+                    Connector {connectorReady ? 'ready' : 'missing'}
+                  </Badge>
+                  <Badge status={runtimeReady ? 'success' : 'error'} data-cut-env-service-runtime={card.id}>
+                    External service {runtimeReady ? 'ready' : 'not connected'}
+                  </Badge>
+                </span>
+              ),
+            },
+          ]}
+        />
         {card.status !== 'ok' && (
           <div className="env-service-actions">
-            <button
-              className="env-btn env-btn--sm env-btn--ghost"
+            <Button
+              size="sm"
+
               data-cut-env-service-chat={card.id}
+              tooltip="Ask Agent Chat for connection help"
               onClick={() => openAgentTask(svc.setupPrompt)}
-              title="Ask Agent Chat for connection help"
             >
               Ask Agent for help
-            </button>
-            <button
-              className="env-btn env-btn--sm env-btn--ghost"
+            </Button>
+            <Button
+              size="sm"
+
               data-cut-env-service-rescan={card.id}
+              tooltip="Check the connection again"
               onClick={onChanged}
-              title="Check the connection again"
             >
               Re-check connection
-            </button>
+            </Button>
           </div>
         )}
-      </details>
+      </Disclosure>
     </div>
   )
 }

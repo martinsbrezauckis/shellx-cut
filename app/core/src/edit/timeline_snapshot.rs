@@ -52,7 +52,8 @@ pub(super) fn validate_tracks(tracks: &[Track]) -> Result<(), CutError> {
                     codes::INVALID_ARGS,
                     "malformed timeline: invalid track blend mode",
                     format!("track '{}' has unsupported blend mode '{mode}'", track.id),
-                ));
+                )
+                .with_suggested_action("Restore an earlier project copy or replace the track blend mode with a supported edit.blend mode.") );
             }
         }
         for clip in &track.clips {
@@ -67,6 +68,7 @@ pub(super) fn validate_tracks(tracks: &[Track]) -> Result<(), CutError> {
                                 c.id, track.id
                             ),
                         )
+                        .with_suggested_action("Restore an earlier project copy or replace the clip transition with a supported edit.crossfade style.")
                         .with_clip(&c.id));
                     }
                 }
@@ -86,4 +88,17 @@ pub(super) fn validate_tracks(tracks: &[Track]) -> Result<(), CutError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_blend_mode_suggests_recovery() {
+        let mut project = Project::new("test", crate::types::ProjectSettings::default());
+        project.tracks[0].blend_mode = Some("invalid".into());
+        let error = validate_tracks(&project.tracks).unwrap_err();
+        assert_eq!(error.suggested_action.as_deref(), Some("Restore an earlier project copy or replace the track blend mode with a supported edit.blend mode."));
+    }
 }

@@ -137,14 +137,17 @@ pub(crate) fn total_cache_measurement(counts: &[CategoryCount; 2]) -> CacheMeasu
     }
 }
 
-fn cache_error(message: impl Into<String>, cause: impl Into<String>) -> CutError {
-    CutError::new(error_codes::CONFLICT, message, cause)
+const CACHE_NEXT_ACTION: &str =
+    "Reopen the project and try again. If the problem continues, report this message.";
+
+fn cache_error(message: impl Into<String>, cause: impl Into<String>, action: &str) -> CutError {
+    CutError::new(error_codes::CONFLICT, message, cause).with_suggested_action(action)
 }
 
 pub(crate) fn cache_busy_error() -> CutError {
     cache_error(
         "editing cache is busy",
-        "a proxy or filmstrip producer is publishing cache output; wait for it to finish, then preview again",
+        "a proxy or filmstrip producer is publishing cache output; wait for it to finish, then preview again", crate::cache_lifecycle::CACHE_NEXT_ACTION,
     )
     .with_suggested_action(
         "wait for active media jobs to settle, then call project.cache_preview again",
@@ -159,6 +162,7 @@ fn now_ms() -> Result<u64, CutError> {
             cache_error(
                 "cache clock is unavailable",
                 "system time is before the Unix epoch",
+                "Correct the computer clock, then reopen the project and try again.",
             )
         })
 }

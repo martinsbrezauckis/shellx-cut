@@ -123,7 +123,12 @@ async fn verify_scopes_refuses_image_hardlink_before_frame_materialization() {
     )
     .await;
     assert!(!response.ok, "imported image hardlink must refuse scopes");
-    assert!(response.error.unwrap().message.contains("not a plain file"));
+    let error = response.error.unwrap();
+    assert!(error.message.contains("link or is not a regular file"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose a different file name for the export in an accessible folder.")
+    );
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside stays unchanged");
     assert!(!project.join("exports/scopes/frame_1250ms.jpg").exists());
 }

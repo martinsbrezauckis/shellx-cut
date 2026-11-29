@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert'
-import { readFileSync } from 'node:fs'
-import { activeJobLabel, activeJobProgress } from '../src/lib/jobPresentation'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { activeJobLabel, activeJobProgress, jobTaskName } from '../src/lib/jobPresentation'
 import type { JobRecord } from '../src/lib/client'
 import { activeJobViews, retryableJobViews, type JobView } from '../src/topbar/useTopbarJobs'
 
@@ -15,6 +16,9 @@ const job = (overrides: Partial<JobView> = {}): JobView => ({
 assert.equal(activeJobLabel('render_queue'), 'Render queue')
 assert.equal(activeJobLabel('reframe-portrait'), 'Reframing video')
 assert.equal(activeJobLabel('custom_analysis'), 'Custom analysis')
+// Updating a recording's video has its own plain words, not the raw kind.
+assert.equal(activeJobLabel('screen_record_take_refresh'), 'Updating recording video')
+assert.equal(jobTaskName('screen_record_take_refresh'), 'Recording video update')
 assert.equal(activeJobProgress(job({ state: 'queued', progress: 0 })), 'waiting to start')
 assert.equal(
   activeJobProgress(job({ state: 'queued', progress: 0, queue: { resource: 'analysis', max_running: 2 } })),
@@ -99,3 +103,71 @@ assert.match(retryRecoverySource, /callVerb\('jobs[.]retry'/, 'Health & Recovery
 assert.match(statusbarSource, /'output check'/, 'receipt-bound verification retry has novice-facing task copy')
 
 console.log('PASS active jobs use human labels and truthful queued/running progress')
+
+// Every job kind the engine creates has a plain-words label and task name. A
+// kind without one would show its raw id words ("Screen record take refresh").
+// The kinds are read from the engine's own source: the first argument of each
+// jobs.create / create_durable / create_with_retry call outside test modules.
+{
+  const serverRoot = resolve(import.meta.dirname, '../../app/server/src')
+  const rustFiles: string[] = []
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name)
+      if (statSync(path).isDirectory()) walk(path)
+      else if (name.endsWith('.rs')) rustFiles.push(path)
+    }
+  }
+  walk(serverRoot)
+  const withoutTestModules = (text: string) => {
+    const start = /#\[cfg\(test\)\]\s*(?:pub(?:\([a-z]+\))? )?mod \w+\s*\{/g
+    let out = ''
+    let last = 0
+    let match: RegExpExecArray | null
+    while ((match = start.exec(text))) {
+      if (match.index < last) continue
+      let depth = 1
+      let i = match.index + match[0].length
+      for (; i < text.length && depth > 0; i += 1) {
+        if (text[i] === '{') depth += 1
+        else if (text[i] === '}') depth -= 1
+      }
+      out += text.slice(last, match.index)
+      last = i
+      start.lastIndex = i
+    }
+    return out + text.slice(last)
+  }
+  const engineKinds = new Set<string>()
+  for (const file of rustFiles) {
+    if (/(^|[\\/])tests?([\\/]|\.rs$)|_tests?\.rs$/.test(file.slice(serverRoot.length))) continue
+    const text = withoutTestModules(readFileSync(file, 'utf8'))
+    for (const call of text.matchAll(/\.create(?:_durable|_with_retry)?\(\s*(?:"([^"]+)"|([A-Z][A-Z_]*))/g)) {
+      const kind = call[1] ?? text.match(new RegExp(`const ${call[2]}: &str = "([^"]+)"`))?.[1]
+      assert.ok(kind, `the job kind constant ${call[2]} in ${file} resolves to a literal`)
+      engineKinds.add(kind)
+    }
+  }
+  assert.ok(engineKinds.size >= 30, `found ${engineKinds.size} engine job kinds; the scan must not pass on an empty list`)
+  for (const known of ['render', 'reframe-qc', 'screen_record_take_refresh', 'portable_package', 'verify-rerun']) {
+    assert.ok(engineKinds.has(known), `the scan sees the engine job kind ${known}`)
+  }
+  const presentation = readFileSync(resolve(import.meta.dirname, '../src/lib/jobPresentation.ts'), 'utf8')
+  const tableKeys = (name: string) => {
+    const body = presentation.match(new RegExp(`const ${name}: Record<string, string> = \\{([\\s\\S]*?)\\n\\}`))?.[1]
+    assert.ok(body, `jobPresentation.ts has a ${name} table`)
+    return new Set([...body.matchAll(/^\s*(?:'([^']+)'|([A-Za-z_]+)):/gm)].map((entry) => entry[1] ?? entry[2]))
+  }
+  const labels = tableKeys('LABELS')
+  const taskNames = tableKeys('TASK_NAMES')
+  // Reframe jobs are named by code, not by table (reframe, reframe-direct, reframe-<preset>).
+  const reframeLabel = (kind: string) => kind === 'reframe' || kind.startsWith('reframe-')
+  const reframeTask = (kind: string) => kind === 'reframe' || kind === 'reframe-direct'
+  for (const kind of [...engineKinds].sort()) {
+    assert.ok(labels.has(kind) || reframeLabel(kind), `job kind ${kind} has a label in jobPresentation.ts LABELS`)
+    assert.ok(taskNames.has(kind) || reframeTask(kind), `job kind ${kind} has a name in jobPresentation.ts TASK_NAMES`)
+  }
+  assert.equal(activeJobLabel('screen_record_take_refresh'), 'Updating recording video')
+  assert.equal(jobTaskName('screen_record_take_refresh'), 'Recording video update')
+}
+console.log('PASS job kinds all have plain labels')

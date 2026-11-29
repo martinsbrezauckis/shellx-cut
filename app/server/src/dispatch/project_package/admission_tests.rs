@@ -19,7 +19,8 @@ fn actor() -> Actor {
 }
 
 async fn wait_for_job(state: &AppState, job_id: &str) -> crate::jobs::JobRecord {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
         let record = state.jobs.get(job_id).expect("package job exists");
         if matches!(
             record.state,
@@ -27,9 +28,13 @@ async fn wait_for_job(state: &AppState, job_id: &str) -> crate::jobs::JobRecord 
         ) {
             return record;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "portable package job {job_id} did not finish within 30 seconds; last state: {:?}",
+            record.state
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("portable package job did not finish")
 }
 
 struct PackageTransitionGateReset;

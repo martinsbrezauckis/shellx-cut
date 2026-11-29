@@ -16,22 +16,27 @@
 // server's `gain_db`; a fader holds only a transient drag-draft committed on
 // release (one edit.gain op per drag, not per tick).
 //
+// Every audio track gets a strip, empty or not (MixerStrip). With no project, or no
+// audio track at all, the Mixer shows ONE sentence and its starting action.
+//
 // Caller: AppRightRail (the persistent Audio tab). Deps: lib/client (callVerb),
-// ../drawer.css (shared embedded-shell styles) + ./mixer.css.
+// ds/ (Button, EmptyState), ./MixerStrip + ./mixer.css.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { TrackAuditionButton } from '../../components/TrackAuditionButton'
 import { callVerb, exportUrl, type Project, type Track } from '../../lib/client'
 import { publishUserActionFailure, publishUserActionMessage, runUserVerb } from '../../lib/userActionFeedback'
-import { StripMeter } from './StripMeter'
+import { Button } from '../../ds/controls'
+import { EmptyState } from '../../ds/feedback'
+import { Select } from '../../ds/inputs'
+import { OPEN_SURFACE_EVENT } from '../../ds/base'
+import { AvailabilityGroup } from '../../lib/availability'
+import { Icon } from '../../icons'
+import { MixerStrip } from './MixerStrip'
 import { mixerLoudnessKey, mixerMeasurementKey, mixerProjectScope, mixerSnapshotMatches } from './mixerIdentity'
-import '../drawer.css'
 import './mixer.css'
 
 /** Don't decode a stem longer than this for the live meter (memory guard). */
 const MAX_METER_MS = 12 * 60 * 1000
 
-const MIN_DB = -60
-const MAX_DB = 12
 
 /** Integrated-loudness targets the Measure control offers (verify.loudness).
  *  Mirrors the engine's reference_targets: social -14, long-form/podcast -16,
@@ -61,11 +66,12 @@ export default function MixerDrawer({
   headOpId: string
 }) {
   // The render graph mixes TrackKind::Audio only. Imported video sound is linked
-  // to a sibling audio track, so video strips here would be non-functional.
-  const tracks = (project?.tracks ?? []).filter(
-    (t) => t.kind === 'audio' && t.clips.length > 0,
-  )
+  // to a sibling audio track, so video strips here would be non-functional. Every
+  // audio track gets a strip, also an empty one (a track just added must appear).
+  const tracks = (project?.tracks ?? []).filter((t) => t.kind === 'audio')
   const audioTrackIds = tracks.map((t) => t.id)
+  // Only a track that holds a clip has a stem to meter.
+  const meterTrackIds = tracks.filter((t) => t.clips.length > 0).map((t) => t.id)
   const [lufsTarget, setLufsTarget] = useState<number>(-14)
   const measurementKey = mixerMeasurementKey(project, headOpId, audioTrackIds)
   const loudnessKey = mixerLoudnessKey(measurementKey, lufsTarget)
@@ -185,7 +191,7 @@ export default function MixerDrawer({
 
   // Fetch + decode each audio track's stem when the edit (headOpId) or the track
   // set changes. Long timelines are skipped (memory guard) → that track shows no meter.
-  const trackKey = audioTrackIds.join(',')
+  const trackKey = meterTrackIds.join(',')
   useEffect(() => {
     const op = headOpId || '0'
     if (stemsForOp.current === measurementKey) return
@@ -314,224 +320,110 @@ export default function MixerDrawer({
     void toggleTrackFlag('solo', t)
   }
 
+  const clearDraft = (set: typeof setDraft, id: string) => set((d) => {
+    const next = { ...d }
+    delete next[id]
+    return next
+  })
+
+  // The Mixer's own place when its thing is missing: one sentence + the starting action (AvailabilityGroup renderEmpty).
+  const openProjects = () => document.dispatchEvent(new CustomEvent(OPEN_SURFACE_EVENT, { detail: { id: 'projects' } }))
+  const addAudioTrack = () => void runUserVerb(
+    'edit.add_track',
+    { kind: 'audio', rationale: 'user: add audio track (mixer)' },
+    'Could not add an audio track.',
+  )
+
   const body = (
-    <>
-        <div className="mx-body">
-          {tracks.length === 0 && (
-            <p className="mx-empty">No audio tracks yet — add one below, or import media.</p>
-          )}
-          {/* Loudness target — the integrated-LUFS standard the "Measure loudness"
-              buttons check each track against (verify.loudness). -14 social is the
-              engine default; -16 long-form/podcast; -23 EBU R128 broadcast. */}
-          {tracks.length > 0 && (
-            <div className="mx-loud-target" data-cut-mixer-loud-target>
-              <span className="mx-loud-target-label">Loudness target</span>
-              <select
-                className="mx-loud-select"
-                data-cut-mixer-loud-target-select
-                value={lufsTarget}
-                title="Choose the target used when measuring loudness"
-                onChange={(e) => setLufsTarget(Number(e.target.value))}
-              >
-                {LUFS_TARGETS.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {/* Add-audio-track. Video-track
-              add already lives in the Layer panel + drop-below-lanes; this is the
-              missing audio half (edit.add_track{kind:'audio'}). */}
-          <button
-            type="button"
-            className="mx-addtrack"
-            data-cut-mixer-add-audio
-            title="Add a new audio track"
-            onClick={() => void runUserVerb(
-              'edit.add_track',
-              { kind: 'audio', rationale: 'user: add audio track (mixer)' },
-              'Could not add an audio track.',
-            )}
-          >
-            + Add audio track
-          </button>
-          {tracks.map((t) => {
-            const muted = isMuted(t)
-            const soloed = !!t.solo
-            const live = draft[t.id]
+    <AvailabilityGroup
+      id="mixer-start"
+      conditions={{ 'project.none': !project, 'preview.no-audio-tracks': !!project && tracks.length === 0 }}
+      blocked="replace"
+      renderEmpty={(answer, line) => (
+        <EmptyState
+          form="rail"
+          variant="no-content"
+          answer={answer}
+          group={line.group}
+          id={line.id}
+          data-cut-mixer-empty
+          action={project
+            ? <Button variant="cut" size="sm" icon={<Icon name="plus" size={14} />} data-cut-mixer-add-audio onClick={addAudioTrack}>Add audio track</Button>
+            : <Button variant="secondary" size="sm" data-cut-action="mixer-open-projects" onClick={openProjects}>Open Projects</Button>}
+        />
+      )}
+    >
+    <div className="mx-body">
+      {/* Loudness target — the integrated-LUFS standard the "Measure" buttons check
+          each track against (verify.loudness). -14 social is the engine default;
+          -16 long-form/podcast; -23 EBU R128 broadcast. */}
+      <div className="mx-loud-target" data-cut-mixer-loud-target>
+        <span className="mx-loud-target-label">Loudness target</span>
+        <Select
+          size="sm"
+          className="mx-loud-select"
+          data-cut-mixer-loud-target-select
+          aria-label="Loudness target"
+          value={lufsTarget}
+          options={LUFS_TARGETS}
+          onChange={(value) => setLufsTarget(value)}
+        />
+      </div>
+      {/* Add-audio-track (edit.add_track{kind:'audio'}): video-track add lives in the
+          Layer panel and the drop-below-lanes. */}
+      <Button size="sm" icon={<Icon name="plus" size={14} />} data-cut-mixer-add-audio tooltip="Add a new audio track" onClick={addAudioTrack}>
+        Add audio track
+      </Button>
+      {tracks.map((t) => {
+        const asset = trackAsset(t)
+        const stemsReady = stemsForOp.current === measurementKey
+        const stem = stemsReady ? stems.get(t.id) : undefined
+        const busyHere = loudBusy?.key === loudnessKey
+        return (
+          <MixerStrip
+            key={t.id}
+            track={t}
             // The fader ALWAYS shows the server gain (mute/solo no longer touch it).
-            const db = live ?? (t.gain_db ?? 0)
-            return (
-              <div
-                key={t.id}
-                className={`mx-strip${muted ? ' mx-strip--muted' : ''}${soloed ? ' mx-strip--solo' : ''}`}
-                data-cut-mixer-track={t.id}
-                data-cut-muted={muted || undefined}
-                data-cut-solo={soloed || undefined}
-              >
-                <div className="mx-strip-head">
-                  <span className="mx-kind" aria-hidden="true">
-                    {t.kind === 'audio' ? '♪' : '🎬'}
-                  </span>
-                  <span className="mx-name">{t.id}</span>
-                  <span className="mx-dbval" data-cut-mixer-db={t.id}>
-                    {db.toFixed(1)} dB
-                  </span>
-                  {t.kind === 'audio' && (
-                    <StripMeter
-                      channels={stemsForOp.current === measurementKey ? stems.get(t.id)?.channels ?? null : null}
-                      sampleRate={stemsForOp.current === measurementKey ? stems.get(t.id)?.sampleRate ?? 48000 : 48000}
-                      getTimeMs={getTimeMs}
-                      active={isAudible(t)}
-                    />
-                  )}
-                </div>
-                <input
-                  className="mx-fader"
-                  data-cut-mixer-fader={t.id}
-                  type="range"
-                  min={MIN_DB}
-                  max={MAX_DB}
-                  step={0.5}
-                  value={Math.max(MIN_DB, Math.min(MAX_DB, db))}
-                  title={`${t.id} level — release to apply`}
-                  onChange={(e) => setDraft((d) => ({ ...d, [t.id]: Number(e.target.value) }))}
-                  onPointerUp={(e) => {
-                    const v = Number((e.target as HTMLInputElement).value)
-                    setGain(t.id, v, `set ${t.id} level ${v.toFixed(1)} dB`)
-                    setDraft((d) => {
-                      const n = { ...d }
-                      delete n[t.id]
-                      return n
-                    })
-                  }}
-                />
-                {/* Pan / balance (edit.pan): L...C...R slider, non-destructive
-                    Track.pan flag. Center = unity mix; double-click recenters. */}
-                {(() => {
-                  const pan = panDraft[t.id] ?? (t.pan ?? 0)
-                  const panLabel = pan === 0 ? 'C' : pan > 0 ? `R${Math.round(pan * 100)}` : `L${Math.round(-pan * 100)}`
-                  const commitPan = (v: number) => {
-                    if (v !== (t.pan ?? 0)) setPan(t.id, v)
-                    setPanDraft((d) => {
-                      const n = { ...d }
-                      delete n[t.id]
-                      return n
-                    })
-                  }
-                  return (
-                    <div className="mx-pan" data-cut-mixer-pan-row={t.id}>
-                      <span className="mx-pan-edge" aria-hidden="true">L</span>
-                      <input
-                        className="mx-pan-slider"
-                        data-cut-mixer-pan={t.id}
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.05}
-                        value={pan}
-                        title={`${t.id} pan or balance — release to apply; double-click to centre`}
-                        aria-label={`${t.id} pan`}
-                        onChange={(e) => setPanDraft((d) => ({ ...d, [t.id]: Number(e.target.value) }))}
-                        onPointerUp={(e) => commitPan(Number((e.target as HTMLInputElement).value))}
-                        onDoubleClick={() => commitPan(0)}
-                      />
-                      <span className="mx-pan-edge" aria-hidden="true">R</span>
-                      <span className="mx-pan-val" data-cut-mixer-pan-val={t.id}>{panLabel}</span>
-                    </div>
-                  )
-                })()}
-                <div className="mx-btns">
-                  <TrackAuditionButton
-                    trackId={t.id}
-                    revisionKey={`${projectKey}:${headOpId}`}
-                    surface="mixer"
-                  />
-                  <button
-                    type="button"
-                    className={`mx-btn${muted ? ' mx-btn--on' : ''}`}
-                    data-cut-mixer-mute={t.id}
-                    aria-pressed={muted}
-                    disabled={!!trackToggleBusy[`mute:${t.id}`]}
-                    title={muted ? `unmute ${t.id}` : `mute ${t.id}`}
-                    onClick={() => toggleMute(t)}
-                  >
-                    M
-                  </button>
-                  <button
-                    type="button"
-                    className={`mx-btn mx-btn--solo${soloed ? ' mx-btn--on' : ''}`}
-                    data-cut-mixer-solo={t.id}
-                    aria-pressed={soloed}
-                    disabled={!!trackToggleBusy[`solo:${t.id}`]}
-                    title={soloed ? `un-solo ${t.id}` : `solo ${t.id} (silence non-soloed tracks)`}
-                    onClick={() => toggleSolo(t)}
-                  >
-                    S
-                  </button>
-                </div>
-                {/* verify.loudness measures the first source asset, not the edited stem. */}
-                {(() => {
-                  const asset = trackAsset(t)
-                  const reading = currentLoudness[t.id]
-                  const sourceName = asset ? (project?.assets[asset]?.path.split(/[\\/]/).pop() || asset) : null
-                  const sourceGap = reading ? reading.integrated_lufs - reading.target_lufs : null
-                  const sourceWithin = sourceGap != null && Math.abs(sourceGap) <= 1
-                  return (
-                    <div className="mx-loud" data-cut-mixer-loud={t.id}>
-                      <button
-                        type="button"
-                        className="mx-loud-btn"
-                        data-cut-action="verify-loudness"
-                        data-cut-mixer-loud-measure={t.id}
-                        disabled={!asset || (loudBusy?.key === loudnessKey && loudBusy.track === t.id)}
-                        title={
-                          asset
-                            ? `Measure first source asset ${sourceName} on ${t.id}; edited-track loudness is not measured`
-                            : `${t.id} has no source asset to measure`
-                        }
-                        onClick={() => void measureLoudness(t)}
-                      >
-                        {loudBusy?.key === loudnessKey && loudBusy.track === t.id ? 'Measuring…' : 'Measure source LUFS'}
-                      </button>
-                      {reading ? (
-                        <span
-                          className={`mx-loud-badge${sourceWithin ? ' mx-loud-badge--ok' : ' mx-loud-badge--off'}`}
-                          data-cut-mixer-loudness-lufs={t.id}
-                          data-cut-loudness-scope="source"
-                          data-cut-loudness-asset={reading.asset}
-                          data-cut-loudness-source-lufs={reading.integrated_lufs.toFixed(1)}
-                          data-cut-loudness-lufs={reading.integrated_lufs.toFixed(1)}
-                          data-cut-loudness-source-within={sourceWithin ? 'true' : 'false'}
-                          title={`Source ${sourceName ?? reading.asset} (${reading.asset}) · whole asset, before timeline edits · target ${reading.target_lufs} LUFS`}
-                        >
-                          {sourceName ?? reading.asset}: {reading.integrated_lufs.toFixed(1)} LUFS source
-                          {sourceGap != null && (
-                            <span className="mx-loud-gap">
-                              {sourceGap >= 0 ? '+' : ''}
-                              {sourceGap.toFixed(1)} LU to target
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="mx-loud-badge mx-loud-badge--empty" data-cut-mixer-loudness-lufs={t.id} data-cut-loudness-lufs="">
-                          — LUFS
-                        </span>
-                      )}
-                    </div>
-                  )
-                })()}
-              </div>
-            )
-          })}
-        </div>
-    </>
+            db={draft[t.id] ?? (t.gain_db ?? 0)}
+            pan={panDraft[t.id] ?? (t.pan ?? 0)}
+            muted={isMuted(t)}
+            soloed={!!t.solo}
+            muteBusy={!!trackToggleBusy[`mute:${t.id}`]}
+            soloBusy={!!trackToggleBusy[`solo:${t.id}`]}
+            audible={isAudible(t)}
+            channels={stem?.channels ?? null}
+            sampleRate={stem?.sampleRate ?? 48000}
+            getTimeMs={getTimeMs}
+            revisionKey={`${projectKey}:${headOpId}`}
+            loudness={{
+              asset,
+              sourceName: asset ? (project?.assets[asset]?.path.split(/[\\/]/).pop() || asset) : null,
+              reading: currentLoudness[t.id] ?? null,
+              measuring: busyHere && loudBusy?.track === t.id,
+              otherMeasuring: busyHere && loudBusy?.track !== t.id,
+            }}
+            onGainDraft={(v) => setDraft((d) => ({ ...d, [t.id]: v }))}
+            onGainCommit={(v) => {
+              setGain(t.id, v, `set ${t.id} level ${v.toFixed(1)} dB`)
+              clearDraft(setDraft, t.id)
+            }}
+            onPanDraft={(v) => setPanDraft((d) => ({ ...d, [t.id]: v }))}
+            onPanCommit={(v) => {
+              if (v !== (t.pan ?? 0)) setPan(t.id, v)
+              clearDraft(setPanDraft, t.id)
+            }}
+            onToggleMute={() => toggleMute(t)}
+            onToggleSolo={() => toggleSolo(t)}
+            onMeasure={() => void measureLoudness(t)}
+          />
+        )
+      })}
+    </div>
+    </AvailabilityGroup>
   )
 
   return (
-    <section className="cd-embed mx-drawer" data-cut-mixer data-cut-mixer-open="true" data-cut-mixer-embed aria-label="Audio mixer">
+    <section className="mx-drawer" data-cut-mixer data-cut-mixer-open="true" data-cut-mixer-embed aria-label="Audio mixer">
       {body}
     </section>
   )

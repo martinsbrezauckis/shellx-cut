@@ -188,6 +188,7 @@ pub fn apply_verb(
             "edit._set_clip_markers targets an existing media clip",
         )
         .with_clip(&a.clip)
+        .with_suggested_action("call project.state to find an existing media clip id, then pass it as clip to edit._set_clip_markers")
     })?;
     let track_id = track_id.to_string();
     let mut next_seq = next_clip_marker_seq(project);
@@ -223,7 +224,10 @@ pub fn apply_verb(
             format!("clip '{}' is not a media clip", a.clip),
             "clip markers can only be attached to media clips",
         )
-        .with_clip(&a.clip));
+        .with_clip(&a.clip)
+        .with_suggested_action(
+            "choose a video or audio media clip from project.state before setting its markers",
+        ));
     };
     clip.markers = resolved;
 

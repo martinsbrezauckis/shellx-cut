@@ -44,6 +44,15 @@ fn terminal_outcomes_are_persisted_without_changing_job_state() {
     manager.supersede(&superseded.job_id);
     let superseded = manager.get(&superseded.job_id).unwrap();
     assert_eq!(superseded.state, JobState::Failed);
+    assert_eq!(
+        superseded
+            .error
+            .as_ref()
+            .unwrap()
+            .suggested_action
+            .as_deref(),
+        Some("Check the newer job for its progress and result.")
+    );
     assert_eq!(superseded.outcome, Some(JobOutcome::Superseded));
     assert_eq!(
         superseded.outcome_reason,
@@ -217,6 +226,31 @@ fn failed_worker_can_persist_known_partial_progress_without_becoming_done() {
     );
 }
 
+#[test]
+fn canceled_job_message_and_error_use_american_spelling() {
+    let manager = JobManager::new(EventBus::new());
+    for route in 0..4 {
+        let job = manager.create("analysis");
+        let error = || CutError::new("job_cancelled", "job was canceled", "stopped");
+        match route {
+            0 => manager.cancel_by_user(&job.job_id),
+            1 => manager.cancel_from_worker_with_result(
+                &job.job_id,
+                JobCancellationReason::CancelledByUser,
+                serde_json::json!({}),
+            ),
+            2 => manager.fail(&job.job_id, error()),
+            _ => manager.fail_with_result(&job.job_id, error(), serde_json::json!({})),
+        }
+        let record = manager.get(&job.job_id).unwrap();
+        assert_eq!(record.message.as_deref(), Some("canceled"), "route {route}");
+        assert!(
+            record.error.unwrap().message.contains("canceled"),
+            "route {route}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_cancelled_job_keeps_the_progress_it_reached() {
     let bus = EventBus::new();
@@ -240,7 +274,7 @@ async fn a_cancelled_job_keeps_the_progress_it_reached() {
             progress, message, ..
         } = event
         {
-            if message.as_deref() == Some("cancelled") {
+            if message.as_deref() == Some("canceled") {
                 assert!((progress - 0.4).abs() < 1e-6, "event progress {progress}");
                 break;
             }

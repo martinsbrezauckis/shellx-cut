@@ -1,4 +1,7 @@
-export type { AvailabilityAnswer, AvailabilityFacts, AvailabilitySubject, AvailabilityRule } from './types'
+export type { AvailabilityAnswer, AvailabilityFacts, AvailabilitySubject, AvailabilityRule, ControlEntry, GreyAnswer, GreyConditions, GreyRule, NextStep } from './types'
 export { availability, availabilitySentence, rules } from './rules'
 export { collectAvailabilityFacts } from './facts'
 export { Availability, AvailabilityProvider, AppAvailabilityProvider, useAvailability } from './Availability'
+export { greyAnswer, greyRules } from './greyRules'
+export { AvailabilityGroup, ReasonLine, groupReasonId, useControl, useOwnControl, type ControlAnswer } from './Greying'
+export { explainIfUnavailable, readControlAnswer } from './controlRegistry'

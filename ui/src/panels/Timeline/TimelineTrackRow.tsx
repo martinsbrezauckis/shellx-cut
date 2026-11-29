@@ -1,6 +1,7 @@
 import { memo, type KeyboardEvent, type MouseEvent } from 'react'
 import type { Clip, Track, WindowThumbs } from '../../lib/client'
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
 import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import { msToPx, TRACK_HEIGHT, type LaidItem, type Seam } from './layout'
 import ClipView from './ClipView'
@@ -19,8 +20,10 @@ import {
   TrackVisibilityButton,
 } from './TrackControls'
 import { trackPresentation } from './trackControlsModel'
+import { trackDisplayName } from './trackNames'
 import type { CameraTake } from '../Inspector/cameraSectionModel'
 import { VoiceoverTrackControl } from './VoiceoverTrackControl'
+import { Hint } from '../../components/Hint'
 
 type ClipGestureMode = 'move' | 'trim-l' | 'trim-r'
 type MediaClip = Extract<Clip, { asset: string }>
@@ -95,6 +98,8 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
   const { offlineAssetIds, relinkAsset, relinkingAssetId } = useOfflineMedia()
   const dropCls = isDrop ? (dropInvalid ? ' tl-track--drop-bad' : ' tl-track--drop-ok') : ''
   const presentation = trackPresentation(track, recordings)
+  // The short header name (V1, A1, a name the project stores wins); the id stays in the data-cut-* attributes.
+  const name = trackDisplayName(track, tracks, presentation.camera)
   const visible = track.visible !== false
   const locked = !!track.locked
   const selectedAudioItem = track.kind === 'audio'
@@ -131,30 +136,31 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
         data-cut-action="track-ctx"
         tabIndex={0}
         role="group"
-        aria-label={`${presentation.label} track menu`}
+        aria-label={`${name} track menu`}
         aria-keyshortcuts="Shift+F10 ContextMenu"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={openKeyboardMenu}
       >
         <span className="tl-track-meta">
           <span className="tl-kind-icon">{presentation.camera ? <Icon name="webcam" size={14} /> : <KindIcon kind={track.kind} />}</span>
-          <span className="tl-track-name" title={presentation.label}>{presentation.label}</span>
+          <Hint className="tl-track-name" tip={`${name} (${track.id})`}>{name}</Hint>
           {track.kind === 'video' && track.id !== baseVideoId && !presentation.camera && (
             <span className="tl-overlay-tag" data-cut-overlay-track={track.id}>overlay</span>
           )}
-          {track.kind === 'audio' && <TrackLockButton trackId={track.id} locked={locked} />}
+          {track.kind === 'audio' && <TrackLockButton trackId={track.id} locked={locked} name={name} />}
         </span>
         <span className="tl-track-actions">
           {(track.kind === 'video' || track.kind === 'caption') && (
-            <TrackVisibilityButton trackId={track.id} visible={visible} />
+            <TrackVisibilityButton trackId={track.id} visible={visible} name={name} />
           )}
-          {track.kind === 'video' && <TrackOrderControls tracks={tracks} trackId={track.id} />}
+          {track.kind === 'video' && <TrackOrderControls tracks={tracks} trackId={track.id} name={name} />}
           {track.kind === 'audio' && (
             <>
-            <MuteButton trackId={track.id} muted={!!track.muted} />
-            <SoloButton trackId={track.id} solo={!!track.solo} />
+            <MuteButton trackId={track.id} muted={!!track.muted} name={name} />
+            <SoloButton trackId={track.id} solo={!!track.solo} name={name} />
             <VoiceoverTrackControl
               trackId={track.id}
+              name={name}
               locked={locked}
               projectRevision={projectRevision}
               playheadMs={playheadMs}
@@ -165,26 +171,24 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
           {track.kind === 'audio' && (
             <>
             <ListenButton trackId={track.id} revisionKey={auditionRevisionKey} />
-            <PanControl trackId={track.id} pan={track.pan ?? 0} />
-            <GainControl trackId={track.id} db={track.gain_db ?? 0} />
+            <PanControl trackId={track.id} pan={track.pan ?? 0} name={name} />
+            <GainControl trackId={track.id} db={track.gain_db ?? 0} name={name} />
             </>
           )}
-          {track.kind !== 'audio' && <TrackLockButton trackId={track.id} locked={locked} />}
-          <button
-            type="button"
+          {track.kind !== 'audio' && <TrackLockButton trackId={track.id} locked={locked} name={name} />}
+          <IconButton
+            size="xs"
+            label={`More actions for track ${name}`}
+            icon={<Icon name="moreV" size={14} />}
             className="tl-track-menu-trigger"
             data-cut-track-menu-button={track.id}
-            title={`More actions for track ${track.id}`}
-            aria-label={`More actions for track ${track.id}`}
             aria-haspopup="menu"
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect()
               onOpenTrackMenu(track.id, rect.right, rect.bottom + 2)
             }}
-          >
-            <Icon name="moreV" size={14} />
-          </button>
+          />
         </span>
       </div>
       <div className="tl-lane" style={{ width: contentW }} onMouseDown={onLaneDown} data-cut-locked={locked || undefined}>

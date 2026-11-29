@@ -64,8 +64,9 @@ fn install_project_starter(
         CutError::new(
             error_codes::IO,
             "bundled First edit sample has no transcript",
-            "the embedded perception template must include its authored transcript",
+            "the First edit sample included with Cut has no saved transcript",
         )
+        .with_suggested_action("Report this First edit sample problem to Cut support.")
     })?;
     let receipts = store.receipts_dir();
     std::fs::create_dir_all(&receipts)?;
@@ -116,6 +117,7 @@ pub(crate) async fn activate_project_locked(
         if let Some(store) = project.as_ref() {
             store.save()?;
         }
+        state.cancel_project_frames();
         project.take()
     };
     let next_dir = next.dir.clone();
@@ -448,7 +450,10 @@ pub(super) async fn project_forget(args: Value) -> Result<VerbResult, CutError> 
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project.forget needs exactly one of id, path, or missing:true",
-            "pass the project's index id, its .cutproj path, or missing:true to bulk-forget every entry whose directory is gone",
+            "the request supplied zero or multiple ways to identify projects",
+        )
+        .with_suggested_action(
+            "Pass only id, only path, or only missing:true to project.forget.",
         ));
     }
     // Bulk hygiene: drop every entry whose .cutproj is gone from disk RIGHT NOW
@@ -498,8 +503,9 @@ pub(super) async fn project_delete(state: &AppState, args: Value) -> Result<Verb
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "project.delete needs exactly one of id or path",
-            "pass the project's index id or its .cutproj path, not both",
-        ));
+            "both id and path were supplied for the same deletion",
+        )
+        .with_suggested_action("Pass either id or path to project.delete, not both."));
     }
     // Keep the explicit id (if any) so we can forget the EXACT index entry the
     // caller pointed at, even if its stored path-string differs from the
@@ -523,7 +529,10 @@ pub(super) async fn project_delete(state: &AppState, args: Value) -> Result<Verb
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "project.delete needs id or path",
-                "pass the project's index id or its .cutproj path",
+                "neither id nor path was supplied",
+            )
+            .with_suggested_action(
+                "Pass the project's index id or its .cutproj path to project.delete.",
             ))
         }
     };
@@ -579,7 +588,7 @@ pub(super) async fn project_delete(state: &AppState, args: Value) -> Result<Verb
             error_codes::IO,
             "failed to delete the project directory",
             format!("{}: {e}", canon.display()),
-        )
+        ).with_suggested_action(format!("Close programs using {}, check that you can delete it, then call project.delete again.", canon.display()))
     })?;
     drop(open_guard);
     // Forget the captured entries by their exact ids; fall back to the legacy
@@ -910,8 +919,9 @@ pub(super) async fn project_sequence_create(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("unknown sequence source '{other}'"),
-                "from must be empty or active",
-            ))
+                format!("'{other}' is neither 'empty' nor 'active'"),
+            )
+            .with_suggested_action("Pass from as 'empty' or 'active' when creating the sequence."))
         }
     };
     let rationale = args
@@ -1051,6 +1061,7 @@ pub(super) async fn project_close(state: &AppState, args: Value) -> Result<VerbR
         if let Some(store) = project.as_ref() {
             store.save()?;
         }
+        state.cancel_project_frames();
         project.take()
     };
     let closed_name = previous.as_ref().map(|store| store.project.name.clone());
@@ -1159,8 +1170,9 @@ pub(super) async fn project_format(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "nothing to set".to_string(),
-            "pass width and/or height and/or fps",
-        ));
+            "no width, height, or fps value was supplied",
+        )
+        .with_suggested_action("Pass width, height, fps, or a combination to project.format."));
     }
     let rationale = args
         .get("rationale")
@@ -1202,10 +1214,10 @@ pub(super) async fn project_color(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "nothing to set".to_string(),
-            "pass working and/or output",
+            "neither working nor output color space was supplied",
         )
         .with_suggested_action(format!(
-            "supported color spaces: {}",
+            "Pass working, output, or both to project.color. Supported color spaces: {}",
             cut_core::ColorSpace::SUPPORTED
         )));
     }
@@ -1317,8 +1329,12 @@ pub(super) async fn comment_add(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "comment end_ms must be greater than or equal to at_ms",
-                format!("got at_ms={} end_ms={end_ms}", a.at_ms),
-            ));
+                format!(
+                    "the comment starts at {} ms but ends at {end_ms} ms",
+                    a.at_ms
+                ),
+            )
+            .with_suggested_action("Set end_ms at or after at_ms, then add the comment again."));
         }
     }
     let rationale = args
@@ -1556,7 +1572,7 @@ async fn run_draft_adapter(runtime: AdapterRuntime, context: &Value) -> Value {
                 return json!({"status": "error", "reason": format!("draft adapter exceeded {DRAFT_TIMEOUT_S}s timeout"), "draft": Value::Null})
             }
             Some(ProcessTermination::Cancelled(reason)) => {
-                return json!({"status": "error", "reason": format!("draft adapter cancelled ({})", reason.label()), "draft": Value::Null})
+                return json!({"status": "error", "reason": format!("draft adapter canceled ({})", reason.label()), "draft": Value::Null})
             }
             None => {
                 return json!({"status": "error", "reason": format!("draft adapter io error: {error}"), "draft": Value::Null})
@@ -1642,7 +1658,10 @@ pub(super) async fn comment_draft(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no comment '{}'", a.comment_id),
-                    "comment ids come from comment.list",
+                    format!("comment '{}' is absent from this project", a.comment_id),
+                )
+                .with_suggested_action(
+                    "Call comment.list and choose a comment id from this project.",
                 )
             })?
             .clone();
@@ -1727,15 +1746,19 @@ pub(super) async fn comment_apply(
                 CutError::new(
                     error_codes::NOT_FOUND,
                     format!("no comment '{}'", a.comment_id),
-                    "comment ids come from comment.list",
+                    format!("comment '{}' is absent from this project", a.comment_id),
+                )
+                .with_suggested_action(
+                    "Call comment.list and choose a comment id from this project.",
                 )
             })?;
         let draft = cm.draft.as_ref().ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("comment '{}' has no draft to apply", a.comment_id),
-                "run comment.draft first to propose a change",
+                "this comment has no saved draft to apply",
             )
+            .with_suggested_action("Call comment.draft for this comment, then call comment.apply.")
         })?;
         let verbs: Vec<Value> = draft
             .get("verbs")
@@ -1748,8 +1771,8 @@ pub(super) async fn comment_apply(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("comment '{}' draft has no verbs to apply", a.comment_id),
-            "the draft was an honest no-op — dismiss the comment (comment.resolve status:dismissed) or re-draft",
-        ));
+            "the draft contains no edits to apply",
+        ).with_suggested_action("Dismiss it with comment.resolve status:dismissed, or call comment.draft again for this comment."));
     }
     // Re-validate against the live registry before executing anything.
     let validation = validate_draft_verbs(&state.registry, &json!({"verbs": verbs}));
@@ -1757,9 +1780,9 @@ pub(super) async fn comment_apply(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "the draft contains verbs that are not valid in this build",
-            "re-run comment.draft; the proposed verbs failed registry validation",
+            format!("the proposed edits failed validation against the current build: {validation}"),
         )
-        .with_suggested_action(validation.to_string()));
+        .with_suggested_action("Call comment.draft again for this comment, then review the new edits before comment.apply."));
     }
 
     // Auto-checkpoint so the whole apply is one revertible unit.
@@ -1859,8 +1882,10 @@ pub(super) async fn comment_apply(
     })))
 }
 
-/// project.revert{to, if_tip?, rationale?} — appends one atomic, tip-undoable
-/// restore op and publishes it without rewriting history (the append-only operation-log contract).
+/// project.revert{to, if_tip?, rationale?} — appends one restore op that is
+/// ONE history step ("Restored an earlier point": one project.undo gives back
+/// the state before it) and publishes it without rewriting history (the
+/// append-only operation-log contract).
 pub(super) async fn project_revert(
     state: &AppState,
     args: Value,

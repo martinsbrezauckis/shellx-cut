@@ -53,7 +53,7 @@
 #![cfg_attr(target_os = "linux", allow(dead_code))]
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use minisign_verify::PublicKey;
@@ -206,11 +206,40 @@ impl Snapshot {
             "version": self.version,
             "current": self.current,
             "checked_at": self.checked_at,
-            "error": self.error,
+            "error": self.error.as_deref().map(safe_update_error),
             "checking": self.checking,
             "installing": self.installing,
             "supported": self.supported,
         })
+    }
+}
+
+fn safe_update_error(message: &str) -> &str {
+    match message {
+        "Could not reach the update server."
+        | "The update server answer could not be read."
+        | "The update signature could not be checked."
+        | "The update could not be checked for an unknown reason." => message,
+        _ => "The update could not be checked for an unknown reason.",
+    }
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
+fn check_error_message(error: &tauri_plugin_updater::Error) -> &'static str {
+    use tauri_plugin_updater::Error;
+    match error {
+        Error::Reqwest(_) | Error::Network(_) => "Could not reach the update server.",
+        Error::Serialization(_)
+        | Error::Semver(_)
+        | Error::ReleaseNotFound
+        | Error::TargetNotFound(_)
+        | Error::TargetsNotFound(_) => "The update server answer could not be read.",
+        Error::Minisign(_)
+        | Error::Base64(_)
+        | Error::SignatureUtf8(_)
+        | Error::SignedVersionMismatch { .. }
+        | Error::MissingSignedVersion => "The update signature could not be checked.",
+        _ => "The update could not be checked for an unknown reason.",
     }
 }
 
@@ -236,14 +265,44 @@ fn now_ms() -> u64 {
 /// Managed state: the live snapshot plus (on updater platforms) the pending
 /// `Update` handle from the most recent successful check, so "Install now"
 /// installs exactly the release the user was shown.
+#[derive(Default)]
+struct AgentCheckGate {
+    in_flight: bool,
+    completed: Option<Instant>,
+}
+
+impl AgentCheckGate {
+    fn reserve(&mut self, now: Instant) -> Result<(), Option<Duration>> {
+        if self.in_flight {
+            return Err(None);
+        }
+        if let Some(completed) = self.completed {
+            let remaining =
+                Duration::from_secs(60).saturating_sub(now.saturating_duration_since(completed));
+            if !remaining.is_zero() {
+                return Err(Some(remaining));
+            }
+        }
+        self.in_flight = true;
+        Ok(())
+    }
+    fn finish(&mut self, completed: bool, now: Instant) {
+        self.in_flight = false;
+        if completed {
+            self.completed = Some(now);
+        }
+    }
+}
+
 pub(crate) struct UpdateService {
     snapshot: Mutex<Snapshot>,
+    agent_check: Mutex<AgentCheckGate>,
     #[cfg(all(desktop, not(target_os = "linux")))]
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
 /// True on platforms whose installed app uses the in-app updater feed.
-const PLATFORM_SUPPORTED: bool = cfg!(all(desktop, not(target_os = "linux")));
+pub(crate) const PLATFORM_SUPPORTED: bool = cfg!(all(desktop, not(target_os = "linux")));
 
 const ARTIFACT_IDENTITY_SCHEMA: &str = "shellx-cut/updater-artifact-identity@1";
 
@@ -347,6 +406,7 @@ impl UpdateService {
     pub(crate) fn new(current_version: String) -> Self {
         UpdateService {
             snapshot: Mutex::new(Snapshot::new(current_version, PLATFORM_SUPPORTED)),
+            agent_check: Mutex::new(AgentCheckGate::default()),
             #[cfg(all(desktop, not(target_os = "linux")))]
             pending: Mutex::new(None),
         }
@@ -383,7 +443,35 @@ pub(crate) fn get_update_state(state: tauri::State<'_, UpdateService>) -> serde_
 /// Returns the post-check snapshot so the caller gets honest feedback even if
 /// the broadcast event races the reply.
 #[tauri::command]
-pub(crate) async fn update_check_now(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+pub(crate) async fn update_check_now(
+    app: tauri::AppHandle,
+    agent: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if agent.unwrap_or(false) {
+        let state = app.state::<UpdateService>();
+        let reservation = state.agent_check.lock().unwrap().reserve(Instant::now());
+        if let Err(remaining) = reservation {
+            let mut result = state.snapshot_json();
+            result["agent_check_performed"] = json!(false);
+            result["next_check_after"] =
+                json!(remaining.map(|d| now_ms().saturating_add(d.as_millis() as u64)));
+            return Ok(result);
+        }
+        #[cfg(all(desktop, not(target_os = "linux")))]
+        let snapshot = perform_check(&app).await;
+        #[cfg(not(all(desktop, not(target_os = "linux"))))]
+        let snapshot = state.snapshot.lock().unwrap().clone();
+        let completed = snapshot.supported && !snapshot.checking;
+        state
+            .agent_check
+            .lock()
+            .unwrap()
+            .finish(completed, Instant::now());
+        let mut result = snapshot.to_json();
+        result["agent_check_performed"] = json!(completed);
+        result["next_check_after"] = json!(completed.then(|| now_ms().saturating_add(60_000)));
+        return Ok(result);
+    }
     #[cfg(all(desktop, not(target_os = "linux")))]
     {
         Ok(perform_check(&app).await.to_json())
@@ -499,9 +587,15 @@ async fn perform_check(app: &tauri::AppHandle) -> Snapshot {
                 *state.pending.lock().unwrap() = None;
                 CheckOutcome::UpToDate
             }
-            Err(e) => CheckOutcome::Failed(format!("update check failed: {e}")),
+            Err(e) => {
+                eprintln!("[shellx-cut] updater: {e}");
+                CheckOutcome::Failed(check_error_message(&e).into())
+            }
         },
-        Err(reason) => CheckOutcome::Failed(reason),
+        Err(reason) => {
+            eprintln!("[shellx-cut] updater: {reason}");
+            CheckOutcome::Failed("The update could not be checked for an unknown reason.".into())
+        }
     };
     if let CheckOutcome::Failed(reason) = &outcome {
         eprintln!("[shellx-cut] updater: {reason}");
@@ -568,7 +662,7 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
         ))
         .title("Update available")
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install & restart".into(),
+            install_button_label(cfg!(windows)),
             "Later".into(),
         ))
         .blocking_show();
@@ -682,9 +776,39 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
 // Tests for the pure state machine.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The confirm button of the update question. Windows draws a custom button
+/// label as a task-dialog label, where a single `&` marks the next letter as the
+/// keyboard shortcut and is not shown (the button read "Install  restart"); `&&`
+/// shows one `&`. Other systems show the label as written. The dialog plugin
+/// compares the button pressed with this same text, so the escape needs no undoing.
+fn install_button_label(windows: bool) -> String {
+    if windows {
+        "Install && restart".into()
+    } else {
+        "Install & restart".into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The person reads "Install & restart" on every system: Windows needs the
+    /// ampersand doubled in its button text, the others show it as written.
+    #[test]
+    fn the_install_button_label_shows_one_ampersand_per_system() {
+        assert_eq!(install_button_label(false), "Install & restart");
+        assert_eq!(install_button_label(true), "Install && restart");
+        // What a task dialog draws: "&&" is one "&", a lone "&" is dropped as a shortcut mark.
+        let drawn = |label: &str| {
+            label
+                .replace("&&", "\u{0}")
+                .replace('&', "")
+                .replace('\u{0}', "&")
+        };
+        assert_eq!(drawn(&install_button_label(true)), "Install & restart");
+        assert_eq!(drawn("Install & restart"), "Install  restart");
+    }
 
     fn artifact_identity_release(
         advertised_version: &str,
@@ -705,6 +829,52 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn snapshot_never_publishes_untrusted_error_details() {
+        let mut snap = fresh();
+        snap.apply_outcome(
+            CheckOutcome::Failed("https://example.invalid/?token=PRIVATE_MARKER".into()),
+            1000,
+        );
+        assert!(!snap.to_json().to_string().contains("PRIVATE_MARKER"));
+    }
+
+    #[test]
+    fn agent_checks_wait_sixty_seconds_after_completion() {
+        let mut gate = AgentCheckGate::default();
+        let start = Instant::now();
+        assert_eq!(gate.reserve(start), Ok(()));
+        assert_eq!(gate.reserve(start), Err(None));
+        gate.finish(true, start);
+        assert_eq!(
+            gate.reserve(start + Duration::from_secs(59)),
+            Err(Some(Duration::from_secs(1)))
+        );
+        assert_eq!(gate.reserve(start + Duration::from_secs(60)), Ok(()));
+    }
+
+    #[cfg(all(desktop, not(target_os = "linux")))]
+    #[test]
+    fn updater_errors_are_classified_without_their_details() {
+        let error = tauri_plugin_updater::Error::Network(
+            "https://example.invalid/?token=PRIVATE_MARKER".into(),
+        );
+        assert_eq!(
+            check_error_message(&error),
+            "Could not reach the update server."
+        );
+        assert_eq!(
+            check_error_message(&tauri_plugin_updater::Error::ReleaseNotFound),
+            "The update server answer could not be read."
+        );
+        assert_eq!(
+            check_error_message(&tauri_plugin_updater::Error::SignatureUtf8(
+                "PRIVATE_MARKER".into()
+            )),
+            "The update signature could not be checked."
+        );
     }
 
     fn fresh() -> Snapshot {

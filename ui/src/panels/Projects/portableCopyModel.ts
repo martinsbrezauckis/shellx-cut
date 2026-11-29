@@ -1,5 +1,6 @@
 import type { CutError } from '../../lib/clientModel'
 import type { JobRecord } from '../../lib/jobModel'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 
 /** Mirrors the server's cross-platform portable package-name rule. */
 export const PORTABLE_NAME_HINT = '1–80 letters, numbers, spaces, hyphens, or underscores'
@@ -40,9 +41,7 @@ export function formatPortableBytes(bytes: number): string {
 }
 
 export function portableErrorMessage(error: CutError | undefined, fallback: string): string {
-  const message = error?.message?.trim() || fallback
-  const action = error?.suggested_action?.trim()
-  return action ? `${message} · ${action}` : message
+  return messageWithNextStep(error, fallback)
 }
 
 /** A preview is destination/name-bound, so only its editable review states can retain it. */
@@ -55,5 +54,5 @@ export function portablePackageCancellationMessage(job: Pick<JobRecord, 'outcome
   if (job.outcome !== 'cancelled'
     && job.outcome_reason !== 'user_cancelled'
     && job.outcome_reason !== 'project_switch_cancelled') return null
-  return 'Copy cancelled before publication. No portable copy was published.'
+  return 'Copy canceled before publication. No portable copy was published.'
 }

@@ -5,6 +5,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { acknowledgeQuitQuestion, answerQuitQuestion, onQuitJobsQuestion, type QuitJobsQuestion } from '../lib/tauri'
 import { callVerb } from '../lib/client'
+import { Button } from '../ds/controls'
+import { Dialog } from '../ds/overlays'
 import {
   KEEP_WORKING, LIVE_PROGRESS_FRESH_MS, QUIT_AND_STOP, STOPPING_BEFORE_QUIT, agentListing, answerForKey,
   liveFromStatus, questionJobs, quitQuestionView, statedPercent, type LiveProgress,
@@ -20,6 +22,9 @@ export default function QuitQuestion() {
   const [live, setLive] = useState<Record<string, Reading>>({})
   const [now, setNow] = useState(() => Date.now())
   const keepRef = useRef<HTMLButtonElement | null>(null)
+  // The question as the answer routes see it: the first answer wins (Esc, the scrim and the buttons share one path).
+  const questionRef = useRef<QuitJobsQuestion | null>(null)
+  questionRef.current = question
 
   useEffect(() => onQuitJobsQuestion(
     (asked) => {
@@ -66,6 +71,8 @@ export default function QuitQuestion() {
     const onKey = (event: KeyboardEvent) => {
       if (answerForKey(event.key) !== 'keep') return
       event.preventDefault()
+      if (questionRef.current === null) return
+      questionRef.current = null
       setQuestion(null)
       void answerQuitQuestion(false)
     }
@@ -73,64 +80,53 @@ export default function QuitQuestion() {
     return () => document.removeEventListener('keydown', onKey)
   }, [question])
 
-  if (stopping) {
-    // The shell stops the work and then closes the app.
-    return (
-      <div className="quit-question-backdrop">
-        <div className="quit-question" role="status" data-cut-quitting>
-          <p>{STOPPING_BEFORE_QUIT}</p>
-        </div>
-      </div>
-    )
-  }
-  if (!question) return null
+  if (!question && !stopping) return null
   const progressOf = (id: string): LiveProgress => {
     const reading = live[id]
     return reading && now - reading.at <= LIVE_PROGRESS_FRESH_MS ? reading.value : null
   }
-  const view = quitQuestionView(question, progressOf)
+  const view = question ? quitQuestionView(question, progressOf) : null
   // ui.state reads this attribute: the same live value as the visible lines,
   // one entry per job record (a JSON array, so no message is ever split).
-  const listed = questionJobs(question).map((job) => agentListing(job, progressOf(job.job_id)))
+  const listed = question ? questionJobs(question).map((job) => agentListing(job, progressOf(job.job_id))) : []
   const answer = (stop: boolean) => {
+    if (questionRef.current === null) return
+    questionRef.current = null
     setQuestion(null)
     setStopping(stop)
     void answerQuitQuestion(stop)
   }
+  // One dialog for both moments: the question, then (after "Quit and stop it") the line that says the work
+  // is being stopped. While it stops the dialog is busy and cannot be closed.
   return (
-    <div
-      className="quit-question-backdrop"
-      onMouseDown={(event) => { if (event.target === event.currentTarget) answer(false) }}
+    <Dialog
+      role="alertdialog"
+      size="sm"
+      title={view ? view.title : 'Quitting ShellX Cut'}
+      initialFocusRef={keepRef}
+      busy={stopping}
+      busyLabel={stopping ? STOPPING_BEFORE_QUIT : undefined}
+      onClose={() => answer(false)}
+      closeProps={{ 'data-cut-quit-close': '' }}
+      data-cut-quit-question={question ? '' : undefined}
+      data-cut-quitting={stopping ? '' : undefined}
+      data-cut-quit-question-message={question?.message}
+      data-cut-quit-question-running={question ? JSON.stringify(listed) : undefined}
+      footer={view ? (
+        <>
+          <Button variant="danger" data-cut-quit-stop onClick={() => answer(true)}>{QUIT_AND_STOP}</Button>
+          <Button variant="primary" ref={keepRef} data-cut-quit-keep onClick={() => answer(false)}>{KEEP_WORKING}</Button>
+        </>
+      ) : undefined}
     >
-      <div
-        className="quit-question"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="quit-question-title"
-        data-cut-quit-question
-        data-cut-quit-question-message={question.message}
-        data-cut-quit-question-running={JSON.stringify(listed)}
-      >
-        <h2 id="quit-question-title">{view.title}</h2>
-        <ul className="quit-question-running">
-          {view.running.map((job, index) => <li key={`${index}:${job}`} data-cut-quit-question-job>{job}</li>)}
-        </ul>
-        <p>{view.consequence}</p>
-        <div className="quit-question-actions">
-          <button type="button" className="quit-question-stop" data-cut-quit-stop onClick={() => answer(true)}>
-            {QUIT_AND_STOP}
-          </button>
-          <button
-            type="button"
-            ref={keepRef}
-            className="quit-question-keep"
-            data-cut-quit-keep
-            onClick={() => answer(false)}
-          >
-            {KEEP_WORKING}
-          </button>
-        </div>
-      </div>
-    </div>
+      {view && (
+        <>
+          <ul className="quit-question-running">
+            {view.running.map((job, index) => <li key={`${index}:${job}`} data-cut-quit-question-job>{job}</li>)}
+          </ul>
+          <p className="quit-question-consequence">{view.consequence}</p>
+        </>
+      )}
+    </Dialog>
   )
 }

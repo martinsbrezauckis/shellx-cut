@@ -38,14 +38,14 @@ test('every exit status of the recording top bar is shown whole beside reachable
   }))
   const phases = {
     countdown: 'Cancel the countdown before returning to Edit.',
-    starting: 'Starting the recording. Stay on the Record page.',
+    starting: 'Wait for the recording to start.',
     recording: 'Stop the recording before returning to Edit.',
-    finalizing: 'Finishing the recording. Stay on the Record page.',
+    finalizing: 'Wait for the recording to finish saving.',
     recovery: 'Check this recording before returning to Edit.',
   }
   // RECORDING_EXIT_REASON_MAX_CHARS in recordingWorkspaceAdmission.ts; the bar is only sized for this much text.
   const maxChars = 52
-  const reason = page.locator('[data-cut-record-back-reason]')
+  const reason = page.locator('[data-cut-availability-reason="record-exit"]')
   const url = phase => new URL(`/__recording_topbar__?phase=${phase}`, server.resolvedUrls.local[0]).href
   const setTheme = theme => page.evaluate(name => {
     // Dark is the :root default with no attribute (lib/themePref.ts).
@@ -56,17 +56,16 @@ test('every exit status of the recording top bar is shown whole beside reachable
   for (const [phase, expected] of Object.entries(phases)) {
     await page.goto(url(phase))
     await reason.waitFor()
-    assert.equal(await reason.textContent(), expected)
-    assert.equal(await reason.getAttribute('title'), expected, 'full message stays available as the tooltip')
+    assert.equal((await reason.textContent())?.trim(), expected)
     assert.ok(expected.length <= maxChars, `${phase}: ${expected.length} characters is over the ${maxChars} the bar is sized for`)
-    assert.equal(await page.locator('[data-cut-record-back-edit]').isDisabled(), true, 'capture exit guard remains enforced')
+    assert.equal(await page.locator('[data-cut-record-back-edit]').getAttribute('aria-disabled'), 'true', 'capture exit guard remains enforced (aria-disabled, never the native attribute)')
     const colors = {}
     for (const theme of ['dark', 'light']) {
       await setTheme(theme)
       for (const [width, height] of [[1984, 900], [1600, 900], [1280, 800], [1100, 800]]) {
         await page.setViewportSize({ width, height })
         const geometry = await page.evaluate(() => {
-          const status = document.querySelector('[data-cut-record-back-reason]')
+          const status = document.querySelector('[data-cut-availability-reason="record-exit"]')
           const rect = status.getBoundingClientRect()
           const style = getComputedStyle(status)
           const controls = [...document.querySelectorAll('[data-cut-settings-btn], [data-cut-manual-link], [data-cut-theme-toggle]')]

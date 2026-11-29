@@ -114,16 +114,20 @@ pub(crate) async fn start(args: Value) -> Result<VerbResult, CutError> {
         owner::abandon_take(&handle);
         return Err(CutError::new(
             error_codes::IO,
-            "could not start the detached rehearsal worker",
+            "could not start the rehearsal",
             error.to_string(),
-        ));
+        )
+        .with_suggested_action("Try the rehearsal again; if it still fails, restart ShellX Cut."));
     }
 
     receiver.await.map_err(|_| {
         CutError::new(
             error_codes::IO,
-            "the rehearsal worker ended before reporting its outcome",
-            "the owned worker panicked or the recorder runtime stopped",
+            "the rehearsal ended without a result",
+            "the rehearsal stopped before reporting whether it finished",
+        )
+        .with_suggested_action(
+            "Try the rehearsal again; if it still fails, report this message to support.",
         )
     })??;
     Ok(VerbResult::ok(json!({
@@ -179,9 +183,10 @@ fn capture_once(
     if !control.claim_native_launch() {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "the rehearsal was stopped before native capture began",
-            "the disposable capture no longer owns the native launch boundary",
-        ));
+            "the rehearsal was stopped before recording began",
+            "the rehearsal was stopped before the screen capture started",
+        )
+        .with_suggested_action("Start a new rehearsal when you are ready."));
     }
     let capture = record_capture::live_capture().ok_or_else(|| {
         CutError::new(
@@ -225,9 +230,10 @@ fn capture_once(
     terminal.map_err(|error| {
         CutError::new(
             error_codes::IO,
-            "could not close the rehearsal capture",
+            "could not finish the rehearsal",
             error.to_string(),
         )
+        .with_suggested_action("Restart ShellX Cut, then try the rehearsal again.")
     })?;
     result
 }

@@ -1,5 +1,6 @@
 import { Suspense, lazy } from 'react'
 import type { Project } from '../lib/client'
+import SurfaceLoading from './SurfaceLoading'
 
 const MusicBed = lazy(() => import('../panels/MusicBed'))
 const MatteDrawer = lazy(() => import('../panels/Matte'))
@@ -34,10 +35,6 @@ interface AppDrawerStackProps {
   onSeek: (atMs: number) => void
   onProjectSwitched: () => void | Promise<void>
   onClose: () => void
-}
-
-function SurfaceLoading({ label = 'Loading' }: { label?: string }) {
-  return <div className="app__loading" data-cut-loading>{label}</div>
 }
 
 export default function AppDrawerStack({
@@ -83,12 +80,12 @@ export default function AppDrawerStack({
       )}
       {activeDrawer === 'clips' && (
         <Suspense fallback={<SurfaceLoading />}>
-          <ClipsDrawer onClose={onClose} />
+          <ClipsDrawer project={project} onClose={onClose} />
         </Suspense>
       )}
       {activeDrawer === 'autopilot' && (
         <Suspense fallback={<SurfaceLoading />}>
-          <AutopilotDrawer onClose={onClose} />
+          <AutopilotDrawer project={project} onClose={onClose} />
         </Suspense>
       )}
       {activeDrawer === 'recipes' && (

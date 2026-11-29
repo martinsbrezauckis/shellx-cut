@@ -72,7 +72,8 @@ test('mounted Assets smart bins recover reads without cross-project or stale-lis
   await page.waitForTimeout(60)
   assert.equal(reads.length, 3, 'ordinary revision does not restart a smart-bin read')
 
-  await page.locator('[data-cut-asset-kind-filter="video"]').click()
+  await page.locator('[data-cut-asset-filter-choice]').click()
+  await page.locator('[role="listbox"] [data-cut-asset-kind-filter="video"]').click()
   await page.locator('[data-cut-action="bin-save"]').click()
   await reply(await waitFor(saves, 1), { ok: true, result: { name: 'saved-B' } })
   await (await waitFor(reads, 4)).abort('failed')

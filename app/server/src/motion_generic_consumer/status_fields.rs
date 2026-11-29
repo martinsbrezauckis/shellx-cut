@@ -81,7 +81,7 @@ pub(super) fn cancel_requested(job: &Map<String, Value>) -> Result<bool, Consume
 pub(super) fn cancellation(value: &Value) -> Result<(), ConsumerError> {
     let value = value
         .as_object()
-        .ok_or_else(|| ConsumerError::refusal("Motion cancelled job has no cancellation"))?;
+        .ok_or_else(|| ConsumerError::refusal("Motion canceled job has no cancellation"))?;
     exact_optional(
         value,
         &["requestedBy", "reason"],

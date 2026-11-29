@@ -28,8 +28,9 @@ if (mode === 'storage') {
   const html = renderToStaticMarkup(createElement(CameraControl, props))
   assert.match(html, /data-cut-rec-camera-separate[^>]*checked=""/, 'own camera track defaults on')
   const off = renderToStaticMarkup(createElement(CameraControl, { ...props, enabled: false }))
-  assert.match(off, /data-cut-rec-camera-separate[^>]*disabled=""/)
-  assert.match(off, /Turn on Camera to edit it later/)
+  // Camera off: only the switch is drawn; "Edit later", the source list and the layout appear when it is turned on.
+  assert.doesNotMatch(off, /data-cut-rec-camera-separate/, 'a camera that is off offers no edit-later switch (it was a greyed tick)')
+  assert.match(off, /data-cut-rec-camera-toggle/)
 }
 console.log(`PASS camera track ${mode}`)
 }

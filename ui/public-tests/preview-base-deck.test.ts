@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { activeVideo } from '../src/panels/Preview/model'
+import { activeVideo, baseTransformStyle } from '../src/panels/Preview/model'
 import { continuesInPlace, continuousBaseVideoEnd, EMPTY_DECK, nextDeck, PREROLL_MS, upcomingBaseVideo, type DeckState } from '../src/panels/Preview/baseDeckPlan'
 import { liveBaseGap, MAX_OVERLAYS, resolveOverlays, resolveUpcomingOverlays } from '../src/panels/Preview/composite'
 
@@ -133,3 +133,13 @@ assert.equal(liveBaseGap(true, -1, 1), false, 'reverse/shuttle keep the seek pat
 assert.equal(liveBaseGap(false, 1, 1), false, 'not a gap')
 
 console.log('PASS preview base deck parks the next clip and swaps it in at the cut')
+
+// A fixed 16:9 editing proxy already contains bars around non-16:9 media.
+// Fitting those bars a second time to a non-16:9 project shrinks the picture.
+const squareProject: any = { settings: { width: 320, height: 240 }, assets: { a: { proxy: '/proxies/a.mp4', probe: { width: 320, height: 240 } } }, tracks: [{ id: 'v1', kind: 'video', clips: [clip('square', 0, 1000)] }] }
+assert.equal(at(squareProject, 0)?.kind, 'source', 'the fast picture does not fit proxy bars a second time')
+assert.equal(activeVideo(squareProject, 0, new Set(['a'])), null, 'an undecodable source falls back to the composed picture')
+assert.equal(at({ ...squareProject, settings: { width: 1920, height: 1080 } }, 0)?.kind, 'proxy', 'a 16:9 project can keep using its proxy')
+const transformedProject: any = { ...squareProject, tracks: [{ id: 'v1', kind: 'video', clips: [{ ...clip('moving', 0, 1000), transform: { x: 0.15, y: 0.12, scale: 0.6, opacity: 1 } }] }] }
+assert.deepEqual(at(transformedProject, 0)?.transform, { x: 0.15, y: 0.12, scale: 0.6, opacity: 1 }, 'the live base keeps its saved size and position')
+assert.deepEqual(baseTransformStyle(at(transformedProject, 0)?.transform), { left: '15%', top: '12%', right: 'auto', bottom: 'auto', width: '60%', height: '60%', opacity: 1 }, 'the base uses its position and size within the project frame')

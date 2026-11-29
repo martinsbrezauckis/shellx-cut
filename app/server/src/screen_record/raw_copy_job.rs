@@ -40,7 +40,10 @@ pub(crate) async fn screen_record_copy_raw(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "raw recording is not a regular file",
-            "the saved raw source must be a local regular MP4",
+            "the saved recording is not a regular file",
+        )
+        .with_suggested_action(
+            "Restore the original recording file, then call screen_record.copy_raw again.",
         ));
     }
     let output = fence_output_path(
@@ -53,7 +56,10 @@ pub(crate) async fn screen_record_copy_raw(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "copy destination is the raw recording itself",
-            "choose a different Save As path",
+            "the destination is the same file as the source recording",
+        )
+        .with_suggested_action(
+            "Pass a different path to screen_record.copy_raw so the source recording is kept.",
         ));
     }
     let path = output.display().to_string();
@@ -89,7 +95,10 @@ fn resolve_saved_raw_source(project_dir: &Path, requested: &str) -> Result<PathB
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "raw source must be the absolute MP4 path returned by Stop",
-            "pass screen_record.stop.raw_path",
+            "the requested source is not an absolute MP4 path",
+        )
+        .with_suggested_action(
+            "Pass raw_path from the screen_record.stop result as source to screen_record.copy_raw.",
         ));
     }
     for root in authorized_export_read_roots(project_dir) {
@@ -105,7 +114,10 @@ fn resolve_saved_raw_source(project_dir: &Path, requested: &str) -> Result<PathB
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         "raw source is outside this project's authorized export folders or is not a plain file",
-        "only a saved raw MP4 in the active project's export folder may be copied",
+        "the source is outside the open project's export folders or is not a regular file",
+    )
+    .with_suggested_action(
+        "Pass raw_path from screen_record.stop for the open project to screen_record.copy_raw.",
     ))
 }
 
@@ -156,14 +168,16 @@ fn io_error(action: &str, error: std::io::Error) -> CutError {
         format!("could not {action}"),
         error.to_string(),
     )
+    .with_suggested_action("Check access and free space in the source and destination folders, then call screen_record.copy_raw again.")
 }
 
 fn cancelled() -> CutError {
     CutError::new(
         "job_cancelled",
-        "raw recording copy was cancelled",
+        "raw recording copy was canceled",
         "the destination was not published",
     )
+    .with_suggested_action("Call screen_record.copy_raw again if you still want a copy.")
 }
 
 #[cfg(test)]
@@ -258,6 +272,14 @@ mod tests {
                 !denied.ok,
                 "a path outside this project's exports must fail"
             );
+            assert!(denied
+                .error
+                .as_ref()
+                .unwrap()
+                .suggested_action
+                .as_deref()
+                .unwrap()
+                .contains("raw_path"));
             #[cfg(unix)]
             {
                 let linked = project.join("exports/linked_raw.mp4");

@@ -47,9 +47,10 @@ pub(crate) fn capture_system_audio_artifact(
     let capture_dir = out.parent().ok_or_else(|| {
         CutError::new(
             error_codes::IO,
-            "system-audio output has no parent directory",
-            "the capture output must remain inside its capture directory",
+            "system audio could not be saved",
+            "the system audio file has no parent folder",
         )
+        .with_suggested_action("Report this message to support, then start a new recording.")
     })?;
     // Publish a durable intent marker before the recorder can publish a WAV. If
     // cutd dies after the WAV rename but before its timing receipt, a later polish
@@ -94,8 +95,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "system-audio timing publication at {} is incomplete",
                 pending.display()
             ),
-            "retry the capture; Cut will not place a current-format system WAV at a legacy zero offset",
-        ));
+            "the recording's system-audio timing was left unfinished",
+        ).with_suggested_action("Keep this recording's files; restore its matching timing file from backup, or make a new recording with screen_record.start."));
     }
     let path = timing_path(capture_dir);
     if !publication::local_regular_file_or_absent(&path, "inspect system-audio timing")? {
@@ -108,8 +109,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "could not read system-audio timing at {}: {error}",
                 path.display()
             ),
-            "retry the capture or remove the incomplete system-audio timing sidecar",
-        )
+            "the system-audio timing file exists but cannot be opened",
+        ).with_suggested_action("Restore access to this recording's timing file or its matching backup, then retry the recording operation.")
     })?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > MAX_SYSTEM_AUDIO_TIMING_BYTES {
@@ -119,8 +120,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "system-audio timing at {} exceeds its 64 KiB limit",
                 path.display()
             ),
-            "the timing receipt must be a small regular JSON file",
-        ));
+            "the timing file is not a regular file or exceeds 64 KiB",
+        ).with_suggested_action("Keep the recording files and restore the matching timing file from backup, or make a new recording."));
     }
     let mut bytes = Vec::new();
     file.take(MAX_SYSTEM_AUDIO_TIMING_BYTES + 1)
@@ -132,8 +133,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "system-audio timing at {} exceeds its 64 KiB limit",
                 path.display()
             ),
-            "the timing receipt grew while being read",
-        ));
+            "the timing file grew beyond 64 KiB while it was being read",
+        ).with_suggested_action("Keep the recording files and restore the matching timing file from backup, or make a new recording."));
     }
     let timing: SystemAudioTiming = serde_json::from_slice(&bytes).map_err(|error| {
         CutError::new(
@@ -142,8 +143,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "system-audio timing at {} is invalid: {error}",
                 path.display()
             ),
-            "retry the capture so its system-audio timing sidecar is rewritten",
-        )
+            "the system-audio timing file cannot be read as valid recording timing",
+        ).with_suggested_action("Keep the recording files; restore the matching timing file from backup, or make a new recording with screen_record.start.")
     })?;
     if timing.schema != SYSTEM_AUDIO_TIMING_SCHEMA {
         return Err(CutError::new(
@@ -152,8 +153,8 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
                 "system-audio timing at {} has an unsupported schema",
                 path.display()
             ),
-            "retry the capture with this version of ShellX Cut",
-        ));
+            "the system-audio timing file uses a format this version cannot read",
+        ).with_suggested_action("Open the recording in the Cut version that made it, or make a new recording with screen_record.start."));
     }
     Ok(Some(timing))
 }

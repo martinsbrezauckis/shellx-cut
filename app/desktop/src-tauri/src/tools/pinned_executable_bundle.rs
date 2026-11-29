@@ -162,8 +162,7 @@ fn runnable_program(program: &Path, version_flag: &str) -> bool {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
-        .spawn()
+    crate::spawn_gate::spawn(&mut command)
         .map(|mut child| probe_exits_successfully(&mut child, VERSION_PROBE_TIMEOUT))
         .unwrap_or(false)
 }
@@ -203,7 +202,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn version_probe_retires_a_hung_child_and_preserves_exit_verdicts() {
-        let mut hung = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut hung = crate::spawn_gate::spawn(Command::new("sleep").arg("30")).unwrap();
         let started = Instant::now();
         assert!(!probe_exits_successfully(
             &mut hung,
@@ -216,10 +215,10 @@ mod tests {
         );
 
         for (exit_code, expected) in [(0, true), (7, false)] {
-            let mut child = Command::new("sh")
+            let mut child = crate::spawn_gate::spawn(Command::new("sh")
                 .arg("-c")
                 .arg(format!("exit {exit_code}"))
-                .spawn()
+                )
                 .unwrap();
             assert_eq!(
                 probe_exits_successfully(&mut child, Duration::from_secs(2)),

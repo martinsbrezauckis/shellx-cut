@@ -245,8 +245,11 @@ impl OpLog {
         let mut index = self.index.lock().map_err(|_| {
             CutError::new(
                 crate::error::codes::IO,
-                "operation journal index is unavailable",
-                "the in-memory journal index lock was poisoned",
+                "Project history is temporarily unavailable",
+                "an earlier failure left project history unavailable",
+            )
+            .with_suggested_action(
+                "Reopen the project and try again; if the problem persists, report this message.",
             )
         })?;
         index.ensure_unmodified(&self.path)?;
@@ -262,9 +265,10 @@ impl OpLog {
         if op.op_id != expected {
             return Err(CutError::new(
                 crate::error::codes::CONFLICT,
-                format!("operation id '{}' is not the next journal id", op.op_id),
-                format!("the validated journal index requires '{expected}'"),
-            ));
+                format!("History entry '{}' cannot be added", op.op_id),
+                format!("the next available history entry is '{expected}'"),
+            )
+            .with_suggested_action("Reopen the project and retry the change; if the problem persists, report this message.") );
         }
         let revision = revision_for_next_sequence(index.next_seq);
         index.requests.validate_append(op, revision.as_deref())?;
@@ -272,8 +276,11 @@ impl OpLog {
         if f.metadata()?.len() != current_len {
             return Err(CutError::new(
                 crate::error::codes::CONFLICT,
-                "operation journal changed before append",
-                format!("journal length changed at {}", self.path.display()),
+                "Project history changed before the edit was saved",
+                format!("the file at {} changed size", self.path.display()),
+            )
+            .with_suggested_action(
+                "Close other copies of this project, reopen it, and retry the change.",
             ));
         }
         f.write_all(&line)?;
@@ -354,8 +361,11 @@ impl OpLog {
         let index = self.index.lock().map_err(|_| {
             CutError::new(
                 crate::error::codes::IO,
-                "operation journal index is unavailable",
-                "the in-memory journal index lock was poisoned",
+                "Project history is temporarily unavailable",
+                "an earlier failure left project history unavailable",
+            )
+            .with_suggested_action(
+                "Reopen the project and try again; if the problem persists, report this message.",
             )
         })?;
         index.ensure_unmodified(&self.path)?;
@@ -385,8 +395,11 @@ fn revision_for_next_sequence(next_seq: u64) -> Option<String> {
 fn journal_index_unavailable() -> CutError {
     CutError::new(
         crate::error::codes::IO,
-        "operation journal index is unavailable",
-        "the in-memory journal index lock was poisoned",
+        "Project history is temporarily unavailable",
+        "an earlier failure left project history unavailable",
+    )
+    .with_suggested_action(
+        "Reopen the project and try again; if the problem persists, report this message.",
     )
 }
 

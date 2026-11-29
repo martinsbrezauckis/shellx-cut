@@ -141,11 +141,79 @@ async fn verify_pregate_wiring_no_project_then_empty_pass() {
     assert_eq!(res["perception_assets"], 0);
 }
 
-/// The pregate reply lists every check with its state, and a state never
-/// changes the verdict: a placed file nobody analysed is "not checked", never
-/// "fine", and the verdict stays the same as without the list.
-#[tokio::test]
-async fn verify_pregate_lists_every_check_with_its_state_and_never_blocks() {
+/// Pins what the export-check list reads about the captions tools (the
+/// `SHELLX_CUT_PYTHON` / `SHELLX_CUT_SIDECAR_DIR` settings) for the life of the
+/// guard and puts the old values back after. The list asks the machine about the
+/// captions Python every time it is built, and several other tests repoint those
+/// settings while they hold the shared environment lock, so a test that reads the
+/// list takes the lock and pins the answer it expects instead of reading
+/// whatever the previous test left behind.
+struct PinnedCaptionsTools {
+    _dir: tempfile::TempDir,
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl PinnedCaptionsTools {
+    /// A Python that starts and says its version: the tools are installed and
+    /// nobody has analysed any file yet.
+    fn ready() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let python = if cfg!(windows) {
+            let p = dir.path().join("python.cmd");
+            std::fs::write(&p, "@echo Python 3.12.0\r\n").unwrap();
+            p
+        } else {
+            let p = dir.path().join("python");
+            std::fs::write(&p, "#!/bin/sh\necho 'Python 3.12.0'\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            p
+        };
+        Self::pin(dir, python)
+    }
+
+    /// A configured Python that cannot start: the installation is damaged.
+    fn damaged() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("no-python-here");
+        Self::pin(dir, python)
+    }
+
+    fn pin(dir: tempfile::TempDir, python: std::path::PathBuf) -> Self {
+        let keys = [
+            cut_perception::sidecar::ENV_PYTHON,
+            cut_perception::sidecar::ENV_SIDECAR_DIR,
+            cut_native_runtime_context::CONTEXT_ENV,
+        ];
+        let previous = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+        std::env::set_var(cut_perception::sidecar::ENV_PYTHON, python);
+        std::env::set_var(cut_perception::sidecar::ENV_SIDECAR_DIR, dir.path());
+        std::env::remove_var(cut_native_runtime_context::CONTEXT_ENV);
+        Self {
+            _dir: dir,
+            previous,
+        }
+    }
+}
+
+impl Drop for PinnedCaptionsTools {
+    fn drop(&mut self) {
+        for (key, value) in self.previous.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+/// Opens a project with one placed, never analysed file (the import is a one
+/// byte stand-in whose facts are written by hand) and returns the reply of
+/// `verify.pregate`.
+async fn pregate_over_one_unanalysed_file() -> serde_json::Value {
     let state = AppState::new();
     let dir = tempfile::tempdir().unwrap();
     dispatch(
@@ -174,47 +242,71 @@ async fn verify_pregate_lists_every_check_with_its_state_and_never_blocks() {
     .await;
     let r = dispatch(&state, "verify.pregate", json!({}), test_actor()).await;
     assert!(r.ok, "{:?}", r.error);
-    let res = r.result.unwrap();
-    let list = &res["export_checks"];
-    assert_eq!(list["phase"], "before_export");
-    assert_eq!(list["schema_version"], 1);
-    let entries = list["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 27, "every catalog check is listed");
-    let state_of = |id: &str| {
-        entries
+    r.result.unwrap()
+}
+
+/// The pregate reply lists every check with its state, and a state never
+/// changes the verdict: a placed file nobody analysed is "not checked", never
+/// "fine", and the verdict stays the same as without the list.
+///
+/// The state of the measured-from-the-file rows depends on the captions tools,
+/// which the list asks the machine about when it is built. The test therefore
+/// holds the shared environment lock and pins the tools to a known answer:
+/// installed (the row says "not checked yet") and damaged (the row says
+/// "error" and offers the details). Both are the truthful answer for that
+/// pinned machine, and neither may change the verdict.
+#[tokio::test]
+async fn verify_pregate_lists_every_check_with_its_state_and_never_blocks() {
+    let _env = super::lock_agent_cli_env();
+    for (installed, state, reason) in [
+        (true, "not_checked", "not_run_yet"),
+        (false, "error", "check_failed"),
+    ] {
+        // Pinned one at a time: each guard puts the earlier values back on drop.
+        let _tools = if installed {
+            PinnedCaptionsTools::ready()
+        } else {
+            PinnedCaptionsTools::damaged()
+        };
+        let res = pregate_over_one_unanalysed_file().await;
+        let list = &res["export_checks"];
+        assert_eq!(list["phase"], "before_export");
+        assert_eq!(list["schema_version"], 1);
+        let entries = list["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 27, "every catalog check is listed");
+        let source = entries
             .iter()
-            .find(|e| e["id"] == id)
-            .unwrap_or_else(|| panic!("{id} missing"))["state"]
-            .clone()
-    };
-    // Calculated from the timeline: a real answer.
-    assert_eq!(state_of("empty_tail"), "checked");
-    // Measured from the file: nobody analysed it, so it is not "fine".
-    assert_eq!(state_of("black_or_frozen"), "not_checked");
-    let source = entries
-        .iter()
-        .find(|e| e["id"] == "black_or_frozen")
-        .unwrap();
-    assert_eq!(source["coverage"]["unchecked_assets"], json!(["a1"]));
-    assert!(matches!(
-        source["reason_code"].as_str(),
-        Some("optional_tool_missing" | "not_run_yet" | "check_failed")
-    ));
-    // The finished-file checks wait for the file.
-    assert_eq!(
-        entries.iter().find(|e| e["id"] == "lufs").unwrap()["reason_code"],
-        "after_export"
-    );
-    // Every row that is not "checked" says why, and an error can be copied.
-    for e in entries {
-        assert!(e["reason"].is_string() && e["suggested_action"].is_string());
-        if e["state"] == "error" {
-            assert_eq!(e["action"]["kind"], "copy_details");
+            .find(|e| e["id"] == "black_or_frozen")
+            .unwrap_or_else(|| panic!("black_or_frozen missing"));
+        // Calculated from the timeline: a real answer.
+        let state_of = |id: &str| {
+            entries
+                .iter()
+                .find(|e| e["id"] == id)
+                .unwrap_or_else(|| panic!("{id} missing"))["state"]
+                .clone()
+        };
+        assert_eq!(state_of("empty_tail"), "checked");
+        // Measured from the file: nobody analysed it, so it is never "fine".
+        assert_eq!(source["state"], state, "{source}");
+        assert_eq!(source["reason_code"], reason, "{source}");
+        assert_eq!(source["coverage"]["unchecked_assets"], json!(["a1"]));
+        // The finished-file checks wait for the file.
+        assert_eq!(
+            entries.iter().find(|e| e["id"] == "lufs").unwrap()["reason_code"],
+            "after_export"
+        );
+        // Every row that is not "checked" says why, and an error can be copied.
+        for e in entries {
+            assert!(e["reason"].is_string() && e["suggested_action"].is_string());
+            if e["state"] == "error" {
+                assert_eq!(e["action"]["kind"], "copy_details");
+            }
         }
+        // The list is information: the verdict fields keep their old meaning.
+        assert_eq!(res["pass"], true);
+        assert_eq!(res["uninstrumented_assets"], json!(["a1"]));
     }
-    // The list is information: the verdict fields keep their old meaning.
-    assert_eq!(res["pass"], true);
-    assert_eq!(res["uninstrumented_assets"], json!(["a1"]));
 }
 
 /// render.final{dry_run} returns the render PLAN (geometry, duration, checks)
@@ -600,6 +692,9 @@ async fn jobs_cancel_render_queue_retains_parent_authority_when_child_is_pending
     use tokio::sync::Notify;
 
     let state = AppState::new();
+    state
+        .jobs
+        .set_drain_timeout_for_test(std::time::Duration::from_millis(500));
     let child = state.jobs.create("render");
     let queue = state.jobs.create("render_queue");
     let started = Arc::new(Notify::new());
@@ -681,6 +776,9 @@ async fn jobs_cancel_render_queue_waits_for_concurrent_child_cancellation() {
     use tokio::sync::Notify;
 
     let state = AppState::new();
+    state
+        .jobs
+        .set_drain_timeout_for_test(std::time::Duration::from_millis(500));
     let child = state.jobs.create("render");
     let queue = state.jobs.create("render_queue");
     let started = Arc::new(Notify::new());

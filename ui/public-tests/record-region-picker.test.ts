@@ -6,6 +6,9 @@
 
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
+import { register } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   fitRegionToDisplay,
@@ -13,10 +16,14 @@ import {
   REGION_PICKER_UNAVAILABLE,
   type RegionPickerCapability,
 } from '../src/panels/Record/regionPickerModel'
+import { displayEntries, windowEntries, WINDOW_LABEL_LIMIT } from '../src/panels/Record/recordingSourceList'
+import { flattenEntries } from '../src/ds/inputs/selectModel'
 
 // `tsx` uses a classic JSX transform for this source-only renderer while the
 // product build uses react-jsx. Supply that factory before loading the TSX
 // components; their normal Vite runtime stays automatic.
+// The picker brings its own style file; the test loads it as an empty module.
+register('./lib/css-module-loader.mjs', import.meta.url)
 ;(globalThis as typeof globalThis & { React?: { createElement: typeof createElement } }).React = { createElement }
 const regionModule = await import('../src/panels/Record/RegionPickerOverlay')
 const sourceControlModule = await import('../src/panels/Record/RecordingSourceControl')
@@ -34,23 +41,22 @@ const capability: Extract<RegionPickerCapability, { availability: 'available' }>
 }
 
 {
-  const html = renderToStaticMarkup(createElement(RegionPickerOverlay, {
-    capability,
-    onCancel: () => {},
-    onConfirm: () => {},
-  }))
-  assert.match(html, /data-cut-rec-region-picker/, 'the focused picker has a stable root selector')
-  assert.match(html, /role="dialog"/, 'the picker is announced as a dialog')
-  assert.match(html, /aria-modal="true"/, 'the focused picker excludes the background from modal navigation')
-  assert.match(html, /data-cut-rec-region-state="no-selection"/, 'a last region is not silently reused as the active selection')
-  assert.match(html, /Built-in display.*1920 × 1080/, 'the active display has a visible name and dimensions')
-  assert.match(html, /data-cut-rec-region-no-selection/, 'the no-selection state tells the user what to do')
-  assert.match(html, /data-cut-rec-region-display/, 'the display choice has a stable action identity')
-  assert.match(html, /data-cut-action="record-region-cancel"/, 'the header Cancel action is explicit')
-  assert.match(html, /data-cut-action="record-region-cancel-footer"/, 'the footer Cancel action is explicit')
-  assert.match(html, /data-cut-action="record-region-use-last"/, 'the prior region is an explicit suggestion action')
-  assert.match(html, /Arrow keys move the selection. Hold Shift to move farther. Enter uses it; Escape cancels./, 'keyboard alternatives are visible')
-  assert.match(html, /data-cut-action="record-region-use"[^>]*disabled=""/, 'Use this region cannot submit without a selection')
+  // The picker is drawn inside the shared Dialog, whose layer mounts after the first paint, so a static render is
+  // empty by design: the rendered contract (roles, ids, the greyed Use button) is proved in the browser test, and
+  // this block holds the source contract of the same facts.
+  const source = readFileSync(fileURLToPath(new URL('../src/panels/Record/RegionPickerOverlay.tsx', import.meta.url)), 'utf8')
+  assert.match(source, /<Dialog[\s\S]*data-cut-rec-region-picker/, 'the focused picker is the shared Dialog with a stable root selector')
+  assert.match(source, /data-cut-rec-region-state=\{selection \? 'selected' : 'no-selection'\}/, 'a last region is not silently reused as the active selection')
+  assert.match(source, /data-cut-rec-region-no-selection/, 'the no-selection state tells the user what to do')
+  assert.match(source, /data-cut-rec-region-display\b/, 'the display choice has a stable action identity')
+  assert.match(source, /'data-cut-action': 'record-region-cancel'/, 'the header close of the Dialog carries data-cut-action="record-region-cancel"')
+  assert.match(source, /data-cut-action="record-region-cancel-footer"/, 'the footer Cancel action is explicit')
+  assert.match(source, /data-cut-action="record-region-use-last"/, 'the prior region is an explicit suggestion action')
+  assert.match(source, /Arrow keys move the selection\. Hold Shift to move farther\. Enter uses it; Escape cancels\./, 'keyboard alternatives are visible')
+  assert.match(source, /data-cut-action="record-region-use"/, 'the footer Use button carries data-cut-action="record-region-use"')
+  assert.match(source, /useControl\('record-region-use', \{ 'record\.region-no-selection': !selection \|\| !display \}\)/, 'Use this region waits for a selection and says why')
+  assert.doesNotMatch(source, /disabled=/, 'no native disabled attribute on the picker controls')
+  assert.doesNotMatch(source, /z-index|zIndex/, 'the picker holds no stacking number: its layer is the Dialog\'s')
 }
 
 {
@@ -78,8 +84,13 @@ const capability: Extract<RegionPickerCapability, { availability: 'available' }>
   assert.match(displayHtml, /data-cut-rec-source-kind-button="display"/, 'Display is available')
   assert.match(displayHtml, /data-cut-rec-source-kind-button="window"/, 'Window is available')
   assert.doesNotMatch(displayHtml, /data-cut-rec-source-kind-button="region"/, 'unavailable Region is not advertised as a dead control')
-  assert.match(displayHtml, /Main display/, 'Display mode lists live displays')
-  assert.match(displayHtml, /Presentation display/, 'Display mode lists every live display')
+  // The list is Cut's own Select: closed, it draws only the chosen entry; the entries are read from their model.
+  assert.match(displayHtml, /data-cut-rec-source="display"[^>]*data-cut-rec-monitor="1"/, 'the list carries its ids and the chosen display')
+  assert.match(displayHtml, /data-cut-select-value="mon:1"/, 'the list shows the chosen display')
+  assert.match(displayHtml, /Main display/, 'Display mode shows the chosen live display')
+  assert.doesNotMatch(displayHtml, /<select/, 'no native list is drawn')
+  assert.deepEqual(flattenEntries(displayEntries(sourceProps.monitors)).options.map((option) => option.value), ['mon:1', 'mon:2'], 'Display mode lists every live display')
+  assert.match(flattenEntries(displayEntries(sourceProps.monitors)).options[1].label, /Presentation display/, 'the second display is named')
   assert.doesNotMatch(displayHtml, /Edit plan/, 'Display mode never mixes in application windows')
   assert.doesNotMatch(displayHtml, /opaque-monitor-id-not-rendered/, 'the UI contract never exposes a native monitor identity')
 
@@ -89,8 +100,15 @@ const capability: Extract<RegionPickerCapability, { availability: 'available' }>
   }))
   assert.match(windowHtml, /data-cut-rec-source-kind="window"/, 'Window selection has its own first-level state')
   assert.match(windowHtml, /Choose an application…/, 'Window mode starts with an explicit no-selection option')
-  assert.match(windowHtml, /Edit plan — ShellX Cut/, 'Window mode lists live application windows')
+  assert.deepEqual(flattenEntries(windowEntries(sourceProps.windows)).options.map((option) => [option.value, option.label]),
+    [['', 'Choose an application…'], ['win:opaque-window-id-not-rendered', 'Edit plan — ShellX Cut']], 'Window mode lists live application windows')
   assert.doesNotMatch(windowHtml, /Main display/, 'Window mode never mixes in displays')
+  assert.doesNotMatch(windowHtml, /mon:/, 'Window mode never carries a display value')
+  const longTitle = 'A'.repeat(200)
+  const [, longEntry] = flattenEntries(windowEntries([{ id: 'w9', title: longTitle, app: 'Browser' }])).options
+  assert.ok(longEntry.label.length <= WINDOW_LABEL_LIMIT + 1 && longEntry.label.endsWith('— Browser'), 'a long title is cut and keeps the application')
+  assert.equal(longEntry.props?.['aria-label'], `${longTitle} — Browser`, 'the whole title is the entry name')
+  assert.equal(longEntry.title, `${longTitle} — Browser`, 'and its tooltip')
 
   const staleRegionHtml = renderToStaticMarkup(createElement(RecordingSourceControl, {
     ...sourceProps,

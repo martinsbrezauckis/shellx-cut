@@ -1,5 +1,7 @@
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
+import { Button } from '../../ds/controls'
+import { Dialog } from '../../ds/overlays'
 import { matchesFixedAction } from '../../lib/keymap'
+import './recordingCountdown.css'
 
 interface RecordingCountdownOverlayProps {
   remaining: number
@@ -10,52 +12,32 @@ interface RecordingCountdownOverlayProps {
 
 /**
  * This is setup only: no capture id, backend reservation, or elapsed recording
- * time exists while it is visible.
+ * time exists while it is visible. The shared Dialog owns the layer, the focus
+ * trap and Escape; F9 is a recorder transport action, not an editor shortcut,
+ * so the countdown takes it as cancellation before a capture exists.
  */
 export function RecordingCountdownOverlay({ remaining, onCancel, onToggle }: RecordingCountdownOverlayProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onCancel)
-
   return (
-    <div className="rec-countdown" data-cut-rec-countdown-overlay>
-      <div className="rec-countdown__backdrop" aria-hidden="true" />
-      <section
-        ref={overlay.dialogRef}
-        className="rec-countdown__surface"
-        data-cut-blocking-overlay
-        data-cut-overlay-part
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="cut-rec-countdown-title"
-        aria-describedby="cut-rec-countdown-description"
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          // F9 is a recorder transport action, not an editor shortcut. The
-          // countdown owns it as cancellation before a capture exists.
-          if (matchesFixedAction(event.nativeEvent, 'recording.toggle')) {
-            event.preventDefault()
-            event.stopPropagation()
-            onToggle()
-            return
-          }
-          overlay.onDialogKeyDown(event)
-        }}
-      >
-        <p className="rec-countdown__label">Get ready</p>
-        <strong id="cut-rec-countdown-title" className="rec-countdown__number" data-cut-rec-countdown-remaining={remaining}>
-          {remaining}
-        </strong>
-        <p id="cut-rec-countdown-description" className="rec-countdown__description">
-          Recording has not started yet.
-        </p>
-        <button
-          type="button"
-          className="rec__stop rec-countdown__cancel"
-          data-cut-action="record-countdown-cancel"
-          onClick={onCancel}
-        >
-          Cancel (Esc)
-        </button>
-      </section>
-    </div>
+    <Dialog
+      size="sm"
+      title="Get ready"
+      description="Recording has not started yet."
+      data-cut-rec-countdown-overlay
+      className="rec-count"
+      onClose={onCancel}
+      closeProps={{ 'data-cut-action': 'record-countdown-close' }}
+      onKeyDown={(event) => {
+        if (matchesFixedAction(event.nativeEvent, 'recording.toggle')) {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggle()
+        }
+      }}
+      footer={(
+        <Button data-cut-action="record-countdown-cancel" onClick={onCancel}>Cancel (Esc)</Button>
+      )}
+    >
+      <strong className="rec-count__number" data-cut-rec-countdown-remaining={remaining}>{remaining}</strong>
+    </Dialog>
   )
 }

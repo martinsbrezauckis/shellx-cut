@@ -1,5 +1,27 @@
 use super::*;
 
+pub(super) fn unknown_verb(name: &str) -> CutError {
+    CutError::new(
+        error_codes::NOT_FOUND,
+        format!("unknown verb '{name}'"),
+        "the requested command is not available",
+    )
+    .with_suggested_action(
+        "List the available commands with GET /api/verbs, then choose one of them.",
+    )
+}
+
+pub(super) fn invalid_path_component(field: &str) -> CutError {
+    CutError::new(
+        error_codes::INVALID_ARGS,
+        format!("{field} must be a single filename-safe value"),
+        "the value is empty or contains a path separator or control character",
+    )
+    .with_suggested_action(format!(
+        "Pass a nonempty {field} without path separators or control characters."
+    ))
+}
+
 /// Translate a panic payload into a structured error. `todo!()` panics carry
 /// "not yet implemented"; other panics remain explicit job failures.
 fn error_from_panic(what: &str, payload: Box<dyn std::any::Any + Send>) -> CutError {
@@ -16,7 +38,14 @@ fn error_from_panic(what: &str, payload: Box<dyn std::any::Any + Send>) -> CutEr
         )
         .with_suggested_action("update ShellX Cut or use one of the supported alternatives")
     } else {
-        CutError::new(error_codes::JOB_FAILED, format!("{what} panicked"), msg)
+        CutError::new(
+            error_codes::JOB_FAILED,
+            format!("{what} failed unexpectedly"),
+            msg,
+        )
+        .with_suggested_action(format!(
+            "Try {what} again; if it still fails, report the problem with its details."
+        ))
     }
 }
 
@@ -51,9 +80,12 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
         Err(error) if error.is_panic() => Err(error_from_panic(what, error.into_panic())),
         Err(error) => Err(CutError::new(
             error_codes::JOB_FAILED,
-            format!("{what} task was cancelled"),
+            format!("{what} was canceled"),
             error.to_string(),
-        )),
+        )
+        .with_suggested_action(format!(
+            "Try {what} again; if it still fails, report the problem with its details."
+        ))),
     }
 }
 
@@ -156,8 +188,11 @@ pub(crate) async fn run_blocking_cancellable<T: Send + 'static>(
         Err(error) if error.is_panic() => Err(error_from_panic(what, error.into_panic())),
         Err(error) => Err(CutError::new(
             error_codes::JOB_FAILED,
-            format!("{what} task was cancelled"),
+            format!("{what} was canceled"),
             error.to_string(),
-        )),
+        )
+        .with_suggested_action(format!(
+            "Try {what} again; if it still fails, report the problem with its details."
+        ))),
     }
 }

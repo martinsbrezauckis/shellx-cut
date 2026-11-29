@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { verifyReverseMatchFrameAtStart } from './lib/contextMenuReverseMatchFrame.mjs'
 import { sealedPlaywrightChromiumLaunchOptions } from './lib/sealedPlaywrightChromium.mjs'
+import { openStripTab } from './lib/openStripTab.mjs'
 
 const CUTD = process.env.SWEEP_CUTD || 'http://127.0.0.1:6193'
 const APP = process.env.SWEEP_APP || 'http://127.0.0.1:5193'
@@ -151,7 +152,7 @@ async function openRightClick(target, menu) {
 // Assets opens a menu for the clicked card only; an image/non-media could not
 // borrow this source route because the component class-gates it before render.
 {
-  await page.locator('[data-cut-left-tab="assets"]').click()
+  await openStripTab(page, '[data-cut-left-tab="assets"]')
   await page.locator(`[data-cut-asset-menu-button="${assetId}"]`).click()
   const menu = page.locator('[data-cut-asset-menu]')
   await menu.waitFor({ state: 'visible', timeout: 2500 })
@@ -307,7 +308,7 @@ if (!resetAfterCrossfade.ok) throw new Error(`could not reset playhead after cro
 // Recent Projects operates on the exact card; current-project reopen/delete
 // are visible but disabled with explanatory titles rather than retargeted.
 {
-  await page.locator('[data-cut-left-tab="projects"]').click()
+  await openStripTab(page, '[data-cut-left-tab="projects"]')
   const card = page.locator(`[data-cut-project-card]`).filter({ hasText: project.name }).first()
   await card.waitFor({ state: 'visible', timeout: 3500 })
   const menu = await openRightClick(card, '[data-cut-project-menu]')
@@ -330,7 +331,9 @@ if (!resetAfterCrossfade.ok) throw new Error(`could not reset playhead after cro
   }
   for (const value of ['0.249', '4.001', '']) {
     await input.fill(value)
-    check(`Custom speed refuses invalid ${value || 'empty value'}`, await apply.isDisabled())
+    // 0.6.200: invalid input is the FIELD's error (aria-invalid); Apply stays pressable and applies nothing (the menu stays open).
+    await apply.click()
+    check(`Custom speed refuses invalid ${value || 'empty value'}`, (await input.getAttribute('aria-invalid')) === 'true' && (await page.locator('[data-cut-clip-menu]').count()) === 1)
   }
   await page.keyboard.press('Escape')
 }

@@ -10,14 +10,20 @@ pub(super) fn scan_folder(requested: &Path) -> Result<(PathBuf, Vec<PathBuf>, us
         CutError::new(
             error_codes::NOT_FOUND,
             "recovery folder is unavailable",
-            error.to_string(),
+            format!("{} could not be opened: {error}", requested.display()),
+        )
+        .with_suggested_action(
+            "Choose a readable local recovery folder, then run media.relink_preview again.",
         )
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "recovery root must be a real local directory, not a symlink",
-            "choose a folder without symlink traversal",
+            "the selected recovery path is a link or is not a folder",
+        )
+        .with_suggested_action(
+            "Pass a real local folder without symlinks to media.relink_preview.",
         ));
     }
     let root = requested.canonicalize()?;
@@ -73,8 +79,9 @@ pub(super) fn scan_folder(requested: &Path) -> Result<(PathBuf, Vec<PathBuf>, us
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "recovery preview path escaped its selected folder",
-                canonical.display().to_string(),
-            ));
+                format!("{} resolves outside {}", canonical.display(), root.display()),
+            )
+            .with_suggested_action("Choose a recovery folder without paths that lead outside it, then run media.relink_preview again."));
         }
     }
     Ok((root, files, directories))
@@ -86,16 +93,18 @@ pub(super) fn full_sha256_under_root(path: &Path, root: &Path) -> Result<String,
         return Err(CutError::new(
             error_codes::CONFLICT,
             "recovery candidate became a symlink or non-regular file",
-            path.display().to_string(),
-        ));
+            format!("{} is now a link or is not a regular file", path.display()),
+        )
+        .with_suggested_action("Replace the changed file with a regular local file, then run media.relink_preview again."));
     }
     let canonical = path.canonicalize()?;
     if !canonical.starts_with(root) {
         return Err(CutError::new(
             error_codes::CONFLICT,
             "recovery candidate escaped the selected folder",
-            canonical.display().to_string(),
-        ));
+            format!("{} now resolves outside {}", canonical.display(), root.display()),
+        )
+        .with_suggested_action("Keep the candidate inside the selected recovery folder, then run media.relink_preview again."));
     }
     full_sha256(&canonical)
 }
@@ -106,8 +115,9 @@ pub(super) fn full_sha256(path: &Path) -> Result<String, CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "recovery candidate is not a regular file",
-            path.display().to_string(),
-        ));
+            format!("{} is now a folder or other non-file entry", path.display()),
+        )
+        .with_suggested_action("Choose a recovery folder containing a regular media file, then run media.relink_preview again."));
     }
     #[cfg(unix)]
     let mut file = {

@@ -1,3 +1,4 @@
+import '../../src/theme.css'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import MatteDrawer from '../../src/panels/Matte'

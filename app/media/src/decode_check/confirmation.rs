@@ -100,7 +100,7 @@ mod tests {
         let (probe, streams) = fixture(100, 8000);
         for (code, reason) in [
             (cut_core::error_codes::FFMPEG, "operation timed out"),
-            (cut_core::error_codes::RENDER_CANCELLED, "render cancelled"),
+            (cut_core::error_codes::RENDER_CANCELLED, "render canceled"),
         ] {
             let invocations = Cell::new(0);
             let mut checked = check(&probe, &streams, |budget| {

@@ -1,4 +1,5 @@
 import { callVerb } from './client'
+import { messageWithNextStep } from './jobFailureText'
 // The key moved to clientUrls: export URL construction has to know the chosen
 // folder to pick a servable URL shape, and clientUrls is the dependency-free
 // module both sides can import (importing it the other way round would make a
@@ -30,12 +31,18 @@ export function setStoredOutputDir(dir: string | null): void {
   }
 }
 
-export async function applyExportOutputDir(dir: string | null): Promise<boolean> {
+export async function applyExportOutputDirResult(dir: string | null): Promise<{ ok: true } | { ok: false; message: string }> {
+  const fallback = 'Could not use that folder. Choose another folder and try again.'
   try {
-    return (await callVerb('project.set_output_dir', dir ? { dir } : {})).ok
+    const reply = await callVerb('project.set_output_dir', dir ? { dir } : {})
+    return reply.ok ? { ok: true } : { ok: false, message: messageWithNextStep(reply.error, fallback) }
   } catch {
-    return false
+    return { ok: false, message: 'Could not reach the program. Check the connection and try again.' }
   }
+}
+
+export async function applyExportOutputDir(dir: string | null): Promise<boolean> {
+  return (await applyExportOutputDirResult(dir)).ok
 }
 
 // ---------------------------------------------------------------------------
@@ -179,9 +186,9 @@ export async function withAuthorizedOutputPath<T>(
   const before = (await refreshOutputFolder())?.dir ?? getStoredOutputDir()
   authorizing += 1
   try {
-    if (!parent || !await applyExportOutputDir(parent)) {
-      throw new Error('could not authorize the selected output folder')
-    }
+    if (!parent) throw new Error('Could not use that folder. Choose another folder and try again.')
+    const authorization = await applyExportOutputDirResult(parent)
+    if (!authorization.ok) throw new Error(authorization.message)
     try {
       return await action()
     } finally {

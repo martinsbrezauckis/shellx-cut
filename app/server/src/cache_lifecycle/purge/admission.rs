@@ -40,7 +40,10 @@ pub(crate) async fn preview(state: &AppState) -> Result<VerbResult, CutError> {
             CutError::new(
                 error_codes::NOT_FOUND,
                 "no project open",
-                "open a project before previewing its editing cache",
+                "the editing cache belongs to a project, and no project is open",
+            )
+            .with_suggested_action(
+                "Open a project with project.open, then call project.cache_preview again.",
             )
         })?;
         build_preview(store, plan_id)?
@@ -54,15 +57,15 @@ pub(crate) async fn start_purge(state: &AppState, args: Value) -> Result<VerbRes
         CutError::new(
             error_codes::INVALID_ARGS,
             "invalid cache purge confirmation",
-            "send the plan_id returned by project.cache_preview and confirm: true",
-        )
+            "the purge request lacks a valid preview id or confirmation",
+        ).with_suggested_action("Call project.cache_preview, review the files, then pass its plan_id and confirm:true to project.cache_purge.")
     })?;
     if !args.confirm {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "cache purge requires confirmation",
-            "send confirm: true only after reviewing the current preview",
-        ));
+            "confirm is false for the selected cache preview",
+        ).with_suggested_action("Review the current project.cache_preview result, then pass confirm:true with its plan_id to project.cache_purge."));
     }
     // Register the worker before project replacement may start. Otherwise a
     // switch can drain the old table between plan consumption and spawn.
@@ -75,12 +78,14 @@ pub(crate) async fn start_purge(state: &AppState, args: Value) -> Result<VerbRes
                 return Err(cache_error(
                     "cache purge plan is not current",
                     "preview the cache again and confirm the returned plan",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             None => {
                 return Err(cache_error(
                     "cache purge plan is not current",
                     "preview the cache again before confirming deletion",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ))
             }
         };

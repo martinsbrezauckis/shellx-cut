@@ -177,8 +177,8 @@ pub(super) fn fetch_verified_source_archive(
         CutError::new(
             error_codes::IO,
             format!("{} source destination path is not valid text", spec.label),
-            dest.display().to_string(),
-        )
+            "the destination path contains characters the setup script cannot read",
+        ).with_suggested_action("use a home or app-data folder with a plain text path, then run system.setup_matte again")
     })?;
     let label_lower = spec.label.to_ascii_lowercase();
     let step_label = format!("verify {label_lower} source");
@@ -241,8 +241,8 @@ pub(super) fn install_sam2_from_spec(
         CutError::new(
             error_codes::IO,
             "SAM2 source destination path is not valid text",
-            src_dir.display().to_string(),
-        )
+            "the destination path contains characters the setup script cannot read",
+        ).with_suggested_action("use a home or app-data folder with a plain text path, then run system.setup_matte for MatAnyone again")
     })?;
     progress(0.88, "verifying SAM2 source");
     fetch_verified_source_archive(venv_python, spec, &src_dir, progress, 0.88, 0.90)?;

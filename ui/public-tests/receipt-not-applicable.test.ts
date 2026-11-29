@@ -38,7 +38,7 @@ const html = renderToStaticMarkup(createElement(Receipts, { receipts: [receipt],
 assert.match(html, />2\/2 PASS · 2 N\/A</, 'the banner counts only checks that apply, N/A apart')
 assert.match(html, /data-cut-check="caption_presence" data-cut-check-state="na"/, html)
 assert.match(html, /rr-check__state--na">N\/A</, 'the row reads N/A, never PASS')
-assert.match(html, /title="Not applicable: This export has no captions."/, 'the reason is on the row')
+assert.match(html, /data-cut-hint="Not applicable: This export has no captions."/, 'the reason is on the row')
 assert.match(html, /data-cut-check="lufs" data-cut-check-state="pass"/)
 assert.doesNotMatch(html, /data-cut-receipt-outcome/, 'no problem line on a clean export')
 

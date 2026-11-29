@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { callVerb, type JobRecord } from '../../lib/client'
 import { events } from '../../lib/events'
-import { jobFailureText } from '../../lib/jobFailureText'
+import { jobFailureText, messageWithNextStep } from '../../lib/jobFailureText'
 import type { SetupStart } from '../../lib/doctor'
 
 const SETUP_JOB_POLL_MS = 750
 export const SETUP_JOB_MAX_POLLS = 960
 export const SETUP_JOB_MAX_READ_FAILURES = 5
+
+export function setupStillRunningText(name: string, jobId: string): string {
+  return `${name} is still running in the background (job ${jobId}). See it in the Jobs list; wait for it to finish before starting another.`
+}
 
 interface JobUi {
   busy: boolean
@@ -16,10 +20,10 @@ interface JobUi {
 }
 
 const IDLE_JOB: JobUi = { busy: false, pct: null, msg: null, err: null }
-const STATUS_READ_ERROR = 'could not read setup progress — re-scan and try again'
+const STATUS_READ_ERROR = 'Could not read setup progress'
 
-export function useEnvironmentSetupJob(onChanged: () => void) {
-  const [job, setJob] = useState<JobUi>(IDLE_JOB)
+export function useEnvironmentSetupJob(onChanged: () => void, setupKind?: 'setup_matte' | 'setup_perception') {
+  const [job, setJob] = useState<JobUi>(setupKind ? { ...IDLE_JOB, busy: true, msg: 'Checking setup' } : IDLE_JOB)
   const refusedRequirementRef = useRef<string | null>(null)
   const activeJobRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
@@ -31,6 +35,36 @@ export function useEnvironmentSetupJob(onChanged: () => void) {
       activeJobRef.current = null
     }
   }, [])
+
+  // Reattach after this card is reopened, including a setup started elsewhere.
+  useEffect(() => {
+    if (!setupKind) return
+    let current = true
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), 15000)
+    setJob({ ...IDLE_JOB, busy: true, msg: 'Checking setup' })
+    void (async () => {
+      try {
+        const reply = await callVerb('jobs.list', {}, controller.signal)
+        clearTimeout(deadline)
+        if (!current || !mountedRef.current) return
+        if (!reply.ok) {
+          setJob({ ...IDLE_JOB, err: `${messageWithNextStep(reply.error, 'Could not check setup jobs.')} A setup may still be running; check the Jobs list.` })
+          return
+        }
+        const jobs = (reply.result as { jobs?: JobRecord[] } | undefined)?.jobs ?? []
+        const active = jobs.find((item) => item.kind === setupKind && (item.state === 'queued' || item.state === 'running'))
+        if (active) {
+          const name = setupKind === 'setup_matte' ? 'background-removal setup' : 'captions install'
+          await runJob(async () => ({ job_id: active.job_id }), `could not start ${name}`, 0, true)
+        } else setJob(IDLE_JOB)
+      } catch {
+        clearTimeout(deadline)
+        if (current && mountedRef.current) setJob({ ...IDLE_JOB, err: 'Could not check setup jobs. A setup may still be running; check the Jobs list.' })
+      }
+    })()
+    return () => { current = false; clearTimeout(deadline); controller.abort(); activeJobRef.current = null }
+  }, [setupKind])
 
   useEffect(() => events.onEvent((event) => {
     if (event.type === 'doctor_updated' && refusedRequirementRef.current === 'vc_runtime'
@@ -56,7 +90,9 @@ export function useEnvironmentSetupJob(onChanged: () => void) {
     start: () => Promise<SetupStart>,
     startError: string,
     maxPolls = SETUP_JOB_MAX_POLLS,
+    knownActive = false,
   ) => {
+    if (activeJobRef.current) return
     refusedRequirementRef.current = null
     setJob({ busy: true, pct: 0, msg: null, err: null })
     let started: SetupStart
@@ -81,28 +117,47 @@ export function useEnvironmentSetupJob(onChanged: () => void) {
     }
 
     const jobId = started.job_id
+    const setupName = /captions/i.test(startError) ? 'Captions setup'
+      : /background.removal/i.test(startError) ? 'Background removal setup' : 'Tool download'
     activeJobRef.current = jobId
     let readFailures = 0
-    for (let poll = 0; poll < maxPolls; poll += 1) {
+    let statusReadable = knownActive
+    for (let poll = 0; ; poll += 1) {
+      if (poll === maxPolls && mountedRef.current) {
+        setJob((current) => ({ ...current, err: statusReadable ? setupStillRunningText(setupName, jobId) : `Could not check ${setupName.toLowerCase()}. It may still be running (job ${jobId}); check the Jobs list before starting another.` }))
+      }
       await new Promise((resolve) => setTimeout(resolve, SETUP_JOB_POLL_MS))
       if (!mountedRef.current || activeJobRef.current !== jobId) return
 
       let response
+      const statusController = new AbortController()
+      const statusDeadline = setTimeout(() => statusController.abort(), 15000)
       try {
-        response = await callVerb('jobs.status', { job_id: jobId })
+        response = await callVerb('jobs.status', { job_id: jobId }, statusController.signal)
       } catch {
+        statusReadable = false
         readFailures += 1
         if (readFailures < SETUP_JOB_MAX_READ_FAILURES) continue
-        failStatusRead()
-        return
+        setJob((current) => ({ ...current, err: `${STATUS_READ_ERROR}. The setup may still be running (job ${jobId}); check the Jobs list.` }))
+        continue
+      } finally {
+        clearTimeout(statusDeadline)
       }
       if (!response.ok) {
+        if (response.error?.code === 'not_found') {
+          failStatusRead('This setup is no longer running. Check again, and start it again if it is still needed.')
+          onChanged()
+          return
+        }
+        statusReadable = false
         readFailures += 1
         if (readFailures < SETUP_JOB_MAX_READ_FAILURES) continue
-        failStatusRead(response.error?.message)
-        return
+        setJob((current) => ({ ...current, err: `${messageWithNextStep(response.error, STATUS_READ_ERROR)} The setup may still be running (job ${jobId}); check the Jobs list.` }))
+        continue
       }
 
+      statusReadable = true
+      const recovered = readFailures > 0
       readFailures = 0
       if (!mountedRef.current || activeJobRef.current !== jobId) return
       const record = response.result as JobRecord
@@ -110,6 +165,7 @@ export function useEnvironmentSetupJob(onChanged: () => void) {
       const message = typeof recordMessage === 'string' ? recordMessage : null
       setJob((current) => ({
         ...current,
+        err: recovered ? (poll >= maxPolls ? setupStillRunningText(setupName, jobId) : null) : current.err,
         pct: Math.round(record.progress * 100),
         msg: message ?? current.msg,
       }))
@@ -132,7 +188,6 @@ export function useEnvironmentSetupJob(onChanged: () => void) {
       }
     }
 
-    failStatusRead('setup timed out — re-scan before trying again')
   }
 
   return { job, runJob }

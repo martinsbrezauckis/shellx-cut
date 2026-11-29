@@ -17,7 +17,10 @@ impl JobManager {
             CutError::new(
                 error_codes::CONFLICT,
                 "job requires an attached project job store",
-                "open the project and restore its durable job history before starting work",
+                "no project job history is attached to this session",
+            )
+            .with_suggested_action(
+                "Open the intended project with project.open, then start the job again.",
             )
         })?;
         let rec = Self::next_queued_record(&mut inner, kind, None);
@@ -62,6 +65,7 @@ impl JobManager {
             result: None,
             error: None,
             persistence_error: None,
+            rationale: None,
         };
         if let Some(retry) = rec.retry.as_mut() {
             retry.initialize_root(&rec.job_id);

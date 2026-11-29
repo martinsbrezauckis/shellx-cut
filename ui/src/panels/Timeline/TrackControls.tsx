@@ -1,51 +1,48 @@
 import { useCallback, useEffect, useState } from 'react'
 import { TrackAuditionButton } from '../../components/TrackAuditionButton'
 import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
+import { NumberField, Select } from '../../ds/inputs'
+import { useControl } from '../../lib/availability'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { trackOrderStatus, trackReorderTargetIndex, type TrackOrderTrack } from './trackControlsModel'
 
 // Editable audio-track gain readout -> edit.gain{track,db}. The committed value
 // always reads from server truth; the local draft exists only while focused.
-export function GainControl({ trackId, db }: { trackId: string; db: number }) {
-  const [draft, setDraft] = useState<string | null>(null)
+export function GainControl({ trackId, db, name = trackId }: { trackId: string; db: number; name?: string }) {
+  // The shared number field: Enter or blur applies, Escape restores, text that is not a number (an emptied
+  // field) restores the old level and sends nothing.
   const commit = useCallback(
-    (raw: string) => {
-      const next = Number(raw)
+    (next: number) => {
       if (Number.isFinite(next) && Math.round(next * 10) !== Math.round(db * 10)) {
         void runUserVerb(
           'edit.gain',
           { track: trackId, db: next, rationale: `user set ${trackId} gain to ${next.toFixed(1)} dB` },
-          `Could not change the level of track ${trackId}.`,
+          `Could not change the level of track ${name}.`,
         )
       }
-      setDraft(null)
     },
-    [trackId, db],
+    [trackId, db, name],
   )
   return (
-    <input
-      className="tl-gain tl-gain--input"
+    <NumberField
+      size="xs"
+      className="tl-gain"
       data-cut-action="set-gain"
       data-cut-gain-track={trackId}
-      type="number"
+      aria-label={`Level ${name}`}
       step={0.5}
-      value={draft ?? db.toFixed(1)}
-      title={`Track ${trackId} level — press Enter to apply`}
+      precision={1}
+      value={db}
       onMouseDown={(e) => e.stopPropagation()}
-      onFocus={(e) => { setDraft(db.toFixed(1)); e.currentTarget.select() }}
-      onChange={(e) => setDraft(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') e.currentTarget.blur()
-        else if (e.key === 'Escape') { setDraft(null); e.currentTarget.blur() }
-      }}
-      onBlur={(e) => commit(e.target.value)}
+      onCommit={commit}
     />
   )
 }
 
 // Per-track audio mute is a non-destructive Track.muted flag (edit.mute), not a
 // gain rewrite, so the user's gain level survives mute/unmute and reload.
-export function MuteButton({ trackId, muted }: { trackId: string; muted: boolean }) {
+export function MuteButton({ trackId, muted, name = trackId }: { trackId: string; muted: boolean; name?: string }) {
   const [draftMuted, setDraftMuted] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -72,24 +69,24 @@ export function MuteButton({ trackId, muted }: { trackId: string; muted: boolean
     }
   }, [busy, effectiveMuted, muted, trackId])
   return (
-    <button
-      type="button"
+    <IconButton
+      size="xs"
+      label={`Mute ${name}`}
+      tooltip={effectiveMuted ? `Muted: click to unmute ${name}` : undefined}
+      icon={<MuteIcon muted={effectiveMuted} />}
       className={`tl-mute${effectiveMuted ? ' tl-mute--on' : ''}`}
       data-cut-action="toggle-mute"
       data-cut-mute-track={trackId}
       data-cut-muted={effectiveMuted ? 'true' : undefined}
-      title={effectiveMuted ? `track ${trackId} muted — click to unmute` : `mute track ${trackId}`}
-      aria-pressed={effectiveMuted}
-      disabled={busy}
+      pressed={effectiveMuted}
+      busy={busy ? 'quiet' : undefined}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={() => void toggle()}
-    >
-      <MuteIcon muted={effectiveMuted} />
-    </button>
+    />
   )
 }
 
-export function SoloButton({ trackId, solo }: { trackId: string; solo: boolean }) {
+export function SoloButton({ trackId, solo, name = trackId }: { trackId: string; solo: boolean; name?: string }) {
   const [draftSolo, setDraftSolo] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
@@ -116,25 +113,29 @@ export function SoloButton({ trackId, solo }: { trackId: string; solo: boolean }
     }
   }, [busy, effectiveSolo, solo, trackId])
   return (
-    <button
-      type="button"
+    <IconButton
+      size="xs"
+      label={`Solo ${name}`}
+      tooltip={effectiveSolo ? `Soloed: click to clear solo on ${name}` : undefined}
+      glyph="S"
       className={`tl-solo${effectiveSolo ? ' tl-solo--on' : ''}`}
       data-cut-action="toggle-solo"
       data-cut-solo-track={trackId}
       data-cut-soloed={effectiveSolo ? 'true' : undefined}
-      title={effectiveSolo ? `track ${trackId} soloed — click to clear` : `solo track ${trackId}`}
-      aria-pressed={effectiveSolo}
-      disabled={busy}
+      pressed={effectiveSolo}
+      busy={busy ? 'quiet' : undefined}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={() => void toggle()}
-    >
-      S
-    </button>
+    />
   )
 }
 
-export function TrackOrderControls({ tracks, trackId }: { tracks: TrackOrderTrack[]; trackId: string }) {
+export function TrackOrderControls({ tracks, trackId, name = trackId }: { tracks: TrackOrderTrack[]; trackId: string; name?: string }) {
   const status = trackOrderStatus(tracks, trackId)
+  // At the back or the front the arrow would do nothing: greyed in place with the reason. The hooks
+  // run for every track (also when there is only one: then nothing is drawn).
+  const back = useControl('track-send-back', { 'track.at-back': !!status && !status.canMoveBack })
+  const forward = useControl('track-bring-forward', { 'track.at-front': !!status && !status.canMoveForward })
   if (!status || status.count <= 1) return null
   const move = (direction: 'back' | 'forward') => {
     const index = trackReorderTargetIndex(tracks, trackId, direction)
@@ -143,85 +144,85 @@ export function TrackOrderControls({ tracks, trackId }: { tracks: TrackOrderTrac
       track: trackId,
       index,
       rationale: direction === 'forward' ? `bring ${trackId} forward in the layer stack` : `send ${trackId} back in the layer stack`,
-    }, `Could not move track ${trackId} ${direction}.`)
+    }, `Could not move track ${name} ${direction}.`)
   }
   return (
     <span className="tl-order-controls" data-cut-track-order={trackId}>
-      <button
-        type="button"
+      <IconButton
+        size="xs"
+        label={`Send ${name} back`}
+        tooltip="Send this track backward in its stack"
+        icon={<Icon name="chevronUp" size={14} />}
         className="tl-order"
         data-cut-action="track-send-back"
         data-cut-track-order-direction="back"
-        disabled={!status.canMoveBack}
-        title="Send this track backward in its stack"
+        availability={back}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={() => move('back')}
-      >
-        <Icon name="chevronUp" size={14} />
-      </button>
-      <button
-        type="button"
+      />
+      <IconButton
+        size="xs"
+        label={`Bring ${name} forward`}
+        tooltip="Bring this track forward in its stack"
+        icon={<Icon name="chevronDown" size={14} />}
         className="tl-order"
         data-cut-action="track-bring-forward"
         data-cut-track-order-direction="forward"
-        disabled={!status.canMoveForward}
-        title="Bring this track forward in its stack"
+        availability={forward}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={() => move('forward')}
-      >
-        <Icon name="chevronDown" size={14} />
-      </button>
+      />
     </span>
   )
 }
 
-export function TrackVisibilityButton({ trackId, visible }: { trackId: string; visible: boolean }) {
+export function TrackVisibilityButton({ trackId, visible, name = trackId }: { trackId: string; visible: boolean; name?: string }) {
   const toggle = useCallback(() => {
     void runUserVerb('edit.track_visible', {
       track: trackId,
       on: !visible,
       rationale: `${visible ? 'hide' : 'show'} visual track ${trackId}`,
-    }, `Could not ${visible ? 'hide' : 'show'} track ${trackId}.`)
+    }, `Could not ${visible ? 'hide' : 'show'} track ${name}.`)
   }, [trackId, visible])
   return (
-    <button
-      type="button"
+    <IconButton
+      size="xs"
+      label={`Hide ${name} in the preview and export`}
+      tooltip={visible ? undefined : `${name} is hidden: click to show it`}
+      icon={<Icon name={visible ? 'eye' : 'redact'} size={14} />}
       className={`tl-visibility${visible ? '' : ' tl-visibility--off'}`}
       data-cut-action="toggle-track-visibility"
       data-cut-visibility-track={trackId}
       data-cut-track-visible={visible ? 'true' : 'false'}
-      title={visible ? `hide track ${trackId} in preview/export` : `show track ${trackId}`}
-      aria-pressed={visible}
+      pressed={!visible}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={toggle}
-    >
-      <Icon name={visible ? 'eye' : 'redact'} size={14} />
-    </button>
+    />
   )
 }
 
-export function TrackLockButton({ trackId, locked }: { trackId: string; locked: boolean }) {
+export function TrackLockButton({ trackId, locked, name = trackId }: { trackId: string; locked: boolean; name?: string }) {
   const toggle = useCallback(() => {
     void runUserVerb('edit.track_lock', {
       track: trackId,
       on: !locked,
       rationale: `${locked ? 'unlock' : 'lock'} track ${trackId}`,
-    }, `Could not ${locked ? 'unlock' : 'lock'} track ${trackId}.`)
+    }, `Could not ${locked ? 'unlock' : 'lock'} track ${name}.`)
   }, [trackId, locked])
   return (
-    <button
-      type="button"
+    <IconButton
+      size="xs"
+      label={`Lock ${name}`}
+      tooltip={locked ? `${name} is locked: click to unlock` : undefined}
+      icon={<Icon name="lock" size={14} />}
       className={`tl-lock${locked ? ' tl-lock--on' : ''}`}
       data-cut-action="toggle-track-lock"
       data-cut-lock-track={trackId}
       data-cut-locked={locked || undefined}
-      title={locked ? `track ${trackId} locked — click to unlock` : `lock track ${trackId}`}
-      aria-pressed={locked}
+      pressed={locked}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={toggle}
-    >
-      <Icon name="lock" size={14} />
-    </button>
+    />
   )
 }
 
@@ -240,36 +241,33 @@ function closestPanPreset(pan: number): string {
   return String(best.value)
 }
 
-export function PanControl({ trackId, pan }: { trackId: string; pan: number }) {
-  const value = closestPanPreset(Number.isFinite(pan) ? pan : 0)
+export function PanControl({ trackId, pan, name = trackId }: { trackId: string; pan: number; name?: string }) {
+  const value = Number(closestPanPreset(Number.isFinite(pan) ? pan : 0))
   const commit = useCallback(
-    (raw: string) => {
-      const next = Number(raw)
+    (next: number) => {
       if (Number.isFinite(next) && Math.round(next * 100) !== Math.round((pan ?? 0) * 100)) {
         void runUserVerb('edit.pan', {
           track: trackId,
           pan: next,
           rationale: `user set ${trackId} pan to ${next}`,
-        }, `Could not change the pan of track ${trackId}.`)
+        }, `Could not change the pan of track ${name}.`)
       }
     },
-    [trackId, pan],
+    [trackId, pan, name],
   )
   return (
-    <select
+    <Select
+      size="xs"
+      fit="widest"
       className="tl-pan"
       data-cut-action="set-pan"
       data-cut-pan-track={trackId}
+      aria-label={`Pan ${name}`}
       value={value}
-      title={`Track ${trackId} pan or balance`}
-      aria-label={`Pan ${trackId}`}
+      options={PAN_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
       onMouseDown={(e) => e.stopPropagation()}
-      onChange={(e) => commit(e.target.value)}
-    >
-      {PAN_PRESETS.map((p) => (
-        <option key={p.value} value={p.value}>{p.label}</option>
-      ))}
-    </select>
+      onChange={(next) => commit(Number(next))}
+    />
   )
 }
 

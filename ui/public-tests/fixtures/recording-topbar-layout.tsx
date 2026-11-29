@@ -16,7 +16,7 @@ const admission = recordingWorkspaceAdmission(phase)
 createRoot(document.getElementById('root')!).render(
   <div className="app" data-cut-app-root>
     <RecordingTopBar project={project} doctor={null} manualOpen={false}
-      onMode={() => {}} backDisabled={admission.blocked} backReason={admission.reason}
+      onMode={() => {}} backDisabled={admission.blocked} backPhase={admission.phase}
       onOpenSetup={() => { document.body.dataset.settingsOpened = 'true' }}
       onOpenManual={() => { document.body.dataset.manualOpened = 'true' }} />
   </div>,

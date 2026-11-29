@@ -1,24 +1,20 @@
+/* The two level strips shown while recording. The bars are the shared Meter; this file lays out the box and the words. */
 .rec-audio-meters {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: var(--space-2);
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--hairline-2, rgba(255, 255, 255, .14));
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--surface-1, #1b1e24) 84%, transparent);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline-2);
+  border-radius: var(--radius-md);
+  background: var(--surface);
 }
 
-.rec-audio-meters__error {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: #ffb4a0;
-  font: 600 var(--fs-ui-xs, 11px)/1.35 var(--sans);
-}
+.rec-audio-meters__error { grid-column: 1 / -1; margin: 0; }
 
 .rec-audio-meter {
   display: grid;
-  gap: 5px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
@@ -26,62 +22,42 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .rec-audio-meter__heading strong {
   overflow: hidden;
-  color: var(--ink-2, #d6dae0);
-  font: 650 var(--fs-ui-xs, 11px)/1 var(--sans);
+  color: var(--ink-2);
+  font: var(--type-caption-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .rec-audio-meter__heading span {
   flex: none;
-  color: var(--ink-3, #aab1bd);
-  font: 700 10px/1 var(--sans);
+  color: var(--ink-3);
+  font: var(--type-micro);
   text-transform: capitalize;
-}
-
-.rec-audio-meter__track {
-  height: 5px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--surface-3, rgba(255, 255, 255, .12));
-}
-
-.rec-audio-meter__fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #7ee0b0;
-  transition: width 120ms linear;
 }
 
 .rec-audio-meter small {
   overflow: hidden;
-  color: var(--ink-4, #6b7280);
-  font: var(--fs-ui-xs, 11px)/1.3 var(--sans);
+  color: var(--ink-3);
+  font: var(--type-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.rec-audio-meter [data-cut-rec-audio-meter-clipping] { color: #ffb36b; }
+.rec-audio-meter [data-cut-rec-audio-meter-clipping] { color: var(--amber); }
 
 .rec-audio-meter--compact {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
 }
 
-.rec-audio-meter--compact small {
-  grid-column: 1 / -1;
-}
+.rec-audio-meter--compact small { grid-column: 1 / -1; }
 
 @media (max-width: 560px) {
   .rec-audio-meters { grid-template-columns: 1fr; }
 }
-/* Light theme: fixed light inks take the theme's text tokens. */
-[data-theme="light"] .rec-audio-meters__error { color: var(--danger); }
-[data-theme="light"] .rec-audio-meter [data-cut-rec-audio-meter-clipping] { color: var(--amber); }

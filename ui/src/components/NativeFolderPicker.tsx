@@ -1,5 +1,7 @@
 import { mediaBasename } from '../lib/mediaPath'
-import { Availability, useAvailability } from '../lib/availability'
+import { Availability, useAvailability, useControl, type ControlAnswer } from '../lib/availability'
+import { Button } from '../ds/controls'
+import { Field, fieldDescribedBy } from '../ds/inputs'
 import { pickFolder } from '../lib/tauri'
 
 type FolderPickerKind = 'stock' | 'assemble' | 'portable'
@@ -9,7 +11,10 @@ interface NativeFolderPickerProps {
   label: string
   dialogTitle: string
   value: string
+  /** The caller's own work is running: greys the button with the common sentence. Until a caller passes `availability`. */
   disabled?: boolean
+  /** The caller's own answer for this button (its own rule); it wins over `disabled`. */
+  availability?: ControlAnswer
   onChooseStart?: () => void
   onDesktopRequired: () => void
   onSelected: (path: string) => void
@@ -22,11 +27,14 @@ export default function NativeFolderPicker({
   dialogTitle,
   value,
   disabled = false,
+  availability,
   onChooseStart,
   onDesktopRequired,
   onSelected,
 }: NativeFolderPickerProps) {
   const folderAvailability = useAvailability('shell.desktop')
+  const workAnswer = useControl('native-folder-choose', { 'operation.running': disabled })
+  const answer = availability ?? (workAnswer.state === 'ready' ? undefined : workAnswer)
   const wrapperProps = kind === 'stock'
     ? { 'data-cut-stock-dir-picker': '' }
     : kind === 'assemble'
@@ -53,18 +61,16 @@ export default function NativeFolderPicker({
     if (selected) onSelected(selected)
   }
 
+  // The shared Field draws the label (a real <label for> the button) and the quiet status line under it.
+  const buttonId = `native-folder-${kind}`
+  const status = value ? mediaBasename(value) : (folderAvailability.state === 'absent' ? 'Desktop app required' : 'No folder selected')
   return (
-    <div className="cd-field" {...wrapperProps}>
-      <span className="cd-field-label">{label}</span>
-      <div className="cd-row">
-        <Availability rule="shell.desktop">
-          <button className="cd-btn cd-btn--ghost" data-cut-action="native-folder-choose" {...buttonProps} type="button" disabled={disabled}
-            onClick={() => void choose()}>{value ? 'Change folder…' : 'Choose folder…'}</button>
-        </Availability>
-        <span className="cd-note" {...statusProps}>
-          {value ? mediaBasename(value) : (folderAvailability.state === 'absent' ? 'Desktop app required' : 'No folder selected')}
-        </span>
-      </div>
-    </div>
+    <Field label={label} htmlFor={buttonId} help={<span {...statusProps}>{status}</span>} {...wrapperProps}>
+      <Availability rule="shell.desktop">
+        <Button id={buttonId} variant="quiet" data-cut-action="native-folder-choose" {...buttonProps} availability={answer}
+          aria-describedby={fieldDescribedBy(buttonId, { help: true })}
+          onClick={() => void choose()}>{value ? 'Change folder…' : 'Choose folder…'}</Button>
+      </Availability>
+    </Field>
   )
 }

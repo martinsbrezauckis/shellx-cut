@@ -425,6 +425,10 @@ async fn sparse_large_index_pages_stably_without_duplicate_or_unbounded_rows() {
     .await
     .unwrap_err();
     assert_eq!(error.code, error_codes::CONFLICT);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Start this search again from the first page.")
+    );
 }
 
 #[tokio::test]
@@ -577,5 +581,9 @@ fn cancellation_stops_before_publication() {
     )
     .unwrap_err();
     assert_eq!(error.code, error_codes::JOB_FAILED);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Start the media search rebuild again when you are ready.")
+    );
     assert!(load_index(&snapshot.dir).is_none());
 }

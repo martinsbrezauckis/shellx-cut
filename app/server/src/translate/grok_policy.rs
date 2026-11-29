@@ -77,9 +77,10 @@ pub(super) async fn admit(
     .map_err(|error| match error.termination() {
         Some(ProcessTermination::Cancelled(reason)) => CutError::new(
             "job_cancelled",
-            format!("translation CLI cancelled ({})", reason.label()),
-            "the owning background job stopped capability admission",
-        ),
+            format!("translation CLI canceled ({})", reason.label()),
+            "the background job stopped before the provider check finished",
+        )
+        .with_suggested_action("Start translation again if it is still needed."),
         _ => refused(format!("Grok capability help probe failed: {error}")),
     })?;
     if !output.status.success() || output.diagnostics_truncated() {

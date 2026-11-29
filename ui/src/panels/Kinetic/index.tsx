@@ -19,13 +19,25 @@
 // shows it). Receipt = the verb result (cue_count, cleared_static). Relay NOT
 // claimed — one human client of an agent-callable verb.
 //
-// Callers: App.tsx (mounted when open). Deps: lib/client, ../drawer.css.
+// Greying (WP15, wp15b): under the Timing choice, a missing source (no caption lines; no transcript on the
+// timeline) is ONE sentence + [Open Transcript] in place of Position, Replace and Animate (group
+// `kinetic-source`). While captions are being animated one line greys everything in place (group
+// `kinetic-run`); Animate shows its own busy.
+//
+// Callers: App.tsx (mounted when open). Deps: lib/client, ds/ (shared components).
 
 import { noTranscriptKind, noTranscriptSentence } from '../../lib/noTranscript'
 import { useMemo, useState } from 'react'
+import { Button, Checkbox, Segmented } from '../../ds/controls'
+import { Drawer } from '../../ds/overlays'
+import { Select } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
-import { useBlockingOverlay } from '../../components/overlay/useBlockingOverlay'
-import '../drawer.css'
+import { closeThenOpenSurface } from '../toolpanel/openSurface'
+import { emptyFor } from '../toolpanel/emptyFor'
+import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
+import '../toolpanel/toolpanel.css'
 
 export interface KineticDrawerProps {
   project: Project | null
@@ -118,8 +130,120 @@ function hasTimelineTranscript(project: Project | null): boolean {
   ))
 }
 
+interface KineticFormProps {
+  mode: KineticMode
+  chooseMode: (next: KineticMode) => void
+  position: Position
+  setPosition: (p: Position) => void
+  replaceStatic: boolean
+  setReplaceStatic: (on: boolean) => void
+  cueCount: number | null
+  hasCaptions: boolean
+  wordTranscriptReady: boolean
+  busy: boolean
+  fire: () => void
+  err: string | null
+  result: KineticResult | null
+  onClose: () => void
+}
+
+/** The form. It lives in its own component so that every control reads the answer of the greyed group around it. */
+function KineticForm({
+  mode, chooseMode, position, setPosition, replaceStatic, setReplaceStatic, cueCount, hasCaptions, wordTranscriptReady, busy, fire, err, result, onClose,
+}: KineticFormProps) {
+  // The answer of the running group (greyed while captions are animated), ready otherwise.
+  const shared = useControl('kinetic-controls')
+  const greyed = shared.state === 'ready' ? undefined : shared
+  const ready = mode === 'lines' ? hasCaptions : wordTranscriptReady
+  return (
+    <div className="tp-stack">
+      <Segmented
+        label="Timing"
+        mode="toggle"
+        value={mode}
+        onChange={(v) => chooseMode(v === 'words' ? 'words' : 'lines')}
+        data-cut-kinetic-mode={mode}
+        options={[
+          { value: 'lines', label: 'Lines', availability: greyed, props: { 'data-cut-kinetic-mode-lines': '' } },
+          { value: 'words', label: 'One word at a time', availability: greyed, props: { 'data-cut-kinetic-mode-words': '' } },
+        ]}
+      />
+
+      <AvailabilityGroup
+        id="kinetic-source"
+        conditions={{
+          'drawers.kinetic-no-captions': mode === 'lines' && !hasCaptions,
+          'transcript.none': mode === 'words' && !wordTranscriptReady,
+        }}
+        blocked="replace"
+        renderEmpty={emptyFor(() => closeThenOpenSurface('transcript', onClose), 'no-content')}
+      >
+        <div className="tp-stack">
+          {mode === 'lines' ? (
+            <p className="tp-note" data-cut-kinetic-cuecount="">
+              {cueCount} caption line{cueCount === 1 ? '' : 's'} ready to animate.
+            </p>
+          ) : (
+            <p className="tp-note" data-cut-kinetic-word-ready="">
+              Timeline transcript ready for word timing.
+            </p>
+          )}
+
+          {/* position */}
+          <Select
+            label="Position"
+            data-cut-kinetic-position
+            value={position}
+            availability={greyed}
+            onChange={(v) => setPosition(positionFromInput(v, position))}
+            options={POSITIONS.map((p) => ({ value: p.id, label: p.label }))}
+          />
+
+          {/* replace static — the overlap fix, default ON */}
+          <div data-cut-kinetic-replace-toggle="">
+            <Checkbox
+              label="Replace the plain captions"
+              data-cut-kinetic-replace
+              checked={replaceStatic}
+              availability={greyed}
+              onChange={(e) => setReplaceStatic(e.target.checked)}
+            />
+          </div>
+          <p className="tp-note">
+            {replaceStatic
+              ? 'The plain captions are removed, so only the animated ones show (recommended).'
+              : 'The plain captions stay and the animated ones show on top of them.'}
+          </p>
+
+          <Button
+            variant="primary"
+            block
+            data-cut-action="kinetic-apply"
+            data-cut-kinetic-apply
+            availability={greyed}
+            busy={busy}
+            onClick={fire}
+          >
+            {busy ? 'Animating…' : 'Animate captions'}
+          </Button>
+        </div>
+      </AvailabilityGroup>
+
+      {ready && err && <Notice tone="error" live="assertive"><span data-cut-kinetic-error="">{err}</span></Notice>}
+      {ready && result && (
+        <Notice tone="success">
+          <span data-cut-kinetic-result="">
+            Animated captions added. <span data-cut-kinetic-result-cues={result.cue_count}>{result.cue_count} {mode === 'words' ? 'words' : 'lines'} animated.</span>{' '}
+            <span data-cut-kinetic-result-cleared={result.cleared_static}>{result.cleared_static} plain captions removed.</span>{' '}
+            {(result.range_ms[0] / 1000).toFixed(1)} to {(result.range_ms[1] / 1000).toFixed(1)} s. Scrub to watch them animate.
+          </span>
+        </Notice>
+      )}
+    </div>
+  )
+}
+
 export default function KineticDrawer({ project, onClose }: KineticDrawerProps) {
-  const overlay = useBlockingOverlay<HTMLElement>(onClose)
   const cueCount = useMemo(() => captionCueCount(project), [project])
   const wordTranscriptReady = useMemo(() => hasTimelineTranscript(project), [project])
   const [mode, setMode] = useState<KineticMode>('lines')
@@ -128,8 +252,6 @@ export default function KineticDrawer({ project, onClose }: KineticDrawerProps) 
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<KineticResult | null>(null)
   const [err, setErr] = useState<string | null>(null)
-
-  // Esc closes (drawer family convention).
 
   // Line mode needs caption cues; word mode reads a transcript through the EDL.
   const hasCaptions = cueCount !== null && cueCount > 0
@@ -162,151 +284,43 @@ export default function KineticDrawer({ project, onClose }: KineticDrawerProps) 
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
         const missing = noTranscriptKind(r.error)
-        setErr(missing ? noTranscriptSentence(missing) : `${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'captions.kinetic failed'}`)
+        setErr(missing ? noTranscriptSentence(missing) : failureSentence('captions'))
       }
     } catch {
-      setErr('server unreachable')
+      setErr(NO_ANSWER)
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="cd-scrim" data-cut-kinetic-scrim onMouseDown={overlay.onScrimMouseDown}>
-      <aside
-        ref={overlay.dialogRef}
-        className="cd-drawer"
-        data-cut-kinetic
-        data-cut-kinetic-open="true"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Kinetic captions"
-        data-cut-blocking-overlay
-        tabIndex={-1}
-        onKeyDown={overlay.onDialogKeyDown}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <header className="cd-head">
-          <div>
-            <h2 className="cd-title">Kinetic captions</h2>
-            <p className="cd-sub">Animate caption lines or word-timed transcript text in sync with speech.</p>
-          </div>
-          <button className="cd-btn cd-btn--ghost" data-cut-kinetic-close onClick={onClose}>
-            Close
-          </button>
-        </header>
-
-        <div className="cd-body">
-          <div className="cd-field">
-            <span className="cd-field-label">Timing</span>
-            <div className="cd-seg" data-cut-kinetic-mode={mode} role="group" aria-label="Kinetic caption timing">
-              <button
-                type="button"
-                className={`cd-seg-btn${mode === 'lines' ? ' cd-seg-btn--on' : ''}`}
-                data-cut-kinetic-mode-lines
-                aria-pressed={mode === 'lines'}
-                disabled={busy}
-                onClick={() => chooseMode('lines')}
-              >
-                Lines
-              </button>
-              <button
-                type="button"
-                className={`cd-seg-btn${mode === 'words' ? ' cd-seg-btn--on' : ''}`}
-                data-cut-kinetic-mode-words
-                aria-pressed={mode === 'words'}
-                disabled={busy}
-                onClick={() => chooseMode('words')}
-              >
-                One word at a time
-              </button>
-            </div>
-          </div>
-
-          {mode === 'lines' ? (
-            hasCaptions ? (
-              <p className="cd-note" data-cut-kinetic-cuecount>
-                {cueCount} caption cue{cueCount === 1 ? '' : 's'} ready to animate.
-              </p>
-            ) : (
-              <div className="cd-empty" data-cut-kinetic-empty>
-                Generate captions first.
-              </div>
-            )
-          ) : wordTranscriptReady ? (
-            <p className="cd-note" data-cut-kinetic-word-ready>
-              Timeline transcript ready for word timing.
-            </p>
-          ) : (
-            <p className="cd-note" data-cut-kinetic-word-unavailable>
-              Transcribe footage first
-            </p>
-          )}
-
-          {/* position */}
-          <label className="cd-field">
-            <span className="cd-field-label">Position</span>
-            <select
-              className="cd-sel"
-              data-cut-kinetic-position
-              value={position}
-              disabled={busy}
-              onChange={(e) => setPosition(positionFromInput(e.target.value, position))}
-            >
-              {POSITIONS.map((p) => (
-                <option key={p.id} value={p.id}>{p.label}</option>
-              ))}
-            </select>
-          </label>
-
-          {/* replace static — the overlap fix, default ON */}
-          <label className="cd-toggle" data-cut-kinetic-replace-toggle>
-            <input
-              type="checkbox"
-              data-cut-kinetic-replace
-              checked={replaceStatic}
-              disabled={busy}
-              onChange={(e) => setReplaceStatic(e.target.checked)}
-            />
-            <span className="cd-field-label">Replace the static captions</span>
-          </label>
-          <p className="cd-note">
-            {replaceStatic
-              ? 'The static burn-in is removed so only the animated captions show (recommended).'
-              : 'The static burn-in STAYS — animated captions render ON TOP of it (both visible).'}
-          </p>
-
-          <button
-            className="cd-btn cd-btn--primary"
-            data-cut-kinetic-apply
-            disabled={busy || !ready}
-            onClick={() => void fire()}
-          >
-            {busy ? 'Animating…' : 'Animate captions'}
-          </button>
-
-          {err && (
-            <div className="cd-err" data-cut-kinetic-error role="alert">{err}</div>
-          )}
-
-          {result && (
-            <div className="cd-result" data-cut-kinetic-result>
-              <div className="cd-result-head">kinetic captions placed · {result.title_track}</div>
-              <dl className="cd-result-grid">
-                <dt>{mode === 'words' ? 'animated words' : 'animated cues'}</dt>
-                <dd data-cut-kinetic-result-cues>{result.cue_count}</dd>
-                <dt>static cleared</dt>
-                <dd data-cut-kinetic-result-cleared>{result.cleared_static}</dd>
-                <dt>span</dt>
-                <dd>{(result.range_ms[0] / 1000).toFixed(1)}–{(result.range_ms[1] / 1000).toFixed(1)}s</dd>
-              </dl>
-              <div className="cd-result-foot">
-                See the <strong>{result.title_track}</strong> overlay on the timeline; scrub to watch the captions animate.
-              </div>
-            </div>
-          )}
-        </div>
-      </aside>
-    </div>
+    <Drawer
+      title="Kinetic captions"
+      description="Animate caption lines or word-timed transcript text in sync with speech."
+      data-cut-kinetic=""
+      data-cut-kinetic-open="true"
+      scrimProps={{ 'data-cut-kinetic-scrim': '' }}
+      closeProps={{ 'data-cut-kinetic-close': '' }}
+      onClose={onClose}
+    >
+      <AvailabilityGroup id="kinetic-run" conditions={{ 'drawers.kinetic-running': busy }} blocked="grey">
+        <KineticForm
+          mode={mode}
+          chooseMode={chooseMode}
+          position={position}
+          setPosition={setPosition}
+          replaceStatic={replaceStatic}
+          setReplaceStatic={setReplaceStatic}
+          cueCount={cueCount}
+          hasCaptions={hasCaptions}
+          wordTranscriptReady={wordTranscriptReady}
+          busy={busy}
+          fire={() => void fire()}
+          err={err}
+          result={result}
+          onClose={onClose}
+        />
+      </AvailabilityGroup>
+    </Drawer>
   )
 }

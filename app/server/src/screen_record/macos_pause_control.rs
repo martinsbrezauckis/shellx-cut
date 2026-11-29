@@ -134,8 +134,11 @@ pub(super) fn register(capture_id: &str) -> Result<PauseControlRegistration, Cut
     if active.contains_key(capture_id) {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            "pause controls already own this capture",
-            "a capture id may have only one native pause owner",
+            format!("pause controls already exist for recording {capture_id}"),
+            "this recording already has pause controls",
+        )
+        .with_suggested_action(
+            "Report this recording id and message to support before starting another recording.",
         ));
     }
     active.insert(capture_id.to_owned(), slot.clone());
@@ -202,9 +205,10 @@ async fn handle(args: Value, action: PauseAction) -> Result<VerbResult, CutError
         .map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "Pause control worker failed",
+                "Pause or Resume failed",
                 error.to_string(),
             )
+            .with_suggested_action("Call screen_record.status for this recording before choosing Pause or Resume again.")
         })??;
     Ok(VerbResult::ok(json!({
         "capture_id": args.capture_id,
@@ -225,8 +229,9 @@ fn request(capture_id: &str, action: PauseAction) -> Result<PauseReceipt, CutErr
             CutError::new(
                 error_codes::CONFLICT,
                 "Pause controls are not active for this capture",
-                "Pause and resume are available only while this exact macOS pause recording remains live",
+                "this recording is no longer running with Pause and Resume enabled",
             )
+            .with_suggested_action("Call screen_record.active to find the current recording and check its pause controls.")
         })?;
     if slot
         .pending
@@ -236,8 +241,8 @@ fn request(capture_id: &str, action: PauseAction) -> Result<PauseReceipt, CutErr
         return Err(CutError::new(
             error_codes::CONFLICT,
             "A pause transition is already awaiting durable acknowledgement",
-            "wait for the current Pause or Resume action to finish",
-        ));
+            "an earlier Pause or Resume request has not finished",
+        ).with_suggested_action("Wait for the current screen_record.pause or screen_record.resume reply before sending another."));
     }
     let (response, receipt) = mpsc::sync_channel(1);
     let request = PauseRequest {
@@ -252,25 +257,28 @@ fn request(capture_id: &str, action: PauseAction) -> Result<PauseReceipt, CutErr
             error_codes::CONFLICT,
             "Pause controls are no longer active for this capture",
             "the recording ended before the requested transition could begin",
+        )
+        .with_suggested_action(
+            "Call screen_record.active to check whether the recording is still running.",
         ));
     }
     match receipt.recv_timeout(ACK_TIMEOUT) {
         Ok(Ok(receipt)) => Ok(receipt),
         Ok(Err(reason)) => Err(CutError::new(
             error_codes::CONFLICT,
-            "Pause transition was not durably acknowledged",
+            "Pause or Resume could not be confirmed",
             reason,
-        )),
+        ).with_suggested_action("Call screen_record.status to check the recording's current pause state before trying again.")),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(CutError::new(
             error_codes::CONFLICT,
-            "Pause transition did not reach a durable acknowledgement in time",
-            "the native owner is still resolving the requested boundary; do not infer a new state",
-        )),
+            "Pause or Resume has not finished yet",
+            "the recording is still resolving the requested change",
+        ).with_suggested_action("Wait and call screen_record.status to check the recording's pause state.")),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(CutError::new(
             error_codes::CONFLICT,
-            "Pause controls ended before acknowledgement",
-            "the recording ended or the native owner failed before it sealed the requested transition",
-        )),
+            "Pause controls ended before the change was confirmed",
+            "the recording ended or its pause controls stopped before the change finished",
+        ).with_suggested_action("Call screen_record.active and screen_record.pending to check the recording.")),
     }
 }
 
@@ -278,8 +286,9 @@ fn platform_unavailable() -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         "Pause and resume are available only on macOS",
-        "this build has no public pause-safe capture owner on the current platform",
+        "this platform does not offer Pause and Resume for recording",
     )
+    .with_suggested_action("Record without Pause and Resume, or use a supported macOS computer.")
 }
 
 #[cfg(test)]

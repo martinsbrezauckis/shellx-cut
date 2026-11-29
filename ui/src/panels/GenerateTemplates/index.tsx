@@ -15,13 +15,14 @@ import StoryboardPanel from './StoryboardPanel'
 import TemplatePanel from './TemplatePanel'
 import WorkspaceTabs from './WorkspaceTabs'
 import {
-  fieldLabel,
+  failure,
   missingRequired,
   promptTemplateHint,
   seedParams,
   serializeParams,
   templateListResultFrom,
   templateManifestFrom,
+  type Failure,
   type GenerateWorkspaceTab,
   type KindFilter,
   type ParamValues,
@@ -72,7 +73,9 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
   const [loadingList, setLoadingList] = useState(false)
   const [loadingManifest, setLoadingManifest] = useState(false)
   const [busy, setBusy] = useState<'preview' | 'insert' | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Failure | null>(null)
+  const [listFailed, setListFailed] = useState(false)
+  const [listReload, setListReload] = useState(0)
   const [preview, setPreview] = useState<GeneratePreviewResult | null>(null)
   const [insertResult, setInsertResult] = useState<GenerateInsertResult | null>(null)
   const [promptText, setPromptText] = useState('')
@@ -86,7 +89,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
   const [storyboardAnswers, setStoryboardAnswers] = useState<Record<string, string>>({})
   const [storyboardBusy, setStoryboardBusy] = useState<PromptPolicy | null>(null)
   const [storyboardResult, setStoryboardResult] = useState<GenerateStoryboardResult | null>(null)
-  const [storyboardError, setStoryboardError] = useState<string | null>(null)
+  const [storyboardError, setStoryboardError] = useState<Failure | null>(null)
 
   useEffect(() => {
     setBusy(null)
@@ -101,6 +104,12 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     setStoryboardError(null)
   }, [projectScope])
 
+  // The rail stacks the parameters above the evidence pane: after a run finishes, bring the result into view.
+  useEffect(() => {
+    if (!preview && !insertResult) return
+    document.querySelector('[data-cut-generate-template-preview-pane]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [preview, insertResult])
+
   useEffect(() => {
     if (!atTouched) setAtMs(Math.max(0, Math.round(playheadMs)))
   }, [playheadMs, atTouched])
@@ -109,6 +118,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     let alive = true
     const timer = window.setTimeout(() => {
       setLoadingList(true)
+      setListFailed(false)
       setError(null)
       void callVerb('generate.list', {
         kind,
@@ -127,17 +137,17 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         } else if (r.ok) {
           setTemplates([])
           setSelectedId(null)
-          setError('generate.list returned an invalid template list')
+          setListFailed(true)
         } else {
           setTemplates([])
           setSelectedId(null)
-          setError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'could not load Generate templates'}`)
+          setListFailed(true)
         }
       }).catch(() => {
         if (!alive) return
         setTemplates([])
         setSelectedId(null)
-        setError('server unreachable while loading Generate templates')
+        setListFailed(true)
       }).finally(() => {
         if (alive) setLoadingList(false)
       })
@@ -146,7 +156,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       alive = false
       window.clearTimeout(timer)
     }
-  }, [kind, query])
+  }, [kind, query, listReload])
 
   useEffect(() => {
     if (!selectedId) {
@@ -168,17 +178,17 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       } else if (r.ok) {
         setManifest(null)
         setParams({})
-        setError('generate.describe returned an invalid template manifest')
+        setError(failure('This template did not load. Try again.'))
       } else {
         setManifest(null)
         setParams({})
-        setError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'could not describe template'}`)
+        setError(failure(r.error?.message ?? 'This template did not load. Try again.', r.error?.code ?? 'failed'))
       }
     }).catch(() => {
       if (!alive) return
       setManifest(null)
       setParams({})
-      setError('server unreachable while describing Generate template')
+      setError(failure('This template did not load. Try again.'))
     }).finally(() => {
       if (alive) setLoadingManifest(false)
     })
@@ -188,12 +198,6 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
   const missing = useMemo(() => missingRequired(manifest, params), [manifest, params])
   const selectedTemplate = templates.find((t) => t.id === selectedId) ?? null
   const promptTemplateId = promptTemplateHint(selectedId, explicitTemplateId)
-  // Keep Preview/Insert clickable when required values are missing so the
-  // validation path can reveal and focus the first field instead of leaving a
-  // disabled command beside an off-screen hint.
-  const canRun = !!manifest && !busy && !!project
-  const canRunPrompt = !!project && promptText.trim().length > 0 && !promptBusy
-  const canRunStoryboard = !!project && storyboardInput.trim().length > 0 && !storyboardBusy
 
   const setParam = (name: string, value: unknown) => {
     setParams((p) => ({ ...p, [name]: value }))
@@ -202,24 +206,35 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     setError(null)
   }
 
+  const showEmptyField = () => {
+    const first = missingRequired(manifest, params)[0]
+    window.requestAnimationFrame(() => {
+      const field = Array.from(document.querySelectorAll<HTMLElement>('[data-cut-generate-param]'))
+        .find((element) => element.dataset.cutGenerateParam === first)
+      field?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      field?.focus({ preventScroll: true })
+    })
+  }
+
+  // The buttons grey themselves for a missing project or empty required fields, so these
+  // checks only guard a route that skips the button. A template that is still loading is
+  // not greyed (it lasts well under a second: greying would blink): the click refuses.
   const validateForAction = () => {
+    if (loadingManifest) {
+      setError(failure('Wait for the template to load.'))
+      return null
+    }
     if (!manifest) {
-      setError('Select a Generate template first.')
+      setError(failure('Choose a template from the list.'))
       return null
     }
     if (!project) {
-      setError('Create or open a project first.')
+      setError(failure('Open or create a project first.'))
       return null
     }
-    const miss = missingRequired(manifest, params)
-    if (miss.length > 0) {
-      setError(`Fill required field${miss.length === 1 ? '' : 's'}: ${miss.map(fieldLabel).join(', ')}`)
-      window.requestAnimationFrame(() => {
-        const field = Array.from(document.querySelectorAll<HTMLElement>('[data-cut-generate-param]'))
-          .find((element) => element.dataset.cutGenerateParam === miss[0])
-        field?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-        field?.focus({ preventScroll: true })
-      })
+    if (missingRequired(manifest, params).length > 0) {
+      setError(failure('Fill in the required fields first.'))
+      showEmptyField()
       return null
     }
     return serializeParams(manifest, params)
@@ -242,10 +257,10 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       })
       if (!templateRequestGuard.current.isCurrent(request)) return
       if (r.ok && r.result) setPreview(r.result)
-      else if (r.ok) setError('preview returned no result')
-      else setError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'preview failed'}`)
+      else if (r.ok) setError(failure('The preview did not come back. Try again.'))
+      else setError(failure(r.error?.message ?? 'The preview did not finish. Try again.', r.error?.code ?? 'failed'))
     } catch {
-      if (templateRequestGuard.current.isCurrent(request)) setError('server unreachable during Generate preview')
+      if (templateRequestGuard.current.isCurrent(request)) setError(failure('The preview did not come back. Try again.'))
     } finally {
       if (templateRequestGuard.current.isCurrent(request)) setBusy(null)
     }
@@ -255,7 +270,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     const prompt = promptText.trim()
     if (!prompt || promptBusy) return
     if (!project) {
-      setError('Create or open a project first.')
+      setError(failure('Open or create a project first.'))
       return
     }
     const request = promptRequestGuard.current.begin()
@@ -278,12 +293,12 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         setPromptResult(r.result)
         if (r.result.insert) onInserted?.()
       } else if (r.ok) {
-        setError('prompt generation returned no result')
+        setError(failure('The design did not come back. Try again.'))
       } else {
-        setError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'prompt generation failed'}`)
+        setError(failure(r.error?.message ?? 'The design did not finish. Try again.', r.error?.code ?? 'failed'))
       }
     } catch {
-      if (promptRequestGuard.current.isCurrent(request)) setError('server unreachable during Generate prompt')
+      if (promptRequestGuard.current.isCurrent(request)) setError(failure('The design did not come back. Try again.'))
     } finally {
       if (promptRequestGuard.current.isCurrent(request)) setPromptBusy(false)
     }
@@ -293,7 +308,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     const input = storyboardInput.trim()
     if (!input || storyboardBusy) return
     if (!project) {
-      setStoryboardError('Create or open a project first.')
+      setStoryboardError(failure('Open or create a project first.'))
       return
     }
     const request = storyboardRequestGuard.current.begin()
@@ -319,12 +334,12 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         setStoryboardResult(r.result)
         if (r.result.insert) onInserted?.()
       } else if (r.ok) {
-        setStoryboardError('storyboard generation returned no result')
+        setStoryboardError(failure('The storyboard did not come back. Try again.'))
       } else {
-        setStoryboardError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'storyboard generation failed'}`)
+        setStoryboardError(failure(r.error?.message ?? 'The storyboard did not finish. Try again.', r.error?.code ?? 'failed'))
       }
     } catch {
-      if (storyboardRequestGuard.current.isCurrent(request)) setStoryboardError('server unreachable during Generate storyboard')
+      if (storyboardRequestGuard.current.isCurrent(request)) setStoryboardError(failure('The storyboard did not come back. Try again.'))
     } finally {
       if (storyboardRequestGuard.current.isCurrent(request)) setStoryboardBusy(null)
     }
@@ -348,12 +363,12 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         setInsertResult(r.result)
         onInserted?.()
       } else if (r.ok) {
-        setError('insert returned no result')
+        setError(failure('The insert did not finish. Try again.'))
       } else {
-        setError(`${r.error?.code ?? 'failed'}: ${r.error?.message ?? 'insert failed'}`)
+        setError(failure(r.error?.message ?? 'The insert did not finish. Try again.', r.error?.code ?? 'failed'))
       }
     } catch {
-      if (templateRequestGuard.current.isCurrent(request)) setError('server unreachable during Generate insert')
+      if (templateRequestGuard.current.isCurrent(request)) setError(failure('The insert did not finish. Try again.'))
     } finally {
       if (templateRequestGuard.current.isCurrent(request)) setBusy(null)
     }
@@ -364,15 +379,11 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       <header className="gt-head">
         <div>
           <h2>Generate</h2>
-          <p>
+          <p data-cut-generate-template-status>
             {loadingList ? 'Loading templates' : `${templates.length} template${templates.length === 1 ? '' : 's'}`}
             {selectedTemplate ? ` · ${selectedTemplate.title}` : ''}
             {project ? ` · ${project.name}.cutproj` : ' · no project open'}
           </p>
-        </div>
-        <div className="gt-head__facts" data-cut-generate-template-status>
-          <span>{project ? 'Project ready' : 'Project required'}</span>
-          <span>{manifest?.lowering.verb ?? 'No template'}</span>
         </div>
       </header>
 
@@ -385,12 +396,12 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
           templates={templates}
           selectedId={selectedId}
           loadingList={loadingList}
+          listFailed={listFailed}
           loadingManifest={loadingManifest}
           manifest={manifest}
           params={params}
           atMs={atMs}
           projectReady={!!project}
-          canRun={canRun}
           busy={busy}
           missing={missing}
           error={error}
@@ -398,6 +409,9 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
           insertResult={insertResult}
           onKind={setKind}
           onQuery={setQuery}
+          onShowAll={() => { setKind('all'); setQuery('') }}
+          onReload={() => setListReload((n) => n + 1)}
+          onShowEmptyField={showEmptyField}
           onSelected={(id) => {
             setSelectedId(id)
             setExplicitTemplateId(id)
@@ -418,7 +432,6 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
           promptPolicy={promptPolicy}
           promptAgent={promptAgent}
           atMs={atMs}
-          canRunPrompt={canRunPrompt}
           promptBusy={promptBusy}
           promptResult={promptResult}
           error={error}
@@ -443,7 +456,6 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
           storyboardAgent={storyboardAgent}
           storyboardAnswers={storyboardAnswers}
           atMs={atMs}
-          canRunStoryboard={canRunStoryboard}
           storyboardBusy={storyboardBusy}
           storyboardResult={storyboardResult}
           storyboardError={storyboardError}

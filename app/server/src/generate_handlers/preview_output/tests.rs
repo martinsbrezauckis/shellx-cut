@@ -110,7 +110,9 @@ fn motion_preview_copy_failure_keeps_existing_png_and_refuses_directory_leaf() {
     let (temp, project, _source) = fixture();
     let target = project.join("frames").join(FILE_NAME);
     std::fs::write(&target, png()).unwrap();
-    assert!(copy_motion_preview(&project, &temp.path().join("missing.png"), FILE_NAME).is_err());
+    let error =
+        copy_motion_preview(&project, &temp.path().join("missing.png"), FILE_NAME).unwrap_err();
+    assert_eq!(error.suggested_action.as_deref(), Some("Check disk space and write access to the project folder, then request the preview again."));
     assert_eq!(std::fs::read(&target).unwrap(), png());
     std::fs::remove_file(&target).unwrap();
     std::fs::create_dir(&target).unwrap();
@@ -181,7 +183,12 @@ async fn native_title_preview_refuses_an_imported_hardlink_before_rendering() {
         !response.ok,
         "imported hardlink must refuse native rendering"
     );
-    assert!(response.error.unwrap().message.contains("not a plain file"));
+    let error = response.error.unwrap();
+    assert!(error.message.contains("link or is not a regular file"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose a different file name for the export in an accessible folder.")
+    );
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside stays unchanged");
 }
 
@@ -201,6 +208,11 @@ async fn native_title_preview_refuses_an_imported_symlink_before_rendering() {
         !response.ok,
         "imported symlink must refuse native rendering"
     );
-    assert!(response.error.unwrap().message.contains("not a plain file"));
+    let error = response.error.unwrap();
+    assert!(error.message.contains("link or is not a regular file"));
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose a different file name for the export in an accessible folder.")
+    );
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside stays unchanged");
 }

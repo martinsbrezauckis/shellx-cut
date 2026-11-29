@@ -147,6 +147,8 @@ export interface LaidItem {
    * the LEFT neighbour's tail and this head overlap by this many ms, so the
    * realized timeline is SHORTER than the sum of clip durations. */
   xfadeInMs?: number
+  /** Stored crossfade style of the RIGHT clip (xfade_kind), carried only with a crossfade. */
+  xfadeKind?: string
   /** Playback speed factor (edit.speed), carried only when != 1.0. Drives the
    * speed badge AND has already been folded into durMs (timeline duration =
    * source span / speed), so the clip is drawn at its real timeline width. */
@@ -299,6 +301,7 @@ export function layoutTrack(track: Track, imageAssets?: Set<string>): LaidItem[]
         fade: clip.fade && (clip.fade.in_ms > 0 || clip.fade.out_ms > 0) ? clip.fade : undefined,
         // Carry the overlap so the panel can draw the seam wedge.
         xfadeInMs: xfade > 0 ? xfade : undefined,
+        xfadeKind: xfade > 0 && clip.xfade_kind ? clip.xfade_kind : undefined,
         // Carry speed (only when retimed) for the badge; durMs already reflects it.
         speed: speed !== 1 ? speed : undefined,
         reverse: clip.reverse || undefined,
@@ -493,6 +496,13 @@ export interface Seam {
   trackId: string
   /** Current crossfade overlap on the right clip (0 = a hard cut). */
   xfadeMs: number
+  /** Stored style of that crossfade (the right clip's xfade_kind); undefined = none stored (the classic dissolve). */
+  xfadeKind?: string
+}
+
+/** The style the Crossfade popover starts on: the cut's stored one (an unknown name is kept as it is), else the classic dissolve. */
+export function crossfadeStartStyle(seam: Pick<Seam, 'xfadeMs' | 'xfadeKind'>): string {
+  return seam.xfadeMs > 0 && seam.xfadeKind ? seam.xfadeKind : 'dissolve'
 }
 
 /** Adjacent media-clip seams on one track's laid items (media↔media only). */
@@ -519,6 +529,7 @@ export function trackSeams(items: LaidItem[]): Seam[] {
       rightId: b.id,
       trackId: b.trackId,
       xfadeMs: b.xfadeInMs ?? 0,
+      xfadeKind: b.xfadeKind,
     })
   }
   return seams

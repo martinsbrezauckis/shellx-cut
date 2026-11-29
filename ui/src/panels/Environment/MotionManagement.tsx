@@ -6,6 +6,9 @@
 
 import { Availability, availabilitySentence } from '../../lib/availability'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Badge, Button } from '../../ds/controls'
+import { Disclosure, FactList } from '../../ds/containers'
+import { Loading, Notice } from '../../ds/feedback'
 import {
   fetchMotionManagementStatus,
   type MotionManagementStatus,
@@ -19,7 +22,8 @@ type MotionAction = 'install' | 'repair' | 'update' | 'remove'
 // if the local server or transport stops responding before it returns a status.
 const MOTION_STATUS_UI_TIMEOUT_MS = 50_000
 const MOTION_STATUS_TIMEOUT_MESSAGE =
-  'Motion verification did not finish within 50 seconds. Cut did not make any lifecycle change; re-check to try again.'
+  'Checking ShellX Motion took too long. Nothing was changed. Choose Re-check to try again.'
+const MOTION_STATUS_ERROR_MESSAGE = 'ShellX Motion could not be checked. Try again.'
 
 async function fetchMotionStatusWithinDeadline(): Promise<MotionManagementStatus | null> {
   let timer: number | undefined
@@ -35,17 +39,27 @@ async function fetchMotionStatusWithinDeadline(): Promise<MotionManagementStatus
   }
 }
 
-function runtimeChip(status: MotionManagementStatus['runtime']['status']): { label: string; cls: string } {
+function runtimeChip(status: MotionManagementStatus['runtime']['status']): { label: string; tone: 'review' | 'neutral' } {
   switch (status) {
     case 'discovered-unmanaged':
-      return { label: 'Detected', cls: 'env-st--degraded' }
+      return { label: 'Detected', tone: 'review' }
     case 'unverified':
-      return { label: 'Check again', cls: 'env-st--unknown' }
+      return { label: 'Needs a check', tone: 'neutral' }
     case 'not-discovered':
-      return { label: 'Not detected', cls: 'env-st--unknown' }
+      return { label: 'Not found', tone: 'neutral' }
   }
 }
 
+/** The plain sentence that leads (what a person reads first). */
+function plainSummary(status: MotionManagementStatus): string {
+  if (status.runtime.status === 'discovered-unmanaged') return 'ShellX Motion was found on this computer.'
+  if (status.runtime.status === 'unverified') {
+    return 'A copy of ShellX Motion was found, but Cut could not check it. Choose Re-check to try again.'
+  }
+  return 'ShellX Motion was not found on this computer.'
+}
+
+/** The engine's own wording: kept for support, under Advanced details. */
 function runtimeSummary(status: MotionManagementStatus): string {
   if (status.runtime.status === 'discovered-unmanaged') {
     return 'Local runtime found. Catalog and Template-to-Cut descriptor are verified; connector execution is not qualified.'
@@ -59,51 +73,61 @@ function runtimeSummary(status: MotionManagementStatus): string {
 function AdvancedDetails({ status }: { status: MotionManagementStatus }) {
   const cli = status.runtime.cli
   const engine = status.runtime.engine
+  const checked = (value: 'verified' | 'not-verified') => (value === 'verified' ? 'Checked' : 'Not checked')
   return (
-    <details className="env-advanced motion-management-advanced" data-cut-motion-advanced>
-      <summary className="env-advanced-summary" data-cut-motion-advanced-toggle>Advanced details</summary>
+    <Disclosure
+      variant="details"
+      title="Advanced details"
+      className="motion-management-advanced"
+      data-cut-motion-advanced-toggle
+      containerProps={{ 'data-cut-motion-advanced': true }}
+    >
       <p className="env-card-hint">{runtimeSummary(status)}</p>
-      <p className="motion-management-blocker" id="motion-management-blocker" data-cut-motion-blocker>
+      <p className="motion-management-blocker" id="motion-management-blocker" data-cut-motion-blocker data-cut-motion-blocker-id={status.distribution.blocker.id}>
         <strong>{status.distribution.blocker.id}</strong> — {status.distribution.blocker.message}
       </p>
-      <dl className="env-advanced-list">
-        <div className="env-advanced-row"><dt>Runtime</dt><dd>{status.runtime.status}</dd></div>
-        <div className="env-advanced-row"><dt>CLI</dt><dd>{cli ? `${cli.name} ${cli.version}` : 'not verified'}</dd></div>
-        <div className="env-advanced-row"><dt>Engine</dt><dd>{engine ? `${engine.name} ${engine.version}` : 'not verified'}</dd></div>
-        <div className="env-advanced-row"><dt>Platform</dt><dd>{status.runtime.platform ?? 'not verified'}</dd></div>
-        <div className="env-advanced-row"><dt>Catalog</dt><dd>{status.connector.catalog}</dd></div>
-        <div className="env-advanced-row"><dt>Descriptor</dt><dd>{status.connector.descriptor}</dd></div>
-        <div className="env-advanced-row"><dt>Capability</dt><dd>{status.connector.capabilityId}</dd></div>
-        <div className="env-advanced-row"><dt>Managed candidate</dt><dd>none</dd></div>
-        <div className="env-advanced-row"><dt>Managed version</dt><dd>none</dd></div>
-      </dl>
-    </details>
+      <FactList
+        className="env-advanced-list"
+        items={[
+          { label: 'Runtime', value: chipLabel(status) },
+          { label: 'Engine status', value: status.runtime.status, mono: true },
+          { label: 'Command line tool', value: cli ? `${cli.name} ${cli.version}` : 'Not checked' },
+          { label: 'Engine', value: engine ? `${engine.name} ${engine.version}` : 'Not checked' },
+          { label: 'Platform', value: status.runtime.platform ?? 'Not checked' },
+          { label: 'Template catalog', value: checked(status.connector.catalog) },
+          { label: 'Template description', value: checked(status.connector.descriptor) },
+          { label: 'Capability', value: status.connector.capabilityId, mono: true },
+          { label: 'Managed by Cut', value: 'No' },
+        ]}
+      />
+    </Disclosure>
   )
 }
 
+function chipLabel(status: MotionManagementStatus): string {
+  return runtimeChip(status.runtime.status).label
+}
+
+type LifecycleAction = MotionAction
+
+/** Only the actions the engine says it can run are drawn. While none is, the group is not drawn and the
+ * place says why once (settings.motion-managed). */
 function LifecycleControls({ status }: { status: MotionManagementStatus }) {
-  const blocker = status.distribution.blocker
-  const actions: MotionAction[] = ['install', 'repair', 'update', 'remove']
+  const actions = (['install', 'repair', 'update', 'remove'] as LifecycleAction[])
+    .filter((action) => status.distribution.actions[action].available)
+  if (actions.length === 0) return null
   return (
     <div className="motion-management-actions" data-cut-action="settings-motion-actions" aria-label="ShellX Motion lifecycle actions">
-      {actions.map((action) => {
-        const available = status.distribution.actions[action].available
-        const label = action[0].toUpperCase() + action.slice(1)
-        return (
-          <button
-            key={action}
-            type="button"
-            className="env-btn env-btn--sm"
-            data-cut-motion-action={action}
-            data-cut-action={`settings-motion-${action}`}
-            disabled={!available}
-            aria-describedby="motion-management-blocker"
-            title={`${blocker.id}: ${blocker.message}`}
-          >
-            {label}
-          </button>
-        )
-      })}
+      {actions.map((action) => (
+        <Button
+          key={action}
+          size="sm"
+          data-cut-motion-action={action}
+          data-cut-action={`settings-motion-${action}`}
+        >
+          {action[0].toUpperCase() + action.slice(1)}
+        </Button>
+      ))}
     </div>
   )
 }
@@ -124,7 +148,7 @@ export default function MotionManagement() {
       const next = await fetchMotionStatusWithinDeadline()
       if (request !== requestSequence.current) return
       if (!next) {
-        setError('Could not check ShellX Motion right now.')
+        setError(MOTION_STATUS_ERROR_MESSAGE)
         return
       }
       setStatus(next)
@@ -132,7 +156,7 @@ export default function MotionManagement() {
       if (request !== requestSequence.current) return
       setError(reason instanceof Error && reason.message === 'motion-status-timeout'
         ? MOTION_STATUS_TIMEOUT_MESSAGE
-        : 'Could not check ShellX Motion right now.')
+        : MOTION_STATUS_ERROR_MESSAGE)
     } finally {
       if (request === requestSequence.current) setLoading(false)
     }
@@ -144,45 +168,61 @@ export default function MotionManagement() {
   }, [refresh])
 
   if (loading && !status) {
-    return <div className="motion-management-empty" data-cut-motion-status-loading>Checking ShellX Motion…</div>
+    return <div className="motion-management-empty" data-cut-motion-status-loading><Loading label="Checking ShellX Motion…" /></div>
   }
   if (!status) {
     const timedOut = error === MOTION_STATUS_TIMEOUT_MESSAGE
     return (
-      <div className="motion-management-empty" role="alert" data-cut-motion-status-error data-cut-motion-status-timeout={timedOut ? 'true' : undefined}>
-        <span>{error ?? 'Could not check ShellX Motion right now.'}</span>
-        <button type="button" className="env-btn env-btn--sm" data-cut-motion-refresh onClick={() => void refresh()}>Try again</button>
-      </div>
+      <Notice
+        tone="error"
+        live="assertive"
+        className="motion-management-empty"
+        data-cut-motion-status-error
+        data-cut-motion-status-timeout={timedOut ? 'true' : undefined}
+        actions={<Button size="sm" data-cut-motion-refresh onClick={() => void refresh()}>Try again</Button>}
+      >
+        {error ?? MOTION_STATUS_ERROR_MESSAGE}
+      </Notice>
     )
   }
 
   const chip = runtimeChip(status.runtime.status)
   const cliVersion = status.runtime.cli?.version
   const timedOut = error === MOTION_STATUS_TIMEOUT_MESSAGE
+  const managed = (['install', 'repair', 'update', 'remove'] as LifecycleAction[])
+    .some((action) => status.distribution.actions[action].available)
 
   return (
     <section className="motion-management" data-cut-motion-management data-cut-motion-runtime={status.runtime.status}>
-      <div className={`motion-management-row motion-management-row--${status.runtime.status}`}>
-        <span className={`env-st ${chip.cls}`} data-cut-motion-status>{chip.label}</span>
+      <div className={`motion-management-row motion-management-row--${status.runtime.status}${cliVersion ? '' : ' motion-management-row--no-facts'}`}>
+        <Badge status={chip.tone} data-cut-motion-status>{chip.label}</Badge>
         <div className="motion-management-copy">
           <span className="env-row-title">ShellX Motion</span>
           <span className="env-row-role">Optional motion graphics and rendered templates</span>
         </div>
-        <div className="env-row-facts">
-          {cliVersion && <span className="env-fact env-fact--summary" data-cut-motion-version>CLI {cliVersion}</span>}
-        </div>
-        <button type="button" className="env-btn env-btn--sm" data-cut-motion-refresh onClick={() => void refresh()} disabled={loading}>
+        {cliVersion && (
+          <div className="env-row-facts">
+            <span className="env-fact env-fact--summary" data-cut-motion-version>CLI {cliVersion}</span>
+          </div>
+        )}
+        <Button size="sm" data-cut-motion-refresh busy={loading} onClick={() => void refresh()}>
           {loading ? 'Checking…' : 'Re-check'}
-        </button>
+        </Button>
       </div>
 
       <div className="motion-management-detail">
-        <p className="env-card-hint" data-cut-motion-summary>{status.runtime.status === 'not-discovered' ? availabilitySentence('settings.motion-managed') : runtimeSummary(status)}</p>
-        {error && <p className="motion-management-verification-error" role="alert" data-cut-motion-verification-error data-cut-motion-status-timeout={timedOut ? 'true' : undefined}>{error}</p>}
+        <p className="env-card-hint" data-cut-motion-summary>{plainSummary(status)}</p>
+        {error && (
+          <Notice tone="error" live="assertive" data-cut-motion-verification-error data-cut-motion-status-timeout={timedOut ? 'true' : undefined}>
+            {error}
+          </Notice>
+        )}
         <AdvancedDetails status={status} />
-        <Availability rule="settings.motion-managed" replacement={status.runtime.status !== 'not-discovered' ? <p className="env-card-hint">{availabilitySentence('settings.motion-managed')}</p> : undefined}>
-          <LifecycleControls status={status} />
-        </Availability>
+        {managed ? (
+          <Availability rule="settings.motion-managed"><LifecycleControls status={status} /></Availability>
+        ) : (
+          <Notice tone="neutral" live="off" data-cut-motion-managed-note>{availabilitySentence('settings.motion-managed')}</Notice>
+        )}
       </div>
     </section>
   )

@@ -146,7 +146,7 @@ pub(super) async fn media_relink_apply(
         Ok(())
     })
     .await?;
-    let (op, post_revision, warnings) = {
+    let (op, post_revision, warnings, locked_tracks_affected, locked_tracks_affected_more) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
         ensure_prepared_source(store, &prepared)?;
@@ -154,6 +154,11 @@ pub(super) async fn media_relink_apply(
         if actual != expected_revision {
             return stale_preview(&expected_revision, &actual);
         }
+        let asset_ids: Vec<&str> = accepted.iter().map(|c| c.asset_id.as_str()).collect();
+        let locked_tracks_affected =
+            cut_core::asset_references::locked_tracks_affected(&store.project, &asset_ids);
+        let locked_tracks_affected_more =
+            cut_core::asset_references::locked_tracks_affected_more(&store.project, &asset_ids);
         let committed = guard_call("media.relink_apply", || {
             store.record_relink_group(
                 accepted.clone(),
@@ -165,7 +170,13 @@ pub(super) async fn media_relink_apply(
         })?;
         let post_revision = store.log.current_revision()?.unwrap_or_default();
         let warnings = store.take_commit_warnings(std::slice::from_ref(&committed.op.op_id));
-        (committed.op, post_revision, warnings)
+        (
+            committed.op,
+            post_revision,
+            warnings,
+            locked_tracks_affected,
+            locked_tracks_affected_more,
+        )
     };
     #[cfg(test)]
     wait_for_relink_project_transition_gate_after_commit(&args.root).await;
@@ -191,6 +202,9 @@ pub(super) async fn media_relink_apply(
             "plan_hash": args.plan_hash,
             "grouped_op_id": op.op_id,
             "assets": rows,
+            "locked_tracks_affected": locked_tracks_affected,
+            "locked_tracks_affected_more": locked_tracks_affected_more,
+            "content_changed": false,
             "scope": {
                 "library_transaction": false,
                 "import_or_proxy_job": false,
@@ -232,7 +246,10 @@ fn required_request_revision(actor: &Actor) -> Result<String, CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "bulk relink requires expected_revision",
-            "a request_id without a revision guard could apply a stale preview",
+            "the request has an id but no expected project version",
+        )
+        .with_suggested_action(
+            "Pass the current project version from media.relink_preview as expected_revision.",
         )
     })
 }
@@ -252,9 +269,10 @@ async fn snapshot(state: &AppState, root: PathBuf) -> Result<RelinkSnapshot, Cut
     let revision = store.log.current_revision()?.ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,
-            "open project has no durable revision",
-            "reopen the project before recovery",
+            "Save the project before continuing",
+            "the open project has not saved a version for this recovery request",
         )
+        .with_suggested_action("Save or reopen the project, then run media.relink_preview again.")
     })?;
     let mut assets = store
         .project

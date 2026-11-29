@@ -35,6 +35,9 @@ test('ui.open confirms mounted and focused Edit panels after full-page workspace
       document.querySelector = selector => window.missingTarget === selector ? null : query(selector)
     })
     await page.locator('[data-cut-panel="preview"]').waitFor()
+    // The Title drawer shows its placement control only with a project open, so open the listed one first.
+    await page.locator('[data-cut-project-open]').first().click()
+    await page.locator('[data-cut-title-btn]').waitFor()
     const command = async panel => {
       const id = await page.evaluate(panel => window.command(panel), panel)
       await page.waitForFunction(id => window.answers.some(a => a.request_id === id), id)
@@ -98,11 +101,12 @@ test('ui.open confirms mounted and focused Edit panels after full-page workspace
       assert.equal(invalid.error.code, 'not_found')
     }
     assert.equal((await command('title')).applied, true, 'opening another drawer still replaces music')
-    const blockedByTitle = await command('transcript')
+    // With a project open the left sidebar already shows Transcript, so Assets is the background panel that is not open yet.
+    const blockedByTitle = await command('assets')
     assert.equal(blockedByTitle.applied, false)
     assert.match(blockedByTitle.error.message, /title/i)
     await page.locator('[data-cut-title-mode="free"]').click()
-    assert.equal((await command('transcript')).applied, true, 'Title free placement mode does not block background panels')
+    assert.equal((await command('assets')).applied, true, 'Title free placement mode does not block background panels')
     await page.locator('[data-cut-title-close]').click()
     await page.locator('[data-cut-title-open="true"]').waitFor({ state: 'detached' })
     assert.equal((await command('mask')).applied, true)

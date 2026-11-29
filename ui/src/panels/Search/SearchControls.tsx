@@ -1,13 +1,19 @@
 import { useEffect, useRef, type FormEvent } from 'react'
-import { Icon } from '../../icons'
+import { Button, Kbd } from '../../ds/controls'
+import { Select, TextField } from '../../ds/inputs'
+import { explainIfUnavailable, useControl } from '../../lib/availability'
 import { EVIDENCE_MODES, type EvidenceMode, type EvidenceScope } from './model'
 
 interface SearchControlsProps {
+  active: boolean
   query: string
   mode: EvidenceMode
   scope: EvidenceScope
   searching: boolean
-  canSearch: boolean
+  /** A refresh of the search index is running: Search waits for it. */
+  preparing: boolean
+  /** The index exists (or is not yet known: an unknown fact never greys). */
+  indexed: boolean
   onQuery: (value: string) => void
   onMode: (value: EvidenceMode) => void
   onScope: (value: EvidenceScope) => void
@@ -15,14 +21,19 @@ interface SearchControlsProps {
 }
 
 export default function SearchControls({
-  query, mode, scope, searching, canSearch,
+  active, query, mode, scope, searching, preparing, indexed,
   onQuery, onMode, onScope, onSearch,
 }: SearchControlsProps) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const run = useControl('intelligence-search', {
+    'drawers.search-not-prepared': !indexed,
+    'drawers.search-preparing': preparing,
+    'drawers.search-term-missing': !query.trim(),
+  })
 
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
+      if (!active || event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
       const target = event.target
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable)) return
       event.preventDefault()
@@ -30,46 +41,55 @@ export default function SearchControls({
     }
     document.addEventListener('keydown', focusSearch)
     return () => document.removeEventListener('keydown', focusSearch)
-  }, [])
+  }, [active])
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (canSearch && !searching) onSearch()
+    // Enter in the box says what the button says when Search cannot run now.
+    if (explainIfUnavailable('intelligence-search')) return
+    if (!searching) onSearch()
   }
 
   return (
     <form className="mi-search" data-cut-intelligence-controls onSubmit={submit}>
-      <label className="mi-search__query">
-        <span className="mi-sr-only">Search project evidence</span>
-        <Icon name="search" size={14} />
-        <input
+      <div className="mi-search__query">
+        <TextField
           ref={inputRef}
-          type="search"
+          variant="search"
+          aria-label="Search project evidence"
           value={query}
           onChange={(event) => onQuery(event.target.value)}
+          onClear={() => onQuery('')}
+          clearProps={{ 'data-cut-action': 'search-query-clear' } as never}
           placeholder="Describe a shot or type words that were spoken"
           autoComplete="off"
           data-cut-intelligence-query
         />
-        <kbd>/</kbd>
-      </label>
+        <Kbd keys="/" />
+      </div>
       <div className="mi-search__filters">
-        <label>
-          <span className="mi-sr-only">Evidence type</span>
-          <select value={mode} onChange={(event) => onMode(event.target.value as EvidenceMode)} data-cut-intelligence-kind>
-            {EVIDENCE_MODES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
-        </label>
-        <label>
-          <span className="mi-sr-only">Search scope</span>
-          <select value={scope} onChange={(event) => onScope(event.target.value as EvidenceScope)} data-cut-intelligence-scope>
-            <option value="all_project_media">All project media</option>
-            <option value="this_sequence">This sequence</option>
-          </select>
-        </label>
-        <button type="submit" className="cd-btn cd-btn--primary mi-search__submit" disabled={!canSearch || searching || !query.trim()} data-cut-intelligence-search>
-          {searching ? <><Icon name="spinner" size={14} /> Searching…</> : 'Search'}
-        </button>
+        <Select
+          aria-label="Evidence type" data-cut-intelligence-kind value={mode}
+          options={EVIDENCE_MODES.map((option) => ({ value: option.value, label: option.label }))}
+          onChange={(value) => onMode(value as EvidenceMode)}
+        />
+        <Select
+          aria-label="Search scope" data-cut-intelligence-scope value={scope}
+          options={[{ value: 'all_project_media', label: 'All project media' }, { value: 'this_sequence', label: 'This sequence' }]}
+          onChange={(value) => onScope(value as EvidenceScope)}
+        />
+        <Button
+          type="submit"
+          variant="primary"
+          className="mi-search__submit"
+          data-cut-intelligence-search
+          data-cut-action="intelligence-search"
+          busy={searching}
+          availability={run}
+          reasonPlace="inline"
+        >
+          {searching ? 'Searching…' : 'Search'}
+        </Button>
       </div>
     </form>
   )

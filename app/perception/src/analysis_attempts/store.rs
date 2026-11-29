@@ -77,8 +77,13 @@ fn disk(dir: &Path, asset: &str) -> Result<Vec<AnalysisAttempt>, CutError> {
     if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(Vec::new());
     }
-    let bytes = match cut_core::store::read_bounded_cache(&path, MAX_BYTES) {
-        cut_core::store::BoundedCacheRead::Bytes(bytes) => bytes,
+    let bytes = match cut_core::store::read_bounded_cache_retry(&path, MAX_BYTES) {
+        Ok(cut_core::store::BoundedCacheRead::Bytes(bytes)) => bytes,
+        Err(error) => return Err(CutError::new(
+            error_codes::IO,
+            "Analysis attempt record could not be read",
+            format!("{}: {error}", path.display()),
+        ).with_suggested_action("Another program may be using this file. Wait a moment and check again; check access if the problem continues.")),
         _ => {
             return Err(problem(
                 "Analysis attempt record could not be read safely",

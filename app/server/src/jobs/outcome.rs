@@ -52,11 +52,16 @@ pub(super) fn restart_interrupted(record: &mut JobRecord) {
     record.outcome = Some(JobOutcome::Interrupted);
     record.outcome_reason = Some(JobOutcomeReason::RestartInterrupted);
     record.message = Some("interrupted by restart".into());
-    record.error = Some(CutError::new(
-        "job_failed",
-        format!("job '{}' was interrupted", record.job_id),
-        "server restarted while the job was running",
-    ));
+    record.error = Some(
+        CutError::new(
+            "job_failed",
+            format!("job '{}' was interrupted", record.job_id),
+            "Cut restarted while the job was running",
+        )
+        .with_suggested_action(
+            "Review the interrupted job and start it again if its work is still needed.",
+        ),
+    );
     if let Some(retry) = record.retry.as_mut() {
         retry.terminal(JobOutcome::Interrupted);
     }
@@ -132,7 +137,7 @@ impl JobManager {
             "job_cancelled" | cut_core::error::codes::RENDER_CANCELLED => (
                 JobOutcome::Cancelled,
                 JobOutcomeReason::UserCancelled,
-                "cancelled",
+                "canceled",
             ),
             "job_superseded" => (
                 JobOutcome::Superseded,
@@ -162,7 +167,7 @@ impl JobManager {
             "job_cancelled" | cut_core::error::codes::RENDER_CANCELLED => (
                 JobOutcome::Cancelled,
                 JobOutcomeReason::UserCancelled,
-                "cancelled",
+                "canceled",
             ),
             "job_superseded" => (
                 JobOutcome::Superseded,
@@ -181,10 +186,11 @@ impl JobManager {
             JobOutcomeReason::UserCancelled,
             CutError::new(
                 "job_cancelled",
-                format!("job '{job_id}' was cancelled"),
+                format!("job '{job_id}' was canceled"),
                 "the active background task was aborted",
-            ),
-            "cancelled",
+            )
+            .with_suggested_action("Start the job again if its work is still needed."),
+            "canceled",
         );
     }
 
@@ -203,7 +209,10 @@ impl JobManager {
                 CutError::new(
                     "job_failed",
                     format!("job '{job_id}' was interrupted"),
-                    "the server restarted while its owned worker was stopping",
+                    "Cut restarted while the job was stopping",
+                )
+                .with_suggested_action(
+                    "Review the interrupted job and start it again if its work is still needed.",
                 ),
                 "interrupted by restart",
             ),
@@ -228,20 +237,26 @@ impl JobManager {
                 JobOutcomeReason::UserCancelled,
                 CutError::new(
                     "job_cancelled",
-                    format!("job '{job_id}' was cancelled"),
+                    format!("job '{job_id}' was canceled"),
                     "the active background task was aborted",
+                )
+                .with_suggested_action(
+                    "Review any completed work and start the job again if needed.",
                 ),
-                "cancelled",
+                "canceled",
             ),
             JobCancellationReason::ProjectSwitch => (
                 JobOutcome::Cancelled,
                 JobOutcomeReason::ProjectSwitchCancelled,
                 CutError::new(
                     "job_cancelled",
-                    format!("job '{job_id}' was cancelled because the project changed"),
-                    "background work cannot continue after its owning project is closed",
+                    format!("job '{job_id}' was canceled because the project changed"),
+                    "background work cannot continue after its project is closed",
+                )
+                .with_suggested_action(
+                    "Reopen the original project and start the job again if needed.",
                 ),
-                "cancelled for project switch",
+                "canceled for project switch",
             ),
             JobCancellationReason::Superseded => (
                 JobOutcome::Superseded,
@@ -249,8 +264,9 @@ impl JobManager {
                 CutError::new(
                     "job_superseded",
                     format!("job '{job_id}' was superseded"),
-                    "a newer request replaced this job before it could commit",
-                ),
+                    "a newer request replaced this job before it finished",
+                )
+                .with_suggested_action("Check the newer job for its progress and result."),
                 "superseded",
             ),
             JobCancellationReason::Restart => (
@@ -259,7 +275,10 @@ impl JobManager {
                 CutError::new(
                     "job_failed",
                     format!("job '{job_id}' was interrupted"),
-                    "the server restarted while its owned worker was stopping",
+                    "Cut restarted while the job was stopping",
+                )
+                .with_suggested_action(
+                    "Review any completed work and start the job again if needed.",
                 ),
                 "interrupted by restart",
             ),
@@ -275,10 +294,13 @@ impl JobManager {
             JobOutcomeReason::ProjectSwitchCancelled,
             CutError::new(
                 "job_cancelled",
-                format!("job '{job_id}' was cancelled because the project changed"),
-                "background work cannot continue after its owning project is closed",
+                format!("job '{job_id}' was canceled because the project changed"),
+                "background work cannot continue after its project is closed",
+            )
+            .with_suggested_action(
+                "Reopen the original project and start the job again if needed.",
             ),
-            "cancelled for project switch",
+            "canceled for project switch",
         );
     }
 
@@ -292,8 +314,9 @@ impl JobManager {
             CutError::new(
                 "job_superseded",
                 format!("job '{job_id}' was superseded"),
-                "a newer request replaced this job before it could commit",
-            ),
+                "a newer request replaced this job before it finished",
+            )
+            .with_suggested_action("Check the newer job for its progress and result."),
             "superseded",
         );
     }

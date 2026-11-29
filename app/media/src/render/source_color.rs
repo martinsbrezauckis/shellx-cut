@@ -335,7 +335,7 @@ pub fn color_report_with_mode(
             (Some(hdr), Some(tag)) => {
                 notes.push(format!(
                     "{file} is HDR ({}{bits}) but is tagged {} with edit.color_space, so it was \
-                     not converted and its colours will look flat. Remove the tag to convert it.",
+                     not converted and its colors will look flat. Remove the tag to convert it.",
                     hdr.label(),
                     tag.as_str()
                 ));
@@ -343,7 +343,7 @@ pub fn color_report_with_mode(
             }
             (None, None) if super::source_prep::is_bt601(&c) => {
                 notes.push(format!(
-                    "{file} uses BT.601 (SD video) colour and was converted to BT.709 for this export."
+                    "{file} uses BT.601 (SD video) color and was converted to BT.709 for this export."
                 ));
                 HANDLING_BT601_CONVERTED
             }

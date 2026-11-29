@@ -9,6 +9,7 @@ const props = {
   mode: 'shorts' as const,
   busy: false,
   effectiveAsset: 'asset-1',
+  sourceTranscribed: true,
   count: 5,
   targetS: 30,
   prompt: '',
@@ -55,7 +56,7 @@ assert.equal(assembleNumericDraft('2', 1, 50, true), 2)
 const shorts = renderToStaticMarkup(createElement(AssemblePlanControls, props))
 const target = input(shorts, 'data-cut-assemble-target')
 assert.match(target, /type="text"/)
-assert.match(target, /inputMode="numeric"/)
+assert.match(target, /inputMode="decimal"/)
 assert.match(target, /role="spinbutton"/)
 assert.match(target, /aria-valuemin="3"/)
 assert.match(target, /aria-valuemax="600"/)
@@ -66,7 +67,7 @@ const minScore = input(fromScript, 'data-cut-assemble-minscore')
 assert.match(minScore, /type="text"/)
 assert.match(minScore, /inputMode="decimal"/)
 assert.match(minScore, /role="spinbutton"/)
-assert.match(minScore, /step="0\.05"/)
+assert.match(minScore, /aria-valuemax="1"/)
 assert.match(minScore, /aria-valuenow="0\.35"/)
 
 console.log('PASS Assemble numeric controls retain trusted keyboard drafts')

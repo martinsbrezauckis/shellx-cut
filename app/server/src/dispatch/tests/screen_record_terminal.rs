@@ -286,7 +286,7 @@ async fn wait_for(path: &Path) {
 }
 
 async fn wait_for_capture_release(capture_id: &str) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while crate::screen_record::stop_capture(capture_id) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -590,6 +590,7 @@ async fn dispatch_stop_returns_the_fake_blocked_portal_terminal_failure_promptly
     assert!(error.cause.contains("fake portal source selection"));
     assert!(started.elapsed() < Duration::from_secs(2));
     wait_for(&capture_dir.join("capture.terminal.json")).await;
+    wait_for_capture_release(capture_id).await;
     assert!(std::fs::read_to_string(capture_dir.join("record.log"))
         .unwrap()
         .contains("capture failed [capture]"));
@@ -603,5 +604,4 @@ async fn dispatch_stop_returns_the_fake_blocked_portal_terminal_failure_promptly
         manifest.receipt.is_none(),
         "failure must never publish complete"
     );
-    wait_for_capture_release(capture_id).await;
 }

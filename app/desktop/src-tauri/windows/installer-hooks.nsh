@@ -40,14 +40,16 @@ shellx_cut_engine_quiet:
   ; The new UI identity sidecar lists the exact packaged file hashes, so only
   ; old-only files are pruned. A cancelled install never reaches this hook.
   System::Call 'Kernel32::SetEnvironmentVariable(t "SHELLX_CUT_INSTALL_ROOT", t "$INSTDIR") i .r0'
+  StrCpy $1 "Could not set the install folder for cleanup."
   StrCmp $0 "0" shellx_cut_ui_prune_failed
   InitPluginsDir
   File "/oname=$PLUGINSDIR\shellx-cut-ui-prune.ps1" "${SHELLX_CUT_UI_PRUNE_SOURCE}"
   nsExec::ExecToStack 'powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\shellx-cut-ui-prune.ps1"'
   Pop $0
   Pop $1
+  DetailPrint $1
   StrCmp $0 "0" shellx_cut_ui_prune_succeeded
-  System::Call 'Kernel32::SetEnvironmentVariable(t "SHELLX_CUT_INSTALL_ROOT", p 0) i .r1'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "SHELLX_CUT_INSTALL_ROOT", p 0) i .r4'
   Goto shellx_cut_ui_prune_failed
 shellx_cut_ui_prune_succeeded:
   File "/oname=$PLUGINSDIR\shellx-cut-obsolete-prune.ps1" "${SHELLX_CUT_OBSOLETE_PRUNE_SOURCE}"
@@ -55,11 +57,25 @@ shellx_cut_ui_prune_succeeded:
   Pop $0
   Pop $1
   DetailPrint $1
-  System::Call 'Kernel32::SetEnvironmentVariable(t "SHELLX_CUT_INSTALL_ROOT", p 0) i .r1'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "SHELLX_CUT_INSTALL_ROOT", p 0) i .r4'
   StrCmp $0 "0" shellx_cut_ui_prune_done
 shellx_cut_ui_prune_failed:
-  IfSilent +2
-  MessageBox MB_OK|MB_ICONSTOP "ShellX Cut could not finish its installer resource cleanup. Check the install folder and try the installer again."
+  DetailPrint "ShellX Cut installer resource cleanup failed: $1"
+  ; Standard NSIS builds do not persist DetailPrint in silent installs.
+  ClearErrors
+  FileOpen $3 "$TEMP\ShellX-Cut-installer.log" a
+  IfErrors +3
+  FileWrite $3 "ShellX Cut installer resource cleanup failed: $1$\r$\n"
+  FileClose $3
+  StrCpy $2 $1 18
+  StrCmp $2 "CUT_FOREIGN_OWNER:" 0 shellx_cut_ui_prune_other
+  IfSilent shellx_cut_ui_prune_abort
+  MessageBox MB_OK|MB_ICONSTOP "The install folder belongs to another account (an administrator). Install in a folder you own, such as the default folder, or give your account ownership of this folder, then try again."
+  Goto shellx_cut_ui_prune_abort
+shellx_cut_ui_prune_other:
+  IfSilent shellx_cut_ui_prune_abort
+  MessageBox MB_OK|MB_ICONSTOP "ShellX Cut could not finish its installer resource cleanup. Check the installer details or ShellX-Cut-installer.log in your temporary folder for the reason, then try again."
+shellx_cut_ui_prune_abort:
   SetErrorLevel 1
   Abort
 shellx_cut_ui_prune_done:

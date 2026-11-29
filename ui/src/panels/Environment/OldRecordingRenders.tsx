@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import type { RecordingRenderCachePreview } from '../../lib/clientResults'
 import { revealRegisteredSource } from '../../lib/tauri'
+import { Button } from '../../ds/controls'
+import { Card } from '../../ds/containers'
+import { filesLabel, formatSize } from './recordingRenderSize'
 
 export default function OldRecordingRenders({ hasProject }: { hasProject: boolean }) {
   const [preview, setPreview] = useState<RecordingRenderCachePreview | null>(null)
@@ -48,24 +51,26 @@ export default function OldRecordingRenders({ hasProject }: { hasProject: boolea
   }
 
   const legacy = preview?.legacy
-  return <section className="settings-cache-lifecycle-cleanup" data-cut-old-recording-renders aria-label="Old recording renders">
-    <strong>Old recording renders: {preview ? `${preview.files.length} files, ${(preview.bytes / 1e9).toFixed(3)} GB` : 'not checked'}</strong>
+  const removable = preview?.removable_files ?? 0
+  return <Card as="article" className="settings-cache-lifecycle-cleanup" data-cut-old-recording-renders aria-label="Old recording renders" title={`Old recording renders: ${preview ? filesLabel(preview.files.length, preview.bytes) : 'not checked'}`}>
     <p>Only videos made for this recording by this editor can be removed. Original recordings and videos still used by clips are kept. Undo can rebuild a removed video with Update video.</p>
     <div className="settings-cache-lifecycle-actions">
-      <button type="button" className="env-btn env-btn--ghost" data-cut-old-renders-refresh disabled={!hasProject || busy} title={!hasProject ? 'Open a project to check its recording renders.' : undefined} onClick={() => { setReview(false); void refresh() }}>{busy ? 'Checking…' : 'Refresh recording storage'}</button>
-      <button type="button" className="env-btn" data-cut-old-renders-remove disabled={busy || !preview?.removable_files} title={!preview?.removable_files ? 'No safely removable old recording renders. Referenced or unproven files are kept.' : undefined} onClick={() => setReview(true)}>Remove</button>
+      <Button data-cut-old-renders-refresh busy={busy} onClick={() => { setReview(false); void refresh() }}>{busy ? 'Checking…' : 'Refresh recording storage'}</Button>
+      {removable > 0 && <Button data-cut-old-renders-remove onClick={() => setReview(true)}>Remove</Button>}
     </div>
+    {preview && preview.files.length === 0 && <p data-cut-old-renders-none>No old recording renders were found.</p>}
+    {preview && preview.files.length > 0 && removable === 0 && <p data-cut-old-renders-none>Nothing here can be removed safely. The files below are kept.</p>}
     {review && preview && <div data-cut-old-renders-review>
       <p>These are the only files that will be removed:</p>
-      <ul>{preview.files.filter(file => file.removable).map(file => <li key={file.name}>{file.name} — {(file.bytes / 1e6).toFixed(1)} MB</li>)}</ul>
-      <button type="button" className="env-btn env-btn--ghost" data-cut-old-renders-cancel onClick={() => setReview(false)} disabled={busy}>Keep files</button>
-      <button type="button" className="env-btn" data-cut-old-renders-confirm onClick={() => void remove()} disabled={busy}>Remove listed files</button>
+      <ul>{preview.files.filter(file => file.removable).map(file => <li key={file.name}>{file.name} — {formatSize(file.bytes)}</li>)}</ul>
+      <Button data-cut-old-renders-cancel onClick={() => setReview(false)}>Keep files</Button>
+      <Button data-cut-old-renders-confirm busy={busy} onClick={() => void remove()}>{busy ? 'Removing…' : 'Remove listed files'}</Button>
     </div>}
-    {preview?.files.some(file => !file.removable) && <ul data-cut-old-renders-kept aria-label="Recording renders kept">{preview.files.filter(file => !file.removable).map(file => <li key={file.name}>{file.name} — {(file.bytes / 1e6).toFixed(1)} MB{file.size_is_recorded ? ' (size when made)' : ''} — kept: {file.reason}</li>)}</ul>}
+    {preview?.files.some(file => !file.removable) && <ul data-cut-old-renders-kept aria-label="Recording renders kept">{preview.files.filter(file => !file.removable).map(file => <li key={file.name}>{file.name} — {formatSize(file.bytes)}{file.size_is_recorded ? ' (size when made)' : ''} — kept: {file.reason}</li>)}</ul>}
     {!!legacy?.files.length && <div data-cut-old-renders-legacy>
-      <p>Older or unrecorded renders kept: {legacy.files.length} files, {(legacy.bytes / 1e9).toFixed(3)} GB (their recording cannot be proven). The editor will not remove them; use Show in folder to look at them by hand.</p>
-      <button type="button" className="env-btn env-btn--ghost" data-cut-old-renders-reveal-legacy disabled={!legacy.reveal_asset} title={!legacy.reveal_asset ? 'No file next to these renders is registered in the project, so the folder cannot be opened from here.' : undefined} onClick={() => { if (legacy.reveal_asset) void revealRegisteredSource(legacy.reveal_asset).then(reply => { if (live.current) setMessage(reply.message) }) }}>Show in folder</button>
+      <p>Older or unrecorded renders kept: {filesLabel(legacy.files.length, legacy.bytes)} (their recording cannot be proven). The editor will not remove them.{legacy.reveal_asset ? ' Use Show in folder to look at them by hand.' : ''}</p>
+      {legacy.reveal_asset && <Button data-cut-old-renders-reveal-legacy onClick={() => { if (legacy.reveal_asset) void revealRegisteredSource(legacy.reveal_asset).then(reply => { if (live.current) setMessage(reply.message) }) }}>Show in folder</Button>}
     </div>}
     {message && <p role="status" data-cut-old-renders-status>{message}</p>}
-  </section>
+  </Card>
 }

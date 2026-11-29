@@ -12,6 +12,13 @@ import { noTranscriptKind, noTranscriptSentence } from '../../lib/noTranscript'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type BrandCheckResult, type BrandKit, type Project } from '../../lib/client'
 import { Icon } from '../../icons'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { announceReason } from '../../lib/availability/controlRegistry'
+import { Badge, Button } from '../../ds/controls'
+import { NumberField, Select, TextField } from '../../ds/inputs'
+import { emptyPlace, openSurface } from './ReviewStart'
+import { noBrandKit, noCaptions, paletteIsInvalid, PALETTE_ERROR, shiftIsInvalid, SHIFT_ERROR, sizesAreInvalid, SIZE_ERROR } from './reviewConditions'
+import { Hint } from '../../components/Hint'
 
 interface PacingResult { shot_count: number; internal_cuts: number; cuts_per_min: number; mean_shot_ms: number; duration_ms: number }
 interface CaptionsResult { cue_count: number; pass: boolean; max_cps: number; mean_cps: number; violations: Record<string, unknown[]>; note?: string }
@@ -44,6 +51,9 @@ interface JudgeJobResult {
   not_run_reason?: string
   receipt?: string
 }
+
+/** A measured number, or a plain dash when the engine did not send it (never NaN or a blank). */
+const num = (value: unknown): string | number => (typeof value === 'number' && Number.isFinite(value) ? value : '–')
 
 const BRAND_ASPECTS = ['16:9', '9:16', '1:1', '4:5'] as const
 
@@ -99,7 +109,7 @@ function readPendingJudge(projectId: string): PendingJudge | null {
   } catch { return null }
 }
 
-export default function QC({ project }: { project: Project | null }) {
+export default function QC({ project, hasRender = false }: { project: Project | null; hasRender?: boolean }) {
   const projectId = project?.project_identity?.origin_path_sha256 ?? ''
   const [pacing, setPacing] = useState<Cell<PacingResult>>(undefined)
   const [captions, setCaptions] = useState<Cell<CaptionsResult>>(undefined)
@@ -110,7 +120,8 @@ export default function QC({ project }: { project: Project | null }) {
   const [brandBusy, setBrandBusy] = useState(false)
   const [brandError, setBrandError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [shiftMs, setShiftMs] = useState(100)
+  const [shiftText, setShiftText] = useState('100')
+  const [brandOpen, setBrandOpen] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   // AI review (verify.judge) — async job: undefined = not run, null = no/garbled
   // response, else the flat job result. `judging` gates the button + busy card.
@@ -174,7 +185,12 @@ export default function QC({ project }: { project: Project | null }) {
   // verify.judge → poll jobs.status (mirror Autopilot's loop exactly). Explicit
   // click only — NEVER auto-run: the judge spends a real subscription-CLI call.
   const runJudge = useCallback(async () => {
-    if (judging || !projectId) return
+    if (judging) return
+    if (!projectId) {
+      // D54: a moment under a second (the project's identity is still being read): the click says why.
+      announceReason({ state: 'busy', reason: 'Wait for the project to finish loading.' })
+      return
+    }
     setJudging(true)
     setJudge(undefined) // drop any prior verdict so the busy card shows
     const r = await callVerb('verify.judge', {})
@@ -292,127 +308,157 @@ export default function QC({ project }: { project: Project | null }) {
   }, [runChecks])
 
   const shift = useCallback(async () => {
+    if (shiftIsInvalid(shiftText)) return // D62: the field already shows its error
+    const shiftMs = Number(shiftText)
     const r = await callVerb('captions.shift', { offset_ms: shiftMs })
     flash(r.ok ? `shifted captions ${shiftMs > 0 ? '+' : ''}${shiftMs}ms` : `shift: ${r.error?.code ?? 'failed'}`)
     await runChecks()
-  }, [shiftMs, runChecks])
+  }, [shiftText, runChecks])
+
+  // Greying (DECISIONS.md D53..D74): one hook call per control, answers from reviewConditions.
+  const noKit = noBrandKit(project)
+  const judgeAnswer = useControl('judge-run', { 'render.none-yet': !hasRender })
+  const brandCheck = useControl('qc-brand', { 'review.no-brand-kit': noKit, 'review.brand-saving': brandBusy })
+  const brandClear = useControl('qc-brand-clear', { 'review.no-brand-kit': noKit, 'review.brand-saving': brandBusy })
+  const shiftInvalid = shiftIsInvalid(shiftText)
+  const paletteInvalid = paletteIsInvalid(brandForm.colors)
+  const sizesInvalid = sizesAreInvalid(brandForm.minSize, brandForm.maxSize)
+  const editBrandKit = () => setBrandOpen(true)
 
   const vCount = (v?: Record<string, unknown[]>) => v ? Object.values(v).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0) : 0
 
   return (
     <div className="qc" data-cut-qc>
       <div className="qc__bar">
-        <button className="qc__run" data-cut-action="qc-run" disabled={busy} onClick={() => void runChecks()}>
-          {busy ? 'checking…' : <><Icon name="reset" size={14} /> Run quality checks</>}
-        </button>
-        {/* AI perceptual review of the latest render (verify.judge). Async — the
-            engine runs a subscription CLI on sampled frames, so it can take ~1 min. */}
-        <button className="qc__run" data-cut-action="judge-run" disabled={judging || !projectId} onClick={() => void runJudge()}>
-          {judging ? 'reviewing…' : <><Icon name="agent" size={14} /> Get AI review</>}
-        </button>
+        <Button variant="cut" size="sm" data-cut-action="qc-run" busy={busy} icon={<Icon name="reset" size={14} />} onClick={() => void runChecks()}>
+          {busy ? 'Checking' : 'Run quality checks'}
+        </Button>
+        {/* Visual review of the latest render (verify.judge). Async: the engine runs a
+            subscription CLI on sampled frames, so it can take about a minute. */}
+        <Button variant="secondary" size="sm" data-cut-action="judge-run" busy={judging} availability={judgeAnswer} icon={<Icon name="agent" size={14} />} onClick={() => void runJudge()}>
+          {judging ? 'Reviewing' : 'Get visual review'}
+        </Button>
         {note && <span className="qc__note" data-cut-qc-note>{note}</span>}
       </div>
 
-      {/* AI REVIEW card — verify.judge verdict, mirroring the Receipts JudgeSection
-          display (verdict badge + confidence + issue count). Honest not_run/error
-          states show the engine's reason verbatim; never a fabricated verdict. */}
       {(judging || judge !== undefined) && <JudgeCard judge={judge} busy={judging} />}
 
-      {/* PACING — visual shot rhythm (measurement only) */}
-      <Card title="Pacing" tag="verify.pacing" pass={undefined} data="pacing">
+      {/* PACING: visual shot rhythm (measurement only) */}
+      <QcCard title="Pacing" tag="Shot rhythm" verb="verify.pacing" pass={undefined} data="pacing">
         {pacing === null ? <Err /> : pacing === undefined ? <Dim /> : (
           <ul className="qc__metrics">
-            <li>{pacing.shot_count} shots · {pacing.internal_cuts} cuts</li>
-            <li>{pacing.cuts_per_min}/min · mean shot {(pacing.mean_shot_ms / 1000).toFixed(1)}s</li>
+            <li>{num(pacing.shot_count)} shots · {num(pacing.internal_cuts)} cuts</li>
+            <li>{num(pacing.cuts_per_min)}/min · mean shot {Number.isFinite(pacing.mean_shot_ms) ? `${(pacing.mean_shot_ms / 1000).toFixed(1)}s` : 'not measured'}</li>
           </ul>
         )}
-      </Card>
+      </QcCard>
 
-      {/* CAPTIONS — QC vs timed-text standards + the reflow/shift fixes */}
-      <Card title="Captions" tag="verify.captions" pass={captions?.pass} data="captions">
+      {/* CAPTIONS: timing against standards + the reflow/shift fixes (D57..D62) */}
+      <QcCard title="Captions" tag="Caption timing" verb="verify.captions" pass={captions?.pass} data="captions">
         {captions === null ? <Err /> : captions === undefined ? <Dim /> : (
           <>
             <ul className="qc__metrics">
-              <li>{captions.cue_count} cues · max {captions.max_cps} CPS · mean {captions.mean_cps}</li>
+              <li>{num(captions.cue_count)} cues · max {num(captions.max_cps)} CPS · mean {num(captions.mean_cps)}</li>
               <li>{vCount(captions.violations)} violations{captions.note ? ` · ${captions.note}` : ''}</li>
             </ul>
-            <div className="qc__fix">
-              <button className="qc__fixbtn" data-cut-action="qc-reflow" onClick={() => void reflow()} title="Split long captions and extend cues that pass too quickly">Reflow ✓</button>
-              <span className="qc__shift">
-                shift
-                <input type="number" step={50} value={shiftMs} data-cut-qc-shift aria-label="Caption shift in milliseconds" onChange={(e) => setShiftMs(parseInt(e.target.value || '0', 10))} />
-                ms
-                <button className="qc__fixbtn" data-cut-action="qc-shift" onClick={() => void shift()} title="Move every caption by this sync offset">apply</button>
-              </span>
-            </div>
+            {/* D57..D59: no captions on the timeline: one sentence and its step instead of the fix controls */}
+            <AvailabilityGroup
+              id="review-captions"
+              conditions={{ 'review.no-captions': noCaptions(captions) }}
+              blocked="replace"
+              renderEmpty={(answer, line) => emptyPlace(answer, line,
+                <Button variant="secondary" size="sm" data-cut-action="review-open-transcript" onClick={() => openSurface('transcript')}>Open Transcript</Button>, 'lane')}
+            >
+              <div className="qc__fix">
+                <Button variant="secondary" size="sm" data-cut-action="qc-reflow" tooltip="Split long captions and extend cues that pass too quickly" onClick={() => void reflow()}>Reflow</Button>
+                <span className="qc__shift">
+                  <NumberField
+                    size="sm"
+                    step={50}
+                    unit="ms"
+                    label="Shift"
+                    aria-label="Caption shift in milliseconds"
+                    data-cut-qc-shift=""
+                    value={shiftInvalid && shiftText.trim() === '' ? null : Number(shiftText)}
+                    invalid={shiftInvalid}
+                    errorText={shiftInvalid ? SHIFT_ERROR : undefined}
+                    onDraftChange={setShiftText}
+                    onCommit={(v) => setShiftText(String(v))}
+                  />
+                  <Button variant="secondary" size="sm" data-cut-action="qc-shift" tooltip="Move every caption by this sync offset" onClick={() => void shift()}>Apply</Button>
+                </span>
+              </div>
+            </AvailabilityGroup>
           </>
         )}
-      </Card>
+      </QcCard>
 
-      {/* DELIVERY — verbal pacing (WPM + fillers); fillers fix = remove_fillers */}
-      <Card title="Delivery" tag="verify.delivery" pass={delivery?.pass} data="delivery">
+      {/* DELIVERY: verbal pacing (words per minute + fillers) */}
+      <QcCard title="Delivery" tag="Speech pace" verb="verify.delivery" pass={delivery?.pass} data="delivery">
         {delivery === null ? (deliveryNote ? <div className="qc__err" data-cut-qc-no-transcript>{deliveryNote}</div> : <Err />) : delivery === undefined ? <Dim /> : (
           <ul className="qc__metrics">
-            <li>{delivery.wpm} WPM (articulation {delivery.articulation_wpm}) · {delivery.word_count} words</li>
-            <li>{delivery.filler_count} fillers · {delivery.fillers_per_min}/min{delivery.note ? ` · ${delivery.note}` : ''}</li>
+            <li>{num(delivery.wpm)} WPM (articulation {num(delivery.articulation_wpm)}) · {num(delivery.word_count)} words</li>
+            <li>{num(delivery.filler_count)} fillers · {num(delivery.fillers_per_min)}/min{delivery.note ? ` · ${delivery.note}` : ''}</li>
           </ul>
         )}
-      </Card>
+      </QcCard>
 
-      {/* BRAND — durable project constraints, shared with publish packages. */}
-      <Card title="Brand" tag="verify.brand" pass={brand?.pass} data="brand">
+      {/* BRAND: durable project constraints, shared with publish packages. */}
+      <QcCard title="Brand" tag="Brand rules" verb="verify.brand" pass={brand?.pass} data="brand">
         <div className="qc__fix">
           <span className="qc__brand-status" data-cut-qc-brand-status={project?.brand ? 'saved' : 'not-saved'}>
             {project?.brand ? 'Saved for this project' : 'Not saved'}
           </span>
-          <button className="qc__fixbtn" data-cut-action="qc-brand" disabled={!project || brandBusy} onClick={() => void runBrand()} title="Check caption styles and output geometry against the saved brand kit">
-            <Icon name="check" size={14} /> Check
-          </button>
+          <Button variant="secondary" size="sm" data-cut-action="qc-brand" availability={brandCheck} reasonPlace="inline" onNext={editBrandKit} icon={<Icon name="check" size={14} />} tooltip="Check caption styles and output geometry against the saved brand kit" onClick={() => void runBrand()}>
+            Check
+          </Button>
         </div>
-        <details className="qc__brand-editor" data-cut-qc-brand-editor>
+        <details className="qc__brand-editor" data-cut-qc-brand-editor open={brandOpen} onToggle={(e) => setBrandOpen((e.target as HTMLDetailsElement).open)}>
           <summary data-cut-qc-brand-editor-toggle>Edit brand kit</summary>
           <div className="qc__brand-grid">
-            <label className="qc__brand-wide">Fonts
-              <input value={brandForm.fonts} data-cut-qc-brand-fonts onChange={(event) => updateBrand('fonts', event.target.value)} placeholder="Inter, Arial" />
-            </label>
-            <label className="qc__brand-wide">Palette
-              <input value={brandForm.colors} data-cut-qc-brand-colors onChange={(event) => updateBrand('colors', event.target.value)} placeholder="#ffffff, #101820" />
-            </label>
+            <TextField className="qc__brand-wide" label="Fonts" value={brandForm.fonts} data-cut-qc-brand-fonts="" onChange={(event) => updateBrand('fonts', event.target.value)} placeholder="Inter, Arial" />
+            <TextField
+              className="qc__brand-wide" label="Palette" value={brandForm.colors} data-cut-qc-brand-colors="" placeholder="#ffffff, #101820"
+              invalid={paletteInvalid} errorText={paletteInvalid ? PALETTE_ERROR : undefined}
+              onChange={(event) => updateBrand('colors', event.target.value)}
+            />
             {splitList(brandForm.colors)?.some((color) => /^#[0-9a-f]{3,8}$/i.test(color)) && (
               <div className="qc__brand-swatches" aria-label="Brand palette preview">
                 {splitList(brandForm.colors)?.filter((color) => /^#[0-9a-f]{3,8}$/i.test(color)).map((color) => (
-                  <span key={color} title={color} style={{ backgroundColor: color }} />
+                  // ds-allow: color the swatch shows the person's own palette entry (data, not a style value)
+                  <Hint key={color} tip={color} style={{ backgroundColor: color }} />
                 ))}
               </div>
             )}
-            <label>Position
-              <select value={brandForm.position} data-cut-qc-brand-position onChange={(event) => updateBrand('position', event.target.value as BrandDraft['position'])}>
-                <option value="">Any</option>
-                <option value="bottom">Bottom</option>
-                <option value="top">Top</option>
-                <option value="center">Center</option>
-              </select>
-            </label>
-            <label>Aspect
-              <select value={brandForm.aspect} data-cut-qc-brand-aspect onChange={(event) => updateBrand('aspect', event.target.value)}>
-                {!BRAND_ASPECTS.includes(brandForm.aspect as (typeof BRAND_ASPECTS)[number]) && <option value={brandForm.aspect}>{brandForm.aspect}</option>}
-                {BRAND_ASPECTS.map((aspect) => <option key={aspect} value={aspect}>{aspect}</option>)}
-              </select>
-            </label>
-            <label>Min size
-              <input type="number" min={1} max={512} value={brandForm.minSize} data-cut-qc-brand-min-size onChange={(event) => updateBrand('minSize', event.target.value)} placeholder="24" />
-            </label>
-            <label>Max size
-              <input type="number" min={1} max={512} value={brandForm.maxSize} data-cut-qc-brand-max-size onChange={(event) => updateBrand('maxSize', event.target.value)} placeholder="72" />
-            </label>
+            <Select
+              size="sm" label="Position" data-cut-qc-brand-position="" data-cut-value={brandForm.position} value={brandForm.position}
+              options={[{ value: '', label: 'Any' }, { value: 'bottom', label: 'Bottom' }, { value: 'top', label: 'Top' }, { value: 'center', label: 'Center' }]}
+              onChange={(value) => updateBrand('position', value as BrandDraft['position'])}
+            />
+            <Select
+              size="sm" label="Aspect" data-cut-qc-brand-aspect="" data-cut-value={brandForm.aspect} value={brandForm.aspect}
+              options={[...(BRAND_ASPECTS.includes(brandForm.aspect as (typeof BRAND_ASPECTS)[number]) ? [] : [{ value: brandForm.aspect, label: brandForm.aspect }]), ...BRAND_ASPECTS.map((aspect) => ({ value: aspect, label: aspect }))]}
+              onChange={(value) => updateBrand('aspect', value)}
+            />
+            <NumberField
+              size="sm" label="Min size" min={1} max={512} outOfRange="reject" placeholder="24" data-cut-qc-brand-min-size=""
+              value={brandForm.minSize.trim() === '' || !Number.isFinite(Number(brandForm.minSize)) ? null : Number(brandForm.minSize)}
+              invalid={sizesInvalid} errorText={sizesInvalid ? SIZE_ERROR : undefined}
+              onDraftChange={(text) => updateBrand('minSize', text)} onCommit={(v) => updateBrand('minSize', String(v))}
+            />
+            <NumberField
+              size="sm" label="Max size" min={1} max={512} outOfRange="reject" placeholder="72" data-cut-qc-brand-max-size=""
+              value={brandForm.maxSize.trim() === '' || !Number.isFinite(Number(brandForm.maxSize)) ? null : Number(brandForm.maxSize)}
+              invalid={sizesInvalid} onDraftChange={(text) => updateBrand('maxSize', text)} onCommit={(v) => updateBrand('maxSize', String(v))}
+            />
           </div>
           <div className="qc__brand-actions">
-            <button className="qc__fixbtn" data-cut-action="qc-brand-save" disabled={!project || brandBusy} onClick={() => void saveBrand()} title="Save these constraints in the project">
-              <Icon name="save" size={14} /> {brandBusy ? 'Saving…' : 'Save'}
-            </button>
-            <button className="qc__fixbtn qc__fixbtn--muted" data-cut-action="qc-brand-clear" disabled={!project?.brand || brandBusy} onClick={() => void clearBrand()} title="Remove the saved brand kit">
-              <Icon name="trash" size={14} /> Clear
-            </button>
+            <Button variant="primary" size="sm" data-cut-action="qc-brand-save" busy={brandBusy} icon={<Icon name="save" size={14} />} tooltip="Save these constraints in the project" onClick={() => void saveBrand()}>
+              {brandBusy ? 'Saving' : 'Save'}
+            </Button>
+            <Button variant="quiet" size="sm" data-cut-action="qc-brand-clear" availability={brandClear} reasonPlace="inline" onNext={editBrandKit} icon={<Icon name="trash" size={14} />} tooltip="Remove the saved brand kit" onClick={() => void clearBrand()}>
+              Clear
+            </Button>
           </div>
         </details>
         {brandError && <div className="qc__err" data-cut-qc-brand-error>{brandError}</div>}
@@ -421,18 +467,32 @@ export default function QC({ project }: { project: Project | null }) {
             <li>{brand.styles_checked} styles · {brand.source} kit{brand.note ? ` · ${brand.note}` : ''}</li>
           </ul>
         )}
-      </Card>
+      </QcCard>
     </div>
   )
 }
 
-function Card({ title, tag, pass, data, children }: { title: string; tag: string; pass?: boolean; data: string; children: React.ReactNode }) {
-  const verdict = pass === undefined ? '' : pass ? 'qc__card--pass' : 'qc__card--fail'
+function QcCard({ title, tag, verb, pass, data, verdict, extra, children }: {
+  title: string; tag: string; verb?: string; pass?: boolean; data: string
+  /** Replaces the PASS/FAIL badge (the visual review has its own verdict words). */
+  verdict?: React.ReactNode
+  /** Extra data-cut-* attributes of the card (the visual review's state hook). */
+  extra?: Record<`data-${string}`, string | undefined>
+  children: React.ReactNode
+}) {
+  const mark = verdict ?? (pass === undefined ? null : (
+    <Badge status={pass ? 'success' : 'error'} data-cut-qc-verdict={pass ? 'pass' : 'fail'}>{pass ? 'PASS' : 'FAIL'}</Badge>
+  ))
   return (
-    <div className={`qc__card ${verdict}`} data-cut-qc-card={data}>
+    <div
+      className={`qc__card ${pass === undefined ? '' : pass ? 'qc__card--pass' : 'qc__card--fail'}`}
+      data-cut-qc-card={data}
+      data-cut-qc-verb={verb}
+      {...extra}
+    >
       <div className="qc__card-head">
         <span className="qc__card-title">{title}</span>
-        {pass !== undefined && <span className="qc__verdict" data-cut-qc-verdict={pass ? 'pass' : 'fail'}>{pass ? 'PASS' : 'FAIL'}</span>}
+        {mark}
         <span className="qc__card-tag">{tag}</span>
       </div>
       {children}
@@ -440,41 +500,27 @@ function Card({ title, tag, pass, data, children }: { title: string; tag: string
   )
 }
 
-const Dim = () => <div className="qc__dim">not run</div>
-const Err = () => <div className="qc__err">no data (need a project + transcript/captions)</div>
+const Dim = () => <div className="qc__dim">Not checked yet.</div>
+const Err = () => <div className="qc__err">This check could not run. Choose Run quality checks to try again.</div>
 
-/** AI-review card for verify.judge. Uses the QC card chrome (qc__card*) for visual
- *  consistency with the checks above, and the Receipts judge badge (rr-judge__badge,
- *  available because Review/index.tsx loads review.css) for the verdict. Honest
- *  states only: completed → real verdict; not_run → reason stub (never pass-like);
- *  error → reason line. `data-cut-judge` keys off the live status for the debug API. */
-function JudgeHead({ badge }: { badge?: React.ReactNode }) {
-  return (
-    <div className="qc__card-head">
-      <span className="qc__card-title">AI Review</span>
-      {badge}
-      <span className="qc__card-tag">Visual review</span>
-    </div>
-  )
-}
-
+/** The visual review card (verify.judge). Honest states only: completed -> the
+ *  real verdict; not run -> the reason, never pass-like; failed -> the reason.
+ *  `data-cut-judge` keys off the live status for the debug API. */
 function JudgeCard({ judge, busy }: { judge: Cell<JudgeJobResult>; busy: boolean }) {
   // Polling (or a fresh run just cleared the prior verdict).
   if (busy && (judge === undefined || judge === null)) {
     return (
-      <div className="qc__card" data-cut-qc-card="judge" data-cut-judge="running">
-        <JudgeHead />
-        <div className="qc__dim">reviewing… (runs a subscription CLI on the latest render — can take ~1 min)</div>
-      </div>
+      <QcCard title="Visual review" tag="Latest render" data="judge" extra={{ 'data-cut-judge': 'running' }}>
+        <div className="qc__dim">Reviewing the latest render. This can take about a minute.</div>
+      </QcCard>
     )
   }
   // null = ok envelope but no usable result (defensive; never pass-like).
   if (judge === null) {
     return (
-      <div className="qc__card qc__card--fail" data-cut-qc-card="judge" data-cut-judge="error">
-        <JudgeHead />
-        <div className="qc__err">judge returned no result</div>
-      </div>
+      <QcCard title="Visual review" tag="Latest render" pass={false} data="judge" extra={{ 'data-cut-judge': 'error' }} verdict={<Badge status="error">FAILED</Badge>}>
+        <div className="qc__err">The review came back without a result.</div>
+      </QcCard>
     )
   }
   if (judge === undefined) return null
@@ -483,34 +529,50 @@ function JudgeCard({ judge, busy }: { judge: Cell<JudgeJobResult>; busy: boolean
   const reason = judge.reason ?? judge.not_run_reason
   const vKind = verdict === 'pass' ? 'pass' : verdict === 'fail' ? 'fail' : 'review'
   // Border only on a measured verdict; needs_review stays neutral (the badge carries it).
-  const cardMod = status === 'completed' && verdict === 'pass' ? 'qc__card--pass'
-    : status === 'completed' && verdict === 'fail' ? 'qc__card--fail' : ''
+  const measured = status === 'completed' && (verdict === 'pass' || verdict === 'fail') ? verdict === 'pass' : undefined
   const hook = status === 'completed' ? (verdict ?? 'completed') : (status ?? 'unknown')
 
   return (
-    <div className={`qc__card ${cardMod}`} data-cut-qc-card="judge" data-cut-judge={hook}>
-      <JudgeHead badge={status === 'completed' && verdict ? (
+    <QcCard
+      title="Visual review" tag="Latest render" pass={measured} data="judge" extra={{ 'data-cut-judge': hook }}
+      verdict={status === 'completed' && verdict ? (
         <span className={`rr-judge__badge rr-judge__badge--${vKind}`} data-cut-qc-verdict={verdict}>
           {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
         </span>
-      ) : undefined} />
-
+      ) : undefined}
+    >
       {status === 'completed' ? (
         <ul className="qc__metrics">
           <li>
-            {typeof confidence === 'number' ? `${confidence.toFixed(2)} confidence` : 'confidence n/a'}
+            {typeof confidence === 'number' ? `${confidence.toFixed(2)} confidence` : 'Confidence not given'}
             {' · '}
-            {typeof issues === 'number' ? `${issues} issue${issues === 1 ? '' : 's'}` : 'issues n/a'}
+            {typeof issues === 'number' ? `${issues} issue${issues === 1 ? '' : 's'}` : 'Issues not counted'}
           </li>
           {typeof issues === 'number' && issues > 0 && (
-            <li>open the Render history & checks tab for per-issue detail + seek links</li>
+            <li>Open the Render history & checks tab for each issue and a link to its time.</li>
           )}
         </ul>
       ) : status === 'not_run' ? (
-        <div className="qc__dim" data-cut-judge-reason>JUDGE NOT RUN{reason ? ` — ${reason}` : ''}</div>
+        <div className="qc__dim" data-cut-judge-reason>
+          The review did not run{reason ? `: ${reason}` : '.'}
+          <JudgeSetupStep reason={reason} />
+        </div>
       ) : (
-        <div className="qc__err" data-cut-judge-reason>JUDGE ERROR{reason ? ` — ${reason}` : ''}</div>
+        <div className="qc__err" data-cut-judge-reason>
+          The review failed{reason ? `: ${reason}` : '.'}
+          <JudgeSetupStep reason={reason} />
+        </div>
       )}
+    </QcCard>
+  )
+}
+
+/** P7: when the review could not run, the step is where the person tried it (Settings > Services & integrations). */
+function JudgeSetupStep({ reason }: { reason: string | undefined }) {
+  if (!reason) return null
+  return (
+    <div className="qc__judge-step">
+      <Button variant="secondary" size="sm" data-cut-action="review-open-services" onClick={() => openSurface('settings-services-integrations')}>Open Services & integrations</Button>
     </div>
   )
 }

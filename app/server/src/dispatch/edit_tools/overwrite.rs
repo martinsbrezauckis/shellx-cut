@@ -36,23 +36,27 @@ pub(in crate::dispatch) async fn edit_overwrite(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "edit.overwrite needs video_track, audio_track, or both",
-            "choose the destination tracks explicitly; overwrite never guesses a target",
-        ));
+            "no destination track was selected or requested",
+        ).with_suggested_action("Pass video_track or audio_track from project.state, or set create_video_track or create_audio_track to true in edit.overwrite."));
     }
     let supplied_range = match (a.src_range_ms, a.source_in_ms, a.source_out_ms) {
-        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
-            return Err(CutError::new(
-                error_codes::INVALID_ARGS,
-                "pass src_range_ms or source_in_ms/source_out_ms, not both",
-                "the two forms name the same source window",
-            ))
-        }
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            "pass src_range_ms or source_in_ms/source_out_ms, not both",
+            "the two forms name the same source window",
+        )
+        .with_suggested_action(
+            "Pass only src_range_ms, or only source_in_ms and source_out_ms, to edit.overwrite.",
+        )),
         (Some(range), None, None) => Some(range),
         (None, Some(_), None) | (None, None, Some(_)) => {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "source_in_ms and source_out_ms must be supplied together",
-                "pass both Source Monitor marks, or use src_range_ms:[in_ms,out_ms]",
+                "only one source time mark was supplied",
+            )
+            .with_suggested_action(
+                "Pass both source_in_ms and source_out_ms, or pass src_range_ms to edit.overwrite.",
             ))
         }
         (None, Some(source_in_ms), Some(source_out_ms)) => Some([source_in_ms, source_out_ms]),
@@ -68,7 +72,10 @@ pub(in crate::dispatch) async fn edit_overwrite(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no asset '{}' in the project", a.asset),
-                "import the source asset before overwriting",
+                "the asset id is absent from the open project",
+            )
+            .with_suggested_action(
+                "Import the source with media.import, then pass its asset id to edit.overwrite.",
             )
         })?;
         let probe = source.probe.as_ref();
@@ -88,28 +95,34 @@ pub(in crate::dispatch) async fn edit_overwrite(
                         "asset '{}' is a still image and has no audio stream",
                         a.asset
                     ),
-                    "use a video-only overwrite for stills",
+                    "a still image has no audio to place on an audio track",
+                )
+                .with_suggested_action(
+                    "Pass only video_track or create_video_track to edit.overwrite for this image.",
                 ));
             }
             if supplied_range.is_some() {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "a still-image overwrite uses duration_ms, not source marks",
-                    "set duration_ms to the fixed timeline slot the image should overwrite",
-                ));
+                    "a still image has no source time range",
+                ).with_suggested_action("Omit src_range_ms and source_in_ms/source_out_ms; pass duration_ms for the timeline slot in edit.overwrite."));
             }
             let duration_ms = a.duration_ms.ok_or_else(|| {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "a still-image overwrite needs duration_ms",
-                    "stills have no intrinsic source duration; choose the replacement slot length",
-                )
+                    "a still image has no natural duration",
+                ).with_suggested_action("Pass duration_ms for the timeline slot this image should replace in edit.overwrite.")
             })?;
             if duration_ms == 0 {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "duration_ms must be greater than zero",
-                    "an overwrite must replace a non-empty timeline interval",
+                    "the requested replacement duration is zero",
+                )
+                .with_suggested_action(
+                    "Pass a duration_ms greater than zero for the still image overwrite.",
                 ));
             }
             [0, duration_ms]
@@ -118,8 +131,8 @@ pub(in crate::dispatch) async fn edit_overwrite(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "duration_ms is only valid for still-image assets",
-                    "use Source In/Out or src_range_ms for timed media",
-                ));
+                    "this source has its own time range rather than a still-image duration",
+                ).with_suggested_action("Omit duration_ms and pass source_in_ms/source_out_ms or src_range_ms to edit.overwrite."));
             }
             if kind == "audio" && wants_video {
                 return Err(CutError::new(
@@ -128,8 +141,8 @@ pub(in crate::dispatch) async fn edit_overwrite(
                         "audio-only asset '{}' cannot overwrite a video track",
                         a.asset
                     ),
-                    "choose audio_track only, or select a source with video",
-                ));
+                    "the selected source contains audio but no video",
+                ).with_suggested_action("Pass audio_track only to edit.overwrite, or choose a video source from project.state."));
             }
             if wants_audio
                 && probe
@@ -140,8 +153,8 @@ pub(in crate::dispatch) async fn edit_overwrite(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("asset '{}' has no audio stream", a.asset),
-                    "choose video_track only, or select a source with audio",
-                ));
+                    "the selected source has no audio stream",
+                ).with_suggested_action("Pass video_track only to edit.overwrite, or choose a source with audio from project.state."));
             }
             match supplied_range {
                 Some(range) => range,
@@ -150,8 +163,8 @@ pub(in crate::dispatch) async fn edit_overwrite(
                         CutError::new(
                             error_codes::INVALID_ARGS,
                             format!("asset '{}' has no probe duration", a.asset),
-                            "wait for media.probe, or provide Source In/Out explicitly",
-                        )
+                            "the source has no checked duration for a whole-source overwrite",
+                        ).with_suggested_action("Pass source_in_ms/source_out_ms or src_range_ms explicitly to edit.overwrite, or wait for the import job in jobs.status to finish.")
                     })?;
                     [0, duration_ms]
                 }
@@ -165,8 +178,8 @@ pub(in crate::dispatch) async fn edit_overwrite(
                 "source range [{}, {}) is empty or inverted",
                 normalized_range[0], normalized_range[1]
             ),
-            "Source Out must be later than Source In",
-        ));
+            "the source range has no playable length",
+        ).with_suggested_action("Pass source_out_ms greater than source_in_ms, or a nonempty src_range_ms, to edit.overwrite."));
     }
 
     // The durable operation always records the normalized source range. This
@@ -282,15 +295,21 @@ fn validate_destinations(
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no track '{track_id}'"),
-                format!("{field} must name an existing {expected_kind:?} track"),
+                format!("the track named in {field} is absent from the project"),
             )
+            .with_suggested_action(format!(
+                "Choose an existing {expected_kind:?} track from project.state for {field}."
+            ))
         })?;
         if actual.kind != expected_kind {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("track '{track_id}' is not a {expected_kind:?} track"),
-                format!("pass a {expected_kind:?} track id in {field}"),
-            ));
+                "the supplied track has a different kind than this field allows",
+            )
+            .with_suggested_action(format!(
+                "Pass a matching track id from project.state in {field} to edit.overwrite."
+            )));
         }
     }
     Ok(())

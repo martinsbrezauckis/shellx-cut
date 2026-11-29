@@ -1,4 +1,8 @@
 import { mediaBasename } from '../../lib/mediaPath'
+import { Button } from '../../ds/controls'
+import { Card, Disclosure } from '../../ds/containers'
+import { ReasonLine, useControl, type ControlAnswer } from '../../lib/availability'
+import { cacheRebuildConditions, type HealthCheckState } from './settingsConditions'
 import type { ProjectCacheRebuildResult } from '../../lib/clientResults'
 import {
   attentionAssetCount,
@@ -10,12 +14,19 @@ import {
 
 interface CacheRebuildLifecycleProps {
   assetPaths?: Readonly<Record<string, string>>
-  hasProject: boolean
+  /** True for the one frame in which a project switch has not yet reset this place. */
   sessionCurrent: boolean
-  hasCompleteInventory: boolean
-  hasBatch: boolean
+  /** The Health & recovery check, as this area sees it. */
+  health: HealthCheckState
+  /** The finished check found no missing cache. */
+  nothingMissing: boolean
   remainingAssets: number
-  activeJobLabel: string | null
+  /** A rebuild or a cleanup is running (its block below has the progress and Cancel). */
+  taskRunning: boolean
+  /** The step of rule settings.health-check-needed: run the check again. */
+  onCheckAgain: () => void
+  /** The step of rule settings.cache-task-running: cancel that task. */
+  onCancelTask: () => void
   estimateLoading: boolean
   loading: boolean
   result: ProjectCacheRebuildResult | null
@@ -29,20 +40,21 @@ function skipReason(item: RebuildSkippedAsset): string {
   switch (item.reason) {
     case 'source_changed': return 'source changed'
     case 'source_unavailable': return 'source unavailable'
-    case 'unowned_output': return 'cache output is not verified as Cut’s own'
-    case 'legacy_output': return 'cache output has an older ownership record'
-    case 'unsupported_asset': return 'media type is not supported for cache rebuild'
+    case 'unowned_output': return 'this preview file was not made by Cut'
+    case 'legacy_output': return 'this preview file is from an older version'
+    case 'unsupported_asset': return 'this kind of media has no preview files to rebuild'
   }
 }
 
 export default function CacheRebuildLifecycle({
   assetPaths = {},
-  hasProject,
   sessionCurrent,
-  hasCompleteInventory,
-  hasBatch,
+  health,
+  nothingMissing,
   remainingAssets,
-  activeJobLabel,
+  taskRunning,
+  onCheckAgain,
+  onCancelTask,
   estimateLoading,
   loading,
   result,
@@ -53,47 +65,53 @@ export default function CacheRebuildLifecycle({
 }: CacheRebuildLifecycleProps) {
   const skips = result ? rebuildSkips(result) : []
   const attentionCount = result ? attentionAssetCount(result) : 0
-  const disabled = !sessionCurrent || !hasProject || !hasCompleteInventory || !hasBatch || loading || estimateLoading || activeJobLabel !== null
-  const unavailable = !sessionCurrent
-    ? null
-    : !hasProject
-      ? 'Open a project to rebuild its editing cache.'
-      : !hasCompleteInventory
-        ? 'Finish the Health & Recovery check before rebuilding cache.'
-        : !hasBatch
-          ? 'This completed check found no missing cache to rebuild.'
-          : activeJobLabel
-            ? `${activeJobLabel} is in progress.`
-            : null
+  // One frame after a project switch the place is not yet reset: the click is
+  // ignored by the handlers, and the buttons do not blink grey (P6).
+  void sessionCurrent
+  const conditions = cacheRebuildConditions({ taskRunning, health, nothingMissing })
+  const estimateAnswer = useControl('cache-rebuild-estimate', conditions)
+  const rebuildAnswer = useControl('cache-rebuild', conditions)
+  const blocked: ControlAnswer | null = rebuildAnswer.state === 'ready' ? null : rebuildAnswer
+  const step = blocked?.rule === 'settings.health-check-needed'
+    ? onCheckAgain
+    : blocked?.rule === 'settings.cache-task-running' ? onCancelTask : undefined
 
   return (
-    <section className="settings-cache-lifecycle-rebuild" aria-labelledby="settings-cache-rebuild-title" data-cut-cache-rebuild-section>
-      <div>
-        <strong id="settings-cache-rebuild-title">Editing cache</strong>
-        <p>Rebuild only missing or stale Cut-owned proxies and base filmstrips. Original media stays unchanged.</p>
-      </div>
+    <Card
+      as="article"
+      className="settings-cache-lifecycle-rebuild"
+      aria-labelledby="settings-cache-rebuild-title"
+      data-cut-cache-rebuild-section
+      title={<span id="settings-cache-rebuild-title">Rebuild missing preview files</span>}
+    >
+      <p>Rebuild the preview files that are missing. Your original media is never changed.</p>
       <div className="settings-cache-lifecycle-actions">
-        <button
-          type="button"
-          className="env-btn env-btn--ghost"
-          data-cut-cache-rebuild-estimate
+        <Button
+
+          data-cut-action="cache-rebuild-estimate" data-cut-cache-rebuild-estimate
+          availability={estimateAnswer}
+          busy={estimateLoading}
           onClick={() => void onEstimate()}
-          disabled={disabled}
           aria-describedby="cut-cache-rebuild-status"
         >
-          {estimateLoading ? 'Verifying…' : 'Estimate rebuild work'}
-        </button>
-        <button
-          type="button"
-          className="env-btn env-btn--ghost"
+          {estimateLoading ? 'Checking…' : 'Check rebuild size'}
+        </Button>
+        <Button
+
+          data-cut-action="cache-rebuild"
           data-cut-cache-rebuild
+          availability={rebuildAnswer}
+          busy={loading}
           onClick={() => void onRebuild()}
-          disabled={disabled}
           aria-describedby="cut-cache-rebuild-status"
         >
-          {loading ? 'Scheduling…' : 'Rebuild missing cache'}
-        </button>
-        {unavailable && <span data-cut-cache-rebuild-disabled>{unavailable}</span>}
+          {loading ? 'Scheduling…' : 'Rebuild missing files'}
+        </Button>
+        {blocked && (
+          <span data-cut-cache-rebuild-disabled>
+            <ReasonLine answer={blocked} onNext={step} />
+          </span>
+        )}
       </div>
       {result && (
         <div
@@ -106,10 +124,16 @@ export default function CacheRebuildLifecycle({
           aria-live="polite"
         >
           <p>{rebuildSummary(result, remainingAssets)}</p>
-          {result.estimate.assets > 0 && <p data-cut-cache-rebuild-cost>{rebuildCostSummary(result.estimate)}. Source identity was verified for this estimate; Cut checks it again before publishing output.</p>}
+          {result.estimate.assets > 0 && <p data-cut-cache-rebuild-cost>{rebuildCostSummary(result.estimate)}. Cut checks your media again before it saves anything.</p>}
           {skips.length > 0 && (
-            <details className="settings-cache-lifecycle-attention" data-cut-cache-rebuild-attention>
-              <summary data-cut-cache-rebuild-attention-toggle>{attentionCount} skipped item{attentionCount === 1 ? '' : 's'}</summary>
+            <Disclosure
+              variant="details"
+              keepMounted
+              className="settings-cache-lifecycle-attention"
+              title={`${attentionCount} skipped item${attentionCount === 1 ? '' : 's'}`}
+              data-cut-cache-rebuild-attention-toggle
+              containerProps={{ 'data-cut-cache-rebuild-attention': '' }}
+            >
               <ul>
                 {skips.map((item, index) => (
                   <li key={`${item.asset_id}-${item.kind ?? 'source'}-${item.reason}-${index}`} data-cut-cache-rebuild-skipped-asset={item.asset_id}>
@@ -117,12 +141,12 @@ export default function CacheRebuildLifecycle({
                   </li>
                 ))}
               </ul>
-            </details>
+            </Disclosure>
           )}
         </div>
       )}
       {success && <p className="settings-cache-lifecycle-success" data-cut-cache-rebuild-success aria-live="polite">{success}</p>}
       {error && <p className="settings-cache-lifecycle-error" data-cut-cache-rebuild-error role="alert">{error}</p>}
-    </section>
+    </Card>
   )
 }

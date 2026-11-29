@@ -31,9 +31,10 @@ pub(crate) fn require_plain_internal_dir(path: &Path) -> Result<(), CutError> {
     }
     Err(CutError::new(
         error_codes::IO,
-        format!("unsafe media cache directory: {}", path.display()),
-        "internal output directories must be plain directories",
-    ))
+        format!("The project media folder {} cannot be used", path.display()),
+        "the folder is a link or is not a regular directory",
+    )
+    .with_suggested_action("Restore a regular local folder at the reported path, then try again."))
 }
 
 pub(crate) fn ensure_plain_internal_child(parent: &Path, child: &Path) -> Result<(), CutError> {
@@ -779,8 +780,11 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
     let parent = out.parent().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "title output has no parent",
-            out.display().to_string(),
+            "The title output folder cannot be used",
+            format!("{} has no parent folder", out.display()),
+        )
+        .with_suggested_action(
+            "Reopen the project and try again; if the problem persists, report the path shown.",
         )
     })?;
     require_plain_internal_dir(parent)?;
@@ -796,28 +800,59 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "title/shape overlay has too many frames",
-            format!("{n} frames (cap {MAX_OVERLAY_FRAMES}); shorten the span or lower the fps"),
+            format!("the title has {n} frames, exceeding the limit of {MAX_OVERLAY_FRAMES}"),
+        )
+        .with_suggested_action(
+            "Shorten the title or lower the project frame rate, then try again.",
         ));
     }
     let raw = tempfile::Builder::new()
         .suffix(".rgba")
         .tempfile()
-        .map_err(|e| CutError::new(error_codes::IO, "title temp file", e.to_string()))?;
+        .map_err(|e| {
+            CutError::new(
+                error_codes::IO,
+                "A temporary title file could not be created",
+                e.to_string(),
+            )
+            .with_suggested_action(
+                "Check access and free space in the temporary folder, then try again.",
+            )
+        })?;
     {
         let mut w = std::io::BufWriter::new(raw.as_file());
         for i in 0..n {
             let frame = crate::title::render_frame(spec, i).map_err(|e| {
                 CutError::new(
                     error_codes::FFMPEG,
-                    "title frame render failed",
+                    "A title frame could not be created",
                     e.to_string(),
                 )
+                .with_suggested_action(
+                    "Try the title again; if it still fails, report this message.",
+                )
             })?;
-            w.write_all(&frame)
-                .map_err(|e| CutError::new(error_codes::IO, "title frame write", e.to_string()))?;
+            w.write_all(&frame).map_err(|e| {
+                CutError::new(
+                    error_codes::IO,
+                    "A title frame could not be saved",
+                    e.to_string(),
+                )
+                .with_suggested_action(
+                    "Check access and free space in the temporary folder, then try again.",
+                )
+            })?;
         }
-        w.flush()
-            .map_err(|e| CutError::new(error_codes::IO, "title flush", e.to_string()))?;
+        w.flush().map_err(|e| {
+            CutError::new(
+                error_codes::IO,
+                "The title could not be saved",
+                e.to_string(),
+            )
+            .with_suggested_action(
+                "Check access and free space in the temporary folder, then try again.",
+            )
+        })?;
     }
     let size = format!("{}x{}", spec.width, spec.height);
     let fps = spec.fps.to_string();
@@ -1283,8 +1318,11 @@ fn fold_video(
             if !cut_core::is_valid_transition(kind) {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
-                    "invalid render transition",
-                    format!("unsupported xfade transition '{kind}'"),
+                    "The selected transition cannot be exported",
+                    format!("transition '{kind}' is not supported"),
+                )
+                .with_suggested_action(
+                    "Choose a supported transition with edit.crossfade, then export again.",
                 ));
             }
             writeln!(
@@ -1686,9 +1724,9 @@ fn build_graph_with_hdr(
                                     .ok_or_else(|| {
                                         CutError::new(
                                             error_codes::NOT_FOUND,
-                                            "baked matte alpha is unavailable to render",
-                                            "re-apply edit.matte so the cached alpha is present",
-                                        )
+                                            "The mask is unavailable for export",
+                                            "the prepared mask image is missing from the export inputs",
+                                        ).with_suggested_action("Apply edit.matte again to the clip, then retry the export.")
                                     })?,
                             )
                         } else {
@@ -2399,8 +2437,11 @@ fn build_graph_with_hdr(
                 if !cut_core::types::is_valid_blend_mode(mode) {
                     return Err(CutError::new(
                         error_codes::INVALID_ARGS,
-                        "invalid render blend mode",
-                        format!("unsupported track blend mode '{mode}'"),
+                        "The selected blend mode cannot be exported",
+                        format!("track blend mode '{mode}' is not supported"),
+                    )
+                    .with_suggested_action(
+                        "Choose a supported blend mode with edit.blend, then export again.",
                     ));
                 }
                 let (vca, vcb) = (format!("bvc{ti}a"), format!("bvc{ti}b"));
@@ -2679,8 +2720,8 @@ fn build_graph_with_hdr(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "project audio rate is zero",
-                "set a positive project audio sample rate before rendering",
-            ));
+                "the open project has no usable audio sample rate",
+            ).with_suggested_action("open a valid project copy, or create a new project with settings.audio_rate at least 8000 before rendering"));
         }
         // A general EDL can end between video frames, unlike a speed-ramp slice;
         // derive this budget from its actual millisecond endpoint, not the
@@ -2690,7 +2731,10 @@ fn build_graph_with_hdr(
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "audio timeline is too long",
-                "EDL duration and project audio rate exceed FFmpeg's signed sample-count limit",
+                "the timeline length and audio rate exceed the supported audio length",
+            )
+            .with_suggested_action(
+                "Shorten the timeline or lower the project audio rate, then try again.",
             )
         })?;
         writeln!(
@@ -2716,9 +2760,21 @@ fn build_graph_with_hdr(
 /// by `-hwaccel cuda -hwaccel_output_format cuda` so the input is NVDEC-decoded
 /// straight to CUDA frames (no per-frame PCIe round-trip; scale_cuda/overlay_cuda
 /// then run on those frames and nvenc encodes them in place).
-fn graph_args(graph: &Graph, map_video: &str, map_audio: Option<&str>) -> Vec<String> {
+fn graph_args(
+    graph: &Graph,
+    map_video: &str,
+    map_audio: Option<&str>,
+) -> Result<Vec<String>, CutError> {
     let mut args: Vec<String> = Vec::new();
+    // A damaged looped still can keep feeding decoder errors forever, before
+    // its trim reaches an end. Stop on decoding errors for graphs with stills.
+    if graph.inputs.iter().any(|input| input.image) {
+        args.push("-xerror".into());
+    }
     for input in &graph.inputs {
+        if input.image {
+            crate::picture_decode::check(&input.path)?;
+        }
         if input.gpu_decode && !input.image {
             // NVDEC decode to VRAM for the BASE track. (Stills are not on the GPU
             // base-track path in v1 — the gate excludes them — but guard anyway: a
@@ -2753,7 +2809,7 @@ fn graph_args(graph: &Graph, map_video: &str, map_audio: Option<&str>) -> Vec<St
         args.push("-map".into());
         args.push(format!("[{a}]"));
     }
-    args
+    Ok(args)
 }
 
 /// sha256 a file → "sha256:<hex>" (determinism evidence on RenderOutput).
@@ -2832,7 +2888,7 @@ fn gpu_gate_refusal(project: &Project, edl: &Edl, opts: &RenderOptions) -> Optio
     // conversion the v1 CUDA graph does not emit → software path (which also keeps
     // the conversion bit-exact). A non-default project.color forces software.
     if !project.settings.color.is_default() {
-        return Some("the project uses colour management other than BT.709");
+        return Some("the project uses color management other than BT.709");
     }
     // An adjustment layer (edit.adjustment) is a CPU-only gated composite pass
     // (split + grade/effects + timed overlay) → software path, like edit.effect.
@@ -2882,7 +2938,7 @@ fn gpu_gate_refusal(project: &Project, edl: &Edl, opts: &RenderOptions) -> Optio
             || !seg.keyframes.is_empty()
             || seg.stabilize.is_some()
         {
-            return Some("a clip has a grade, colour conversion, matte, mask, fade, crop, crossfade, effect, reverse, freeze, animation, keyframes or stabilization");
+            return Some("a clip has a grade, color conversion, matte, mask, fade, crop, crossfade, effect, reverse, freeze, animation, keyframes or stabilization");
         }
     }
     // Only one video track is currently safe. On FFmpeg 6.1, overlay_cuda drops
@@ -3348,7 +3404,7 @@ fn render_gpu(
     on_progress: Option<ProgressFn>,
 ) -> Result<RenderOutput, CutError> {
     let graph = build_graph_gpu(project, edl, fence.project_dir(), opts)?;
-    let mut args = graph_args(&graph, &graph.video_out, graph.audio_out.as_deref());
+    let mut args = graph_args(&graph, &graph.video_out, graph.audio_out.as_deref())?;
     args.extend(gpu_h264_args(preset)); // nvenc — NOT the software x264 preset
     if graph.audio_out.is_some() {
         args.extend(preset.audio_args.iter().cloned()); // audio stays software
@@ -3371,9 +3427,9 @@ fn render_gpu(
         duration_ms: published::probe(out)?.duration_ms.ok_or_else(|| {
             CutError::new(
                 error_codes::FFMPEG,
-                "GPU render output has no measurable duration",
-                "ffprobe reported no duration on the encoded file — encode is broken",
-            )
+                "The export has no readable duration",
+                "the exported file does not report a duration",
+            ).with_suggested_action("Export again; if the problem persists, try software encoding and report this message.")
         })?,
         path: out.to_path_buf(),
         preset: preset.name.clone(),
@@ -3452,7 +3508,7 @@ pub fn render_final(
         None,
     )?;
 
-    let mut args = graph_args(&graph, &graph.video_out, graph.audio_out.as_deref());
+    let mut args = graph_args(&graph, &graph.video_out, graph.audio_out.as_deref())?;
     args.extend(preset.video_args.iter().cloned());
     args.extend(resources::encoder_thread_args(&preset.video_args, gw, gh));
     // Output color tagging (project.color output ≠ rec709): make the delivered file's
@@ -3492,9 +3548,10 @@ pub fn render_final(
         duration_ms: published::probe(&out)?.duration_ms.ok_or_else(|| {
             CutError::new(
                 error_codes::FFMPEG,
-                "render output has no measurable duration",
-                "ffprobe reported no duration on the encoded file — encode is broken",
+                "The export has no readable duration",
+                "the exported file does not report a duration",
             )
+            .with_suggested_action("Export again; if the problem persists, report this message.")
         })?,
         path: out,
         preset: preset.name.clone(),
@@ -3711,7 +3768,7 @@ fn render_window_video(
         None,
         hdr_plan.map(|p| p.target),
     )?;
-    let mut args = graph_args(&graph, &graph.video_out, None);
+    let mut args = graph_args(&graph, &graph.video_out, None)?;
     args.extend(preset.video_args.iter().cloned());
     let (ww, wh) = opts.output_geometry(project, wedl);
     args.extend(resources::encoder_thread_args(&preset.video_args, ww, wh));
@@ -4059,9 +4116,10 @@ pub fn render_segmented(
         duration_ms: published::probe(out)?.duration_ms.ok_or_else(|| {
             CutError::new(
                 error_codes::FFMPEG,
-                "segmented render output has no measurable duration",
-                "ffprobe reported no duration on the muxed file — encode is broken",
+                "The export has no readable duration",
+                "the exported file does not report a duration",
             )
+            .with_suggested_action("Export again; if the problem persists, report this message.")
         })?,
         path: out.to_path_buf(),
         preset: preset.name.clone(),
@@ -4104,9 +4162,10 @@ pub fn reframe_video(
     if in_w == 0 || in_h == 0 {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "reframe input has no video geometry",
-            "ffprobe reported no width/height on the input",
-        ));
+            "The video cannot be reframed",
+            "the input file has no readable video width or height",
+        )
+        .with_suggested_action("Choose a readable video clip and try reframing again."));
     }
     let fps = p.fps.unwrap_or(30.0);
     let dur_ms = p.duration_ms.unwrap_or(0);
@@ -4170,8 +4229,11 @@ pub fn reframe_video(
         duration_ms: published::probe(out_path)?.duration_ms.ok_or_else(|| {
             CutError::new(
                 error_codes::FFMPEG,
-                "reframe output has no measurable duration",
-                "ffprobe reported no duration on the encoded file — encode is broken",
+                "The reframed video has no readable duration",
+                "the saved video does not report a duration",
+            )
+            .with_suggested_action(
+                "Try reframing again; if the problem persists, report this message.",
             )
         })?,
         path: out_path.to_path_buf(),
@@ -4290,6 +4352,9 @@ pub fn render_preview(
             format!("preview start {at_ms} ms is past the composition end"),
             format!("composition is {} ms long", edl.duration_ms),
         )
+        .with_suggested_action(
+            "Choose a preview start before the end of the timeline, then try again.",
+        )
         .with_at_ms(at_ms));
     }
     ensure_plain_internal_child(project_dir, out_dir)?;
@@ -4332,7 +4397,7 @@ pub fn render_preview(
         None
     };
 
-    let mut args = graph_args(&graph, "vprev", audio_label);
+    let mut args = graph_args(&graph, "vprev", audio_label)?;
     args.extend(
         [
             "-c:v",
@@ -4720,7 +4785,7 @@ pub fn render_range(
     } else {
         None
     };
-    let mut args = graph_args(&graph, "vrange", a_map.as_deref());
+    let mut args = graph_args(&graph, "vrange", a_map.as_deref())?;
     args.extend(preset.video_args.iter().cloned());
     let (rw, rh) = opts.output_geometry(project, edl);
     args.extend(resources::encoder_thread_args(&preset.video_args, rw, rh)); // item 82
@@ -4853,7 +4918,7 @@ pub fn extract_frame_with_args(
 
     let dir = tempfile::tempdir().map_err(CutError::from)?;
     let out = dir.path().join("frame.jpg");
-    let mut args = graph_args(&graph, "vframe", None);
+    let mut args = graph_args(&graph, "vframe", None)?;
     args.extend(
         [
             "-frames:v",
@@ -4880,5 +4945,7 @@ pub fn extract_frame_with_args(
 mod audio_extent_tests;
 #[cfg(test)]
 mod cache_trust_tests;
+#[cfg(test)]
+mod damaged_graph_tests;
 #[cfg(test)]
 mod tests;

@@ -47,8 +47,8 @@ fn require_time(node: &Value, pointer: &str, allow_zero: bool) -> Result<(), Cut
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO contains an invalid time value",
-            format!("{pointer} requires a finite non-negative value and rate in (0,1000]"),
-        ));
+            format!("{pointer} has a missing, negative, or out-of-range time or rate"),
+        ).with_suggested_action(format!("Correct {pointer} to a nonnegative time with a rate above 0 and at most 1000 in the OTIO file, then retry import.otio.")));
     }
     Ok(())
 }
@@ -65,17 +65,15 @@ fn reject_unsupported_item_state(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "OTIO contains a disabled timeline item",
-                    format!(
-                        "{location}.enabled=false cannot be represented without changing timing"
-                    ),
-                ))
+                    format!("{location} is disabled, and importing it would change the timeline timing"),
+                ).with_suggested_action("Enable the item or replace it with a gap of the same length in the source editor, then export the OTIO file again."))
             }
             None => {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "OTIO enabled flag is not boolean",
-                    location.to_string(),
-                ))
+                    format!("{location}.enabled is not true or false"),
+                ).with_suggested_action("Set this item to enabled:true, or replace it with a gap of the same length, then export OTIO again."))
             }
         }
     }
@@ -87,15 +85,18 @@ fn reject_unsupported_item_state(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("OTIO {field} field is not an array"),
-                location.to_string(),
-            ));
+                format!("{location}.{field} is not a list"),
+            )
+            .with_suggested_action(format!(
+                "Remove {field} or export it as an empty list, then retry import.otio."
+            )));
         };
         if !values.is_empty() {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("OTIO {field} are not supported by timeline import"),
-                format!("{location} contains {} {field} entrie(s)", values.len()),
-            ));
+                format!("{location} has {} {field} entries that this import cannot keep", values.len()),
+            ).with_suggested_action(format!("Export a copy without {field}, keeping the original for reference, then retry import.otio.")));
         }
     }
     if !allow_source_range
@@ -107,7 +108,7 @@ fn reject_unsupported_item_state(
             error_codes::INVALID_ARGS,
             "OTIO composition source ranges are not supported",
             format!("{location}.source_range would crop the imported composition"),
-        ));
+        ).with_suggested_action("Flatten this composition's source range in the source editor, then export the OTIO timeline again."));
     }
     Ok(())
 }
@@ -132,8 +133,8 @@ fn validate_media_reference(item: &Value, location: &str) -> Result<(), CutError
         Some(schema) => Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO clip uses an unsupported media reference",
-            format!("{location} active media reference is '{schema}'"),
-        )),
+            format!("{location} uses a media reference type this import cannot read: {schema}"),
+        ).with_suggested_action("Export the clip with a local external file reference, or leave it as a missing reference, then retry import.otio.")),
     }
 }
 
@@ -142,22 +143,25 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO root is not Timeline.1",
-            "expected OTIO_SCHEMA=Timeline.1",
-        ));
+            "the file's root is not an OTIO Timeline.1",
+        ).with_suggested_action("Export an OTIO Timeline.1 file from the source editor, then pass its path to import.otio."));
     }
     let stack = raw.get("tracks").ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline has no track stack",
-            "expected tracks with OTIO_SCHEMA=Stack.1",
+            "the timeline has no tracks Stack.1 entry",
+        )
+        .with_suggested_action(
+            "Export a timeline with a track stack from the source editor, then retry import.otio.",
         )
     })?;
     if stack.get("OTIO_SCHEMA").and_then(Value::as_str) != Some("Stack.1") {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO tracks node is not Stack.1",
-            "flatten nested stacks before importing the timeline",
-        ));
+            "the timeline's tracks entry is not a Stack.1",
+        ).with_suggested_action("Flatten nested stacks into ordinary video or audio tracks in the source editor, then export OTIO again."));
     }
     reject_unsupported_item_state(stack, "tracks", false)?;
     let tracks = stack
@@ -167,15 +171,18 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "OTIO track stack has no children array",
-                "export a flat video/audio OTIO timeline",
+                "the track stack has no list of tracks",
+            )
+            .with_suggested_action(
+                "Export a flat OTIO timeline with a video or audio track, then retry import.otio.",
             )
         })?;
     if tracks.is_empty() || tracks.len() > MAX_OTIO_TRACKS {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO track count is outside the supported range",
-            format!("got {}; expected 1..={MAX_OTIO_TRACKS}", tracks.len()),
-        ));
+            format!("the file has {} tracks; Cut accepts 1 to {MAX_OTIO_TRACKS}", tracks.len()),
+        ).with_suggested_action(format!("Export a copy with 1 to {MAX_OTIO_TRACKS} video or audio tracks, then retry import.otio.")));
     }
     let mut total_items = 0usize;
     for (track_index, track) in tracks.iter().enumerate() {
@@ -183,8 +190,8 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "OTIO contains a non-track child",
-                format!("tracks.children[{track_index}] is not Track.1"),
-            ));
+                format!("track stack item {track_index} is not an OTIO Track.1"),
+            ).with_suggested_action("Flatten this item into an ordinary video or audio track in the source editor, then export OTIO again."));
         }
         if !matches!(
             track.get("kind").and_then(Value::as_str),
@@ -193,7 +200,10 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "OTIO track kind is unsupported",
-                format!("track {track_index} must be Video or Audio"),
+                format!("track {track_index} is neither Video nor Audio"),
+            )
+            .with_suggested_action(
+                "Set this track to Video or Audio in the source editor, then export OTIO again.",
             ));
         }
         reject_unsupported_item_state(track, &format!("tracks.children[{track_index}]"), false)?;
@@ -204,22 +214,25 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     "OTIO track has no children array",
-                    format!("track {track_index}"),
+                    format!("track {track_index} has no list of clips or gaps"),
+                )
+                .with_suggested_action(
+                    "Re-export this track with a clips and gaps list, then retry import.otio.",
                 )
             })?;
         total_items = total_items.checked_add(items.len()).ok_or_else(|| {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "OTIO item count overflowed",
-                "timeline is too large to import safely",
-            )
+                "the item count is larger than Cut can count safely",
+            ).with_suggested_action(format!("Export one timeline section with at most {MAX_OTIO_ITEMS} clips and gaps as its own OTIO file, then preview that file with import.otio."))
         })?;
         if total_items > MAX_OTIO_ITEMS {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "OTIO timeline has too many items",
-                format!("got more than {MAX_OTIO_ITEMS} clips/gaps"),
-            ));
+                format!("the file has more than {MAX_OTIO_ITEMS} clips and gaps"),
+            ).with_suggested_action(format!("Export one timeline section with at most {MAX_OTIO_ITEMS} clips and gaps as its own OTIO file, then preview that file with import.otio.")));
         }
         for (item_index, item) in items.iter().enumerate() {
             let schema = item
@@ -231,9 +244,9 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
                     error_codes::INVALID_ARGS,
                     "OTIO contains an unsupported timeline item",
                     format!(
-                        "track {track_index} item {item_index} is '{schema}'; flatten transitions, stacks, and effects before import"
+                        "track {track_index} item {item_index} is '{schema}', which this import cannot read"
                     ),
-                ));
+                ).with_suggested_action("Flatten transitions, stacks, and effects in the OTIO file, then import it again."));
             }
             let location = format!("tracks.children[{track_index}].children[{item_index}]");
             reject_unsupported_item_state(item, &location, true)?;
@@ -248,8 +261,9 @@ fn validate_structure(raw: &Value) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline contains no clips or gaps",
-            "add at least one timeline item before export",
-        ));
+            "the OTIO file has an empty timeline",
+        )
+        .with_suggested_action("Add a clip or gap to the OTIO timeline, then import it again."));
     }
     Ok(())
 }
@@ -264,14 +278,18 @@ fn load_file(requested: &str) -> Result<LoadedOtio, CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline import path must end in .otio",
-            requested.display().to_string(),
-        ));
+            format!("{} is not an .otio file path", requested.display()),
+        )
+        .with_suggested_action("Pass the path of a regular .otio timeline file to import.otio."));
     }
     let path = requested.canonicalize().map_err(|error| {
         CutError::new(
             error_codes::NOT_FOUND,
             "OTIO timeline file was not found",
-            error.to_string(),
+            format!("the requested timeline file could not be opened: {error}"),
+        )
+        .with_suggested_action(
+            "Restore the .otio file or correct the path argument, then retry import.otio.",
         )
     })?;
     let metadata = path.metadata()?;
@@ -279,44 +297,44 @@ fn load_file(requested: &str) -> Result<LoadedOtio, CutError> {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline path is not a regular file",
-            path.display().to_string(),
+            "the selected path points to a folder or another non-file entry",
+        )
+        .with_suggested_action(
+            "Pass a regular .otio file path to import.otio rather than a folder.",
         ));
     }
     if metadata.len() > MAX_OTIO_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline file is too large",
-            format!(
-                "{} bytes exceeds the {MAX_OTIO_BYTES} byte limit",
-                metadata.len()
-            ),
-        ));
+            format!("the file is {} bytes, above Cut's 16 MiB import limit", metadata.len()),
+        ).with_suggested_action("Export a simpler OTIO timeline below 16 MiB, or choose one section as its own file, then preview it with import.otio."));
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)?
-        .take(MAX_OTIO_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(MAX_OTIO_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| CutError::file_operation("read the OTIO file", &path, error))?;
     if bytes.len() as u64 > MAX_OTIO_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline file is too large",
-            "bounded read exceeded 16 MiB",
-        ));
+            "the file grew past 16 MiB while it was being read",
+        ).with_suggested_action("Wait for the OTIO export to finish, then preview a completed file below 16 MiB with import.otio."));
     }
     let raw: Value = serde_json::from_slice(&bytes).map_err(|error| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline JSON is invalid",
-            error.to_string(),
-        )
+            format!("the file cannot be read as JSON: {error}"),
+        ).with_suggested_action("Re-export the .otio file as valid JSON from the source editor, then retry import.otio.")
     })?;
     validate_structure(&raw)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "OTIO timeline is not UTF-8 JSON",
-            error.to_string(),
-        )
+            format!("the file text is not valid UTF-8: {error}"),
+        ).with_suggested_action("Re-export the .otio file as UTF-8 JSON from the source editor, then retry import.otio.")
     })?;
     let tracks = cut_export::otio::parse_otio(text).map_err(super::export_formats::export_error)?;
     let raw_frame_ranges = raw_frame_ranges(&raw);
@@ -480,7 +498,10 @@ pub(super) async fn import_otio(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "import.otio mode must be preview or replace",
-            mode.to_string(),
+            "the requested mode is neither preview nor replace",
+        )
+        .with_suggested_action(
+            "Pass mode:preview to inspect the OTIO file, or mode:replace to replace the timeline.",
         ));
     }
     let requested_path = args.path.clone();
@@ -534,14 +555,14 @@ pub(super) async fn import_otio(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "the project changed during OTIO media preflight",
-            format!(
-                "import belongs to {}; open project is {}",
-                expected_project_dir.display(),
-                store.dir.display()
-            ),
-        ));
+            "a different project was opened before the OTIO media check finished",
+        ).with_suggested_action("Return to the intended project, preview the OTIO file again, then call import.otio with mode:replace while that project stays open."));
     }
     let mut asset_for_path = BTreeMap::<PathBuf, String>::new();
+    let chosen_sources: Vec<(PathBuf, String)> = prepared
+        .iter()
+        .map(|media| (media.path.clone(), media.hash.clone()))
+        .collect();
     let mut new_media = Vec::new();
     for media in prepared {
         let existing = store.project.assets.iter().find_map(|(id, asset)| {
@@ -615,8 +636,8 @@ pub(super) async fn import_otio(
                 CutError::new(
                     error_codes::CONFLICT,
                     "OTIO media preflight lost an available source",
-                    path.display().to_string(),
-                )
+                    "the checked media file no longer has a matching prepared asset",
+                ).with_suggested_action("Keep the current timeline, preview this OTIO file again, and retry import.otio with mode:replace; report this project if it repeats.")
             })?;
             let asset = new_assets
                 .get(asset_id)
@@ -625,15 +646,15 @@ pub(super) async fn import_otio(
                     CutError::new(
                         error_codes::CONFLICT,
                         "OTIO media asset disappeared before commit",
-                        asset_id.clone(),
-                    )
+                        "the prepared media asset is no longer present in the project",
+                    ).with_suggested_action("Keep the current timeline, preview the OTIO file again, then retry import.otio with mode:replace in the same project.")
                 })?;
             let probe = asset.probe.as_ref().ok_or_else(|| {
                 CutError::new(
                     error_codes::CONFLICT,
                     "OTIO media has no probe after preflight",
-                    path.display().to_string(),
-                )
+                    "the prepared media has no saved duration or format information",
+                ).with_suggested_action("Keep the current timeline and preview the OTIO file again with readable local media; contact support with this project if the media check still loses its result.")
             })?;
             let probe_kind = probe.get("kind").and_then(Value::as_str).unwrap_or("");
             let has_audio = probe
@@ -644,19 +665,16 @@ pub(super) async fn import_otio(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "OTIO track kind does not match referenced media",
-                    format!(
-                        "track '{track_id}' ({kind}) references {} ({probe_kind})",
-                        path.display()
-                    ),
-                ));
+                    format!("{kind} track '{track_id}' refers to {probe_kind} media at {}", path.display()),
+                ).with_suggested_action("Move the media to a matching video or audio track in the source editor, or choose a source with audio for an audio track, then export OTIO again."));
             }
             let requested_source_end =
                 clip.src_in_ms.checked_add(clip.dur_ms).ok_or_else(|| {
                     CutError::new(
                         error_codes::INVALID_ARGS,
                         "OTIO clip source range overflowed",
-                        format!("{} + {} ms", clip.src_in_ms, clip.dur_ms),
-                    )
+                        "the clip start plus its duration is too large to represent",
+                    ).with_suggested_action("Shorten this clip's source range in the source editor, then export the OTIO timeline again.")
                 })?;
             let source_end = match probe.get("duration_ms").and_then(Value::as_u64) {
                 Some(duration) => clamp_source_end_for_otio_rounding(
@@ -720,6 +738,9 @@ pub(super) async fn import_otio(
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op });
     drop(guard);
+    for (path, hash) in chosen_sources {
+        crate::source_attestation::remember(&expected_project_dir, &path, &hash);
+    }
     let jobs: Vec<String> = enrichment
         .into_iter()
         .map(|(asset_id, path, hash)| {

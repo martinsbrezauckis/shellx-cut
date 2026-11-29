@@ -7,7 +7,12 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { callVerb, type Project } from '../../lib/client'
-import NativeFolderPicker from '../../components/NativeFolderPicker'
+import { Button } from '../../ds/controls'
+import { EmptyState, Loading, Notice } from '../../ds/feedback'
+import { AvailabilityGroup } from '../../lib/availability'
+import { humanFailureMessage, publishUserActionDone, publishUserActionHint } from '../../lib/userActionFeedback'
+import { openSurface } from '../drawers/StartState'
+import { StockForm } from './StockForm'
 import {
   type AssetKind,
   type AssetProvider,
@@ -18,10 +23,7 @@ import {
   normalizeProviderHits,
   preferredProvider,
   providerAllowsEmptyQuery,
-  providerLabel,
   providerNeedsDirectory,
-  providerQueryLabel,
-  providerQueryPlaceholder,
 } from './providerCatalog'
 import {
   beginStockSearch,
@@ -32,7 +34,7 @@ import {
 } from './requestState'
 import { stockImportKey, type StockImportCoordinator } from './importCoordinator'
 import { StockResults } from './StockResults'
-import '../drawer.css'
+import '../drawers/drawers.css'
 
 export interface StockDrawerProps {
   project: Project | null
@@ -43,13 +45,11 @@ export interface StockDrawerProps {
 }
 
 interface SearchSession { provider: AssetProviderName; dir: string | null }
-const providerFailure = (prefix: string, error?: { code?: string; message?: string }) => `${prefix}: ${error?.code ?? 'failed'}: ${error?.message ?? 'request failed'}`
 
 export default function StockDrawer({ project, projectScope, importCoordinator }: StockDrawerProps) {
   const [providers, setProviders] = useState<AssetProvider[]>([])
   const [provider, setProvider] = useState<AssetProviderName | null>(null)
   const [catalogState, setCatalogState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [catalogError, setCatalogError] = useState<string | null>(null)
   const [kind, setKind] = useState<AssetKind>('audio')
   const [q, setQ] = useState('')
   const [dir, setDir] = useState('')
@@ -58,7 +58,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
   const [searchSession, setSearchSession] = useState<SearchSession | null>(null)
   const [searching, setSearching] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const [note, setNote] = useState<string | null>(null)
   const requestState = useRef(initialStockRequestState)
   const importSnapshot = useSyncExternalStore(
     importCoordinator.subscribe,
@@ -68,19 +67,16 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
 
   const loadProviders = useCallback(async () => {
     setCatalogState('loading')
-    setCatalogError(null)
     try {
       const response = await callVerb('assets.providers', {})
       if (!response.ok) {
         setCatalogState('error')
-        setCatalogError(providerFailure('Could not load media sources', response.error))
         return
       }
       const catalog = normalizeProviderCatalog((response.result as { providers?: unknown }).providers)
       const initial = preferredProvider(catalog)
       if (!initial) {
         setCatalogState('error')
-        setCatalogError('No compatible media sources are available from this Cut server.')
         return
       }
       setProviders(catalog)
@@ -88,7 +84,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
       setCatalogState('ready')
     } catch {
       setCatalogState('error')
-      setCatalogError('Could not load media sources: server unreachable')
     }
   }, [])
 
@@ -121,7 +116,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
     setSearchScope(projectScope)
     setSearchSession(null)
     setErr(null)
-    setNote(null)
   }, [projectScope])
 
   const meta = provider ? providers.find((item) => item.name === provider) ?? null : null
@@ -141,7 +135,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
     setSearchSession(null)
     importCoordinator.clearSearch(projectScope)
     setErr(null)
-    setNote(null)
   }
 
   const chooseProvider = (value: string) => {
@@ -162,7 +155,7 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
       return
     }
     if (meta.needsKey) {
-      setErr(`${providerLabel(meta.name)} needs source setup before it can be searched here.`)
+      setErr('Set up this media source first.')
       return
     }
     const query = q.trim()
@@ -180,7 +173,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
     const request = requestStateAfterStart.searchEpoch
     setSearching(requestStateAfterStart.searching)
     setErr(null)
-    setNote(null)
     setHits([])
     setSearchScope(projectScope)
     setSearchSession(null)
@@ -191,7 +183,7 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
       const response = await callVerb('assets.search', args as never)
       if (!isCurrentStockSearch(requestState.current, request)) return
       if (!response.ok) {
-        setErr(providerFailure('Search failed', response.error))
+        setErr(humanFailureMessage(response.error, 'Search did not finish. Try again.'))
         return
       }
       const list = normalizeProviderHits((response.result as { hits?: unknown }).hits, meta)
@@ -200,9 +192,9 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
       setSearchScope(projectScope)
       setSearchSession(session)
       importCoordinator.rememberSearch(projectScope, { provider: meta.name, kind, dir: searchDir, q: query, session, hits: list })
-      if (list.length === 0) setNote('No usable results from this source.')
+      if (list.length === 0) publishUserActionHint('No usable results from this source.', { source: 'find-media' })
     } catch {
-      if (isCurrentStockSearch(requestState.current, request)) setErr('Search failed: server unreachable')
+      if (isCurrentStockSearch(requestState.current, request)) setErr('Search did not finish. Try again.')
     } finally {
       const settled = finishStockSearch(requestState.current, request)
       if (settled !== requestState.current) {
@@ -214,16 +206,16 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
 
   const fetchHit = async (hit: ProviderHit) => {
     if (!project) {
-      setErr('Create or open a project first — imported media goes into that project.')
+      setErr('Open or create a project first.')
       return
     }
     const session = searchSession
     if (!session || session.provider !== hit.provider) {
-      setErr('Search this source again before importing a result.')
+      setErr('Search this source again before importing.')
       return
     }
     if (providerNeedsDirectory(hit.provider) && !session.dir) {
-      setErr('The original local folder is unavailable. Search that folder again before importing.')
+      setErr('Search that folder again before importing.')
       return
     }
     const requestStateAfterStart = importCoordinator.begin(projectScope, hit.id)
@@ -234,7 +226,6 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
     const request = requestStateAfterStart.fetchEpoch
     let completed: { key: string; assetId: string } | undefined
     setErr(null)
-    setNote(null)
     try {
       const args: Record<string, string> = { provider: hit.provider, id: hit.id, kind: hit.kind }
       if (session.dir) args.dir = session.dir
@@ -244,13 +235,13 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
         const assetId = (response.result as { asset_id?: string }).asset_id ?? ''
         if (importCoordinator.isCurrentScope(projectScope)) {
           completed = { key: stockImportKey(hit.provider, hit.id), assetId }
-          setNote(`Imported “${hit.title}” into Assets.`)
+          publishUserActionDone(`Imported “${hit.title}” into Assets.`, { source: 'find-media' })
         }
       } else {
-        if (importCoordinator.isCurrentScope(projectScope)) setErr(providerFailure('Import failed', response.error))
+        if (importCoordinator.isCurrentScope(projectScope)) setErr(humanFailureMessage(response.error, 'Import did not finish. Try again.'))
       }
     } catch {
-      if (importCoordinator.isActive(projectScope, request) && importCoordinator.isCurrentScope(projectScope)) setErr('Import failed: server unreachable')
+      if (importCoordinator.isActive(projectScope, request) && importCoordinator.isCurrentScope(projectScope)) setErr('Import did not finish. Try again.')
     } finally {
       importCoordinator.finish(projectScope, request, completed)
     }
@@ -261,86 +252,46 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
   const visibleHits = searchScope === projectScope ? hits : []
 
   return (
-    <section className="cd-embed" data-cut-stock data-cut-stock-open="true" data-cut-stock-embed aria-label="Find media">
-      <div className="cd-body">
-        <div className="cd-note" data-cut-stock-providers-status aria-live="polite">
-          {catalogState === 'loading' && 'Loading available media sources…'}
-          {catalogState === 'ready' && `${providers.length} media sources available.`}
-          {catalogState === 'error' && catalogError}
+    <section className="dr-embed" data-cut-stock data-cut-stock-open="true" data-cut-stock-embed aria-label="Find media">
+      <div className="dr-embed__body">
+        {catalogState === 'loading' && <Loading label="Loading media sources" data-cut-stock-providers-status />}
+        {catalogState === 'error' && (
+          <EmptyState
+            form="rail" variant="error" text="Media sources could not be loaded. Try again." data-cut-stock-providers-status
+            action={<Button variant="secondary" data-cut-action="stock-retry" onClick={() => void loadProviders()}>Try again</Button>}
+          />
+        )}
+
+        {meta && provider && catalogState === 'ready' && (
+          <div className="dr-group">
+            <AvailabilityGroup id="stock-import" conditions={{ 'drawers.import-running': importing }} blocked="grey" linePlace="end">
+              <StockForm
+                providers={providers} provider={provider} meta={meta} kind={kind} q={q} dir={dir} searching={searching}
+                onProvider={chooseProvider} onKind={setKind} onQuery={setQ} onSearch={() => void search()}
+                onFolder={(selected) => { clearSearch(); setDir(selected); publishUserActionDone('Media folder selected.', { source: 'find-media' }) }}
+                onFolderStart={() => setErr(null)}
+              />
+            </AvailabilityGroup>
+          </div>
+        )}
+
+        {err && <Notice tone="error" live="assertive" data-cut-stock-error onDismiss={() => setErr(null)} dismissLabel="Dismiss" dismissProps={{ 'data-cut-stock-error-dismiss': '' }}>{err}</Notice>}
+        <span className="dr-sr" id="cut-stock-import-status" data-cut-stock-import-status role="status" aria-live="polite">
+          {importing ? 'Importing one media item.' : ''}
+        </span>
+
+        <div className="dr-group">
+          <AvailabilityGroup id="stock-results" conditions={{ 'project.none': project === null && visibleHits.length > 0 }} blocked="grey" onNext={() => openSurface('projects')}>
+            <StockResults
+              hits={visibleHits}
+              fetchingId={fetchingId}
+              fetched={importSnapshot.fetched}
+              onFetch={fetchHit}
+            />
+          </AvailabilityGroup>
         </div>
 
-        {meta && catalogState === 'ready' && <>
-          <label className="cd-field">
-            <span className="cd-field-label">Source</span>
-            <select className="cd-sel" data-cut-stock-provider value={provider ?? ''} disabled={importing} onChange={(event) => chooseProvider(event.target.value)}>
-              {providers.map((item) => (
-                <option key={item.name} value={item.name} data-cut-stock-provider-option={item.name}>
-                  {providerLabel(item.name)}{item.network ? '' : ' · offline'}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <p className="cd-note" data-cut-stock-provider-note data-cut-stock-provider-network={meta.network ? 'network' : 'offline'}>
-            {meta.note} {meta.network ? 'This source is contacted when you search or import a result.' : 'This source works offline.'}
-          </p>
-
-          {meta.needsKey && <p className="cd-note cd-note--warn" data-cut-stock-provider-setup>
-            This source needs setup before searching is available in Find media.
-          </p>}
-
-          <div className="cd-field">
-            <span className="cd-field-label">Kind</span>
-            <div className="cd-seg" role="tablist" data-cut-stock-kind>
-              {meta.kinds.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  role="tab"
-                  aria-selected={kind === item}
-                  className={`cd-seg-btn ${kind === item ? 'cd-seg-btn--on' : ''}`}
-                  data-cut-stock-kind-opt={item}
-                  disabled={importing}
-                  onClick={() => setKind(item)}
-                >{item}</button>
-              ))}
-            </div>
-          </div>
-
-          {providerNeedsDirectory(meta.name) && (
-            <NativeFolderPicker kind="stock" label="Folder" dialogTitle="Choose media folder — ShellX Cut"
-              value={dir} disabled={importing} onChooseStart={() => setErr(null)}
-              onDesktopRequired={() => setNote('Open the desktop app to choose a local media folder.')}
-              onSelected={(selected) => { clearSearch(); setDir(selected); setNote('Media folder selected.') }} />
-          )}
-
-          <label className="cd-field">
-            <span className="cd-field-label">{providerQueryLabel(meta.name)}</span>
-            <input className="cd-input" data-cut-stock-query autoFocus disabled={importing}
-              placeholder={providerQueryPlaceholder(meta.name)} value={q}
-              onChange={(event) => setQ(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') void search() }} />
-          </label>
-
-          <button className="cd-btn cd-btn--primary" data-cut-stock-search disabled={searching || importing || meta.needsKey || (providerNeedsDirectory(meta.name) && !dir.trim())} onClick={() => void search()}>
-            {searching ? 'Searching…' : meta.name === 'stickers' && !q.trim() ? 'Browse stickers' : 'Search'}
-          </button>
-        </>}
-
-        {err && <div className="cd-err" data-cut-stock-error role="alert">{err}</div>}
-        {note && <p className="cd-note" data-cut-stock-note>{note}</p>}
-        <p className="cd-note" id="cut-stock-import-status" data-cut-stock-import-status role="status" aria-live="polite">
-          {importing ? 'Importing one media item. Other imports are unavailable until it finishes.' : ''}
-        </p>
-
-        <StockResults
-          hits={visibleHits}
-          fetchingId={fetchingId}
-          fetched={importSnapshot.fetched}
-          onFetch={fetchHit}
-        />
-
-        {meta && <p className="cd-note">
+        {meta && <p className="dr-note">
           License and credit come from the selected source and are retained with each import.
         </p>}
       </div>

@@ -25,6 +25,9 @@ pub(crate) struct DoctorCache {
 }
 
 impl DoctorCache {
+    pub(crate) async fn peek(&self) -> Option<DoctorReport> {
+        self.report.read().await.clone()
+    }
     pub(crate) fn new(
         report: Arc<RwLock<Option<DoctorReport>>>,
         addr: Arc<RwLock<Option<String>>>,
@@ -55,6 +58,13 @@ impl DoctorCache {
         self.invalidated.load(Ordering::Acquire) != self.scanned.load(Ordering::Acquire)
     }
 
+    /// Force the next reader to join a fresh scan after a setting changes.
+    pub(crate) fn invalidate(&self) {
+        self.invalidated.fetch_add(1, Ordering::AcqRel);
+        self.scan_seq.fetch_add(1, Ordering::AcqRel);
+        self.cancel_on_drop.cancel_active();
+    }
+
     /// Every tool_missing refusal uses this boundary, including registered
     /// tools other than FFmpeg. Invalidate before publishing a job failure so
     /// its next doctor read cannot return the old ready report. The background
@@ -63,9 +73,7 @@ impl DoctorCache {
         if error.code != error_codes::TOOL_MISSING {
             return false;
         }
-        self.invalidated.fetch_add(1, Ordering::AcqRel);
-        self.scan_seq.fetch_add(1, Ordering::AcqRel);
-        self.cancel_on_drop.cancel_active();
+        self.invalidate();
         // Completion may be reported by an ordinary worker thread. Keep the
         // server runtime rather than requiring that thread to enter Tokio.
         if let Some(runtime) = self

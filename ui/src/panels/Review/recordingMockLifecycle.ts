@@ -21,7 +21,7 @@ export interface MockRecordingLifecycle {
   mediaUrl(url: string): string | null
 }
 
-interface MockRecordingLifecycleOptions { startMode: string; jobs: Map<string, unknown> }
+interface MockRecordingLifecycleOptions { startMode: string; jobs: Map<string, unknown>; camera?: unknown }
 
 const PREVIEW_FRAME_BASE64 = 'Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEyW6AA='
 
@@ -73,6 +73,7 @@ function isMockVideoUrl(url: string): boolean {
 export function createMockRecordingLifecycle({
   startMode,
   jobs,
+  camera: demoCamera,
 }: MockRecordingLifecycleOptions): MockRecordingLifecycle {
   const zoom = createZoomMock(jobs)
   const captures = new Map<string, MockCapture>()
@@ -126,7 +127,7 @@ export function createMockRecordingLifecycle({
               microphones: [{ token: 'mock-microphone-token', label: 'Mock microphone' }],
               microphone_selection: microphone,
               mic_warm: args.warm_mic === true ? { live: true, peak_dbfs: -18, supported: true } : undefined,
-              camera: {
+              camera: demoCamera ?? {
                 supported: false,
                 devices: [],
                 detail: 'Camera recording is unavailable in this offline fixture.',

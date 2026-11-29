@@ -1,34 +1,30 @@
-import { Icon } from '../../icons'
+import { Thumb } from '../../ds/containers'
 import type { LibItem } from '../../lib/client'
-import { posterSrc } from './model'
+import { posterSrc, shortDur } from './model'
 
 export interface LibraryPosterProps {
   item: LibItem
   failed: boolean
   onFail: (id: string) => void
+  size?: 'sm' | 'md' | 'lg' | 'fluid'
+  /** Show the duration badge (cards do; rows and the Details pane do not). */
+  showDuration?: boolean
 }
 
-function KindGlyph({ kind }: { kind: string }) {
-  if (kind === 'audio') return <Icon name="waveform" size={20} />
-  if (kind === 'image') return <Icon name="image" size={20} />
-  return <Icon name="video" size={20} />
-}
-
-export function LibraryPoster({ item, failed, onFail }: LibraryPosterProps) {
-  const src = posterSrc(item)
-  if (failed || !src) {
-    return <div className="lb-thumb-glyph"><KindGlyph kind={item.type} /></div>
-  }
-
+/** The item's picture on the shared Thumb: the poster, else the kind glyph (a missing source or a failed image). */
+export function LibraryPoster({ item, failed, onFail, size = 'fluid', showDuration = false }: LibraryPosterProps) {
+  const src = failed ? undefined : posterSrc(item) ?? undefined
   return (
-    <img
-      className="lb-thumb-img"
+    <Thumb
+      className="lb-poster"
+      size={size}
+      kind={item.type}
       src={src}
       alt={item.name}
-      loading="lazy"
-      draggable={false}
-      onDragStart={(event) => event.preventDefault()}
-      onError={() => onFail(item.id)}
+      state={item.media_ok === false ? 'offline' : 'ready'}
+      stateLabel="Source missing"
+      duration={showDuration && item.type !== 'image' ? shortDur(item.probe?.duration_ms) || undefined : undefined}
+      onImageError={() => onFail(item.id)}
     />
   )
 }

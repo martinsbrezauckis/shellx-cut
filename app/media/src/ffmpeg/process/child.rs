@@ -229,6 +229,7 @@ pub(super) fn spawn_error(context: &str, error: impl std::fmt::Display) -> CutEr
         format!("{context} failed"),
         error.to_string(),
     )
+    .with_suggested_action("Check the reported error and try the task again.")
 }
 
 pub(super) fn exit_error(status: ExitStatus, stderr: &[u8]) -> CutError {
@@ -240,8 +241,9 @@ pub(super) fn exit_error(status: ExitStatus, stderr: &[u8]) -> CutError {
     CutError::new(
         error_codes::FFMPEG,
         format!("ffmpeg exited with {status}"),
-        tail,
+        format!("The media task ended with {status}: {tail}"),
     )
+    .with_suggested_action("Check the source media and try the task again; if it still fails, report the details shown.")
 }
 
 fn combine_cleanup(

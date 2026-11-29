@@ -1,3 +1,6 @@
+import { Button } from '../../ds/controls'
+import { EmptyState, Loading } from '../../ds/feedback'
+
 interface TranscriptSetupCardProps {
   hint: string | null
   error: string | null
@@ -9,6 +12,11 @@ interface TranscriptSetupCardProps {
   onOpenRuntime?: () => void
 }
 
+const DEFAULT_HINT = 'Install captions to make word-by-word transcripts. Editing and export work without them.'
+const RUNTIME_TEXT = "Captions on Windows need Microsoft's Visual C++ runtime first. Windows asks for administrator permission to install it."
+
+/** The Transcript's empty place when the captions tools are missing and media
+ * exists: the missing ingredient offered as its first step (GREYING.md P7). */
 export default function TranscriptSetupCard({
   hint,
   error,
@@ -18,42 +26,32 @@ export default function TranscriptSetupCard({
   runtimeMissing = false,
   onOpenRuntime,
 }: TranscriptSetupCardProps) {
+  const needsRuntime = runtimeMissing && !busy && !!onOpenRuntime
   return (
     <div className="tx__setup" data-cut-perception-setup>
-      <p className="tx__setup-title">Captions and transcripts are not installed</p>
-      <p className="tx__setup-body">
-        {hint ??
-          'Install the captions tools to create word-level transcripts, searchable speech, and caption edits. Core editing and export still work without them.'}
-      </p>
-      {error && <p className="tx__setup-err" data-cut-perception-setup-err>{error}</p>}
+      <EmptyState
+        variant="no-content"
+        title="Captions are not installed"
+        text={hint ?? DEFAULT_HINT}
+        action={busy ? undefined : needsRuntime ? (
+          <Button variant="cut" data-cut-action="open-vc-runtime" onClick={() => onOpenRuntime?.()}>
+            Get Microsoft runtime
+          </Button>
+        ) : (
+          <Button variant="cut" data-cut-action="setup-perception" onClick={() => onInstall()}>
+            Install captions
+          </Button>
+        )}
+      />
+      {error && <p className="tx__setup-err" role="status" data-cut-perception-setup-err>{error}</p>}
       {runtimeMissing && !busy && (
-        <p className="tx__setup-body" data-cut-perception-setup-needs="vc-runtime">
-          Captions on Windows need the Microsoft Visual C++ runtime first. Install it in Settings (ShellX Cut
-          gets it from Microsoft; Windows asks for administrator permission), then install captions.
-        </p>
+        <p className="tx__setup-body" data-cut-perception-setup-needs="vc-runtime">{RUNTIME_TEXT}</p>
       )}
-      {runtimeMissing && !busy && onOpenRuntime ? (
-        <button
-          type="button"
-          className="tx__setup-btn"
-          data-cut-action="open-vc-runtime"
-          onClick={() => onOpenRuntime()}
-        >
-          Get Microsoft runtime
-        </button>
-      ) : busy ? (
-        <p className="tx__setup-progress" data-cut-perception-setup-progress>
-          {message || 'installing captions tools... this can take a few minutes'}
-        </p>
-      ) : (
-        <button
-          type="button"
-          className="tx__setup-btn"
-          data-cut-action="setup-perception"
-          onClick={() => onInstall()}
-        >
-          Install captions
-        </button>
+      {busy && (
+        <Loading
+          label={message || 'Installing captions tools. This can take a few minutes.'}
+          data-cut-perception-setup-progress
+        />
       )}
     </div>
   )

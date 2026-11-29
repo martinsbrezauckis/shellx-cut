@@ -25,6 +25,20 @@ fn export_timeline_json(
 /// envelope. The crate is pure (no I/O) — fencing and writes stay here.
 pub(super) fn export_error(e: cut_export::ExportError) -> CutError {
     use cut_export::ExportError as E;
+    let action = match &e {
+        E::MissingAsset { .. } => "Relink the missing media in the project, then export again.",
+        E::EmptyTimeline => "Add a clip to the timeline, then export again.",
+        E::NoCaptions => "Add captions to the timeline, then export again.",
+        E::EmptyClip { .. } | E::BadClip { .. } | E::ResolveStream { .. } => {
+            "Check the named clip and its source media, then export again."
+        }
+        E::BadInput(_) | E::BadSubtitle(_) => {
+            "Check the input file and correct the problem described, then try again."
+        }
+        E::BadFormat(_) => "Choose a supported export format, then try again.",
+        E::BadFps(_) => "Choose a valid frame rate in project settings, then try again.",
+        E::TimeOverflow { .. } => "Shorten the timeline or clip times, then try again.",
+    };
     let (code, clip) = match &e {
         E::MissingAsset { clip_id, .. } => (error_codes::NOT_FOUND, Some(clip_id.clone())),
         E::EmptyTimeline | E::NoCaptions => (error_codes::NOT_FOUND, None),
@@ -37,11 +51,8 @@ pub(super) fn export_error(e: cut_export::ExportError) -> CutError {
         | E::BadSubtitle(_)
         | E::TimeOverflow { .. } => (error_codes::INVALID_ARGS, None),
     };
-    let mut err = CutError::new(
-        code,
-        "export serializer refused the timeline",
-        e.to_string(),
-    );
+    let mut err = CutError::new(code, "The timeline could not be converted", e.to_string())
+        .with_suggested_action(action);
     if let Some(c) = clip {
         err = err.with_clip(c);
     }
@@ -240,10 +251,8 @@ pub(super) fn export_richness_warnings(
 /// fences the output path. Caption tracks aren't representable in OTIO → a warning.
 pub(super) async fn export_otio(state: &AppState, args: Value) -> Result<VerbResult, CutError> {
     #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
     struct Args {
         path: Option<String>,
-        rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
     let (project, _edl, dir, _at) = snapshot_for_media_io(state, "export.otio.nests").await?;
@@ -291,8 +300,9 @@ pub(super) async fn export_xml(state: &AppState, args: Value) -> Result<VerbResu
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown export format '{}'", a.format),
-            "must be fcpxml|premiere|resolve",
-        ));
+            "the requested format is not supported",
+        )
+        .with_suggested_action("Pass fcpxml, premiere, or resolve as format, then try again."));
     }
     let format = cut_export::XmlFormat::from_str(&a.format).map_err(export_error)?;
     let (project, _edl, dir, _at) = snapshot_for_media_io(state, "export.xml.nests").await?;

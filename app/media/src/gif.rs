@@ -71,9 +71,10 @@ pub fn make_gif(
     if !input.exists() {
         return Err(CutError::new(
             error_codes::FFMPEG,
-            "gif input not found",
-            format!("expected a rendered clip at {}", input.display()),
-        ));
+            "The video for the GIF was not found",
+            format!("the video file {} is missing", input.display()),
+        )
+        .with_suggested_action("Restore the video file at the reported path or export the clip again before making the GIF."));
     }
     let fps = fps.clamp(2, 50);
     let width = width.clamp(64, 1920);

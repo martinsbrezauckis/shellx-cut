@@ -37,6 +37,8 @@ export interface ShellUpdateState {
   installing: boolean
   /** False where packages update outside the app (Linux deb/rpm). */
   supported: boolean
+  agent_check_performed?: boolean
+  next_check_after?: number | null
 }
 
 const STATUSES: readonly ShellUpdateStatus[] = ['idle', 'none', 'available', 'error', 'unsupported']
@@ -69,13 +71,23 @@ export function updateButtonLabel(state: ShellUpdateState): string {
   return `Update to v${state.version ?? ''}`
 }
 
+const SAFE_UPDATE_ERRORS = new Set([
+  'Could not reach the update server.',
+  'The update server answer could not be read.',
+  'The update signature could not be checked.',
+  'The update could not be checked for an unknown reason.',
+])
+
+export function safeUpdateError(error: string | null | undefined): string {
+  return error && SAFE_UPDATE_ERRORS.has(error) ? error : 'The update could not be checked for an unknown reason.'
+}
+
 /** Presentation tone for the About status line (styling hook, not copy). */
 export type UpdateStatusTone = 'muted' | 'ok' | 'action' | 'error'
 
 /**
  * One honest status sentence per state for Settings > About. Failure states
- * name what failed (the shell forwards the underlying error text) per the
- * repo's honest-degradation contract; Linux explains its packaging instead of
+ * name what failed using bounded sentences; Linux explains its packaging instead of
  * showing dead controls.
  */
 export function describeUpdateStatus(state: ShellUpdateState | null): { tone: UpdateStatusTone; text: string } {
@@ -88,7 +100,7 @@ export function describeUpdateStatus(state: ShellUpdateState | null): { tone: Up
     case 'none':
       return { tone: 'ok', text: "You're on the latest version." }
     case 'error':
-      return { tone: 'error', text: `Update check failed: ${state.error ?? 'unknown error'}` }
+      return { tone: 'error', text: safeUpdateError(state.error) }
     case 'unsupported':
       return {
         tone: 'muted',

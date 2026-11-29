@@ -10,7 +10,7 @@
 //! receipt walks the folder once, keeps only the best name, and stops at
 //! [`MAX_RECEIPT_FOLDER_ENTRIES`] entries.
 
-use cut_core::store::{read_bounded_cache, BoundedCacheRead};
+use cut_core::store::BoundedCacheRead;
 use cut_core::{error_codes, CutError};
 use std::path::Path;
 
@@ -54,9 +54,9 @@ pub(crate) fn render_receipt_bytes(receipts: &Path, path: &Path) -> Result<Vec<u
         )
         .with_suggested_action("use a render id from the current project's receipts folder"));
     }
-    match read_bounded_cache(path, MAX_RENDER_RECEIPT_BYTES) {
-        BoundedCacheRead::Bytes(bytes) => Ok(bytes),
-        BoundedCacheRead::Oversized => Err(CutError::new(
+    match cut_core::store::read_bounded_cache_retry(path, MAX_RENDER_RECEIPT_BYTES) {
+        Ok(BoundedCacheRead::Bytes(bytes)) => Ok(bytes),
+        Ok(BoundedCacheRead::Oversized) => Err(CutError::new(
             error_codes::CONFLICT,
             format!("render receipt {name} is larger than {LIMIT_TEXT}, so it was not read"),
             format!(
@@ -64,7 +64,7 @@ pub(crate) fn render_receipt_bytes(receipts: &Path, path: &Path) -> Result<Vec<u
             ),
         )
         .with_suggested_action(delete_or_render_again(&name))),
-        BoundedCacheRead::Unavailable => Err(CutError::new(
+        Ok(BoundedCacheRead::Unavailable) => Err(CutError::new(
             error_codes::CONFLICT,
             format!(
                 "render receipt {name} is a link, a file shared with another path, or not an ordinary file, so it was not read"
@@ -72,6 +72,11 @@ pub(crate) fn render_receipt_bytes(receipts: &Path, path: &Path) -> Result<Vec<u
             "a render receipt is used only when it is an ordinary file of this project",
         )
         .with_suggested_action(delete_or_render_again(&name))),
+        Err(error) => Err(CutError::new(
+            error_codes::IO,
+            format!("render receipt {name} could not be read"),
+            error.to_string(),
+        ).with_suggested_action("Another program may be using this file. Wait a moment and try again; check access if the problem continues.")),
     }
 }
 
@@ -97,8 +102,11 @@ pub(crate) fn ensure_receipt_fits(
 
 /// Text of an earlier receipt, or `None` when it is larger than the limit,
 /// not valid text, or not an ordinary single-link file.
-pub(crate) fn earlier_receipt_text(path: &Path) -> Option<String> {
-    match read_bounded_cache(path, MAX_RENDER_RECEIPT_BYTES) {
+pub(crate) fn earlier_receipt_text(
+    path: &Path,
+    budget: &mut std::time::Duration,
+) -> Option<String> {
+    match cut_core::store::read_bounded_cache_with_budget(path, MAX_RENDER_RECEIPT_BYTES, budget) {
         BoundedCacheRead::Bytes(bytes) => String::from_utf8(bytes).ok(),
         BoundedCacheRead::Oversized | BoundedCacheRead::Unavailable => None,
     }

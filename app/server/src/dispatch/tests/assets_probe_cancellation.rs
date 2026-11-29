@@ -1,6 +1,260 @@
 //! Cancellation while the Antigravity capability probe owns its child process.
 use super::*;
 
+struct RestorePath(Option<std::ffi::OsString>);
+impl Drop for RestorePath {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn assets_generate_refuses_missing_provider_before_start() {
+    let _env = JUDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _agent_env = lock_agent_cli_env();
+    const CHILD: &str = "SHELLX_CUT_MISSING_PROVIDER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dispatch::tests::assets_probe_cancellation::assets_generate_refuses_missing_provider_before_start",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    assert!(
+        dispatch(
+            &state,
+            "project.create",
+            json!({"name":"missing-provider","dir":dir.path().join("missing-provider.cutproj")}),
+            test_actor()
+        )
+        .await
+        .ok
+    );
+    // The provider test needs the media presence gate to pass even though its
+    // private PATH deliberately contains no provider programs. These files
+    // are only checked for presence; this test does not launch media tools.
+    for stem in ["ffmpeg", "ffprobe"] {
+        std::fs::write(
+            dir.path()
+                .join(format!("{stem}{}", std::env::consts::EXE_SUFFIX)),
+            b"fixture",
+        )
+        .unwrap();
+    }
+    let _path = RestorePath(std::env::var_os("PATH"));
+    std::env::set_var("PATH", dir.path());
+    for (provider, name) in [
+        ("codex", "Codex"),
+        ("grok", "Grok"),
+        ("antigravity", "Antigravity"),
+    ] {
+        let result = dispatch(
+            &state,
+            "assets.generate",
+            json!({"prompt":"a picture","provider":provider,"kind":"image"}),
+            test_actor(),
+        )
+        .await;
+        assert!(
+            !result.ok,
+            "missing provider must be refused before a job is queued"
+        );
+        let error = result.error.unwrap();
+        assert!(error.message.contains(&format!("{name} is not installed")));
+        assert!(error.suggested_action.is_some());
+    }
+    assert!(state.jobs.list().is_empty());
+}
+
+#[tokio::test]
+async fn assets_generate_sibling_providers_report_readiness_and_failures() {
+    let _env = JUDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _agent_env = lock_agent_cli_env();
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    assert!(
+        dispatch(
+            &state,
+            "project.create",
+            json!({"name":"sibling-providers","dir":dir.path().join("sibling-providers.cutproj")}),
+            test_actor()
+        )
+        .await
+        .ok
+    );
+    for (provider, executable, name) in [
+        ("grok", "grok", "Grok"),
+        ("antigravity", "agy", "Antigravity"),
+    ] {
+        let witness = dir.path().join(format!("{provider}-started"));
+        let cli = generation_cli::FakeGenerationCli::install_as(
+            dir.path(),
+            executable,
+            generation_cli::FakeGenerationCliConfig::waiting().log_invocations(witness.clone()),
+        );
+        let command = crate::gen::provider_child_command(provider, executable).unwrap();
+        let mut report = crate::doctor::scan_minimal();
+        report.cards.push(crate::doctor::Card {
+            id: format!("judge.{provider}"), kind: "judge".into(), status: crate::doctor::CardStatus::Degraded,
+            source: None, version: None, hint: None,
+            details: json!({"chat":{"resolved":command.executable(),"authenticated":"no","ready":false}}),
+        });
+        *state.doctor.write().await = Some(report);
+        let refused = dispatch(
+            &state,
+            "assets.generate",
+            json!({"prompt":"a picture","provider":provider,"kind":"image"}),
+            test_actor(),
+        )
+        .await;
+        assert!(!refused.ok, "{provider} must be refused");
+        assert!(refused
+            .error
+            .unwrap()
+            .message
+            .contains(&format!("{name} is installed but not signed in")));
+        assert!(!witness.exists());
+        *state.doctor.write().await = None;
+        drop(cli);
+        for auth in [true, false] {
+            let witness = dir.path().join(format!("{provider}-{auth}"));
+            let config =
+                generation_cli::FakeGenerationCliConfig::waiting().log_invocations(witness.clone());
+            let _cli = generation_cli::FakeGenerationCli::install_as(
+                dir.path(),
+                executable,
+                if auth { config.auth_failure() } else { config },
+            );
+            let queued = dispatch(
+                &state,
+                "assets.generate",
+                json!({"prompt":format!("{provider}-{auth}"),"provider":provider,"kind":"image"}),
+                test_actor(),
+            )
+            .await;
+            assert!(queued.ok, "{:?}", queued.error);
+            let record = wait_job(
+                &state,
+                queued.result.as_ref().unwrap()["job_id"].as_str().unwrap(),
+                60,
+            )
+            .await;
+            let error = record.error.unwrap();
+            assert!(witness.exists(), "{provider} generation must start");
+            assert!(
+                error.message.contains(if auth {
+                    "not signed in"
+                } else {
+                    "did not create"
+                }),
+                "{}",
+                error.message
+            );
+            assert!(error.suggested_action.is_some());
+            for forbidden in ["/cache", "\\cache", "https://", "CLI tail", "diagnostic:"] {
+                assert!(!error.message.contains(forbidden), "{}", error.message);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn assets_generate_refuses_signed_out_provider_before_start() {
+    let _env = JUDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _agent_env = lock_agent_cli_env();
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name":"signed-out","dir":dir.path().join("signed-out.cutproj")}),
+        test_actor(),
+    )
+    .await;
+    assert!(created.ok);
+    let witness = dir.path().join("started");
+    let _cli = generation_cli::FakeGenerationCli::install(
+        dir.path(),
+        generation_cli::FakeGenerationCliConfig::waiting()
+            .signed_out()
+            .log_invocations(witness.clone()),
+    );
+    let result = dispatch(
+        &state,
+        "assets.generate",
+        json!({"prompt":"a picture","provider":"codex","kind":"image"}),
+        test_actor(),
+    )
+    .await;
+    assert!(
+        !result.ok,
+        "signed-out provider must be refused before a job is queued"
+    );
+    assert!(!witness.exists(), "generation command must not start");
+}
+
+#[tokio::test]
+async fn assets_generate_reports_expired_session_and_missing_output_without_raw_text() {
+    let _env = JUDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _agent_env = lock_agent_cli_env();
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    assert!(dispatch(&state, "project.create", json!({"name":"generation-failures","dir":dir.path().join("generation-failures.cutproj")}), test_actor()).await.ok);
+    for auth in [false, true] {
+        let witness = dir.path().join(if auth { "auth-run" } else { "empty-run" });
+        let config =
+            generation_cli::FakeGenerationCliConfig::waiting().log_invocations(witness.clone());
+        let _cli = generation_cli::FakeGenerationCli::install(
+            dir.path(),
+            if auth { config.auth_failure() } else { config },
+        );
+        let queued = dispatch(&state, "assets.generate", json!({"prompt":if auth { "expired" } else { "empty" },"provider":"codex","kind":"image"}), test_actor()).await;
+        assert!(queued.ok, "{:?}", queued.error);
+        let record = wait_job(
+            &state,
+            queued.result.as_ref().unwrap()["job_id"].as_str().unwrap(),
+            60,
+        )
+        .await;
+        let error = record.error.unwrap();
+        assert!(witness.exists(), "generation command must have run");
+        if auth {
+            assert!(error.message.contains("not signed in"), "{}", error.message);
+            assert!(error
+                .suggested_action
+                .as_deref()
+                .unwrap()
+                .contains("codex login"));
+        } else {
+            assert!(
+                error.message.contains("did not create"),
+                "{}",
+                error.message
+            );
+            assert!(error
+                .suggested_action
+                .as_deref()
+                .unwrap()
+                .contains("Try again"));
+        }
+        for forbidden in ["/cache", "\\cache", "https://", "CLI tail"] {
+            assert!(!error.message.contains(forbidden), "{}", error.message);
+        }
+    }
+}
+
 #[tokio::test]
 async fn assets_generate_cancel_during_capability_probe_preserves_user_outcome() {
     let _env = JUDGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

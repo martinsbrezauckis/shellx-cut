@@ -32,8 +32,12 @@ export interface HealthRow {
   id: 'journal' | 'media' | 'cache' | 'jobs' | 'capture' | 'toolchain'
   label: string
   state: HealthState
+  /** One plain sentence a first-time user understands, with the number kept. Always made by the page. */
   summary: string
+  /** A second plain sentence made by the page (what happens next, what it means). */
   detail?: string
+  /** The engine's own words for this row, when it sent any: shown only under the row's "Details". */
+  engineText?: string
   action: HealthAction
 }
 
@@ -132,82 +136,84 @@ function labelledReasons(jobs: JobRecord[]): string {
   return [...reasons].map((reason) => reason!.replaceAll('_', ' ')).join(', ')
 }
 
-/** Plain replay-cost summary from already-verified project.health facts. */
+/** What reopening costs, in plain words (the saved steps are the journal's durable records). */
 export function journalReplaySummary(health: AggregatedProjectHealth): string {
   const records = health.journal.log_records ?? 0
-  const cache = health.journal.cache === 'rebuilt'
-    ? 'The project cache was rebuilt from durable history.'
-    : 'The project cache matches durable history.'
+  const rebuilt = health.journal.cache === 'rebuilt' ? 'Cut rebuilt its quick-open copy from your saved steps. ' : ''
   const snapshot = health.journal.snapshot
   if (snapshot.status === 'verified') {
     const covered = Math.min(records, Math.max(0, snapshot.prefix_ops ?? 0))
     const replay = Math.max(0, records - covered)
-    return `${cache} A verified snapshot covers ${covered} record${plural(covered)}; ${replay} newer record${plural(replay)} will replay on reopen.`
+    return `${rebuilt}Reopening starts from a checkpoint that covers ${covered} saved step${plural(covered)} and applies the ${replay} newer one${plural(replay)}.`
   }
   if (snapshot.status === 'rejected') {
-    return `${cache} The prior snapshot was rejected, so all ${records} durable record${plural(records)} will replay on reopen.`
+    return `${rebuilt}The last checkpoint could not be used, so reopening applies all ${records} saved step${plural(records)}.`
   }
-  return `${cache} No replay snapshot is stored, so all ${records} durable record${plural(records)} will replay on reopen.`
+  return `${rebuilt}Reopening applies all ${records} saved step${plural(records)}.`
 }
 
 function journalRow(projectHealth: AggregatedProjectHealth | null, hasProject: boolean, scanFailed: boolean): HealthRow {
-  if (!hasProject) return unsupported('journal', 'Edit journal', 'Open a project to inspect its durable journal.')
-  if (scanFailed) return attention('journal', 'Edit journal', 'The health check did not complete. Check again; close and reopen the project if its journal changed.')
-  if (!projectHealth) return checking('journal', 'Edit journal', 'Checking journal identity and recovery evidence…')
+  if (!hasProject) return unsupported('journal', 'Edit history', 'Open a project to check its edit history.')
+  if (scanFailed) return attention('journal', 'Edit history', 'The check did not finish. Check again; if it keeps failing, close and reopen the project.')
+  if (!projectHealth) return checking('journal', 'Edit history', 'Checking your edit history…')
   const { journal } = projectHealth
   const replay = journalReplaySummary(projectHealth)
+  const engine = journal.notices.map((notice) => notice.message).join(' ') || undefined
+  const steps = journal.log_records ?? 0
   if (journal.status === 'verified') {
     return {
       id: 'journal',
-      label: 'Edit journal',
+      label: 'Edit history',
       state: 'healthy',
-      summary: `${journal.log_records ?? 0} durable records verified.`,
+      summary: `Your edit history is safe: ${steps} saved step${plural(steps)} checked.`,
       detail: replay,
       action: null,
     }
   }
-  if (journal.status === 'recovered') return recoverable('journal', 'Edit journal', 'Recovery evidence was recorded; review the notice before continuing.', `${journal.notices.map((notice) => notice.message).join(' ')} ${replay}`.trim())
-  return attention('journal', 'Edit journal', 'Journal identity is not current. Close and reopen the project before relying on it.', journal.notices.map((notice) => notice.message).join(' '))
+  if (journal.status === 'recovered') return recoverable('journal', 'Edit history', 'This project was repaired after an interruption. Your saved steps are intact.', replay, null, engine)
+  return attention('journal', 'Edit history', 'This project changed since it was opened. Close and reopen it before you rely on this check.', undefined, null, engine)
 }
 
 function mediaRow(projectHealth: AggregatedProjectHealth | null, hasProject: boolean, scanFailed: boolean): HealthRow {
-  if (!hasProject) return unsupported('media', 'Media, proxy & filmstrip', 'Open a project to verify registered media.')
-  if (scanFailed) return attention('media', 'Media, proxy & filmstrip', 'The revision-bound media check did not complete. Check again from the first page.', undefined, 'assets')
-  if (!projectHealth) return checking('media', 'Media, proxy & filmstrip', 'Checking registered media…', 'assets')
+  if (!hasProject) return unsupported('media', 'Media, proxy & filmstrip', 'Open a project to check its media.')
+  if (scanFailed) return attention('media', 'Media, proxy & filmstrip', 'The media check did not finish. Check again.', undefined, 'assets')
+  if (!projectHealth) return checking('media', 'Media, proxy & filmstrip', 'Checking your media…', 'assets')
   const { media } = projectHealth
-  if (media.status === 'unavailable') return attention('media', 'Media, proxy & filmstrip', 'Project membership is not current. Reopen before checking media.', undefined, 'assets')
-  if (!projectHealth.complete) return checking('media', 'Media, proxy & filmstrip', `Checking ${media.checked_count} of ${media.asset_count} registered assets…`, 'assets')
-  if (media.page.offline > 0) return recoverable('media', 'Media, proxy & filmstrip', `${media.page.offline} source file${plural(media.page.offline)} offline.`, undefined, 'assets')
+  if (media.status === 'unavailable') return attention('media', 'Media, proxy & filmstrip', 'The project changed during the check. Reopen it, then check again.', undefined, 'assets')
+  if (!projectHealth.complete) return checking('media', 'Media, proxy & filmstrip', `Checking ${media.checked_count} of ${media.asset_count} media files…`, 'assets')
+  if (media.page.offline > 0) return recoverable('media', 'Media, proxy & filmstrip', `${media.page.offline} media file${plural(media.page.offline)} cannot be found.`, 'Open Assets to find the original again.', 'assets')
   const missing = media.page.proxy_missing + media.page.filmstrip_missing
-  if (missing > 0) return recoverable('media', 'Media, proxy & filmstrip', `${missing} recorded derived file${plural(missing)} missing.`, 'Open Assets to inspect or relink source media; no repair runs here.', 'assets')
+  if (missing > 0) return recoverable('media', 'Media, proxy & filmstrip', `${missing} preview file${plural(missing)} (proxy or filmstrip) ${missing === 1 ? 'is' : 'are'} missing.`, 'Open Assets to make them again. Nothing is changed from here.', 'assets')
   const unreported = media.page.proxy_not_recorded + media.page.filmstrip_not_recorded
-  if (unreported > 0) return attention('media', 'Media, proxy & filmstrip', `${unreported} derived state${plural(unreported)} not recorded.`, 'This does not infer a pending job or a failed generation.', 'assets')
-  return healthy('media', 'Media, proxy & filmstrip', `${media.asset_count} registered asset${plural(media.asset_count)} verified.`, 'assets')
+  if (unreported > 0) return attention('media', 'Media, proxy & filmstrip', `${unreported} preview file${plural(unreported)} (proxy or filmstrip) not made yet.`, 'This is not an error: nothing is waiting and nothing has failed.', 'assets')
+  return healthy('media', 'Media, proxy & filmstrip', `${media.asset_count} media file${plural(media.asset_count)} checked: all found.`, 'assets')
 }
 
 function jobsRow(jobsList: JobsListResult | null, scanFailed: boolean): HealthRow {
-  if (scanFailed) return attention('jobs', 'Background jobs', 'The job status check did not complete. Check again before relying on recovery notices.')
-  if (!jobsList) return checking('jobs', 'Background jobs', 'Checking persisted jobs and recovery notices…')
+  if (scanFailed) return attention('jobs', 'Background jobs', 'The check of background jobs did not finish. Check again.')
+  if (!jobsList) return checking('jobs', 'Background jobs', 'Checking background jobs…')
   const notices = jobsList.persistence_notices ?? []
-  if (notices.length > 0) return recoverable('jobs', 'Background jobs', `${notices.length} corrupt job record${plural(notices.length)} quarantined.`, notices.map((notice) => notice.message).join(' '))
+  if (notices.length > 0) return recoverable('jobs', 'Background jobs', `${notices.length} record${plural(notices.length)} of past jobs need${notices.length === 1 ? 's' : ''} attention.`, 'The jobs you can see are not affected.', null, notices.map((notice) => notice.message).join(' '))
   const active = countJobs(jobsList.jobs, 'queued') + countJobs(jobsList.jobs, 'running')
   if (active > 0) return activeRecovery('jobs', 'Background jobs', `${active} background job${plural(active)} active.`)
   const failed = jobsList.jobs.filter((job) => job.state === 'failed')
   const trueFailures = failed.filter((job) => job.outcome_reason === 'true_failure')
-  if (trueFailures.length > 0) return unrecoverable('jobs', 'Background jobs', `${trueFailures.length} job${plural(trueFailures.length)} ended in a true failure.`, 'Inspect the job error before choosing a retry.')
-  if (failed.length > 0) return attention('jobs', 'Background jobs', `${failed.length} terminal job${plural(failed.length)} did not complete normally.`, labelledReasons(failed) || 'Legacy records did not report a terminal reason.')
+  if (trueFailures.length > 0) return unrecoverable('jobs', 'Background jobs', `${trueFailures.length} job${plural(trueFailures.length)} failed.`, 'Look at why it failed before you try it again.')
+  if (failed.length > 0) return attention('jobs', 'Background jobs', `${failed.length} job${plural(failed.length)} did not finish.`, 'You can retry them below.', null, labelledReasons(failed) || undefined)
   // Exports written but not passing their own checks: listed with the reason.
   const withProblems = jobsList.jobs.filter(finishedWithProblems)
   if (withProblems.length > 0) {
     const failedItems = withProblems.filter((job) => job.outcome_reason === 'items_failed').length
     const summary = failedItems === withProblems.length
       ? `${failedItems} batch export${plural(failedItems)} finished with failed items.`
-      : failedItems === 0
+      : failedItems === 0 && withProblems.every((job) => job.kind === 'render' || job.kind === 'render_queue')
         ? `${withProblems.length} export${plural(withProblems.length)} finished with problems: written, but not passing ${withProblems.length === 1 ? 'its' : 'their'} checks.`
+        : failedItems === 0
+          ? `${withProblems.length} background job${plural(withProblems.length)} finished with problems.`
         : `${withProblems.length} exports finished with problems or failed items.`
-    return attention('jobs', 'Background jobs', summary, withProblems.map(problemsText).join(' '))
+    return attention('jobs', 'Background jobs', summary, undefined, null, withProblems.map(problemsText).join(' '))
   }
-  return healthy('jobs', 'Background jobs', 'No active jobs or persistence notices.')
+  return healthy('jobs', 'Background jobs', 'No job is running and none needs attention.')
 }
 
 function captureRow(input: {
@@ -217,11 +223,11 @@ function captureRow(input: {
   recovery: CaptureRecoveryInventory | null
   recoveryFailed: boolean
 }): HealthRow {
-  if (!input.hasProject) return unsupported('capture', 'Capture', 'Open a project to read capture recovery reported by this check.', undefined, 'recording')
+  if (!input.hasProject) return unsupported('capture', 'Capture', 'Open a project to check its recordings.', undefined, 'recording')
   if (input.doctorFailed || input.recoveryFailed) {
-    return attention('capture', 'Capture', 'The capture recovery check did not complete. Check again before relying on it.', undefined, 'recording')
+    return attention('capture', 'Capture', 'The recording check did not finish. Check again.', undefined, 'recording')
   }
-  if (!input.doctor || !input.recovery) return checking('capture', 'Capture', 'Checking capture readiness and recovery reported by this check…', 'recording')
+  if (!input.doctor || !input.recovery) return checking('capture', 'Capture', 'Checking your recordings…', 'recording')
   if (!input.doctor.ready && input.doctor.screen_check === 'not_checked') {
     return { id: 'capture', label: 'Capture', state: 'not-checked', summary: 'Screen capture is not checked yet. Check it here, or it is checked when you start a recording.', action: 'check-capture' }
   }
@@ -232,9 +238,10 @@ function captureRow(input: {
     return attention(
       'capture',
       'Capture',
-      'Capture readiness is not verified on this machine.',
-      input.doctor.cards.filter((card) => card.status !== 'ok').map((card) => card.detail).join(' '),
+      'Recording is not ready on this computer.',
+      'Open Record to see what is missing.',
       'recording',
+      input.doctor.cards.filter((card) => card.status !== 'ok').map((card) => card.detail).join(' ') || undefined,
     )
   }
   // Person-facing words; the snake-case states stay in the engine contract.
@@ -278,22 +285,24 @@ function captureRow(input: {
     id: 'capture',
     label: 'Capture',
     state: 'healthy',
-    summary: `${input.recovery.captures.length} complete capture recovery record${plural(input.recovery.captures.length)} reported in this check.`,
+    summary: input.recovery.captures.length === 0
+      ? 'No recording needs recovery.'
+      : `${input.recovery.captures.length} recording${plural(input.recovery.captures.length)} checked; none needs recovery.`,
     detail: audioPacketReceipts > 0
-      ? `System audio timing was recorded for ${audioPacketReceipts} capture${plural(audioPacketReceipts)} in this project.`
+      ? `System audio timing was saved for ${audioPacketReceipts} recording${plural(audioPacketReceipts)} in this project.`
       : undefined,
     action: 'recording',
   }
 }
 
 function toolchainRow(report: DoctorReport | null, scanFailed: boolean): HealthRow {
-  if (scanFailed) return attention('toolchain', 'Toolchain', 'The local tool check did not complete. Check again before relying on it.', undefined, 'toolchain')
-  if (!report) return checking('toolchain', 'Toolchain', 'Checking local tools…', 'toolchain')
+  if (scanFailed) return attention('toolchain', 'Toolchain', 'The tool check did not finish. Check again.', undefined, 'toolchain')
+  if (!report) return checking('toolchain', 'Toolchain', 'Checking the tools Cut uses…', 'toolchain')
   const missing = report.cards.filter((card) => card.status === 'missing')
-  if (missing.length > 0) return recoverable('toolchain', 'Toolchain', `${missing.length} required or optional tool${plural(missing.length)} missing.`, missing.map(toolchainCardHint).join(' '), 'toolchain')
+  if (missing.length > 0) return recoverable('toolchain', 'Toolchain', `${missing.length} tool${plural(missing.length)} Cut uses ${missing.length === 1 ? 'is' : 'are'} missing.`, missing.map(toolchainCardHint).join(' '), 'toolchain')
   const notHealthy = report.cards.filter((card) => card.status !== 'ok')
-  if (notHealthy.length > 0) return attention('toolchain', 'Toolchain', `${notHealthy.length} tool check${plural(notHealthy.length)} needs attention.`, notHealthy.map(toolchainCardHint).join(' '), 'toolchain')
-  return healthy('toolchain', 'Toolchain', 'Local tool checks passed.', 'toolchain')
+  if (notHealthy.length > 0) return attention('toolchain', 'Toolchain', `${notHealthy.length} tool${plural(notHealthy.length)} ${notHealthy.length === 1 ? 'needs' : 'need'} attention.`, notHealthy.map(toolchainCardHint).join(' '), 'toolchain')
+  return healthy('toolchain', 'Toolchain', 'All the tools Cut uses were found.', 'toolchain')
 }
 
 export function healthRecoveryRows(input: {
@@ -328,10 +337,10 @@ export function healthRecoveryRows(input: {
 function plural(count: number): string { return count === 1 ? '' : 's' }
 function healthy(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'healthy', summary, action } }
 function checking(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'checking', summary, action } }
-function attention(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return attentionRow(id, label, summary, detail, action) }
-function attentionRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return { id, label, state: 'attention', summary, detail, action } }
-function recoverable(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return recoverableRow(id, label, summary, detail, action) }
-function recoverableRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return { id, label, state: 'recoverable', summary, detail, action } }
+function attention(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return attentionRow(id, label, summary, detail, action, engineText) }
+function attentionRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'attention', summary, detail, action, ...(engineText ? { engineText } : {}) } }
+function recoverable(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return recoverableRow(id, label, summary, detail, action, engineText) }
+function recoverableRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'recoverable', summary, detail, action, ...(engineText ? { engineText } : {}) } }
 function activeRecovery(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'active-recovery', summary, action } }
 function unrecoverable(id: HealthRow['id'], label: string, summary: string, detail?: string): HealthRow { return { id, label, state: 'unrecoverable', summary, detail, action: null } }
 function unsupported(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return { id, label, state: 'unsupported', summary, detail, action } }

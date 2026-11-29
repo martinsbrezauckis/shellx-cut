@@ -128,7 +128,7 @@ impl JobRetry {
             }
             JobOutcome::Cancelled => {
                 self.eligible = false;
-                self.reason = Some("cancelled jobs are not retried automatically".into());
+                self.reason = Some("canceled jobs are not retried automatically".into());
             }
             JobOutcome::Succeeded | JobOutcome::Partial | JobOutcome::Superseded => {
                 self.eligible = false;
@@ -218,8 +218,8 @@ impl JobManager {
             CutError::new(
                 cut_core::error_codes::CONFLICT,
                 "retry requires an attached project job store",
-                "open the project and restore its durable job history before retrying",
-            )
+                "no project job history is attached to this session",
+            ).with_suggested_action("Open the project that owns this job with project.open, then call jobs.retry again.")
         })?;
 
         inner.next_seq += 1;
@@ -242,13 +242,14 @@ impl JobManager {
             result: None,
             error: None,
             persistence_error: None,
+            rationale: None,
         };
         persist(&dir.join(format!("{}.json", child.job_id)), &child).map_err(|error| {
             CutError::new(
                 cut_core::error_codes::IO,
                 format!("could not persist retry job '{}': {error}", child.job_id),
-                "retry was not admitted; resolve project storage and try again",
-            )
+                format!("the retry job could not be saved in project job history: {error}"),
+            ).with_suggested_action("Check free space and write access for the open project, then call jobs.retry again.")
         })?;
         if let Some(project_dir) = dir.parent() {
             super::interrupted::note_started(project_dir, &child.job_id, &child.kind);
@@ -285,21 +286,25 @@ impl JobManager {
             CutError::new(
                 cut_core::error_codes::NOT_FOUND,
                 format!("job '{source_job_id}' was not found"),
-                "refresh jobs.list and select an existing failed export",
-            )
+                "the job id is absent from the current project's job history",
+            ).with_suggested_action("Call jobs.list for the open project and pass an eligible failed screen_record.export or verify.rerun job_id to jobs.retry.")
         })?;
         let retry = source.retry.as_ref().ok_or_else(|| {
             CutError::new(
                 cut_core::error_codes::CONFLICT,
-                format!("job '{source_job_id}' has no retry descriptor"),
-                "only jobs with an engine-owned retry descriptor can be retried",
+                format!("job '{source_job_id}' cannot be retried"),
+                "this job has no saved retry details",
             )
+            .with_suggested_action("Start the work again from its original settings.")
         })?;
         if source.persistence_error.is_some() {
             return Err(CutError::new(
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' has an unresolved persistence error"),
-                "resolve project storage and restart the server before retrying this job",
+                "the job has an unresolved error saving its history",
+            )
+            .with_suggested_action(
+                "Check project storage and write access, restart Cut, then retry the job.",
             ));
         }
         if !matches!(source.state, JobState::Failed) || !retry.eligible {
@@ -307,23 +312,23 @@ impl JobManager {
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' is not eligible for retry"),
                 retry.reason.clone().unwrap_or_else(|| {
-                    "only failed jobs with an engine-owned retry descriptor can be retried".into()
+                    "the job is not a failed job available for retry".into()
                 }),
-            ));
+            ).with_suggested_action("Check the job status and start the work again from its original settings if needed."));
         }
         if !retry.descriptor_matches_kind(&source.kind) {
             return Err(CutError::new(
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' has a retry descriptor for another job owner"),
-                "start a new job; this persisted retry recipe is not safe to replay",
-            ));
+                "the saved retry details belong to a different kind of job",
+            ).with_suggested_action("Start a new screen_record.export or verify.rerun from the original settings instead of calling jobs.retry on this job."));
         }
         if retry.attempt == u32::MAX {
             return Err(CutError::new(
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' reached the maximum retry attempt"),
-                "start a new job; this retry lineage cannot be extended safely",
-            ));
+                "this job's retry count reached the supported limit",
+            ).with_suggested_action("Start a new screen_record.export or verify.rerun from the original settings instead of retrying this job again."));
         }
         if inner.jobs.values().any(|record| {
             record
@@ -335,8 +340,8 @@ impl JobManager {
             return Err(CutError::new(
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' already has a retry child"),
-                "refresh jobs.status to inspect the admitted retry attempt",
-            ));
+                "a retry was already started for this job",
+            ).with_suggested_action("Call jobs.status for the retry child shown by jobs.list, and wait for it instead of creating another retry."));
         }
         Ok(source)
     }
@@ -482,9 +487,11 @@ mod tests {
                 .unwrap()
                 .persistence_error = Some("disk full".into());
         }
+        let error = mgr.retry_candidate(&parent.job_id).unwrap_err();
+        assert_eq!(error.code, cut_core::error_codes::CONFLICT);
         assert_eq!(
-            mgr.retry_candidate(&parent.job_id).unwrap_err().code,
-            cut_core::error_codes::CONFLICT
+            error.suggested_action.as_deref(),
+            Some("Check project storage and write access, restart Cut, then retry the job.")
         );
         {
             let mut inner = mgr.lock_inner();

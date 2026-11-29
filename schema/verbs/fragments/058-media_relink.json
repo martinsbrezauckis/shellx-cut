@@ -44,7 +44,7 @@
           "rationale": { "type": "string" }
         }
       },
-      "result": "shellx-cut/media-relink-receipt/1 immutable result: {schema,immutable,project_identity,pre_revision,post_revision,plan_hash,grouped_op_id,assets:[{asset,expected_hash,chosen,disposition:'relinked'}]} — generic shellx-cut/mutation-request/1 receipt is atomically persisted per request_id",
+      "result": "shellx-cut/media-relink-receipt/1 immutable result: {schema,immutable,project_identity,pre_revision,post_revision,plan_hash,grouped_op_id,content_changed:false,locked_tracks_affected:[{id,name,clip_count}],locked_tracks_affected_more:count,assets:[{asset,expected_hash,chosen,disposition:'relinked'}]} (at most 200 tracks; ids are project data; names are cleaned; more is the omitted track count) — generic shellx-cut/mutation-request/1 receipt is atomically persisted per request_id",
       "behavior": {
         "mutation_class": "asset_metadata",
         "side_effects": { "filesystem": true, "process": true, "network": false, "ui": false },

@@ -93,12 +93,14 @@ pub(super) fn cache_root(project_dir: &Path, kind: CacheKind) -> Result<PathBuf,
         cache_error(
             "cache ownership cannot be verified",
             "the open project directory is unavailable",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if project_meta.file_type().is_symlink() || !project_meta.is_dir() {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the open project directory is not a plain directory",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let root = project_dir.join(kind.directory());
@@ -107,11 +109,13 @@ pub(super) fn cache_root(project_dir: &Path, kind: CacheKind) -> Result<PathBuf,
         Ok(_) => Err(cache_error(
             "cache ownership cannot be verified",
             "a cache root is not a plain directory",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(root),
         Err(_) => Err(cache_error(
             "cache ownership cannot be verified",
             "a cache root cannot be inspected",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )),
     }
 }
@@ -124,11 +128,13 @@ fn ledger_path(project_dir: &Path) -> Result<PathBuf, CutError> {
         Ok(_) => Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger is not a plain file",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path),
         Err(_) => Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger cannot be inspected",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )),
     }
 }
@@ -144,6 +150,7 @@ pub(super) fn read_ledger(project_dir: &Path) -> Result<OwnershipLedger, CutErro
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "the cache ownership ledger cannot be read",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     };
@@ -153,6 +160,7 @@ pub(super) fn read_ledger(project_dir: &Path) -> Result<OwnershipLedger, CutErro
             cache_error(
                 "cache ownership cannot be verified",
                 "the cache ownership ledger cannot be inspected",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?
         .len()
@@ -161,6 +169,7 @@ pub(super) fn read_ledger(project_dir: &Path) -> Result<OwnershipLedger, CutErro
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger exceeds its byte limit",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let mut bytes = Vec::new();
@@ -170,24 +179,28 @@ pub(super) fn read_ledger(project_dir: &Path) -> Result<OwnershipLedger, CutErro
             cache_error(
                 "cache ownership cannot be verified",
                 "the cache ownership ledger cannot be read",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
     if bytes.len() as u64 > MAX_OWNERSHIP_LEDGER_BYTES {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger exceeds its byte limit",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let ledger: OwnershipLedger = serde_json::from_slice(&bytes).map_err(|_| {
         cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger is malformed",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if ledger.schema != LEDGER_SCHEMA {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the cache ownership ledger schema is unknown",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(ledger)
@@ -212,18 +225,21 @@ pub(super) fn write_ledger(project_dir: &Path, ledger: &OwnershipLedger) -> Resu
         cache_error(
             "cache ownership cannot be recorded",
             "the ownership ledger could not be encoded",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if bytes.len() as u64 > MAX_OWNERSHIP_LEDGER_BYTES {
         return Err(cache_error(
             "cache ownership cannot be recorded",
             "the cache ownership ledger exceeds its byte limit",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     write_output_atomic(&path, bytes).map_err(|_| {
         cache_error(
             "cache ownership cannot be recorded",
             "the ownership ledger could not be published",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })
 }
@@ -295,6 +311,7 @@ fn flat_output_name(kind: CacheKind, asset: &str, relative: &str) -> Result<OsSt
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "the asset cache reference is not a flat recognized cache output",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     };
@@ -302,6 +319,7 @@ fn flat_output_name(kind: CacheKind, asset: &str, relative: &str) -> Result<OsSt
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the asset cache reference does not match its asset and cache kind",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(name)
@@ -323,12 +341,14 @@ fn matching_ledger_entry<'a>(
         cache_error(
             "cache ownership cannot be verified",
             "the cache output has no ownership ledger entry",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if !entry.matches(kind, asset, name) {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the cache output ownership ledger entry does not match the asset",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(entry)
@@ -339,6 +359,7 @@ pub(super) fn base_output_name(kind: CacheKind, asset: &str) -> Result<OsString,
         return Err(cache_error(
             "cache ownership cannot be verified",
             "the asset id cannot own a recognized cache output",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     Ok(match kind {
@@ -371,6 +392,7 @@ pub(super) fn rebuild_output_state(
                 return Err(cache_error(
                     "cache ownership cannot be verified",
                     "a rebuildable cache output is not a plain file",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             true
@@ -380,6 +402,7 @@ pub(super) fn rebuild_output_state(
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "a rebuildable cache output cannot be inspected",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     };
@@ -396,6 +419,7 @@ pub(super) fn rebuild_output_state(
         return Err(cache_error(
             "cache ownership cannot be verified",
             "a rebuildable cache output ownership record does not match its asset",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     if entry.is_pending() && exists && !cut_media::cache_trust::trusted(&path) {
@@ -448,12 +472,14 @@ pub(super) fn reserve_rebuild_output(
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "a rebuild reservation would replace another asset's cache output",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ));
         }
     } else if std::fs::symlink_metadata(&path).is_ok() {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "a rebuildable cache filename exists without an ownership record",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
 
@@ -485,12 +511,14 @@ pub(super) fn reserve_rebuild_output(
                 return Err(cache_error(
                     "cache ownership cannot be verified",
                     "a rebuildable cache output is not a plain file",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 ));
             }
             std::fs::remove_file(&path).map_err(|_| {
                 cache_error(
                     "cache output could not be retired for rebuild",
                     "the exact ledger-owned cache file could not be removed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?;
         }
@@ -499,6 +527,7 @@ pub(super) fn reserve_rebuild_output(
             return Err(cache_error(
                 "cache ownership cannot be verified",
                 "a rebuildable cache output cannot be inspected",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     }
@@ -528,6 +557,7 @@ pub(super) fn complete_rebuild_output(
         cache_error(
             "cache rebuild reservation is no longer current",
             "the pending ownership record disappeared before the output could be published",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if !entry.matches(kind, asset, &name_text)
@@ -538,6 +568,7 @@ pub(super) fn complete_rebuild_output(
         return Err(cache_error(
             "cache rebuild reservation is no longer current",
             "the pending ownership record changed before the output could be published",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     entry.state = "ready".into();
@@ -563,6 +594,7 @@ pub(super) fn abandon_rebuild_output(
         cache_error(
             "cache rebuild reservation is no longer current",
             "the pending ownership record disappeared before cleanup",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if !entry.matches(kind, asset, &name_text)
@@ -572,6 +604,7 @@ pub(super) fn abandon_rebuild_output(
         return Err(cache_error(
             "cache rebuild reservation is no longer current",
             "the pending ownership record changed before cleanup",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     match std::fs::symlink_metadata(&path) {
@@ -580,6 +613,7 @@ pub(super) fn abandon_rebuild_output(
                 cache_error(
                     "cache rebuild output could not be discarded",
                     "the exact pending cache file could not be removed",
+                    crate::cache_lifecycle::CACHE_NEXT_ACTION,
                 )
             })?;
         }
@@ -587,6 +621,7 @@ pub(super) fn abandon_rebuild_output(
             return Err(cache_error(
                 "cache rebuild output could not be discarded",
                 "the pending cache path is no longer a plain file",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -594,6 +629,7 @@ pub(super) fn abandon_rebuild_output(
             return Err(cache_error(
                 "cache rebuild output could not be discarded",
                 "the pending cache path cannot be inspected",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     }
@@ -610,12 +646,14 @@ pub(super) fn identity(
         cache_error(
             "cache changed while it was being verified",
             "a cache entry disappeared or cannot be inspected",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(cache_error(
             "cache ownership cannot be verified",
             "a cache entry is not a plain file",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let modified_ms = meta
@@ -627,6 +665,7 @@ pub(super) fn identity(
             cache_error(
                 "cache ownership cannot be verified",
                 "a cache entry has no usable modification time",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
     Ok(FileIdentity {
@@ -663,12 +702,14 @@ pub(super) fn record_generated_with_hash(
         cache_error(
             "cache ownership cannot be recorded",
             "a cache writer failed",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     if !valid_cache_name_for_asset(kind, asset, filename) {
         return Err(cache_error(
             "cache ownership cannot be recorded",
             "the generated cache filename does not match its asset and cache kind",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     let root = cache_root(project_dir, kind)?;
@@ -678,6 +719,7 @@ pub(super) fn record_generated_with_hash(
         cache_error(
             "cache ownership cannot be recorded",
             "the generated cache filename is not valid text",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     let mut ledger = read_ledger(project_dir)?;
@@ -687,6 +729,7 @@ pub(super) fn record_generated_with_hash(
             return Err(cache_error(
                 "cache ownership cannot be recorded",
                 "the generated cache filename already has a different ownership record",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ));
         }
     }
@@ -721,12 +764,14 @@ pub(crate) fn remove_owned_output(
         cache_error(
             "cache ownership cannot be verified",
             "the asset cache filename is not valid text",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     let entry_key = key(kind, &name).ok_or_else(|| {
         cache_error(
             "cache ownership cannot be verified",
             "the asset cache filename is not valid text",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         )
     })?;
     let root = cache_root(project_dir, kind)?;
@@ -739,6 +784,7 @@ pub(crate) fn remove_owned_output(
             return Err(cache_error(
                 "cache output could not be removed",
                 "the exact ledger-owned cache path is not a plain file",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
@@ -746,6 +792,7 @@ pub(crate) fn remove_owned_output(
             return Err(cache_error(
                 "cache output could not be removed",
                 "the exact ledger-owned cache file cannot be inspected",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             ))
         }
     };
@@ -754,6 +801,7 @@ pub(crate) fn remove_owned_output(
             cache_error(
                 "cache output could not be removed",
                 "the exact ledger-owned cache file could not be removed",
+                crate::cache_lifecycle::CACHE_NEXT_ACTION,
             )
         })?;
     } else if !ledger
@@ -764,6 +812,7 @@ pub(crate) fn remove_owned_output(
         return Err(cache_error(
             "cache output could not be removed",
             "a ready ownership record has no cache file",
+            crate::cache_lifecycle::CACHE_NEXT_ACTION,
         ));
     }
     // We already matched this record above; preserve that exactness at removal

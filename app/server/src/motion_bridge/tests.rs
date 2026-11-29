@@ -478,6 +478,15 @@ async fn dispatch_map_import_rejects_tampered_cut_receipt_and_operation_contract
     )
     .await;
     assert!(!media_result.ok, "invalid media metadata must fail closed");
+    assert_eq!(
+        media_result
+            .error
+            .as_ref()
+            .unwrap()
+            .suggested_action
+            .as_deref(),
+        Some("Correct the video size and frame rate in Motion, then render and export again.")
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let render_path = tmp.path().join("render").join("extra.png");

@@ -323,6 +323,8 @@ fn feature_words(
             "libass",
             "remove the caption clips or export them as a subtitle file",
         ),
+        FfmpegFeature::X26510Bit => ("Keep HDR export", "10-bit libx265", "export in SDR"),
+        FfmpegFeature::SvtAv110Bit => ("Keep HDR export", "10-bit libsvtav1", "export in SDR"),
         FfmpegFeature::Zscale => (
             "Color-managed export",
             "zimg",
@@ -369,6 +371,8 @@ pub fn missing_feature_error_for(
         crate::toolpath::FfmpegFeature::Vidstab => "ffmpeg_vidstab",
         crate::toolpath::FfmpegFeature::Libass => "ffmpeg_libass",
         crate::toolpath::FfmpegFeature::Zscale => "ffmpeg_zimg",
+        crate::toolpath::FfmpegFeature::X26510Bit => "ffmpeg_x265",
+        crate::toolpath::FfmpegFeature::SvtAv110Bit => "ffmpeg_svtav1",
     })
 }
 

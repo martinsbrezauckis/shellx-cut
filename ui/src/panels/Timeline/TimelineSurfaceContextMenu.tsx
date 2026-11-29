@@ -1,9 +1,11 @@
-import ContextMenuFrame from '../../components/ContextMenuFrame'
-import type { ReactNode } from 'react'
+import { ContextMenu } from '../../ds/overlays'
 import { Icon } from '../../icons'
-import type { Project, Track } from '../../lib/client'
+import type { Project } from '../../lib/client'
+import { useAvailability } from '../../lib/availability'
+import { useControl } from '../../lib/availability/Greying'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import type { LaidItem } from './layout'
+import { gapFitRule, pasteRule, rangeInRule, rangeOutRule } from './clipMenuFacts'
 import { gapFillState, type TimelineSurfaceMenuState } from './TimelineSurfaceMenuModel'
 
 interface TimelineSurfaceContextMenuProps {
@@ -17,97 +19,107 @@ interface TimelineSurfaceContextMenuProps {
   onExportRange: (range: [number, number] | null) => void
   onAddTrack: (kind: 'video' | 'audio') => void | Promise<void>
   onPasteAt: (atMs: number, trackId: string) => void
+  /** Bring media in (the empty timeline's button). Absent: the row is not drawn. */
+  onImport?: () => void
   onClose: () => void
 }
 
-function Item({ action, title, disabled, danger = false, children, onClick }: {
-  action: string
-  title: string
-  disabled?: boolean
-  danger?: boolean
-  children: ReactNode
-  onClick: () => void
-}) {
-  return <button className={`tl-ctx__item${danger ? ' tl-ctx__item--danger' : ''}`} data-cut-timeline-ctx={action} role="menuitem" disabled={disabled} title={title} aria-description={disabled ? title : undefined} onClick={onClick}>{children}</button>
-}
+const icon = (name: Parameters<typeof Icon>[0]['name']) => <Icon name={name} size={14} />
 
-function pasteState(track: Track | null, clipboardHasContent: boolean, clipboardKind: 'video' | 'audio' | null): { enabled: boolean; reason: string } {
-  if (!clipboardHasContent || !clipboardKind) return { enabled: false, reason: 'Copy or cut a clip first' }
-  if (!track) return { enabled: false, reason: 'Right-click a video or audio timeline lane to choose a paste target' }
-  if (track.kind !== clipboardKind) return { enabled: false, reason: `The copied ${clipboardKind} clip needs ${clipboardKind === 'audio' ? 'an' : 'a'} ${clipboardKind} track` }
-  if (track.locked) return { enabled: false, reason: `Unlock ${track.id} before pasting` }
-  return { enabled: true, reason: `Paste the copied ${clipboardKind} clip at this exact position on ${track.id}` }
-}
+/** Rule id or null as the conditions of one control (a true entry greys it). */
+const when = (rule: string | null): Record<string, boolean> => (rule ? { [rule]: true } : {})
 
-/** Empty-lane, gap, and locked-track menus. Media clip menus remain in their
- * own owner; this component only exposes actions valid for the resolved target. */
-export default function TimelineSurfaceContextMenu({
-  menu,
-  project,
-  allItems,
-  clipboardClipId,
-  clipboardKind,
-  durationMs,
-  onSeek,
-  onExportRange,
-  onAddTrack,
-  onPasteAt,
-  onClose,
-}: TimelineSurfaceContextMenuProps) {
-  if (menu.kind === 'empty') {
-    const canEditProject = !!project
-    const track = menu.trackId ? project?.tracks.find((candidate) => candidate.id === menu.trackId) ?? null : null
-    const paste = pasteState(track, !!clipboardClipId, clipboardKind)
-    const canSetIn = durationMs - menu.atMs >= 50
-    const canSetOut = menu.atMs >= 50
-    return <ContextMenuFrame x={menu.x} y={menu.y} menuId="data-cut-timeline-empty-menu" backdropId="data-cut-timeline-ctx-backdrop" onClose={onClose} menuAttributes={{
-      'data-cut-timeline-context-kind': 'empty',
-      'data-cut-timeline-context-track': track?.id ?? '',
-      'data-cut-timeline-context-at-ms': String(Math.round(menu.atMs)),
-    }}>
-      <span className="tl-ctx__label" aria-hidden="true">Timeline</span>
-      <Item action="empty-seek" title="Move the playhead to this exact timeline position" onClick={() => { onSeek(menu.atMs); onClose() }}><Icon name="marker" size={14} /> Seek here</Item>
-      <Item action="empty-paste" disabled={!paste.enabled} title={paste.reason} onClick={() => {
-        if (!paste.enabled || !track) return
-        onPasteAt(menu.atMs, track.id)
-        onClose()
-      }}><Icon name="paste" size={14} /> Paste copied clip here</Item>
-      <Item action="empty-marker" disabled={!canEditProject} title={canEditProject ? 'Add a marker at this exact timeline position' : 'Open a project before adding a marker'} onClick={() => { if (!canEditProject) return; void runUserVerb('edit.add_marker', { at_ms: Math.round(menu.atMs), label: `m @ ${Math.round(menu.atMs)}ms`, rationale: 'add marker from empty timeline menu' }, 'Could not add a marker.'); onClose() }}><Icon name="marker" size={14} /> Add marker here</Item>
-      <Item action="empty-mark-in" disabled={!canEditProject || !canSetIn} title={!canEditProject ? 'Open a project before setting an export range' : canSetIn ? 'Set the export range in-point here' : 'Move earlier to leave an export range after this point'} onClick={() => { if (!canEditProject) return; onExportRange([Math.round(menu.atMs), Math.round(durationMs)]); onClose() }}><Icon name="marker" size={14} /> Set export in</Item>
-      <Item action="empty-mark-out" disabled={!canEditProject || !canSetOut} title={!canEditProject ? 'Open a project before setting an export range' : canSetOut ? 'Set the export range out-point here' : 'Move later to leave an export range before this point'} onClick={() => { if (!canEditProject) return; onExportRange([0, Math.round(menu.atMs)]); onClose() }}><Icon name="marker" size={14} /> Set export out</Item>
-      <span className="tl-ctx__sep" aria-hidden="true" />
-      <Item action="empty-add-video-track" disabled={!canEditProject} title={canEditProject ? 'Add a new video or overlay track' : 'Open a project before adding a track'} onClick={() => { if (!canEditProject) return; void onAddTrack('video'); onClose() }}><Icon name="video" size={14} /> Add video track</Item>
-      <Item action="empty-add-audio-track" disabled={!canEditProject} title={canEditProject ? 'Add a new audio track' : 'Open a project before adding a track'} onClick={() => { if (!canEditProject) return; void onAddTrack('audio'); onClose() }}><Icon name="audioClip" size={14} /> Add audio track</Item>
-    </ContextMenuFrame>
-  }
-
-  if (menu.kind === 'gap') {
-    const gap = allItems.find((candidate) => candidate.id === menu.itemId && candidate.kind === 'gap') ?? null
-    const track = gap ? project?.tracks.find((candidate) => candidate.id === gap.trackId) ?? null : null
-    if (!gap || !track) return null
-    const source = clipboardClipId ? allItems.find((candidate) => candidate.id === clipboardClipId) ?? null : null
-    const fit = gapFillState(gap, track, source)
-    const paste = pasteState(track, !!clipboardClipId, clipboardKind)
-    return <ContextMenuFrame x={menu.x} y={menu.y} menuId="data-cut-gap-menu" backdropId="data-cut-timeline-ctx-backdrop" onClose={onClose} menuAttributes={{
-      'data-cut-timeline-context-kind': 'gap',
-      'data-cut-timeline-context-track': track.id,
-      'data-cut-timeline-context-at-ms': String(Math.round(gap.editorialStartMs)),
-    }}>
-      <span className="tl-ctx__label" aria-hidden="true">Gap · {Math.round(gap.durMs)}ms</span>
-      <Item action="gap-seek" title="Move the playhead to the start of this exact gap" onClick={() => { onSeek(gap.startMs); onClose() }}><Icon name="marker" size={14} /> Seek to gap start</Item>
-      <Item action="gap-paste" disabled={!paste.enabled} title={paste.reason} onClick={() => {
-        if (!paste.enabled) return
-        onPasteAt(gap.startMs, track.id)
-        onClose()
-      }}><Icon name="paste" size={14} /> Paste copied clip here</Item>
-      <Item action="gap-select-range" title="Select this exact empty span as the export range" onClick={() => { onExportRange([Math.round(gap.startMs), Math.round(gap.startMs + gap.durMs)]); onClose() }}><Icon name="fitTimeline" size={14} /> Select gap range</Item>
-      <Item action="gap-fit-clipboard" disabled={!fit.enabled} title={fit.reason} onClick={() => {
-        if (!fit.enabled || !source) return
-        void runUserVerb('edit.fit_to_fill', { track: gap.trackId, at_ms: Math.round(gap.editorialStartMs), source_clip: source.id, rationale: `fit copied ${source.id} into gap on ${gap.trackId}` }, 'Could not fit the copied clip into this gap.')
-        onClose()
-      }}><Icon name="fitTimeline" size={14} /> Fit copied clip to gap</Item>
-    </ContextMenuFrame>
-  }
-
+/** Empty-lane and gap menus. A menu FOR an empty place: only what makes sense there (GREYING.md P3, form i).
+ * Clip menus remain in their own owner; the locked-track menu is the track menu. */
+export default function TimelineSurfaceContextMenu(props: TimelineSurfaceContextMenuProps) {
+  if (props.menu.kind === 'empty') return <EmptyLaneMenu {...props} menu={props.menu} />
+  if (props.menu.kind === 'gap') return <GapMenu {...props} menu={props.menu} />
   return null
+}
+
+function EmptyLaneMenu({
+  menu, project, clipboardClipId, clipboardKind, durationMs, onSeek, onExportRange, onAddTrack, onPasteAt, onImport, onClose,
+}: TimelineSurfaceContextMenuProps & { menu: Extract<TimelineSurfaceMenuState, { kind: 'empty' }> }) {
+  const track = menu.trackId ? project?.tracks.find((candidate) => candidate.id === menu.trackId) ?? null : null
+  const desktop = useAvailability('shell.desktop')
+  const noMedia = !!project && Object.keys(project.assets ?? {}).length === 0
+  const atMs = Math.round(menu.atMs)
+  // Hooks run for every row; a row that is not drawn passes no condition, so the agent never sees a control that is not on screen.
+  const paste = useControl('timeline-menu-empty-paste', track ? when(pasteRule(track, !!clipboardClipId, clipboardKind)) : {})
+  const markIn = useControl('timeline-menu-mark-in', when(rangeInRule(menu.atMs, durationMs)))
+  const markOut = useControl('timeline-menu-mark-out', when(rangeOutRule(menu.atMs)))
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label="Timeline menu"
+    items={[
+    !!project && noMedia && !!onImport && desktop.state !== 'absent' && {
+      label: 'Import media…', icon: icon('import'), 'data-cut-timeline-ctx': 'empty-import', 'data-cut-action': 'timeline-menu-import',
+      onSelect: () => onImport?.(),
+    },
+    { label: 'Seek here', icon: icon('marker'), 'data-cut-timeline-ctx': 'empty-seek', onSelect: () => onSeek(menu.atMs) },
+    !!track && {
+      label: 'Paste copied clip here', icon: icon('paste'), 'data-cut-timeline-ctx': 'empty-paste', 'data-cut-action': 'timeline-menu-empty-paste', availability: paste,
+      onSelect: () => onPasteAt(menu.atMs, track.id),
+    },
+    !!project && {
+      label: 'Add marker here', icon: icon('marker'), 'data-cut-timeline-ctx': 'empty-marker',
+      onSelect: () => { void runUserVerb('edit.add_marker', { at_ms: atMs, label: `m @ ${atMs}ms`, rationale: 'add marker from empty timeline menu' }, 'Could not add a marker.') },
+    },
+    !!project && {
+      label: 'Set export in', icon: icon('marker'), 'data-cut-timeline-ctx': 'empty-mark-in', 'data-cut-action': 'timeline-menu-mark-in', availability: markIn,
+      onSelect: () => onExportRange([atMs, Math.round(durationMs)]),
+    },
+    !!project && {
+      label: 'Set export out', icon: icon('marker'), 'data-cut-timeline-ctx': 'empty-mark-out', 'data-cut-action': 'timeline-menu-mark-out', availability: markOut,
+      onSelect: () => onExportRange([0, atMs]),
+    },
+    { type: 'separator' },
+    !!project && { label: 'Add video track', icon: icon('video'), 'data-cut-timeline-ctx': 'empty-add-video-track', onSelect: () => { void onAddTrack('video') } },
+    !!project && { label: 'Add audio track', icon: icon('audioClip'), 'data-cut-timeline-ctx': 'empty-add-audio-track', onSelect: () => { void onAddTrack('audio') } },
+  ]}
+    onClose={() => onClose()}
+    data-cut-timeline-empty-menu=""
+    data-cut-timeline-context-kind="empty"
+    data-cut-timeline-context-track={track?.id ?? ''}
+    data-cut-timeline-context-at-ms={String(atMs)}
+  />
+}
+
+function GapMenu({
+  menu, project, allItems, clipboardClipId, clipboardKind, onSeek, onExportRange, onPasteAt, onClose,
+}: TimelineSurfaceContextMenuProps & { menu: Extract<TimelineSurfaceMenuState, { kind: 'gap' }> }) {
+  const gap = allItems.find((candidate) => candidate.id === menu.itemId && candidate.kind === 'gap') ?? null
+  const track = gap ? project?.tracks.find((candidate) => candidate.id === gap.trackId) ?? null : null
+  const source = clipboardClipId ? allItems.find((candidate) => candidate.id === clipboardClipId) ?? null : null
+  const fitRule = gap && track ? gapFitRule(gapFillState(gap, track, source), clipboardKind) : null
+  const paste = useControl('timeline-menu-gap-paste', track ? when(pasteRule(track, !!clipboardClipId, clipboardKind)) : {})
+  const fit = useControl('timeline-menu-gap-fit', when(fitRule))
+  if (!gap || !track) return null
+  return <ContextMenu
+    at={{ x: menu.x, y: menu.y }}
+    label={`Gap menu, ${Math.round(gap.durMs)} ms`}
+    items={[
+    { label: 'Seek to gap start', icon: icon('marker'), 'data-cut-timeline-ctx': 'gap-seek', onSelect: () => onSeek(gap.startMs) },
+    {
+      label: 'Paste copied clip here', icon: icon('paste'), 'data-cut-timeline-ctx': 'gap-paste', 'data-cut-action': 'timeline-menu-gap-paste', availability: paste,
+      onSelect: () => onPasteAt(gap.startMs, track.id),
+    },
+    {
+      label: 'Select gap range', icon: icon('fitTimeline'), 'data-cut-timeline-ctx': 'gap-select-range',
+      onSelect: () => onExportRange([Math.round(gap.startMs), Math.round(gap.startMs + gap.durMs)]),
+    },
+    {
+      label: 'Fit copied clip to gap', icon: icon('fitTimeline'), 'data-cut-timeline-ctx': 'gap-fit-clipboard', 'data-cut-action': 'timeline-menu-gap-fit', availability: fit,
+      onSelect: () => {
+        if (!source) return
+        void runUserVerb('edit.fit_to_fill', { track: gap.trackId, at_ms: Math.round(gap.editorialStartMs), source_clip: source.id, rationale: `fit copied ${source.id} into gap on ${gap.trackId}` }, 'Could not fit the copied clip into this gap.')
+      },
+    },
+  ]}
+    onClose={() => onClose()}
+    data-cut-gap-menu=""
+    data-cut-timeline-context-kind="gap"
+    data-cut-timeline-context-track={track.id}
+    data-cut-timeline-context-at-ms={String(Math.round(gap.editorialStartMs))}
+  />
 }

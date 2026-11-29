@@ -87,16 +87,18 @@ for (const selector of [
   'data-cut-action="speed-ramp-point"',
   'data-cut-speed-ramp-at=',
   'data-cut-speed-ramp-factor=',
+  'data-cut-action="speed-ramp-point-add"',
   'data-cut-speed-ramp-add',
+  'data-cut-action="speed-ramp-point-remove"',
   'data-cut-speed-ramp-remove=',
   'data-cut-action="speed-ramp-custom-apply"',
   'data-cut-speed-ramp-validation=',
 ]) assert.ok(editor.includes(selector), `custom curve editor exposes ${selector}`)
 assert.ok(section.includes('data-cut-action="speed-ramp-custom"'), 'Inspector exposes the compact custom-curve disclosure')
-assert.ok(section.includes("rationale: 'inspector: custom speed ramp'"), 'custom Apply is attributable in the operation log')
-assert.ok(section.includes('segments,'), 'custom Apply preserves the retained render-detail request')
-assert.ok(section.includes('!speedRampApplied'), 'the section bypass state includes a stored custom or preset ramp')
-assert.ok(section.includes('if (speedRampApplied) clearRamp()'), 'section bypass and reset clear the active ramp')
+assert.ok(section.includes("'inspector: custom speed ramp'"), 'custom Apply is attributable in the operation log')
+assert.ok(section.includes('{ points, segments }'), 'custom Apply preserves the retained render-detail request')
+assert.ok(section.includes('!speedRampApplied'), 'the section reset state includes a stored custom or preset ramp')
+assert.ok(section.includes('if (speedRampApplied && !(await clearRamp())) return'), 'section reset clears the active ramp FIRST (the engine refuses speed, reverse and freeze while a ramp is set)')
 assert.ok(editor.includes('aria-describedby="cut-speed-ramp-validation"'), 'curve inputs expose the inline validation reason')
 
 console.log('PASS arbitrary speed-ramp editor model and source contract')

@@ -1,8 +1,10 @@
 // Timeline source-reveal actions — identity-only desktop and in-app routing.
+// The facts (which source, is it offline) are returned as data; the sentences a person reads are greying rules
+// (grey/timeline.ts, grey/common.ts) chosen by clipMenuFacts.ts.
 
 import { requestSourceNavigation } from '../../app/sourceNavigation'
 import { revealRegisteredSource } from '../../lib/tauri'
-import { publishUserActionMessage } from '../../lib/userActionFeedback'
+import { publishUserActionDone, publishUserActionMessage } from '../../lib/userActionFeedback'
 import type { SourceFrameMatch } from './layout'
 
 interface SourceRevealActionsInput {
@@ -20,20 +22,20 @@ export function sourceRevealActions({
   offline,
   onClose,
 }: SourceRevealActionsInput) {
+  /** The exact registered asset of this clip, or null (a title or shape, or a source no longer in the project). */
   const sourceAssetId = allowsSourceEdits && clipAssetId && isRegistered ? clipAssetId : null
-  const sourceRevealReason = 'This clip source is no longer registered in the open project'
-  const sourceFileDisabledReason = sourceAssetId && offline ? 'Relink this source before revealing its file' : null
+  const sourceOffline = !!sourceAssetId && offline
   const revealInSurface = (destination: 'project' | 'library') => {
     if (!sourceAssetId) return
     onClose()
     requestAnimationFrame(() => requestSourceNavigation(destination, sourceAssetId))
   }
   const revealSourceFile = () => {
-    if (!sourceAssetId || sourceFileDisabledReason) return
+    if (!sourceAssetId || sourceOffline) return
     onClose()
-    void revealRegisteredSource(sourceAssetId).then((reply) => publishUserActionMessage(reply.message))
+    void revealRegisteredSource(sourceAssetId).then((reply) => (reply.status === 'revealed' ? publishUserActionDone(reply.message) : publishUserActionMessage(reply.message)))
   }
-  return { sourceAssetId, sourceRevealReason, sourceFileDisabledReason, revealInSurface, revealSourceFile }
+  return { sourceAssetId, sourceOffline, revealInSurface, revealSourceFile }
 }
 
 export function openMatchedSource(matchFrame: SourceFrameMatch | null, onClose: () => void): void {

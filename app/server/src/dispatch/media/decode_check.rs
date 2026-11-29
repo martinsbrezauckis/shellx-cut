@@ -110,6 +110,8 @@ async fn record_probe_check_error(state: &AppState, asset_id: &str, key: &str, e
             "suggested_action": error.suggested_action,
         }),
     );
+    // Safe to discard: this fails only when the asset or project is already gone
+    // (an in-memory update, no file), and the caller still reports the check's own error.
     let _ = save_probe_preservation(state, asset_id, probe).await;
 }
 

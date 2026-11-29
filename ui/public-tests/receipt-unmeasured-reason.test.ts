@@ -27,7 +27,7 @@ function receipt(reason: string | null): RenderReceipt {
 
 const missing = receiptSummary(receipt('not measured, because captions and transcription are not installed'))
 assert.equal(missing.tone, 'unmeasured', 'a render that could not be measured is not a failed render')
-assert.equal(missing.text, '4.0s · 2 unmeasured (captions and transcription are not installed)')
+assert.equal(missing.text, '4.0s · 2 unmeasured (captions and transcription were not installed at render time)')
 
 const noReason = receiptSummary(receipt(null))
 assert.equal(noReason.text, '4.0s · 2 unmeasured')

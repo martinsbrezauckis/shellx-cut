@@ -1,9 +1,9 @@
 .rec-input-warning {
-  display: block; padding: 10px 12px; border: 1px solid rgba(245, 196, 81, .3);
-  border-radius: 9px; color: #f5c451; background: rgba(245, 196, 81, .07);
-  font: var(--fs-ui-sm, 12px)/1.45 var(--sans); overflow-wrap: anywhere;
+  display: block; padding: var(--space-3) var(--space-3); border: 1px solid var(--amber-line);
+  border-radius: var(--radius-md); color: var(--amber); background: var(--amber-bg);
+  font: var(--fw-regular) var(--fs-md)/var(--lh-ui) var(--sans); overflow-wrap: anywhere;
 }
 /* Light theme: the fixed light ink takes the theme's text token. */
 [data-theme="light"] .rec-input-warning { color: var(--amber); }
 /* The recording status band above the editor is dark in both themes: there the warning keeps its light ink. */
-[data-theme="light"] .app__recording-session .rec-input-warning { color: #f5c451; }
+[data-theme="light"] .app__recording-session .rec-input-warning { color: var(--amber); }

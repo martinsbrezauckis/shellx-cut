@@ -1,3 +1,7 @@
+import { safeSystemTextOrNull } from '../lib/safeSystemText'
+import { recordHotkeyProblem, type RecordHotkeyProblem } from '../lib/recordHotkeyProblem'
+import type { ShellUpdateState } from '../lib/updateState'
+import { KEY_ACTIONS, getBinding } from '../lib/keymap'
 import { exportFolderState, type ExportFolderState, type OutputFolderStatus } from '../lib/outputFolderStatus'
 import { runningLines } from './quitQuestionModel'
 import { readEnvironmentCards, type EnvironmentCardState } from './uiEnvironmentCards'
@@ -9,6 +13,9 @@ import type { GenerateWorkspaceTab } from '../panels/GenerateTemplates'
 import type { AppDrawer } from './AppDrawerStack'
 import type { NativeDialogEntry } from '../lib/nativeDialogs'
 import type { UiNotice } from '../lib/uiNotices'
+import type { ControlEntry } from '../lib/availability/types'
+import { readPreviewMediaProblem, readPreviewView, type PreviewMediaProblemState, type PreviewViewState } from './uiPreviewState'
+export { readPreviewMediaProblem, readPreviewView, type PreviewMediaProblemState, type PreviewViewState } from './uiPreviewState'
 import type { RecordHotkeyCapability } from '../lib/tauri'
 import {
   UI_OPEN_SURFACE_IDS,
@@ -18,6 +25,7 @@ import {
 } from './uiSurfaceRegistry'
 
 export interface UiDomState {
+  theme: 'dark' | 'light'
   activeReviewTab: 'ops' | 'receipts' | 'qc' | 'scopes' | 'diff' | null
   rightBodyTab: LayoutState['rightTab'] | null
   rightBodyStatus: 'loaded' | 'loading' | 'blocked' | 'failed' | null
@@ -36,7 +44,6 @@ export interface UiDomState {
   /** The Settings tool entries on screen (uiEnvironmentCards.ts). */
   environmentCards?: EnvironmentCardState[]
 }
-
 /** The open "An export is still running" question, as visibly rendered. */
 export interface QuitQuestionState {
   message: string
@@ -44,37 +51,15 @@ export interface QuitQuestionState {
   choices: ['keep_working', 'quit_and_stop']
 }
 
-/** What the preview monitor shows, read from its rendered attributes, so an
- * agent knows what a screenshot of the preview means. */
-export interface PreviewViewState {
-  /** 'composed': the exact frame is drawn while paused (default); 'live': the person turned it off. */
-  mode: 'composed' | 'live'
-  /** composed_frame | live_preview | source_frame | none */
-  showing: string
-  /** Elements at the playhead the shown picture leaves out (titles, fades, ...). */
-  hidden_elements: string[]
-  /** File the live preview plays at the playhead; null: no live clip (gap, image). */
-  media: 'proxy' | 'original' | null
-  /** The exact frame over the paused live preview: off | waiting | pending | shown | failed. */
-  composed_frame: {
-    state: string
-    at_ms: number | null
-    reason: string | null
-    latency_ms: number | null
-    requests: number
-  } | null
-}
-
-/** What the preview monitor says it cannot show, as visibly rendered. */
-export interface PreviewMediaProblemState {
-  kind: string
-  asset_ids: string[]
-  message: string
-}
-
 export interface UiObservableState {
   schema: 'shellx-cut/ui-state/2'
   state_revision: number
+  window_visible: boolean
+  window_covered?: boolean
+  /** Additive v2 field; older clients may omit it. */
+  theme: 'dark' | 'light'
+  update?: { offered_version: string | null; checking: boolean } | null
+  keymap: { active_profile: null; changed_count: number }
   active_workspace: LayoutState['workspaceMode']
   left: { collapsed: boolean; active_tab: LayoutState['leftTab']; find_surface: LayoutState['findSurface']; generate_tab: GenerateWorkspaceTab }
   right: {
@@ -105,11 +90,22 @@ export interface UiObservableState {
     quit_question: QuitQuestionState | null
   }
   /** Additive: how the global record shortcut is registered; `reason` says why it is not. */
-  record_hotkey: { state: RecordHotkeyCapability['state'] | 'unknown'; scope: RecordHotkeyCapability['scope'] | 'unknown'; reason: string | null }
+  record_hotkey: {
+    state: RecordHotkeyCapability['state'] | 'unknown'
+    scope: RecordHotkeyCapability['scope'] | 'unknown'
+    /** The shell's own sentence, cleaned by safeSystemText: no control characters, at most 160 characters, home paths cut to their last part. */
+    reason: string | null
+    /** The same story in the page's plain words (what went wrong, what to do next, the system text when the cause is unknown), or null. */
+    problem: RecordHotkeyProblem | null
+  }
   /** Additive: where exports go as the status bar shows it (folder name only; see lib/outputFolderStatus.ts). */
   export_folder: ExportFolderState | null
   /** Additive: the person-facing notices shown right now (structured, path-free; see lib/uiNotices.ts). */
   notices: UiNotice[]
+  /** Additive: the rendered controls and groups that cannot run now, with the
+   * person's reason, the rule and the next step (lib/availability/controlRegistry.ts).
+   * Ready and hidden controls are not listed. */
+  controls: ControlEntry[]
   open_surface_ids: string[]
   available_surface_ids: string[]
   agent_openable_surface_ids: string[]
@@ -118,9 +114,9 @@ export interface UiObservableState {
   export_range?: [number, number]
   project: { open: boolean; name?: string; active_sequence?: string }
 }
-
 export interface UiStateSource {
   revision: number
+  updateSnapshot?: ShellUpdateState | null
   layout: LayoutState
   generateTab: GenerateWorkspaceTab
   wizardOpen: boolean
@@ -138,6 +134,7 @@ export interface UiStateSource {
   recordHotkey?: RecordHotkeyCapability | null
   notices?: readonly UiNotice[]
   exportFolder?: OutputFolderStatus | null
+  controls?: readonly ControlEntry[]
 }
 
 function actionIsOpen(action: UiSurfaceAction, state: UiStateSource): boolean {
@@ -184,6 +181,10 @@ export function surfaceIsOpen(surface: UiSurfaceDefinition, state: UiStateSource
   return surface.action ? actionIsOpen(surface.action, state) : state.dom.dialogs.includes(surface.id)
 }
 
+export function resolveWindowVisibility(pageVisible: boolean, nativeVisible: boolean | null): boolean {
+  return nativeVisible ?? pageVisible
+}
+
 export function createUiObservableState(source: UiStateSource): UiObservableState {
   const openSurfaceIds = UI_SURFACES
     .filter((entry) => surfaceIsOpen(entry, source))
@@ -192,6 +193,10 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
   return {
     schema: 'shellx-cut/ui-state/2',
     state_revision: source.revision,
+    window_visible: typeof document === 'undefined' || document.visibilityState === 'visible',
+    theme: source.dom.theme,
+    update: source.updateSnapshot ? { offered_version: source.updateSnapshot.status === 'available' ? safeSystemTextOrNull(source.updateSnapshot.version, 64) : null, checking: source.updateSnapshot.checking } : null,
+    keymap: { active_profile: null, changed_count: KEY_ACTIONS.filter((action) => getBinding(action.id) !== action.def).length },
     active_workspace: source.layout.workspaceMode,
     left: {
       collapsed: source.layout.leftCollapsed,
@@ -224,10 +229,12 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
     record_hotkey: {
       state: source.recordHotkey?.state ?? 'unknown',
       scope: source.recordHotkey?.scope ?? 'unknown',
-      reason: source.recordHotkey?.reason ?? null,
+      reason: safeSystemTextOrNull(source.recordHotkey?.reason),
+      problem: recordHotkeyProblem(source.recordHotkey),
     },
     export_folder: exportFolderState(source.exportFolder),
     notices: (source.notices ?? []).map((entry) => ({ ...entry })),
+    controls: (source.controls ?? []).map((entry) => ({ ...entry, ...(entry.next ? { next: { ...entry.next } } : {}) })),
     open_surface_ids: openSurfaceIds,
     available_surface_ids: UI_SURFACES.map((entry) => entry.id),
     agent_openable_surface_ids: [...UI_OPEN_SURFACE_IDS],
@@ -242,7 +249,7 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
   }
 }
 
-type UiDomDocument = Pick<Document, 'querySelector'> & {
+export type UiDomDocument = Pick<Document, 'querySelector'> & {
   documentElement?: Pick<HTMLElement, 'dataset'> | null
 }
 
@@ -262,23 +269,6 @@ export function readRenderedUiSourceContentManifest(documentRef: UiDomDocument =
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : null
 }
 
-/** The monitor's media-problem notice, read from what is rendered. */
-export function readPreviewMediaProblem(documentRef: UiDomDocument = document): PreviewMediaProblemState | null {
-  const notice = documentRef.querySelector<HTMLElement>('[data-cut-preview-media-problem]')
-  const kind = notice?.dataset.cutPreviewMediaProblem?.trim()
-  if (!notice || !kind) return null
-  const assets = notice.dataset.cutPreviewMediaAssets?.trim()
-  const text = (selector: string) => (notice.querySelector?.(selector)?.textContent ?? '').replace(/\s+/g, ' ').trim()
-  const title = text('[data-cut-preview-media-problem-title]')
-  const detail = text('[data-cut-preview-media-problem-detail]')
-  return {
-    kind,
-    asset_ids: assets ? assets.split(/\s+/) : [],
-    // Title and detail are separate blocks on screen; keep them apart here too.
-    message: title && detail ? `${title}. ${detail}` : (notice.textContent ?? '').replace(/\s+/g, ' ').trim(),
-  }
-}
-
 /** The close-time export question, read from what is rendered. */
 export function readQuitQuestion(documentRef: UiDomDocument = document): QuitQuestionState | null {
   const dialog = documentRef.querySelector<HTMLElement>('[data-cut-quit-question]')
@@ -289,31 +279,6 @@ export function readQuitQuestion(documentRef: UiDomDocument = document): QuitQue
     message: dialog.dataset.cutQuitQuestionMessage?.trim() ?? '',
     running,
     choices: ['keep_working', 'quit_and_stop'],
-  }
-}
-
-const numberAttr = (value: string | undefined): number | null =>
-  value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
-
-/** The preview monitor's mode and what it shows, read from what is rendered. */
-export function readPreviewView(documentRef: UiDomDocument = document): PreviewViewState | null {
-  const root = documentRef.querySelector<HTMLElement>('[data-cut-panel="preview"][data-cut-preview-mode]')
-  const mode = root?.dataset.cutPreviewMode
-  if (!root || (mode !== 'composed' && mode !== 'live')) return null
-  const hidden = root.dataset.cutPreviewHidden?.trim()
-  const frame = documentRef.querySelector<HTMLElement>('[data-cut-composed-frame-state]')
-  return {
-    mode,
-    showing: root.dataset.cutPreviewShowing ?? 'none',
-    hidden_elements: hidden ? hidden.split(/\s+/) : [],
-    media: root.dataset.cutPreviewMedia === 'proxy' || root.dataset.cutPreviewMedia === 'original' ? root.dataset.cutPreviewMedia : null,
-    composed_frame: frame ? {
-      state: frame.dataset.cutComposedFrameState ?? 'off',
-      at_ms: numberAttr(frame.dataset.cutComposedFrameAt),
-      reason: frame.dataset.cutComposedFrameError ?? null,
-      latency_ms: numberAttr(frame.dataset.cutComposedFrameLatency),
-      requests: numberAttr(frame.dataset.cutComposedFrameRequests) ?? 0,
-    } : null,
   }
 }
 
@@ -332,6 +297,7 @@ export function readUiDomState(documentRef: UiDomDocument = document): UiDomStat
           : 'loading'
     : null
   return {
+    theme: documentRef.documentElement?.dataset.theme === 'light' ? 'light' : 'dark',
     activeReviewTab,
     rightBodyTab: rightTab === 'properties' || rightTab === 'color' || rightTab === 'audio' || rightTab === 'chat'
       ? rightTab : null,

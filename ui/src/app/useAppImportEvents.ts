@@ -3,7 +3,7 @@ import { callVerb, type Project } from '../lib/client'
 import { getGenerateProxies } from '../lib/proxyPref'
 import { availabilitySentence, useAvailability } from '../lib/availability'
 import { pickMedia } from '../lib/tauri'
-import { publishUserActionFailure, publishUserActionMessage, TOOL_MISSING } from '../lib/userActionFeedback'
+import { publishUserActionFailure, publishUserActionHint, TOOL_MISSING } from '../lib/userActionFeedback'
 import type { LayoutState } from '../layout/useLayout'
 
 interface AppImportEventsArgs {
@@ -25,11 +25,11 @@ export function useAppImportEvents({ project, onChanged, setLayout }: AppImportE
     const onOpenImport = async () => {
       openAssets()
       if (importAvailability.state === 'absent') {
-        publishUserActionMessage(availabilitySentence('shell.desktop'))
+        publishUserActionHint(availabilitySentence('shell.desktop'))
         return
       }
       if (!projectRef.current) {
-        publishUserActionMessage('Create a project in Projects to begin.')
+        publishUserActionHint('Create a project in Projects to begin.')
         return
       }
       const paths = (await pickMedia()).map((p) => p.trim()).filter(Boolean)

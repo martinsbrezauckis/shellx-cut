@@ -123,8 +123,9 @@ fn split_target(out: &Path) -> Result<(&Path, &std::ffi::OsStr), CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("output path has no file name: {}", out.display()),
-            "an export target must name a file inside a directory",
+            "the chosen output path does not name a file",
         )
+        .with_suggested_action("Choose an output folder and provide a file name for the export.")
     })?;
     let parent = out.parent().unwrap_or_else(|| Path::new(""));
     Ok((parent, target_name))

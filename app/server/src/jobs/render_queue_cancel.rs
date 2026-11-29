@@ -79,12 +79,12 @@ pub(super) fn cancel_pending(
         "job_cancel_pending",
         format!("job '{job_id}' was told to stop and is still ending its current step"),
         format!(
-            "its worker did not end within {} s; it starts nothing new and the job is recorded as cancelled as soon as that step ends.{step}",
+            "its worker did not end within {} s; it starts nothing new and the job is recorded as canceled as soon as that step ends.{step}",
             drain_timeout.as_secs().max(1)
         ),
     )
     .with_suggested_action(
-        "wait a few seconds and call jobs.cancel again (it answers cancelled once the step has ended), or read jobs.status",
+        "wait a few seconds and call jobs.cancel again (it reports the job stopped once the step has ended), or read jobs.status",
     )
 }
 

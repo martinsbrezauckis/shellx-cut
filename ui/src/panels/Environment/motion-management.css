@@ -2,7 +2,7 @@
 .motion-management {
   margin-top: var(--space-4);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-lg);
   overflow: hidden;
   background: var(--surface-2);
 }
@@ -14,6 +14,7 @@
   padding: var(--space-3);
   border-left: 3px solid var(--ink-3);
 }
+.motion-management-row--no-facts { grid-template-columns: auto minmax(0, 1fr) auto; }
 .motion-management-row--discovered-unmanaged { border-left-color: var(--amber); }
 .motion-management-copy {
   min-width: 0;
@@ -29,14 +30,14 @@
 .motion-management-verification-error {
   margin: 0;
   color: var(--err);
-  font-size: var(--fs-ui-xs);
-  line-height: 1.35;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-ui);
 }
 .motion-management-blocker {
   margin: 0;
   color: var(--ink-2);
-  font-size: var(--fs-ui-xs);
-  line-height: 1.35;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-ui);
 }
 .motion-management-blocker strong { color: var(--amber); }
 .motion-management-actions {
@@ -44,24 +45,11 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.motion-management-actions .env-btn:disabled { cursor: not-allowed; }
 .motion-management-advanced { margin-top: var(--space-1); }
-.motion-management-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-top: var(--space-4);
-  padding: var(--space-3);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-card);
-  color: var(--ink-2);
-  font-size: var(--fs-ui-sm);
-}
+.motion-management-empty { margin-top: var(--space-4); }
 @media (max-width: 560px) {
   .motion-management-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
   .motion-management-row .env-row-facts { grid-column: 2 / -1; }
-  .motion-management-empty { align-items: flex-start; }
 }

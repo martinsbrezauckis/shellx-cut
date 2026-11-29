@@ -1,0 +1,10 @@
+/* ds.css -- the shared components of ShellX Cut (ui/src/ds). One file per family; each family lane edits ONLY its own file.
+   Imported by theme.css right after styles/base.css and before app/shell.css (see the comment there): the shared layer
+   comes before every older file, so during the migration a site's older class on a shared component still wins at equal
+   specificity until its package removes it. Values: tokens only (npm run check:tokens finds nothing in ui/src/ds). */
+@import './css/base.css';
+@import './css/controls.css';
+@import './css/inputs.css';
+@import './css/overlays.css';
+@import './css/feedback.css';
+@import './css/containers.css';

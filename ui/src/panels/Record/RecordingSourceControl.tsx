@@ -3,6 +3,12 @@ import {
   type RecordingSourceKind,
   type RegionPickerCapability,
 } from './regionPickerModel'
+import { useControl } from '../../lib/availability'
+import { Button, Segmented } from '../../ds/controls'
+import { Select } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
+import { displayEntries, windowEntries, windowFullLabel } from './recordingSourceList'
+import { configLockConditions, type RecordLock } from './recordLock'
 
 // See RegionPickerOverlay: the source-contract renderer needs the classic JSX
 // factory binding although the product build uses the automatic runtime.
@@ -30,7 +36,12 @@ interface RecordingSourceControlProps {
   readonly windows: readonly WindowInfo[]
   readonly windowTargetId: string | null
   readonly selectedWindowMissing: boolean
-  readonly disabled: boolean
+  /** Why the source cannot change now (starting, recording, saving); null: it can. */
+  readonly lock: RecordLock | null
+  /** Pause and resume is on: it records one exact display, so a window source waits. */
+  readonly pauseOn?: boolean
+  /** Reads the sources again without the full capture check (a click on a kind or the list). */
+  readonly onRefreshStatus?: () => void
   readonly allowWindow?: boolean
   readonly windowCaptureSupported?: boolean
   readonly regionCapability: RegionPickerCapability
@@ -38,10 +49,6 @@ interface RecordingSourceControlProps {
   readonly onSourceKindChange: (source: RecordingSourceKind) => void
   readonly onMonitorChange: (index: number) => void
   readonly onWindowChange: (id: string | null) => void
-}
-
-function monitorLabel(monitor: MonitorInfo, monitorCount: number): string {
-  return `${monitorCount >= 2 ? `Monitor ${monitor.index}` : 'Full screen'}${monitor.name ? ` — ${monitor.name}` : ''}${monitor.width && monitor.height ? ` (${monitor.width}×${monitor.height})` : ''}${monitor.primary && monitorCount >= 2 ? ' (primary)' : ''}`
 }
 
 function displayValue(monitors: readonly MonitorInfo[], monitorIdx: number | null): string {
@@ -55,7 +62,9 @@ export function RecordingSourceControl({
   windows,
   windowTargetId,
   selectedWindowMissing,
-  disabled,
+  lock,
+  pauseOn = false,
+  onRefreshStatus,
   allowWindow = true,
   windowCaptureSupported = true,
   regionCapability,
@@ -66,8 +75,13 @@ export function RecordingSourceControl({
 }: RecordingSourceControlProps) {
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const lockConditions = configLockConditions(lock)
+  const refreshAnswer = useControl('record-source-refresh', lockConditions)
+  const displayAnswer = useControl('record-source-display', lockConditions)
+  const windowAnswer = useControl('record-source-window', { ...lockConditions, 'record.window-pause': pauseOn })
+  const listAnswer = useControl('rec-source', lockConditions)
   const refresh = async (): Promise<boolean> => {
-    if (disabled || refreshing) return false
+    if (lock !== null || refreshing) return false
     setRefreshing(true)
     setRefreshError(null)
     try {
@@ -84,6 +98,7 @@ export function RecordingSourceControl({
     }
     finally { setRefreshing(false) }
   }
+  const selectedWindow = windowTargetId ? windows.find((window) => window.id === windowTargetId) : undefined
   const regionUnavailable = regionCapability.availability === 'unavailable'
   // A persisted/stale `region` source must not make an unavailable control
   // visible. Record keeps its own fail-closed start guard; this surface repairs
@@ -101,54 +116,54 @@ export function RecordingSourceControl({
 
   return (
     <div className="rec__source-control" data-cut-rec-source-kind={visibleSourceKind}>
-      <div className="rec__seg rec__source-kinds" role="group" aria-label="Recording source type">
-        {sourceKinds.map((kind) => (
-          <button
-            key={kind}
-            type="button"
-            className={`rec__seg-btn${visibleSourceKind === kind ? ' rec__seg-btn--on' : ''}`}
-            data-cut-rec-source-kind-button={kind}
-            aria-pressed={visibleSourceKind === kind}
-            disabled={disabled}
-            onClick={() => {
-              void refresh()
-              onSourceKindChange(kind)
-            }}
-          >
-            {kind === 'display' ? 'Display' : kind === 'window' ? 'Window' : 'Region'}
-          </button>
-        ))}
-      </div>
-
-      <button
-        type="button"
-        className="rec__export-btn rec__export-btn--ghost rec__export-btn--small"
+      <Segmented
+        className="rec__source-kinds"
+        label="Recording source type"
+        mode="toggle"
+        value={visibleSourceKind}
+        onChange={(kind) => {
+          if (onRefreshStatus) onRefreshStatus(); else void refresh()
+          onSourceKindChange(kind as RecordingSourceKind)
+        }}
+        options={sourceKinds.map((kind) => kind === 'display'
+          ? { value: kind, label: 'Display', availability: displayAnswer, props: { 'data-cut-action': 'record-source-display', 'data-cut-rec-source-kind-button': kind } }
+          : kind === 'window'
+            ? { value: kind, label: 'Window', availability: windowAnswer, props: { 'data-cut-action': 'record-source-window', 'data-cut-rec-source-kind-button': kind } }
+            : { value: kind, label: 'Region', props: { 'data-cut-rec-source-kind-button': kind } })}
+      />
+      <Button
+        variant="quiet"
+        size="sm"
         data-cut-action="record-source-refresh"
-        disabled={disabled || refreshing}
-        aria-busy={refreshing}
-        title={allowWindow ? 'Refresh the available displays and application windows' : 'Refresh the available displays'}
+        availability={refreshAnswer}
+        busy={refreshing}
+        tooltip={allowWindow ? 'Refresh the available displays and application windows' : 'Refresh the available displays'}
         onClick={() => { void refresh() }}
       >
         {refreshing ? 'Refreshing…' : 'Refresh sources'}
-      </button>
-      {refreshError && <p className="rec__source-note" data-cut-rec-source-refresh-error role="status">{refreshError}</p>}
+      </Button>
+      {refreshError && <Notice tone="error" className="rec__source-note" data-cut-rec-source-refresh-error>{refreshError}</Notice>}
 
       {visibleSourceKind === 'region' ? (
-        <p className="rec__source-note" data-cut-rec-region-ready role="status">
+        <Notice tone="neutral" className="rec__source-note" data-cut-rec-region-ready>
           Choose a region from the focused display picker.
-        </p>
+        </Notice>
       ) : (
         <>
-          <select
-            className="rec__select"
+          <Select
+            className="rec__source-list"
             data-cut-rec-source={visibleSourceKind}
-            data-cut-rec-monitor={visibleSourceKind === 'window' ? '' : (monitorIdx ?? '')}
+            data-cut-rec-monitor={visibleSourceKind === 'window' ? '' : String(monitorIdx ?? '')}
             data-cut-rec-window={visibleSourceKind === 'window' ? (windowTargetId ?? '') : ''}
-            disabled={disabled}
-            onMouseDown={() => { void refresh() }}
+            availability={listAnswer}
+            invalid={visibleSourceKind === 'window' && selectedWindowMissing}
+            // Opening the list reads the sources again, as a press on the old native list did.
+            onOpenChange={(open) => { if (open) { if (onRefreshStatus) onRefreshStatus(); else void refresh() } }}
             value={selectionValue}
-            onChange={(event) => {
-              const value = event.target.value
+            placeholder="Choose a display"
+            title={selectedWindow ? windowFullLabel(selectedWindow) : undefined}
+            options={visibleSourceKind === 'display' ? displayEntries(monitors) : windowEntries(windows)}
+            onChange={(value) => {
               if (value.startsWith('win:')) {
                 onSourceKindChange('window')
                 onWindowChange(value.slice(4))
@@ -163,46 +178,27 @@ export function RecordingSourceControl({
             aria-label={visibleSourceKind === 'display'
               ? 'Choose a display to record'
               : 'Choose an application window to record'}
-          >
-            {visibleSourceKind === 'display' ? (
-              <optgroup label={monitors.length >= 2 ? 'Displays' : 'Screen'}>
-                {(monitors.length >= 1 ? monitors : [{ index: 1, name: '', width: 0, height: 0, primary: true }]).map((monitor) => (
-                  <option key={`mon-${monitor.index}`} value={`mon:${monitor.index}`}>
-                    {monitorLabel(monitor, monitors.length)}
-                  </option>
-                ))}
-              </optgroup>
-            ) : (
-              <optgroup label="App windows — record one window">
-                <option value="">Choose an application…</option>
-                {windows.map((window) => (
-                  <option key={`win-${window.id}`} value={`win:${window.id}`}>
-                    {`${window.title}${window.app ? ` — ${window.app}` : ''}`}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          />
 
           {visibleSourceKind === 'window' && !windowTargetId && !selectedWindowMissing && (
-            <p className="rec__source-note" data-cut-rec-window-no-selection>
+            <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-window-no-selection>
               Choose the app window to record. If it just opened, refresh sources.
-            </p>
+            </Notice>
           )}
           {visibleSourceKind === 'window' && selectedWindowMissing && (
-            <p className="rec__source-note" data-cut-rec-window-missing>
+            <Notice tone="warning" live="off" className="rec__source-note" data-cut-rec-window-missing>
               The selected window closed or changed identity. Choose another source before recording.
-            </p>
+            </Notice>
           )}
           {visibleSourceKind === 'display' && monitors.length < 2 && allowWindow && windows.length < 1 && (
-            <p className="rec__source-note" data-cut-rec-source-note>
+            <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-source-note>
               Choose a display or window here when one is listed. Otherwise, choose what to share in the system picker when you start.
-            </p>
+            </Notice>
           )}
           {visibleSourceKind === 'display' && monitors.length < 1 && !allowWindow && (
-            <p className="rec__source-note" data-cut-rec-source-note>
+            <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-source-note>
               Choose what to share in the system picker when you start.
-            </p>
+            </Notice>
           )}
         </>
       )}

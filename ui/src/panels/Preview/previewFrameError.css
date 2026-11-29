@@ -1,0 +1,8 @@
+/* The shared preview.css owns wrapping; long refusals can scroll in a small monitor. */
+.pv-frame-error--response { overflow: auto; pointer-events: auto; justify-content: flex-start; }
+.pv-frame-error--response .pv-offline__copy { flex-shrink: 0; margin-block: auto; max-width: 100%; overflow-wrap: anywhere; }
+/* Leave room for the live-failure notice above a narrow portrait frame. */
+.pv-monitor:has([data-cut-poster-chip='live-failed']) .pv-frame-error--response {
+  padding: var(--space-7) var(--space-2) var(--space-2);
+}
+.pv-monitor:has([data-cut-poster-chip='live-failed']) .pv-frame-error--response > svg { display: none; }

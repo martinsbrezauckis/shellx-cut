@@ -14,8 +14,9 @@ fn recipe_not_found(name: &str) -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
         format!("no recipe '{name}'"),
-        "recipe names come from recipe.list",
+        "the requested recipe is not available",
     )
+    .with_suggested_action("Call recipe.list and choose an available recipe name.")
 }
 
 /// A recipe's params as a compact list (`recipe.list`): name/type/required/default.
@@ -226,8 +227,9 @@ pub(super) async fn poll_sub_job(
                     CutError::new(
                         error_codes::JOB_FAILED,
                         format!("recipe sub-job {job_id} failed"),
-                        "the stage's verb job ended in Failed",
+                        "the recipe step failed without further details",
                     )
+                    .with_suggested_action(format!("Call jobs.list to inspect job {job_id}, then retry the recipe if the problem is resolved."))
                 }));
             }
             _ => {
@@ -235,8 +237,14 @@ pub(super) async fn poll_sub_job(
                     return Err(CutError::new(
                         error_codes::JOB_FAILED,
                         format!("recipe sub-job {job_id} timed out"),
-                        format!("exceeded {}s", cap_ms / 1000),
-                    ));
+                        format!(
+                            "the recipe step did not finish within {} seconds",
+                            cap_ms / 1000
+                        ),
+                    )
+                    .with_suggested_action(format!(
+                        "Call jobs.list to check job {job_id} before retrying the recipe."
+                    )));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 waited += 500;
@@ -418,16 +426,20 @@ pub(super) async fn run_resolved_recipe(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown policy '{policy}'"),
-            "valid: run (default) | dry_run",
-        ));
+            "policy must be run or dry_run",
+        )
+        .with_suggested_action("Pass policy:run or policy:dry_run to recipe.run."));
     }
     // Resolve params (defaults ⊕ overrides; missing required → INVALID_ARGS).
     let params = recipes::resolve_params(&recipe, &arg_overrides).map_err(|missing| {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("recipe '{}' requires param '{missing}'", recipe.name),
-            "pass it under args, e.g. recipe.run{name, args:{asset:\"a1\"}}",
+            "this required recipe parameter has no value",
         )
+        .with_suggested_action(format!(
+            "Pass {missing} under args to recipe.run, then run the recipe again."
+        ))
     })?;
     // Interpolate every stage's args ONCE (used by both dry_run and run).
     let resolved_stages: Vec<(recipes::RecipeStage, Value)> = recipe

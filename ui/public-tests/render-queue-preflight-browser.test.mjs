@@ -7,6 +7,7 @@ import test from 'node:test'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
+import { chooseOption, selectValue } from './lib/dsSelect.mjs'
 
 test('mounted queue holds the exact two edited profiles through one deferred preflight', async t => {
   const cacheDir = mkdtempSync(join(tmpdir(), 'cut-queue-preflight-'))
@@ -54,7 +55,7 @@ test('mounted queue holds the exact two edited profiles through one deferred pre
   await page.locator('[data-cut-render-queue-row]').first().waitFor()
   const start = page.locator('[data-cut-render-queue-start]')
   await start.click()
-  await page.waitForFunction(() => document.querySelector('[data-cut-render-queue-preflight-status]'))
+  await page.waitForFunction(() => document.querySelector('[data-cut-availability-reason="render-queue-form"]'))
   assert.equal(pregates.length, 1)
   await page.locator('[data-cut-render-queue-close]').click()
   await pregates[0].fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result: warning }) })
@@ -69,22 +70,24 @@ test('mounted queue holds the exact two edited profiles through one deferred pre
     button.click()
     button.click() // same event turn, before React can commit disabled state
   })
-  await page.locator('[data-cut-render-queue-preflight-status]').waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-cut-render-queue-fields]')?.matches(':disabled'))
+  await page.locator('[data-cut-availability-reason="render-queue-form"]').waitFor()
+  await page.waitForFunction(() => { const row = document.querySelector('[data-cut-render-queue-preset="0"]'); return row?.matches(':disabled') || row?.getAttribute('aria-disabled') === 'true' })
   assert.equal(pregates.length, 2, 'rapid double click starts one preflight')
   assert.equal(await start.isDisabled(), true)
   assert.equal(await page.locator('[data-cut-render-queue-close]').isEnabled(), true, 'Close stays available while checking')
   const preset0 = page.locator('[data-cut-render-queue-preset="0"]')
-  await assert.rejects(preset0.selectOption('high', { timeout: 250 }), /disabled|Timeout/i)
-  assert.equal(await preset0.inputValue(), 'standard', 'rows cannot change while check is pending')
+  await assert.rejects(preset0.click({ timeout: 250 }), /disabled|Timeout/i)
+  assert.equal(await selectValue(page, '[data-cut-render-queue-preset="0"]'), 'standard', 'rows cannot change while check is pending')
 
   await pregates[1].fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result: warning }) })
   await page.locator('[data-cut-pregate-warning]').waitFor()
-  const layers = await page.evaluate(() => ({
-    warning: Number(getComputedStyle(document.querySelector('[data-cut-pregate-warning]')).zIndex),
-    queue: Number(getComputedStyle(document.querySelector('[data-cut-render-queue]')).zIndex),
-  }))
-  assert.ok(layers.warning > layers.queue, 'warning remains visible above queue modal')
+  // Both are layers of the shared dialog family, so "above" is read by what a press at the warning's centre reaches.
+  const topmost = await page.evaluate(() => {
+    const box = document.querySelector('[data-cut-pregate-warning]').getBoundingClientRect()
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return Boolean(hit?.closest('[data-cut-pregate-warning]'))
+  })
+  assert.equal(topmost, true, 'warning remains visible above queue modal')
   assert.equal(await preset0.isDisabled(), true, 'warning keeps rows locked')
   assert.equal(enqueued.length, 0)
   assert.equal(await page.locator('[data-cut-pregate-continue]').isEnabled(), true, 'high-risk quality prediction allows human override')
@@ -94,10 +97,10 @@ test('mounted queue holds the exact two edited profiles through one deferred pre
   await page.locator('[data-cut-pregate-warning]').waitFor({ state: 'detached' })
   assert.equal(await preset0.isEnabled(), true, 'Cancel unlocks queue edits')
   assert.equal(enqueued.length, 0, 'Cancel submits no jobs')
-  await preset0.selectOption('high')
-  await page.locator('[data-cut-render-queue-preset="1"]').selectOption('draft')
+  await chooseOption(page, '[data-cut-render-queue-preset="0"]', 'high')
+  await chooseOption(page, '[data-cut-render-queue-preset="1"]', 'draft')
   await start.click()
-  await page.waitForFunction(() => document.querySelector('[data-cut-render-queue-preflight-status]'))
+  await page.waitForFunction(() => document.querySelector('[data-cut-availability-reason="render-queue-form"]'))
   assert.equal(pregates.length, 3, 'resubmission starts one new preflight')
   await pregates[2].fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result: warning }) })
   await page.locator('[data-cut-pregate-warning]').waitFor()

@@ -169,6 +169,7 @@ pub(super) fn build_index(
     cancellation: crate::jobs::JobCancellation,
 ) -> Result<MediaEvidenceIndex, CutError> {
     let mut entries = Vec::new();
+    let mut read_budget = std::time::Duration::from_millis(1550);
     // (asset, receipt) pairs whose bound receipt could not be read or parsed:
     // their kinds are NOT ready, whatever the binding says.
     let mut unread: BTreeSet<(String, &'static str)> = BTreeSet::new();
@@ -176,9 +177,10 @@ pub(super) fn build_index(
         if cancellation.is_cancelled() {
             return Err(CutError::new(
                 error_codes::JOB_FAILED,
-                "media intelligence rebuild was cancelled",
-                "the current asset boundary was preserved",
-            ));
+                "The media search rebuild was canceled",
+                "the rebuild stopped before this asset was added to the search results",
+            )
+            .with_suggested_action("Start the media search rebuild again when you are ready."));
         }
         let asset = &snapshot.project.assets[&binding.asset_id];
         if kinds.contains("metadata") {
@@ -228,6 +230,7 @@ pub(super) fn build_index(
                     &binding.asset_id,
                     asset.perception.as_deref(),
                     &binding.asset_hash,
+                    &mut read_budget,
                 )
                 .filter(|report| report.sha256 == provenance)
                 .and_then(|report| serde_json::from_slice(&report.bytes).ok())
@@ -321,6 +324,9 @@ pub(super) fn publish_index_with_limit(
                 "{} bytes exceeds {max_bytes} bytes; no index was published",
                 payload.len()
             ),
+        )
+        .with_suggested_action(
+            "Choose fewer media sources or search types, then rebuild the media search results.",
         ));
     }
     let path = index_path(&snapshot.dir);

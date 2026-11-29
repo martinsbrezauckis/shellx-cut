@@ -1,4 +1,6 @@
 import { Bot, Loader2, Plus, AlertTriangle } from 'lucide-react'
+import { useControl } from '../../lib/availability'
+import { Button } from '../../ds/controls'
 import type { ChatConversationSummary } from '../../lib/chatConversationModel'
 import { formatOriginLabel } from './conversations'
 import './conversation-list.css'
@@ -18,6 +20,7 @@ export function ConversationList({
   onSelect: (id: string) => void
   onNewChat: () => void
 }) {
+  const newChat = useControl('chat-new', { 'transcript.chat-busy': busy })
   return (
     <section
       className="chat-convos"
@@ -31,17 +34,18 @@ export function ConversationList({
             <span className="chat-convos__count">{conversations.length}</span>
           )}
         </span>
-        <button
-          type="button"
+        <Button
+          size="sm"
           className="chat-convos__new"
-          disabled={busy}
-          onClick={onNewChat}
+          data-cut-action="chat-new"
           data-cut-chat-new
-          title="Start a new conversation"
+          tooltip="Start a new conversation"
+          icon={<Plus size={12} strokeWidth={2} />}
+          availability={newChat}
+          onClick={onNewChat}
         >
-          <Plus size={12} strokeWidth={2} />
           New chat
-        </button>
+        </Button>
       </div>
       {conversations.length === 0 ? (
         <div className="chat-convos__empty">No saved conversations yet</div>

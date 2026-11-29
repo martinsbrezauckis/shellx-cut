@@ -103,6 +103,6 @@ fn prepared_runtime_error(reason: String) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
         format!("prepared native runtime rejected: {reason}"),
-        "repair or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT before using Python tools",
-    )
+        "the prepared Python runtime setting points to an unusable installation",
+    ).with_suggested_action("repair the selected prepared runtime or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT, then retry captions")
 }

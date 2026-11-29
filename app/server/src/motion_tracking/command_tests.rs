@@ -56,11 +56,16 @@ fn mutation_validation_binds_output_identity_and_receipt() {
 
     let mut wrong = envelope;
     wrong["result"]["packageId"] = Value::String("pkg_other".into());
-    assert!(validate_mutation(
+    let error = validate_mutation(
         wrong,
         &output,
         ("pkg_tracking".into(), "motion_tracking".into()),
         "analysis.tracking.apply",
     )
-    .is_err());
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Run tracking again; report the clip and tracking result if the mismatch continues.")
+    );
 }

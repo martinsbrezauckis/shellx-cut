@@ -185,11 +185,20 @@ fn audio_part_bytes(capture_dir: &Path) -> u64 {
 /// layer wrote after that request is not a take and is never offered.
 pub(crate) const NOTHING_RECORDED_MARKER: &str = "nothing-recorded.json";
 
-pub(crate) fn mark_nothing_recorded(capture_dir: &Path) {
-    let _ = record_recovery::replace_synced(
+/// Returns a sentence for the failure that reports this recording when the
+/// marker could not be saved: without it a restart may list the empty recording
+/// again as one to recover.
+pub(crate) fn mark_nothing_recorded(capture_dir: &Path) -> Option<String> {
+    record_recovery::replace_synced(
         &capture_dir.join(NOTHING_RECORDED_MARKER),
         br#"{"reason":"stop came before the first screen frame"}"#,
-    );
+    )
+    .err()
+    .map(|error| {
+        format!(
+            "The note that nothing was recorded could not be saved in the recording folder ({error}), so after a restart this empty recording may be listed as one to recover. Dismiss it with screen_record.pending_dismiss (Settings > Health & recovery); check that the project folder has free space and is not read-only."
+        )
+    })
 }
 
 pub(crate) fn has_recoverable_media(capture_dir: &Path) -> bool {
@@ -377,7 +386,10 @@ pub(crate) async fn pending_handler(args: Value) -> Result<VerbResult, CutError>
     #[serde(deny_unknown_fields)]
     struct Args {}
     let _: Args = crate::dispatch::parse_args(args)?;
-    let recordings: Vec<Value> = all_notes().iter().filter_map(describe).collect();
+    let recordings: Vec<Value> = cut_core::store::with_plain_file_retry_budget(
+        std::time::Duration::from_millis(1550),
+        || all_notes().iter().filter_map(describe).collect(),
+    );
     Ok(VerbResult::ok(json!({ "recordings": recordings })))
 }
 
@@ -397,6 +409,7 @@ pub(crate) async fn dismiss_handler(args: Value) -> Result<VerbResult, CutError>
             "there is no notice for this recording",
             "the app data folder is not available",
         )
+        .with_suggested_action("Restore access to this account's app data folder, then call screen_record.pending again.")
     })?;
     let Some(note) = read_note(&path) else {
         return Err(CutError::new(

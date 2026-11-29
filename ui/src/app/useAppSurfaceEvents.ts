@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { focusNewProjectName } from './projectsPanelState'
 import type { GenerateWorkspaceTab } from '../panels/GenerateTemplates'
 import { isSettingsCategoryId, type SettingsCategoryId } from '../panels/Environment/settingsModel'
 import type { AppDrawer } from './AppDrawerStack'
@@ -164,15 +165,10 @@ export function useAppSurfaceEvents({
       const detail = (event as CustomEvent<{ id?: unknown } | string>).detail
       const id = typeof detail === 'string' ? detail : detail?.id
       if (typeof id === 'string') openSurface(id)
+      // Opening Projects is the first step of a new person: the cursor goes to the name field (also when the panel was already open).
+      if (id === 'projects') focusNewProjectName()
     }
     const onOpenReceipts = () => openSurface('receipts')
-    const onOpenLeftTab = (e: Event) => {
-      const tab = (e as CustomEvent).detail as 'transcript' | 'assets' | 'generate' | 'projects' | 'library'
-      if (tab === 'generate') openSurface('generate')
-      else if (tab === 'library' || tab === 'transcript' || tab === 'assets' || tab === 'projects') openSurface(tab)
-    }
-    const onOpenEnvironment = () => openSurface('environment')
-    const onOpenWizard = () => openSurface('wizard')
     const onRefreshDoctorEvent = () => {
       void onRefreshDoctor()
     }
@@ -189,9 +185,7 @@ export function useAppSurfaceEvents({
     const onGrade = () => openSurface('color')
     const onLayer = () => openSurface('layer')
     const onMatte = () => openSurface('matte')
-    const onStock = () => openSurface('find-media')
     const onShape = () => openSurface('shape')
-    const onSearch = () => openSurface('find-moment')
     const onGenerate = (e: Event) => {
       const detail = (e as CustomEvent<{ tab?: GenerateWorkspaceTab } | GenerateWorkspaceTab | undefined>).detail
       const requestedTab = typeof detail === 'string' ? detail : detail?.tab
@@ -235,9 +229,6 @@ export function useAppSurfaceEvents({
 
     document.addEventListener('cut:open-ui-surface', onOpenUiSurface)
     document.addEventListener('cut:open-receipts', onOpenReceipts)
-    document.addEventListener('cut:open-left-tab', onOpenLeftTab)
-    document.addEventListener('cut:open-environment', onOpenEnvironment)
-    document.addEventListener('cut:open-wizard', onOpenWizard)
     document.addEventListener('cut:refresh-doctor', onRefreshDoctorEvent)
     document.addEventListener('cut:open-manual', onOpenManualEvent)
     document.addEventListener('cut:open-comment', onOpenComment)
@@ -245,9 +236,7 @@ export function useAppSurfaceEvents({
     document.addEventListener('cut:open-grade', onGrade)
     document.addEventListener('cut:open-layer', onLayer)
     document.addEventListener('cut:open-matte', onMatte)
-    document.addEventListener('cut:open-stock', onStock)
     document.addEventListener('cut:open-shape', onShape)
-    document.addEventListener('cut:open-search', onSearch)
     document.addEventListener('cut:open-generate', onGenerate)
     document.addEventListener('cut:open-chat', onOpenChat)
     document.addEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)
@@ -255,9 +244,6 @@ export function useAppSurfaceEvents({
     return () => {
       document.removeEventListener('cut:open-ui-surface', onOpenUiSurface)
       document.removeEventListener('cut:open-receipts', onOpenReceipts)
-      document.removeEventListener('cut:open-left-tab', onOpenLeftTab)
-      document.removeEventListener('cut:open-environment', onOpenEnvironment)
-      document.removeEventListener('cut:open-wizard', onOpenWizard)
       document.removeEventListener('cut:refresh-doctor', onRefreshDoctorEvent)
       document.removeEventListener('cut:open-manual', onOpenManualEvent)
       document.removeEventListener('cut:open-comment', onOpenComment)
@@ -265,9 +251,7 @@ export function useAppSurfaceEvents({
       document.removeEventListener('cut:open-grade', onGrade)
       document.removeEventListener('cut:open-layer', onLayer)
       document.removeEventListener('cut:open-matte', onMatte)
-      document.removeEventListener('cut:open-stock', onStock)
       document.removeEventListener('cut:open-shape', onShape)
-      document.removeEventListener('cut:open-search', onSearch)
       document.removeEventListener('cut:open-generate', onGenerate)
       document.removeEventListener('cut:open-chat', onOpenChat)
       document.removeEventListener('cut:claim-agent-chat-prefill', onClaimAgentChatPrefill)

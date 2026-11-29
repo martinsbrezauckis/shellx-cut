@@ -7,8 +7,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { OpRecord, Project } from '../../lib/client'
 import { dispatchVerb, effectsSummary, fmtDur, opSeekMs } from './shared'
-import { Availability } from '../../lib/availability'
-import { editActionLabel } from './opGroupModel'
+import { Availability, AvailabilityGroup } from '../../lib/availability'
+import { operationLabel, operationNote } from './opGroupModel'
+import { Badge, Button } from '../../ds/controls'
+import { Select, type SelectOption } from '../../ds/inputs'
+import { emptyPlace, openSurface } from './ReviewStart'
+import { comparePointCount, nothingToCompare, SAME_POINT_ERROR } from './reviewConditions'
 
 export interface DiffViewProps {
   project: Project | null
@@ -53,6 +57,8 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
   const [diff, setDiff] = useState<DiffSummary | null>(null)
   const [error, setError] = useState('')
   const defaultsSeededRef = useRef(false)
+  // D91: fewer than two points to compare: one sentence and its step in place of the selectors.
+  const points = comparePointCount(checkpoints.map((cp) => cp.id), headOp, [request?.from ?? '', request?.to ?? ''])
   const defaultsSeedKey = `${project?.name ?? ''}|${checkpoints.map((cp) => cp.id).join(',')}`
 
   // Sensible defaults once per project/checkpoint set: oldest checkpoint → HEAD.
@@ -78,7 +84,7 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
   const run = useCallback(async () => {
     if (!from || !to || from === to) {
       setDiff(null)
-      setError(from === to ? 'Pick two different comparison points.' : '')
+      setError(from && from === to ? SAME_POINT_ERROR : '')
       return
     }
     setError('')
@@ -115,65 +121,65 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
     return out
   }, [diff])
 
-  if (checkpoints.length === 0 && !headOp) {
-    return (
-      <div className="rr__empty">
-        No comparison point yet — run a guided workflow or ask Agent Chat to save one, then return here to compare it with the current edit.
-      </div>
-    )
-  }
-
-  const options = (
-    <>
-      {checkpoints.map((cp) => (
-        <option key={cp.id} value={cp.id}>
-          {cp.name} ({cp.at_op})
-        </option>
-      ))}
-      {headOp && <option value={headOp}>Current edit ({headOp})</option>}
-      {[from, to].filter((ref, index, refs) =>
-        ref
-        && refs.indexOf(ref) === index
-        && ref !== headOp
-        && !checkpoints.some((checkpoint) => checkpoint.id === ref),
-      ).map((ref) => <option key={ref} value={ref}>Earlier edit ({ref})</option>)}
-    </>
-  )
+  // The comparison points in the person's words (no edit ids on screen; the id is the option's value).
+  const options: SelectOption[] = [
+    ...checkpoints.map((cp) => ({ value: cp.id, label: cp.name })),
+    ...(headOp ? [{ value: headOp, label: 'Current edit' }] : []),
+    ...[from, to].filter((ref, index, refs) =>
+      ref
+      && refs.indexOf(ref) === index
+      && ref !== headOp
+      && !checkpoints.some((checkpoint) => checkpoint.id === ref),
+    ).map((ref) => ({ value: ref, label: 'Earlier edit' })),
+  ]
+  const sameError = error === SAME_POINT_ERROR
 
   return (
+    // D91: fewer than two points to compare: one sentence and its step (Open Agent Chat) instead of the selectors.
+    <AvailabilityGroup
+      id="review-diff-points"
+      conditions={{ 'review.nothing-to-compare': nothingToCompare(points) }}
+      blocked="replace"
+      renderEmpty={(answer, line) => emptyPlace(answer, line,
+        <Button variant="cut" size="sm" data-cut-action="review-open-chat" onClick={() => openSurface('chat')}>Open Agent Chat</Button>)}
+    >
     <div className="rr-diff" data-cut-diff="">
       <div className="rr-diff__selectors">
-        <select className="rr-diff__sel" data-cut-diff-from="" aria-label="Compare from" value={from} onChange={(e) => setFrom(e.target.value)}>
-          <option value="">from…</option>
-          {options}
-        </select>
+        <Select
+          className="rr-diff__sel" data-cut-diff-from="" data-cut-value={from} aria-label="Compare from" placeholder="From"
+          options={options} value={from || null} invalid={sameError} onChange={setFrom}
+        />
         <span className="rr-diff__arrow">→</span>
-        <select className="rr-diff__sel" data-cut-diff-to="" aria-label="Compare to" value={to} onChange={(e) => setTo(e.target.value)}>
-          <option value="">to…</option>
-          {options}
-        </select>
+        <Select
+          className="rr-diff__sel" data-cut-diff-to="" data-cut-value={to} aria-label="Compare to" placeholder="To"
+          options={options} value={to || null} invalid={sameError} onChange={setTo}
+        />
       </div>
-      {error && <div className="rr-diff__error">{error}</div>}
+      {error && <div className="rr-diff__error" role="alert">{error}</div>}
+      {/* D94: an empty result says how to begin */}
+      {!error && !diff && (!from || !to) && <div className="rr-diff__hint" data-cut-diff-hint="">Choose two comparison points.</div>}
       {diff && (
         <>
           <div className="rr-diff__chips">
             {chips.map((c, i) => (
-              <span key={i} className={`rr-chip ${c.cls}`}>
+              <Badge key={i} className={`rr-chip ${c.cls}`} status={c.cls === 'rr-chip--add' ? 'success' : c.cls === 'rr-chip--del' ? 'error' : 'neutral'}>
                 {c.label}
-              </span>
+              </Badge>
             ))}
-            {chips.length === 0 && <span className="rr-chip">no changes</span>}
+            {chips.length === 0 && <Badge className="rr-chip">No changes</Badge>}
           </div>
           <div className="rr-diff__ops">
             {(diff.ops ?? []).map((op, i) => {
-              const description = <>
-                <span className="rr-diff__op-verb">{editActionLabel(op.verb)}</span>
+              const description = <span className="rr-diff__op-body">
+                <span className="rr-diff__op-verb">{operationLabel(op)}</span>
                 <span className="rr-diff__op-fx">{effectsSummary(op) || op.op_id}</span>
-              </>
+              </span>
               return <Availability key={`${op.op_id}-${i}`} rule="history.seek"
                 subject={{ operation: { timelinePosition: opSeekMs(op) } }}
                 replacement={<div className={`rr-diff__op rr-diff__op--${opTint(op.verb)}`}>{description}</div>}>
-              <button
+              <Button
+                variant="quiet"
+                block
                 data-cut-action="diff-seek"
                 className={`rr-diff__op rr-diff__op--${opTint(op.verb)}`}
                 data-cut-diff-op={op.op_id}
@@ -181,15 +187,16 @@ export default function DiffView({ project, ops, onSeek, request }: DiffViewProp
                   const ms = opSeekMs(op)
                   if (ms !== null) onSeek(ms)
                 }}
-                title={op.rationale ?? op.op_id}
+                tooltip={operationNote(op) ?? undefined}
               >
                 {description}
-              </button>
+              </Button>
               </Availability>
             })}
           </div>
         </>
       )}
     </div>
+    </AvailabilityGroup>
   )
 }

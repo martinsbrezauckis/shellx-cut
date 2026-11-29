@@ -75,7 +75,7 @@ const source = (relative: string) => readFileSync(resolve(uiRoot, relative), 'ut
 const coordinator = source('src/app/VolumeAutomationContext.tsx')
 const volumeSection = source('src/panels/Inspector/VolumeSection.tsx')
 const timelineLane = source('src/panels/Timeline/TimelineVolumeAutomationLane.tsx')
-const timelineCss = source('src/panels/Timeline/timeline.css')
+const timelineCss = source('src/panels/Timeline/timeline-clips.css')
 const editor = source('src/panels/Inspector/VolumeAutomationEditor.tsx')
 
 assert.ok(coordinator.includes('private projectLease'), 'shared coordinator owns one project-scoped volume mutation lease')

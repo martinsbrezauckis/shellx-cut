@@ -13,10 +13,10 @@
 # ─────────────────────────────────────────────────────────────────────────────
 [package]
 name = "shellx-cut"
-version = "0.6.122"
+version = "0.6.200"
 default-run = "shellx-cut"
 edition = "2021"
-description = "ShellX Cut — agent-first video editor, wrapped as a native Tauri 2 desktop app. The shell spawns the bundled cutd engine on loopback and points the webview at it."
+description = "ShellX Cut — agent-native video editor, wrapped as a native Tauri 2 desktop app. The shell spawns the bundled cutd engine on loopback and points the webview at it."
 authors = ["Martins Brezauckis"]
 # MSRV: Tauri 2.12 requires Rust >= 1.90.
 rust-version = "1.90"
@@ -87,6 +87,17 @@ tauri-plugin-wdio = { version = "1.2.0", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
 gio = "0.18"
+webkit2gtk = "=2.0.2"
+cairo-rs = "=0.18.5"
+png = "=0.17.16"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }
+# These versions already belong to the desktop dependency graph. The shell
+# needs direct access to the web view callback, in-memory stream and PNG codec.
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
+png = "=0.17.16"
 
 # Unix signals: the shell asks its engine to stop with SIGTERM before killing it.
 [target.'cfg(unix)'.dependencies]

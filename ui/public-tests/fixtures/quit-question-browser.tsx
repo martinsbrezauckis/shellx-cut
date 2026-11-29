@@ -4,7 +4,7 @@
 // shell sends (`cut:quit-jobs-running`) and reads the answers the window gives.
 import { createRoot } from 'react-dom/client'
 import QuitQuestion from '../../src/app/QuitQuestion'
-import '../../src/app/quitQuestion.css'
+import '../../src/theme.css' // the shared layer's styles: the question is drawn by the shared Dialog
 
 type Listener = (event: { payload: unknown }) => void
 const listeners = new Map<string, Listener[]>()

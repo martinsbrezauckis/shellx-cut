@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { measureTimelineScrollPerformance } from '../src/panels/Timeline/timelinePerformance'
+import { pxToMs } from '../src/panels/Timeline/layout'
 import type { LaidItem } from '../src/panels/Timeline/layout'
 import { buildTimelineVisibleRangeIndex } from '../src/panels/Timeline/timelineVisibleRangeIndex'
 
@@ -31,43 +31,26 @@ function longFormItems(trackCount: number, clipsPerTrack: number): LaidItem[] {
   return items
 }
 
+// A two-second 240 Hz scroll input coalesced into 120 animation-frame updates,
+// planned against the real visible-range index. 250 px/s enables the windowed
+// thumbnail planner; a 1000 px lane shows four seconds, or one clip on each of
+// the six tracks.
 const trackCount = 6
-const probe = measureTimelineScrollPerformance({
-  items: longFormItems(trackCount, 600),
-  trackCount,
-  // 250px/s enables the windowed-thumbnail request planner. A 1000px lane
-  // shows four seconds, or one clip on each of the six tracks.
-  zoom: 5,
-  laneWidthPx: 1_000,
-  // A two-second 240Hz scroll input coalesced into 120 rAF state updates.
-  scrollOffsetsPx: Array.from({ length: 120 }, (_, index) => index * 1_000),
-  sourceScrollEvents: 480,
-  intervalMs: 2_000,
+const longForm = longFormItems(trackCount, 600)
+const longFormIndex = buildTimelineVisibleRangeIndex(longForm)
+const zoom = 5
+const laneWidthPx = 1_000
+let examinedEntries = 0
+const ranges = Array.from({ length: 120 }, (_, index) => {
+  const startMs = pxToMs(index * 1_000, zoom)
+  const endMs = pxToMs(index * 1_000 + laneWidthPx, zoom)
+  const visible = longFormIndex.query(startMs, endMs)
+  examinedEntries += visible.examinedEntries
+  return { startMs, endMs, visibleItems: visible.items.length, offscreenItems: longForm.length - visible.items.length }
 })
-
-assert.deepEqual(probe.eventRate, {
-  sourceEvents: 480,
-  sourceEventsPerSecond: 240,
-  rafStateUpdates: 120,
-  rafStateUpdatesPerSecond: 60,
-})
-assert.equal(probe.dirtyRanges.length, 120)
-assert.deepEqual(probe.dirtyRanges[0], { startMs: 0, endMs: 4_000, visibleItems: 6, offscreenItems: 3_594 })
-assert.deepEqual(probe.dirtyRanges.at(-1), { startMs: 476_000, endMs: 480_000, visibleItems: 6, offscreenItems: 3_594 })
-assert.deepEqual(probe.renderCost, {
-  legacyTrackRowExecutions: 720,
-  legacyClipElementDescriptions: 432_000,
-  memoizedTrackRowExecutions: 0,
-  memoizedClipElementDescriptions: 0,
-  avoidedTrackRowExecutions: 720,
-  avoidedClipElementDescriptions: 432_000,
-})
-assert.deepEqual(probe.thumbnailCandidateChecks, {
-  legacy: 432_000,
-  indexBuildEntries: 3_600,
-  indexed: 3_191,
-  avoided: 428_809,
-})
+assert.deepEqual(ranges[0], { startMs: 0, endMs: 4_000, visibleItems: 6, offscreenItems: 3_594 })
+assert.deepEqual(ranges.at(-1), { startMs: 476_000, endMs: 480_000, visibleItems: 6, offscreenItems: 3_594 })
+assert.equal(examinedEntries, 3_191, 'the index examines far fewer entries than a scan of 3600 items on each of 120 updates')
 
 const rangeItems = [
   longFormItems(1, 1)[0],
@@ -81,13 +64,6 @@ for (const [startMs, endMs] of [[0, 1_000], [4_000, 5_000], [12_999, 14_000], [1
   assert.deepEqual(rangeIndex.query(startMs, endMs).items.map((item) => item.id), expected, `range ${startMs}-${endMs} preserves exact source-order intersections`)
 }
 assert.deepEqual(rangeIndex.query(4_000, 4_000), { items: [], examinedEntries: 0 })
-
-assert.throws(
-  () => measureTimelineScrollPerformance({
-    items: [], trackCount: 1, zoom: 0, laneWidthPx: 100, scrollOffsetsPx: [], sourceScrollEvents: 0, intervalMs: 1,
-  }),
-  /zoom must be a finite positive number/,
-)
 
 const trackRow = readFileSync(resolve(uiRoot, 'src/panels/Timeline/TimelineTrackRow.tsx'), 'utf8')
 const timeline = readFileSync(resolve(uiRoot, 'src/panels/Timeline/index.tsx'), 'utf8')

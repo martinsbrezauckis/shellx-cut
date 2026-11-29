@@ -62,11 +62,11 @@ export function buildShortcutSettingsRows(
   ]
 
   const owners = new Map<string, number>()
-  for (const row of base) owners.set(row.binding, (owners.get(row.binding) ?? 0) + 1)
+  for (const row of base) if (row.binding) owners.set(row.binding, (owners.get(row.binding) ?? 0) + 1)
 
   return base.map((row) => ({
     ...row,
-    displayBinding: displayBinding(row.binding),
+    displayBinding: row.binding ? displayBinding(row.binding) : 'Unassigned',
     conflict: (owners.get(row.binding) ?? 0) > 1,
   }))
 }
@@ -96,7 +96,7 @@ export function filterShortcutSettingsRows(
       row.id,
       shortcutGroupLabel(row.group),
       row.displayBinding,
-      row.editable ? 'customisable editable' : 'fixed native',
+      row.editable ? 'customizable editable' : 'fixed native',
     ].some((value) => value.toLocaleLowerCase().includes(needle))
   })
 }

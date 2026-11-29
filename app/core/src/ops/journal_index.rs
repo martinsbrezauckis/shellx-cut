@@ -179,8 +179,8 @@ impl JournalIndex {
                     Err(CutError::new(
                         crate::error::codes::NOT_FOUND,
                         format!("op '{cursor}' not found in log"),
-                        "refresh project.state without since_revision before requesting incremental history",
-                    ))
+                        "the requested history cursor is absent from the current project log",
+                    ).with_suggested_action("call project.state without since_revision, then request history from a current revision"))
                 },
                 |position| Ok(position + 1),
             )?,

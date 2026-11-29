@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { resolve } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
+import { createRequire } from 'node:module'
+const ts = createRequire(import.meta.url)('typescript')
+// Node 26 refuses stripTypeScriptTypes mode 'transform', so the test removes types with the project's own
+// TypeScript compiler (a devDependency), which behaves the same on Node 22 and later.
+const stripTypes = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 
 const uiRoot = resolve(import.meta.dirname, '..')
 const flush = () => new Promise((done) => setImmediate(done))
@@ -13,7 +17,7 @@ function effectFromSource(owner, start, end, context) {
   const first = source.indexOf(start)
   const last = source.indexOf(end, first)
   assert.ok(first >= 0 && last > first, `${owner} catalog effect exists`)
-  const code = stripTypeScriptTypes(source.slice(first, last), { mode: 'transform' })
+  const code = stripTypes(source.slice(first, last))
   vm.runInNewContext(code, context)
 }
 
@@ -23,7 +27,7 @@ function rig(kind, reply) {
   let cleanup
   const clientSource = readFileSync(resolve(uiRoot, 'src/lib/client.ts'), 'utf8')
   const verbStart = clientSource.indexOf('export async function callVerb<')
-  const verbEnd = clientSource.indexOf('/** Convenience: fetch full project state', verbStart)
+  const verbEnd = clientSource.indexOf('\n}\n', verbStart) + 3 // callVerb ends at its closing brace
   assert.ok(verbStart >= 0 && verbEnd > verbStart)
   const context = {
     AbortController,
@@ -48,7 +52,7 @@ function rig(kind, reply) {
       return reply.then((result) => ({ json: async () => result }))
     },
   }
-  const clientVerb = stripTypeScriptTypes(clientSource.slice(verbStart, verbEnd).replace('export async function', 'async function'), { mode: 'transform' })
+  const clientVerb = stripTypes(clientSource.slice(verbStart, verbEnd).replace('export async function', 'async function'))
   vm.runInNewContext(clientVerb + '\n globalThis.callVerb = callVerb', context)
   if (kind === 'caption') {
     effectFromSource('ProjectCaptionsSection.tsx', '  const reloadLooks =', '  const saveLook =', context)
@@ -60,7 +64,7 @@ function rig(kind, reply) {
 
 for (const kind of ['caption', 'grade']) {
   const verb = kind === 'caption' ? 'captions.list_styles' : 'grade.list'
-  const expectedNote = kind === 'caption' ? 'Could not load caption styles' : 'Could not load saved looks'
+  const expectedNote = kind === 'caption' ? 'The caption styles could not be loaded. Try again.' : 'The saved looks could not be loaded. Try again.'
 
   test(`${kind} catalog still loads and publishes a successful read`, async () => {
     const h = rig(kind, Promise.resolve({ ok: true, result: { presets: [{ name: 'A' }] } }))

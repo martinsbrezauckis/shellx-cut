@@ -1,13 +1,16 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { Project } from '../lib/client'
-import { events, type CutEvent, type UiCommandResult, type UiCommandVerb } from '../lib/events'
-import { VERB_BEHAVIOR, VERB_NAMES } from '../lib/generatedVerbBehavior'
+import { events, type CutEvent, type UiCommandResult } from '../lib/events'
 import type { HighlightSpec } from '../HighlightOverlay'
 import type { UiObservableState } from './uiControlState'
 import { UI_COMMAND_CONFIRM_TIMEOUT_MS, waitForCommittedState } from './uiCommandCommit'
 import { handleUiOpenCommand } from './uiOpenCommand'
+import { handleUpdateCommand } from './updateCommand'
+import { handleKeymapCommand } from './keymapCommand'
+import { handleThemeCommand } from './themeCommand'
 import { handlePreviewModeCommand } from './previewModeCommand'
 import { handleVoiceoverPlaybackCommand } from './voiceoverPlaybackCommand'
+import { alreadyApplied, pageRefusal, pageRefusals, uiCommandGateRefusal, type PageRefusal } from './uiCommandGate'
 
 export {
   UI_COMMAND_CONFIRM_TIMEOUT_MS,
@@ -28,7 +31,6 @@ interface UiCommandControllerArgs {
 }
 
 type UiCommand = Extract<CutEvent, { type: 'ui_command' }> & { request_id: number }
-type UiCommandError = NonNullable<UiCommandResult['error']>
 
 const equalStrings = (left: string[], right: string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index])
@@ -106,7 +108,7 @@ export function useUiCommandController({
       applied: boolean,
       requested: Record<string, unknown>,
       state: UiObservableState,
-      extra: Pick<UiCommandResult, 'surface' | 'selector' | 'error' | 'voiceover_playback'> = {},
+      extra: Pick<UiCommandResult, 'surface' | 'selector' | 'error' | 'voiceover_playback' | 'changed' | 'keymap' | 'update'> = {},
     ) => {
       events.answerUiCommand({
         request_id: command.request_id,
@@ -120,12 +122,19 @@ export function useUiCommandController({
     const reject = (
       command: UiCommand,
       requested: Record<string, unknown>,
-      error: UiCommandError,
+      error: PageRefusal,
       extra: Pick<UiCommandResult, 'surface' | 'selector'> = {},
     ) => answer(command, false, requested, stateRef.current, { ...extra, error })
 
     const handle = async (command: UiCommand) => {
       const before = stateRef.current
+      // The person's control for the same move is greyed: say its own reason
+      // (the greying contract (GREYING.md) section 11).
+      const gated = uiCommandGateRefusal(command.verb, command.args, before)
+      if (gated) {
+        reject(command, { ...command.args }, gated.error, { selector: gated.selector })
+        return
+      }
       switch (command.verb) {
         case 'preview.voiceover.playback': {
           await handleVoiceoverPlaybackCommand({
@@ -142,13 +151,13 @@ export function useUiCommandController({
         case 'ui.playhead': {
           const raw = command.args.at_ms
           if (!Number.isSafeInteger(raw) || Number(raw) < 0) {
-            reject(command, {}, { code: 'invalid_args', message: 'at_ms must be a non-negative safe integer' })
+            reject(command, {}, pageRefusals.playheadInvalid())
             return
           }
           const atMs = Number(raw)
           const requested = { at_ms: atMs }
           if (before.playhead_ms === atMs) {
-            reject(command, requested, { code: 'conflict', message: `playhead is already at ${atMs} ms` })
+            reject(command, requested, alreadyApplied(`playhead is already at ${atMs} ms`))
             return
           }
           setPlayheadMs(atMs)
@@ -158,13 +167,13 @@ export function useUiCommandController({
             (current) => current.playhead_ms === atMs,
           )
           if (state) answer(command, true, requested, state)
-          else reject(command, requested, { code: 'conflict', message: 'playhead state did not commit before the confirmation deadline' })
+          else reject(command, requested, pageRefusals.playheadNotCommitted())
           return
         }
         case 'ui.select': {
           const raw = command.args.clip_ids
           if (!Array.isArray(raw) || raw.some((id) => typeof id !== 'string')) {
-            reject(command, {}, { code: 'invalid_args', message: 'clip_ids must be an array of strings' })
+            reject(command, {}, pageRefusals.selectInvalid())
             return
           }
           const ids = [...raw] as string[]
@@ -176,11 +185,11 @@ export function useUiCommandController({
           )
           const missing = ids.find((id) => !available.has(id))
           if (missing) {
-            reject(command, requested, { code: 'not_found', message: `clip '${missing}' is not present in the active sequence` })
+            reject(command, requested, pageRefusals.selectMissing(missing))
             return
           }
           if (equalStrings(before.selected_clip_ids, ids)) {
-            reject(command, requested, { code: 'conflict', message: 'the requested clips are already selected' })
+            reject(command, requested, alreadyApplied('the requested clips are already selected'))
             return
           }
           setSelectedClipIds(ids)
@@ -190,7 +199,44 @@ export function useUiCommandController({
             (current) => equalStrings(current.selected_clip_ids, ids),
           )
           if (state) answer(command, true, requested, state)
-          else reject(command, requested, { code: 'conflict', message: 'selection state did not commit before the confirmation deadline' })
+          else reject(command, requested, pageRefusals.selectNotCommitted())
+          return
+        }
+        case 'ui.update': {
+          const result = await handleUpdateCommand(command.args)
+          if (!result.ok) {
+            answer(command, false, { ...command.args }, stateRef.current, { error: pageRefusal('invalid_args', result.message, result.suggested_action ?? 'read ui.state, then retry ui.update with a valid operation', 'cause' in result && typeof result.cause === 'string' ? result.cause : result.message) })
+          } else {
+            answer(command, true, { ...command.args }, stateRef.current, { changed: result.changed, update: result.data })
+          }
+          return
+        }
+        case 'ui.keymap': {
+          const result = handleKeymapCommand(command.args)
+          if (!result.ok) {
+            answer(command, false, { ...command.args }, stateRef.current, { error: pageRefusal(result.code ?? 'invalid_args', result.message ?? 'Shortcut operation failed.', result.suggested_action ?? 'Check shortcuts in Settings, then retry.'), ...(result.data === undefined ? {} : { keymap: result.data }) })
+            return
+          }
+          const state = result.changed ? await waitForCommittedState(stateRef, before.state_revision, () => true) : stateRef.current
+          if (!state) {
+            reject(command, { ...command.args }, pageRefusals.keymapNotCommitted())
+            return
+          }
+          answer(command, true, { ...command.args }, state, { changed: result.changed, ...(result.data === undefined ? {} : { keymap: result.data }) })
+          return
+        }
+        case 'ui.theme': {
+          const theme = command.args.theme
+          if (theme !== 'dark' && theme !== 'light') {
+            reject(command, {}, pageRefusals.themeInvalid())
+            return
+          }
+          const result = handleThemeCommand(theme)
+          const state = !result.changed && before.theme === theme ? before : await waitForCommittedState(
+            stateRef, before.state_revision, (current) => current.theme === theme,
+          )
+          if (state) answer(command, true, { theme }, state, { changed: result.changed })
+          else reject(command, { theme }, pageRefusals.themeNotCommitted())
           return
         }
         case 'ui.preview': {
@@ -223,7 +269,7 @@ export function useUiCommandController({
           )
           if (clear || !selector) {
             if (!before.overlays.highlight) {
-              reject(command, requested, { code: 'conflict', message: 'there is no active highlight to clear' })
+              reject(command, requested, pageRefusals.highlightNothingToClear())
               return
             }
             setHighlight(null)
@@ -233,11 +279,11 @@ export function useUiCommandController({
               (current) => current.overlays.highlight === null,
             )
             if (state) answer(command, true, requested, state)
-            else reject(command, requested, { code: 'conflict', message: 'highlight did not clear before the confirmation deadline' })
+            else reject(command, requested, pageRefusals.highlightClearNotCommitted())
             return
           }
           if (!queryTarget(selector)) {
-            reject(command, requested, { code: 'not_found', message: `highlight target '${selector}' is not visible` }, { selector })
+            reject(command, requested, pageRefusals.highlightTargetMissing(selector), { selector })
             return
           }
           highlightNonce.current += 1
@@ -277,7 +323,7 @@ export function useUiCommandController({
               (current) => highlightNonce.current !== nonce || current.overlays.highlight === null,
             )
           }
-          reject(command, requested, { code: 'conflict', message: 'highlight did not become visibly aligned before the confirmation deadline' }, { selector })
+          reject(command, requested, pageRefusals.highlightNotAligned(), { selector })
         }
       }
     }
@@ -296,7 +342,3 @@ export function useUiCommandController({
     stateRef,
   ])
 }
-
-export const UI_COMMAND_VERBS = VERB_NAMES.filter((verb) =>
-  VERB_BEHAVIOR[verb].facets.includes('ui_command'),
-) as readonly UiCommandVerb[]

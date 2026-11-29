@@ -1,3 +1,8 @@
+import { useRef } from 'react'
+import { AvailabilityGroup, useControl } from '../../lib/availability'
+import { Button, Segmented } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
+import { NumberField } from '../../ds/inputs'
 import {
   parseRecordingFrameRate,
   recordingFrameRateDraftError,
@@ -6,11 +11,14 @@ import {
   RECORDING_FRAME_RATE_MIN,
   RECORDING_FRAME_RATE_PRESETS,
 } from './recordingFrameRate'
+import { configLockConditions, type RecordLock } from './recordLock'
 
 interface RecordFrameRateControlProps {
   value: number
   customValue: string
-  disabled: boolean
+  /** Today's one busy flag of a page that passes no `lock` yet. */
+  disabled?: boolean
+  lock?: RecordLock | null
   onValueChange: (value: number) => void
   onCustomValueChange: (value: string) => void
 }
@@ -19,15 +27,31 @@ function frameRateLabel(value: number): string {
   return String(value)
 }
 
-export function RecordFrameRateControl({
+export function RecordFrameRateControl(props: RecordFrameRateControlProps) {
+  // The page's own group (when it has one) answers first; this one keeps the control honest on its own.
+  return (
+    <AvailabilityGroup id="record-fps-lock" blocked="grey" conditions={configLockConditions(props.lock, props.disabled ?? false)} linePlace="end">
+      <FrameRateChoices {...props} />
+    </AvailabilityGroup>
+  )
+}
+
+function FrameRateChoices({
   value,
   customValue,
-  disabled,
+  disabled = false,
+  lock,
   onValueChange,
   onCustomValueChange,
 }: RecordFrameRateControlProps) {
+  const field = useRef<HTMLInputElement | null>(null)
   const customError = customValue.trim() ? recordingFrameRateReason(customValue) : null
   const draftError = recordingFrameRateDraftError(customValue, value)
+  const config = configLockConditions(lock, disabled)
+  const preset = useControl('record-fps-preset', config)
+  const custom = useControl('rec-fps-custom-input', config)
+  // An empty box greys Apply with the common sentence; a wrong number does not: Apply points to the box, whose error is on screen.
+  const apply = useControl('rec-fps-apply', { ...config, 'field.required-missing': !customValue.trim() })
 
   const choosePreset = (frameRate: number) => {
     onCustomValueChange('')
@@ -37,56 +61,56 @@ export function RecordFrameRateControl({
   const applyCustomValue = () => {
     const parsed = parseRecordingFrameRate(customValue)
     if (parsed !== null) onValueChange(parsed)
+    else field.current?.focus()
   }
 
   return (
     <div className="rec__field rec__field--fps" data-cut-rec-fps-control>
       <span className="rec__label">Frame rate</span>
-      <div className="rec__seg" aria-label="Common recording frame rates">
-        {RECORDING_FRAME_RATE_PRESETS.map((frameRate) => (
-          <button
-            key={frameRate}
-            type="button"
-            className={`rec__seg-btn${value === frameRate ? ' rec__seg-btn--on' : ''}`}
-            data-cut-rec-fps={frameRate}
-            aria-label={`${frameRate} FPS`}
-            aria-pressed={value === frameRate}
-            disabled={disabled}
-            onClick={() => choosePreset(frameRate)}
-          >
-            {frameRate}
-          </button>
-        ))}
-      </div>
-      <details className="rec__fps-advanced" data-cut-rec-fps-advanced>
-        <summary data-cut-action="record-fps-advanced-toggle">Advanced frame rate</summary>
-        <div className="rec__fps-advanced-body">
-          <label className="rec__fps-custom" data-cut-rec-fps-custom>
-            <span>Custom</span>
-            <input
-              className="rec__fps-input"
-              data-cut-rec-fps-custom-input
-              type="number"
-              min={RECORDING_FRAME_RATE_MIN}
-              max={RECORDING_FRAME_RATE_MAX}
-              step="1"
-              inputMode="numeric"
-              placeholder="FPS"
-              value={customValue}
-              disabled={disabled}
-              aria-label="Custom recording frame rate in FPS"
-              aria-describedby="cut-rec-fps-status"
-              aria-invalid={customError ? 'true' : undefined}
-              onChange={(event) => onCustomValueChange(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); applyCustomValue() } }}
-            />
-            <span>FPS</span>
-          </label>
-          <button type="button" className="rec__export-btn rec__export-btn--small"
-            data-cut-rec-fps-apply disabled={disabled || !customValue.trim() || Boolean(customError)}
-            onClick={applyCustomValue}>Apply frame rate</button>
+      <Segmented
+        label="Common recording frame rates"
+        variant="wrap"
+        mode="toggle"
+        size="sm"
+        value={String(value)}
+        onChange={(next) => choosePreset(Number(next))}
+        options={RECORDING_FRAME_RATE_PRESETS.map((frameRate) => ({
+          value: String(frameRate),
+          label: String(frameRate),
+          availability: preset,
+          props: { 'data-cut-action': 'record-fps-preset', 'data-cut-rec-fps': String(frameRate), 'aria-label': `${frameRate} FPS` },
+        }))}
+      />
+      <Disclosure
+        variant="details"
+        title="Advanced frame rate"
+        keepMounted
+        data-cut-action="record-fps-advanced-toggle"
+        containerProps={{ 'data-cut-rec-fps-advanced': '' }}
+      >
+        <div className="rec__fps-advanced-body" data-cut-rec-fps-custom>
+          <NumberField
+            ref={field}
+            label="Custom"
+            unit="FPS"
+            placeholder="FPS"
+            min={RECORDING_FRAME_RATE_MIN}
+            max={RECORDING_FRAME_RATE_MAX}
+            step={1}
+            outOfRange="reject"
+            value={customValue.trim() !== '' && Number.isFinite(Number(customValue)) ? Number(customValue) : null}
+            invalid={Boolean(customError)}
+            availability={custom}
+            data-cut-action="rec-fps-custom-input"
+            data-cut-rec-fps-custom-input
+            aria-label="Custom recording frame rate in FPS"
+            aria-describedby="cut-rec-fps-status"
+            onDraftChange={onCustomValueChange}
+            onCommit={(next) => onValueChange(next)}
+          />
+          <Button size="sm" data-cut-action="rec-fps-apply" data-cut-rec-fps-apply availability={apply} onClick={applyCustomValue}>Apply frame rate</Button>
         </div>
-      </details>
+      </Disclosure>
       <p
         id="cut-rec-fps-status"
         className={`rec__fps-status${customError ? ' rec__fps-status--error' : ''}`}

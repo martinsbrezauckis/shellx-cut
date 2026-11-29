@@ -12,7 +12,7 @@ mod measured_sources;
 mod output_size;
 mod owned;
 mod preflight;
-mod process;
+pub(super) mod process;
 mod queue_outcome;
 #[cfg(test)]
 mod render_queue_transition_gate;
@@ -84,8 +84,19 @@ const MAX_PROJECT_JSON_BYTES: u64 = 64 * 1024 * 1024;
 /// file at that name first (as a name, never its target), so the tool's
 /// plain write creates a new project file.
 fn clear_planted_sheet(sheet: &Path) -> Result<(), CutError> {
-    use cut_core::store::{plain_file_state, PlainFileState};
-    if plain_file_state(sheet) == PlainFileState::NotPlain {
+    clear_planted_sheet_with_state(sheet, cut_core::store::plain_file_state_detailed(sheet))
+}
+
+fn clear_planted_sheet_with_state(
+    sheet: &Path,
+    state: std::io::Result<cut_core::store::PlainFileState>,
+) -> Result<(), CutError> {
+    use cut_core::store::PlainFileState;
+    let state = state.map_err(|error| {
+        CutError::new(error_codes::IO, "The review sheet could not be checked", error.to_string())
+            .with_suggested_action("Another program may be using this file. Wait a moment and try again; check access if the problem continues.")
+    })?;
+    if state == PlainFileState::NotPlain {
         std::fs::remove_file(sheet).map_err(|error| {
             CutError::new(
                 error_codes::CONFLICT,
@@ -98,13 +109,34 @@ fn clear_planted_sheet(sheet: &Path) -> Result<(), CutError> {
     Ok(())
 }
 
+#[cfg(test)]
+mod shared_sheet_tests {
+    #[test]
+    fn an_unavailable_sheet_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sheet.jpg");
+        std::fs::write(&path, b"existing").unwrap();
+        let error = super::clear_planted_sheet_with_state(
+            &path,
+            Err(std::io::Error::from_raw_os_error(32)),
+        )
+        .unwrap_err();
+        assert_eq!(std::fs::read(path).unwrap(), b"existing");
+        assert!(error.suggested_action.unwrap().contains("try again"));
+    }
+}
+
 fn copy_internal_file_atomic(source: &Path, target: &Path) -> Result<(), CutError> {
     let parent = target.parent().ok_or_else(|| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "invalid internal output",
-            target.display().to_string(),
+            "The output location is invalid",
+            format!("the output path {} has no parent folder", target.display()),
         )
+        .with_suggested_action(format!(
+            "Report the invalid output location {} to support.",
+            target.display()
+        ))
     })?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     std::io::copy(&mut std::fs::File::open(source)?, temporary.as_file_mut())?;
@@ -386,6 +418,7 @@ async fn scrub_frame_bytes_with_class(
     class: FrameResourceClass,
 ) -> Result<(Vec<u8>, bool), CutError> {
     let height = height.max(2);
+    let generation = state.frame_generation();
     // Reject a plainly oversized public preview before touching project media.
     // The second aspect-aware check below protects unusually wide crops.
     if class == FrameResourceClass::Preview {
@@ -406,7 +439,7 @@ async fn scrub_frame_bytes_with_class(
         .map_err(|_| frame_render_busy())?;
     let (project, edl, dir, at_op) = snapshot_for_media_io(state, "render.frame.nests").await?;
     scrub_frame_bytes_from_snapshot(
-        state, project, edl, dir, at_op, at_ms, height, compose, class,
+        state, project, edl, dir, at_op, at_ms, height, compose, class, generation,
     )
     .await
 }
@@ -421,6 +454,7 @@ async fn scrub_frame_bytes_from_snapshot(
     height: u32,
     compose: bool,
     class: FrameResourceClass,
+    generation: u64,
 ) -> Result<(Vec<u8>, bool), CutError> {
     let height = height.max(2);
     let rev = edl_rev(&dir, &at_op);
@@ -443,7 +477,7 @@ async fn scrub_frame_bytes_from_snapshot(
         };
         let w = ((height as f64) * aspect).round().max(2.0) as u32;
         let h = height.max(2);
-        let bytes = run_blocking("render.black", move || {
+        let bytes = process::run_frame(state, &dir, generation, "render.black", move || {
             cut_media::render::black_frame_jpeg(w, h)
         })
         .await?;
@@ -462,11 +496,8 @@ async fn scrub_frame_bytes_from_snapshot(
         // Item 99: the fast frame has the project's aspect, as the composed one.
         let (source_width, source_height) = project_frame_aspect_source(&project);
         let height = frame_height_for_class(class, height, source_width, source_height)?;
-        let shutdown = state.server_shutdown_probe();
-        let bytes = run_blocking("render.scrub", move || {
-            process::run_server_owned_foreground_render(shutdown, || {
-                cut_media::render::extract_scrub_frame(&plan, height)
-            })
+        let bytes = process::run_frame(state, &dir, generation, "render.scrub", move || {
+            cut_media::render::extract_scrub_frame(&plan, height)
         })
         .await?;
         (bytes, true)
@@ -483,11 +514,9 @@ async fn scrub_frame_bytes_from_snapshot(
         } else {
             None
         };
-        let shutdown = state.server_shutdown_probe();
-        let bytes = run_blocking("render.frame", move || {
-            process::run_server_owned_foreground_render(shutdown, || {
-                cut_media::render::extract_frame(&project, &edl, &dir, at_ms, preview_height)
-            })
+        let render_dir = dir.clone();
+        let bytes = process::run_frame(state, &dir, generation, "render.frame", move || {
+            cut_media::render::extract_frame(&project, &edl, &render_dir, at_ms, preview_height)
         })
         .await?;
         (bytes, false)
@@ -814,8 +843,9 @@ pub(super) async fn export_audio(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline is empty — nothing to export",
-            "insert at least one clip before export.audio",
-        ));
+            "the open timeline has no clips with a duration to export",
+        )
+        .with_suggested_action("Insert a clip into the timeline, then call export.audio again."));
     }
     // Per-track STEM (v2b): keep only the requested audio track in the project
     // VIEW we render, so build_graph emits just that track's audio (the EDL still
@@ -830,7 +860,10 @@ pub(super) async fn export_audio(
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
                 format!("no audio track '{tid}'"),
-                "export.audio{track} isolates ONE audio track's stem; ids come from project.state",
+                "the requested track is absent or is not an audio track",
+            )
+            .with_suggested_action(
+                "Call project.state and pass an audio track id in export.audio track.",
             ));
         }
         project.tracks.retain(|t| &t.id == tid);
@@ -898,6 +931,9 @@ pub(super) async fn export_audio(
                 "could not publish scratch audio",
                 e.to_string(),
             )
+            .with_suggested_action(
+                "Check write access to the output folder, then call export.audio again.",
+            )
         })?;
     }
     drop(reservation);
@@ -953,6 +989,9 @@ pub(super) async fn export_range(
             error_codes::INVALID_ARGS,
             "range_ms must be [start, end) with end > start",
             format!("got {:?}", a.range_ms),
+        )
+        .with_suggested_action(
+            "Pass range_ms with an end time greater than its start to export.range.",
         ));
     }
     let preset = match a.preset.as_deref() {
@@ -965,6 +1004,9 @@ pub(super) async fn export_range(
                     "presets: {} (default standard)",
                     cut_media::render::PRESET_NAMES.join("|")
                 ),
+            )
+            .with_suggested_action(
+                "Pass one of the listed preset names to export.range, or omit preset for standard.",
             )
         })?,
     };
@@ -1051,8 +1093,9 @@ pub(super) async fn export_gif(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline is empty — nothing to export",
-            "insert at least one clip before export.gif",
-        ));
+            "the open timeline has no clips with a duration to export",
+        )
+        .with_suggested_action("Insert a clip into the timeline, then call export.gif again."));
     }
     // Default = the first 15 s of the timeline (a GIF wants to be short); an
     // explicit range overrides. Clamp the end to the timeline duration.
@@ -1062,6 +1105,9 @@ pub(super) async fn export_gif(
             error_codes::INVALID_ARGS,
             "range_ms must be [start, end) with end > start",
             format!("got {range:?}"),
+        )
+        .with_suggested_action(
+            "Pass range_ms with an end time greater than its start to export.gif.",
         ));
     }
     let span = range[1].saturating_sub(range[0]);
@@ -1069,7 +1115,7 @@ pub(super) async fn export_gif(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("GIF range {span} ms exceeds the 30 s cap"),
-            "GIFs balloon past a few seconds — pick a shorter range_ms",
+            "the selected GIF span is longer than the 30-second limit",
         )
         .with_suggested_action(
             "export a ≤30 s window, or use render.final/export.range for a long clip",
@@ -1242,13 +1288,14 @@ impl StoryboardScratch {
             Ok(_)
                 if !record_recovery::is_plain_dir(&path).map_err(|e| {
                     CutError::new(error_codes::IO, "inspect storyboard scratch", e.to_string())
+                        .with_suggested_action("Check the project's scratch folder is readable, then call render.storyboard again.")
                 })? =>
             {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "linked storyboard scratch directory",
                     path.display().to_string(),
-                ));
+                ).with_suggested_action("Remove the linked scratch directory and run render.storyboard again."));
             }
             Ok(_) => std::fs::remove_dir_all(&path)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1297,6 +1344,7 @@ where
         let at = (dur * (2 * i as u64 + 1) / (2 * count as u64)).min(dur.saturating_sub(1));
         let bytes = match extract(i, at, height, compose).await {
             Ok(bytes) => bytes,
+            Err(err) if err.code == error_codes::RENDER_CANCELLED => return Err(err),
             Err(err) => {
                 warnings.push(json!({
                     "index": i,
@@ -1343,6 +1391,7 @@ pub(super) async fn render_storyboard(
     let a: Args = parse_args(args)?;
     let count = a.count.unwrap_or(12).clamp(1, 100);
     let height = a.h.unwrap_or(180).clamp(60, 720);
+    let generation = state.frame_generation();
     let (project, edl, dir, at_op) =
         snapshot_for_media_io(state, "render.storyboard.nests").await?;
     if edl.duration_ms == 0 {
@@ -1383,6 +1432,7 @@ pub(super) async fn render_storyboard(
                     height,
                     compose,
                     FrameResourceClass::Preview,
+                    generation,
                 )
                 .await?;
                 Ok(bytes)
@@ -1649,8 +1699,8 @@ pub(super) fn dims_from_aspect(s: &str) -> Result<(u32, u32), CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             format!("'{s}' is not a valid aspect ratio"),
-            "use W:H with small integers, e.g. 9:16, 16:9, 1:1, 4:5",
-        )
+            "the aspect is not two small positive whole numbers separated by a colon",
+        ).with_suggested_action("Pass aspect as W:H, such as 9:16 or 16:9, to render.final, render.reframe, or render.bundle.")
     };
     let (a, b) = s.split_once(':').ok_or_else(bad)?;
     let rw: u32 = a.trim().parse().map_err(|_| bad())?;
@@ -1751,7 +1801,8 @@ pub(super) fn target_size_video_kbps(
             error_codes::INVALID_ARGS,
             format!("invalid target_size_mb {target_size_mb}"),
             "target_size_mb is a positive number of megabytes (e.g. 25)",
-        ));
+        )
+        .with_suggested_action("Pass a positive target_size_mb, such as 25, to render.final."));
     }
     let dur_sec = std::time::Duration::from_millis(duration_ms)
         .as_secs_f64()
@@ -1781,6 +1832,9 @@ pub(super) fn target_size_video_kbps(
             error_codes::INVALID_ARGS,
             "target_size_mb could not be converted to video bitrate",
             format!("computed video bitrate {vkbps:.0} kbps is outside u32 range"),
+        )
+        .with_suggested_action(
+            "Choose a smaller target_size_mb or a longer output range in render.final.",
         )
     })
 }
@@ -2022,8 +2076,11 @@ pub(super) async fn render_final(
         (Some(_), _, _) => {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                "pass either aspect OR width+height, not both",
-                "aspect is a shorthand that computes width/height for you",
+                "render output has both an aspect choice and explicit width and height",
+                "both forms set output dimensions, so they conflict",
+            )
+            .with_suggested_action(
+                "Pass aspect or both width and height to render.final, not both forms.",
             ))
         }
         (None, _, _) => {
@@ -2031,6 +2088,9 @@ pub(super) async fn render_final(
                 error_codes::INVALID_ARGS,
                 "width and height must be given together",
                 "an output frame needs both dimensions",
+            )
+            .with_suggested_action(
+                "Pass both width and height to render.final, or choose aspect instead.",
             ))
         }
     };
@@ -2039,8 +2099,8 @@ pub(super) async fn render_final(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "aspect/width/height conflict with resolution",
-                "explicit geometry replaces the resolution mode; pass one or the other",
-            ));
+                "an explicit frame size and resolution mode were both supplied",
+            ).with_suggested_action("Pass either aspect or width and height, or pass resolution, to render.final; omit the other form."));
         }
         cut_core::frame_size::check_frame_size(w, h, "render output (width/height)")?;
         resolution = cut_media::render::Resolution::Explicit {
@@ -2127,7 +2187,7 @@ pub(super) async fn render_final(
                 CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("Keep HDR needs H.265 (HEVC) or AV1 10-bit; format '{format}' cannot carry 10-bit HDR"),
-                    "Choose format:\"hevc\" (HEVC Main 10) or format:\"av1\" (10-bit AV1) when keeping HDR.",
+                    "the selected format cannot carry a 10-bit HDR video",
                 )
                 .with_suggested_action(
                     "Pass format:\"hevc\" or format:\"av1\" with color:\"keep_hdr\", or export SDR (color:\"sdr\").",
@@ -2267,7 +2327,10 @@ pub(super) async fn render_final(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 "pass bitrate OR target_size_mb, not both",
-                "they both set the video rate; target_size_mb computes it for you",
+                "bitrate and target_size_mb both set the video's rate",
+            )
+            .with_suggested_action(
+                "Pass either bitrate or target_size_mb to render.final, not both.",
             ));
         }
         (Some(br), None) => {
@@ -2276,7 +2339,7 @@ pub(super) async fn render_final(
                     error_codes::INVALID_ARGS,
                     format!("invalid bitrate '{br}'"),
                     "bitrate is e.g. \"12M\", \"8000k\", or a bare kbps number (50..500000 kbps)",
-                )
+                ).with_suggested_action("Pass a render.final bitrate such as \"12M\" or \"8000k\", within 50..500000 kbps.")
             })?;
             video_args = cut_media::render::apply_bitrate(video_args, kbps, cbr, &encoder);
             rate_target = Some((kbps, cbr));
@@ -2296,7 +2359,7 @@ pub(super) async fn render_final(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "rate_control needs a bitrate target",
-                    "rate_control (vbr/cbr) only applies when `bitrate` is set",
+                    "rate_control was supplied without bitrate",
                 )
                 .with_suggested_action("pass bitrate (e.g. \"12M\") alongside rate_control"));
             }
@@ -2309,6 +2372,9 @@ pub(super) async fn render_final(
                 error_codes::INVALID_ARGS,
                 format!("invalid audio_bitrate '{ab}'"),
                 "audio_bitrate is e.g. \"384k\" or \"192k\"",
+            )
+            .with_suggested_action(
+                "Pass audio_bitrate such as \"192k\" or \"384k\" to render.final.",
             )
         })?;
         audio_args = cut_media::render::set_audio_bitrate(audio_args, akbps);
@@ -2661,12 +2727,13 @@ pub(super) async fn render_final(
         // available; output-dependent checks receive missing facts and fail
         // explicitly in the persisted degraded receipt.
         let mut owned: Vec<cut_perception::Transcript> = Vec::new();
+        let mut read_budget = std::time::Duration::from_millis(1550);
         for (aid, asset) in project.assets.iter() {
             if asset.transcript.is_some() {
                 let p = dir.join(format!("receipts/{aid}.words.json"));
                 // Ordinary bounded files only: a planted link or pipe is skipped.
                 if let cut_core::store::BoundedCacheRead::Bytes(bytes) =
-                    cut_core::store::read_bounded_cache(&p, MAX_PROJECT_JSON_BYTES)
+                    cut_core::store::read_bounded_cache_with_budget(&p, MAX_PROJECT_JSON_BYTES, &mut read_budget)
                 {
                     if let Ok(t) = serde_json::from_slice(&bytes) {
                         owned.push(t);
@@ -2910,7 +2977,8 @@ pub(super) async fn clip_candidates(state: &AppState, args: Value) -> Result<Ver
             error_codes::INVALID_ARGS,
             "max_ms must be greater than min_ms",
             format!("got min_ms={} max_ms={}", opts.min_ms, opts.max_ms),
-        ));
+        )
+        .with_suggested_action("Pass max_ms greater than min_ms to clip.candidates."));
     }
     let fillers: Vec<String> = speech_text::FILLERS.iter().map(|s| s.to_string()).collect();
     // Which assets to scan: the named one, else everything with a transcript.
@@ -3099,6 +3167,9 @@ fn compute_bundle_receipt(
             "failed to persist bundle receipt",
             format!("{}: {e}", rpath.display()),
         )
+        .with_suggested_action(
+            "Check write access to the project's receipts folder, then retry the bundle render.",
+        )
     })?;
     cut_media::cache_trust::remember(&rpath);
     Ok(receipt)
@@ -3150,7 +3221,10 @@ pub(super) async fn render_direct(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline is empty — nothing to direct",
-            "insert at least one clip before reframe.direct",
+            "the open timeline has no clips with a duration to direct",
+        )
+        .with_suggested_action(
+            "Insert a clip into the timeline, then call reframe.direct again.",
         ));
     }
     let receipts = checked_internal_dir(&dir, Path::new("receipts"))?;
@@ -3349,7 +3423,10 @@ pub(super) async fn render_qc(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "render.qc needs a valid reframe_id",
-            "pass the reframe_id returned by render.reframe (e.g. reframe_001)",
+            "reframe_id is empty or contains path characters",
+        )
+        .with_suggested_action(
+            "Pass the reframe_id returned by render.reframe, such as reframe_001, to render.qc.",
         ));
     }
     let preset = a.preset.clone().unwrap_or_else(|| "talking_head".into());
@@ -3476,9 +3553,9 @@ pub(super) async fn render_reframe(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "reframe needs a target aspect",
-            "pass aspect, e.g. \"9:16\"",
+            "the aspect argument is missing or empty",
         )
-        .with_suggested_action("aspect: 9:16 (vertical), 1:1 (square), 4:5 (portrait)"));
+        .with_suggested_action("Pass aspect:\"9:16\" (vertical), aspect:\"1:1\" (square), or aspect:\"4:5\" (portrait) to render.reframe."));
     }
     // Output dims (even, base 1080) — also the crop ratio (base_crop reads w/h).
     let (ow, oh) = dims_from_aspect(&a.aspect)?;
@@ -3490,7 +3567,10 @@ pub(super) async fn render_reframe(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline is empty — nothing to reframe",
-            "insert at least one clip before render.reframe",
+            "the open timeline has no clips with a duration to reframe",
+        )
+        .with_suggested_action(
+            "Insert a clip into the timeline, then call render.reframe again.",
         ));
     }
     let receipts = checked_internal_dir(&dir, Path::new("receipts"))?;
@@ -3588,7 +3668,7 @@ pub(super) async fn render_reframe(
         // passes the reframe preset (class selection — fixes it never reaching the
         // instrument) + the optional director brief (per-scene framing override).
         st.jobs
-            .progress(&jid, 0.5, Some("analysing subject".into()));
+            .progress(&jid, 0.5, Some("analyzing subject".into()));
         let subject_attempt_id = format!("attempts_{render_id}_subject");
         let (t3, h) = (temp.clone(), rendered.hash.clone());
         let (preset_c, dir_c, r_dir, aid) = (
@@ -3728,7 +3808,7 @@ pub(super) async fn render_reframe(
                         error_codes::IO,
                         "failed to serialize reframe receipt",
                         e.to_string(),
-                    ),
+                    ).with_suggested_action("Check the render.reframe job status, then run render.reframe again if no output was saved."),
                 )
             }
         };
@@ -3739,7 +3819,7 @@ pub(super) async fn render_reframe(
                     error_codes::IO,
                     "failed to persist reframe receipt",
                     format!("{}: {e}", rpath.display()),
-                ),
+                ).with_suggested_action("Restore write access to the project's receipts folder, then run render.reframe again."),
             );
         }
         st.events.publish(Event::RenderDone {
@@ -3802,8 +3882,8 @@ pub(super) async fn render_bundle(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "timeline is empty — nothing to bundle",
-            "import + place at least one clip first",
-        ));
+            "the timeline has no clips to include in a bundle",
+        ).with_suggested_action("Import a media file with media.import, place it with edit.insert, then call render.bundle again."));
     }
     // Resolve the window (timeline coords): explicit range, candidate, or whole.
     let mut range = match (a.range_ms, a.candidate.as_ref()) {
@@ -3817,6 +3897,9 @@ pub(super) async fn render_bundle(
             error_codes::INVALID_ARGS,
             "range is empty after clamping to the timeline",
             format!("got [{}, {}) within {} ms", range[0], range[1], total),
+        )
+        .with_suggested_action(
+            "Pass a range_ms that overlaps the current timeline to render.bundle.",
         ));
     }
     // Platforms → validated geometry (fail fast on a bad aspect, before the job).
@@ -3835,7 +3918,7 @@ pub(super) async fn render_bundle(
                 error_codes::INVALID_ARGS,
                 format!("unknown preset '{name}'"),
                 format!("presets: {}", cut_media::render::PRESET_NAMES.join("|")),
-            )
+            ).with_suggested_action("Pass one of the listed preset names to render.bundle, or omit preset for standard.")
         })?,
     };
     let loud = a.normalize_loudness.unwrap_or(-14); // social default
@@ -4068,7 +4151,7 @@ pub(super) async fn render_bundle(
                         error_codes::IO,
                         "could not serialize publish-package manifest",
                         error.to_string(),
-                    ),
+                    ).with_suggested_action("Check the render.bundle job status, then retry render.bundle if no package was saved."),
                 )
             }
         };
@@ -4168,9 +4251,9 @@ pub(super) async fn render_queue(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "render.queue needs a non-empty `jobs` array",
-            "each entry is a render.final arg-set, e.g. jobs:[{output:\"a.mp4\"}, {output:\"b.mov\", format:\"prores\"}]",
+            "jobs is empty, so no delivery was requested",
         )
-        .with_suggested_action("add at least one delivery; `output` aliases render.final's `path`"));
+        .with_suggested_action("Pass jobs:[{output:\"a.mp4\"}] to render.queue; each entry uses render.final settings."));
     }
     // Require an open project up front (fail fast, not inside the spawned queue).
     let output_authorization = {
@@ -4191,8 +4274,8 @@ pub(super) async fn render_queue(
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("render.queue job #{idx} is not an object"),
-                "each entry is a render.final arg-set (a JSON object)",
-            ));
+                "this jobs entry is not an object of render settings",
+            ).with_suggested_action("Pass each jobs entry as a render.final argument object, such as {output:\"a.mp4\"}, to render.queue."));
         };
         // `output` → `path` (deliver-page vocabulary; render.final uses `path`).
         let mut m = obj.clone();
@@ -4201,7 +4284,10 @@ pub(super) async fn render_queue(
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     format!("render.queue job #{idx} sets both `output` and `path`"),
-                    "`output` is an alias for `path` — pass only one",
+                    "output and path both name the same delivery destination",
+                )
+                .with_suggested_action(
+                    "Pass either output or path in this render.queue jobs entry, not both.",
                 ));
             }
             m.insert("path".into(), out);
@@ -4224,7 +4310,7 @@ pub(super) async fn render_queue(
                     error_codes::INVALID_ARGS,
                     "render.final rejected the entry",
                     "render.queue entry failed dry_run validation",
-                )
+                ).with_suggested_action("Check this render.queue entry's render.final arguments and run render.final with dry_run:true before queueing it again.")
             });
             e.message = format!("render.queue job #{idx}: {}", e.message);
             return Err(e);
@@ -4436,7 +4522,7 @@ fn dispatch_send_scoped<'a>(
                 error_codes::JOB_FAILED,
                 "nested verb dispatch task failed",
                 error.to_string(),
-            )),
+            ).with_suggested_action("Check the failed render.queue entry, then submit it again after correcting its arguments.")),
         }
     })
 }
@@ -4453,6 +4539,9 @@ pub(crate) fn read_receipt(
             error_codes::JOB_FAILED,
             "receipt parse failed",
             e.to_string(),
+        )
+        .with_suggested_action(
+            "Run the render again to produce a new receipt, then retry the request that reads it.",
         )
     })
 }
@@ -4623,7 +4712,8 @@ pub(super) async fn autopilot_run(
             error_codes::INVALID_ARGS,
             format!("unknown policy '{policy}'"),
             "valid: preview (default) | auto_low_risk",
-        ));
+        )
+        .with_suggested_action("Pass policy:preview or policy:auto_low_risk to autopilot.run."));
     }
     let max_iters = a.max_fix_iters.unwrap_or(3).clamp(1, 6);
     // Require an open project up front (fail fast, not inside the job).
@@ -4647,8 +4737,8 @@ pub(super) async fn autopilot_run(
             CutError::new(
                 error_codes::JOB_FAILED,
                 "autopilot checkpoint failed",
-                "project.checkpoint",
-            )
+                "project.checkpoint returned no error details after failing",
+            ).with_suggested_action("Call project.checkpoint directly, resolve its failure, then run autopilot.run again.")
         }));
     }
     let cp_obj = cp.result.unwrap_or(Value::Null);
@@ -4680,7 +4770,7 @@ pub(super) async fn autopilot_run(
                     error_codes::JOB_FAILED,
                     "autopilot comment.apply failed",
                     "comment.apply returned ok:false without an error",
-                )
+                ).with_suggested_action("Call comment.draft again for the affected comment, review its edits, then run autopilot.run again.")
             }));
         }
         if apply
@@ -4691,6 +4781,27 @@ pub(super) async fn autopilot_run(
             == Some("failed")
         {
             let result = apply.result.unwrap_or(Value::Null);
+            if let Some(mut inner) = result
+                .get("applied")
+                .and_then(Value::as_array)
+                .and_then(|steps| {
+                    steps
+                        .iter()
+                        .rev()
+                        .find_map(|step| step.get("error").filter(|e| !e.is_null()))
+                })
+                .and_then(|value| serde_json::from_value::<CutError>(value.clone()).ok())
+            {
+                inner.message =
+                    format!("The reviewed edit could not be applied. {}", inner.message);
+                let guidance =
+                    "Inspect the review result and revert its checkpoint if it partially applied.";
+                inner.suggested_action = Some(match inner.suggested_action {
+                    Some(action) if !action.is_empty() => format!("{action} {guidance}"),
+                    _ => guidance.to_string(),
+                });
+                return Err(inner);
+            }
             return Err(CutError::new(
                 error_codes::JOB_FAILED,
                 format!("autopilot comment.apply failed for '{cid}'"),
@@ -4774,8 +4885,8 @@ pub(super) async fn autopilot_run(
                             CutError::new(
                                 error_codes::JOB_FAILED,
                                 "autopilot render dispatch failed",
-                                "render.final",
-                            )
+                                "render.final returned no error details after failing",
+                            ).with_suggested_action("Call render.final directly with the reviewed output settings, then run autopilot.run again after resolving the failure.")
                         }),
                     )
                 }
@@ -4795,7 +4906,7 @@ pub(super) async fn autopilot_run(
                             error_codes::JOB_FAILED,
                             "autopilot render did not return a render_id",
                             "render.final result was missing render_id",
-                        ),
+                        ).with_suggested_action("Check jobs.list for the render.final job; retry autopilot.run only if no render was started."),
                     )
                 }
             };
@@ -4814,7 +4925,7 @@ pub(super) async fn autopilot_run(
                                     error_codes::JOB_FAILED,
                                     "autopilot render failed",
                                     &render_job,
-                                )
+                                ).with_suggested_action("Check jobs.status for this render job, correct its failure, then run autopilot.run again.")
                             }),
                         );
                     }
@@ -4822,11 +4933,7 @@ pub(super) async fn autopilot_run(
                         if waited > 180_000 {
                             return st.jobs.fail(
                                 &jid,
-                                CutError::new(
-                                    error_codes::JOB_FAILED,
-                                    "autopilot render timed out",
-                                    "render exceeded 180s",
-                                ),
+                                process::autopilot_wait_timeout(&render_job),
                             );
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -4945,6 +5052,8 @@ pub(super) async fn autopilot_run(
                             applied += 1;
                             fixes_applied
                                 .push(json!({"check": fa.check, "via": "edit.trim", "clip": clip}));
+                        } else if !r.ok {
+                            fixes_applied.push(json!({"check": fa.check, "via": "edit.trim", "clip": clip, "failed": r.error}));
                         }
                     }
                     // No-arg timeline fixes. NB: edit.trim_edges + captions.reflow
@@ -4959,7 +5068,7 @@ pub(super) async fn autopilot_run(
                         } else if !r.ok {
                             // Surface a failed fix (honest — never a silent skip
                             // that reads as "nothing to fix").
-                            fixes_applied.push(json!({"check": fa.check, "via": fa.fix_verb, "failed": r.error.map(|e| e.message)}));
+                            fixes_applied.push(json!({"check": fa.check, "via": fa.fix_verb, "failed": r.error}));
                         }
                     }
                     _ => {}

@@ -14,9 +14,7 @@ use std::{
 
 pub(crate) fn check_duration(old: u64, new: u64, fps: f32) -> Result<(), CutError> {
     if old.abs_diff(new) as f64 > 1000.0 / fps as f64 {
-        return Err(take_edit::bad(
-            "Update video refused: the new recording duration differs by more than one frame; no clips were changed",
-        ));
+        return Err(take_edit::bad("Update video refused: the new recording duration differs by more than one frame; no clips were changed", "the updated video differs from the previous recording by more than one frame", "Keep the original recording, or trim the new recording to the same duration before calling screen_record.take_refresh."));
     }
     Ok(())
 }
@@ -76,7 +74,7 @@ impl Refresh {
         });
         let source_dir = source
             .parent()
-            .ok_or_else(|| take_edit::bad("source has no capture folder"))?;
+            .ok_or_else(|| take_edit::bad("source has no capture folder", "the source recording path has no parent capture folder", "Restore the source inside its recording capture folder, then call screen_record.take_refresh."))?;
         let audio = super::optional_plain_file_in_dir(
             source_dir,
             "mic.wav",
@@ -131,7 +129,7 @@ fn write_refreshed_markers_sidecar(
     plan_path: &Path,
     new_duration: u64,
     old_markers: Option<Vec<super::clip_markers::MarkerSeed>>,
-) {
+) -> Option<String> {
     let has_studio = source_dir
         .join(crate::screen_record_studio_journal::STUDIO_EVENTS_FILENAME)
         .exists()
@@ -139,16 +137,19 @@ fn write_refreshed_markers_sidecar(
             .join(crate::screen_record_studio::LEGACY_STUDIO_EVENTS_FILENAME)
             .exists();
     if has_studio {
-        let _ = super::clip_markers::for_polish(source_dir, source, output, plan_path, false);
-        return;
+        return super::clip_markers::for_polish(source_dir, source, output, plan_path, false).1;
     }
-    if let Some(markers) = old_markers {
-        let carried: Vec<_> = markers
-            .into_iter()
-            .filter(|marker| marker.source_ms < new_duration)
-            .collect();
-        let _ = super::clip_markers::write_file_sidecar(output, carried, None);
-    }
+    let markers = old_markers?;
+    let carried: Vec<_> = markers
+        .into_iter()
+        .filter(|marker| marker.source_ms < new_duration)
+        .collect();
+    let count = carried.len();
+    super::clip_markers::write_file_sidecar(output, carried, None)
+        .err()
+        .and_then(|error| {
+            super::clip_markers::sidecar_failure_notice(count, "the updated video", &error)
+        })
 }
 
 /// All slow I/O, including hashing, finishes before the checked swap takes a
@@ -157,7 +158,7 @@ async fn bake_and_probe(
     state: &AppState,
     job: &str,
     refresh: &mut Refresh,
-) -> Result<Asset, CutError> {
+) -> Result<(Asset, Option<String>), CutError> {
     let plan = refresh.input.plan.as_ref().expect("prepared refresh plan");
     let fps = plan.fps;
     let plan_duration = plan.duration_ms;
@@ -201,21 +202,21 @@ async fn bake_and_probe(
                     let probe = cut_media::probe(&output)?;
                     let new_duration = probe
                         .duration_ms
-                        .ok_or_else(|| take_edit::bad("new bake duration is unknown"))?;
+                        .ok_or_else(|| take_edit::bad("new bake duration is unknown", "the updated video has no readable duration", "Check the new recording video, then call screen_record.take_refresh again."))?;
                     let reference = match (old_duration, old_path) {
                         (Some(duration), _) => duration,
                         (None, Some(path)) => cut_media::probe(&path)?
                             .duration_ms
-                            .ok_or_else(|| take_edit::bad("old bake duration is unknown"))?,
+                            .ok_or_else(|| take_edit::bad("old bake duration is unknown", "the existing recording video has no readable duration", "Restore a readable original video, then call screen_record.take_refresh again."))?,
                         (None, None) if plan_duration > 0 => plan_duration,
                         (None, None) => cut_media::probe(&source)?
                             .duration_ms
-                            .ok_or_else(|| take_edit::bad("recording duration is unknown"))?,
+                            .ok_or_else(|| take_edit::bad("recording duration is unknown", "neither the recording plan nor source has a readable duration", "Restore a readable recording source and plan, then call screen_record.take_refresh again."))?,
                     };
                     check_duration(reference, new_duration, fps)?;
                     let clean_output = super::strip_verbatim_prefix(&output);
                     let hash = cut_core::hash_file(&output)?;
-                    if !cached
+                    let markers_notice = if !cached
                         || super::clip_markers::read_baked_sidecar(&clean_output, &hash).is_none()
                     {
                         write_refreshed_markers_sidecar(
@@ -225,20 +226,25 @@ async fn bake_and_probe(
                             &plan_path,
                             new_duration,
                             old_markers,
-                        );
-                    }
-                    Ok(Asset {
-                        // `ProjectStore::open` canonicalizes its root. On Windows
-                        // that adds a verbatim prefix, which is unsuitable for
-                        // the project-visible path of a refreshed take.
-                        path: clean_output.display().to_string(),
-                        hash,
-                        probe: Some(serde_json::to_value(probe)?),
-                        transcript: None,
-                        perception: None,
-                        proxy: None,
-                        filmstrip: None,
-                    })
+                        )
+                    } else {
+                        None
+                    };
+                    Ok((
+                        Asset {
+                            // `ProjectStore::open` canonicalizes its root. On Windows
+                            // that adds a verbatim prefix, which is unsuitable for
+                            // the project-visible path of a refreshed take.
+                            path: clean_output.display().to_string(),
+                            hash,
+                            probe: Some(serde_json::to_value(probe)?),
+                            transcript: None,
+                            perception: None,
+                            proxy: None,
+                            filmstrip: None,
+                        },
+                        markers_notice,
+                    ))
                 },
             ),
         )
@@ -257,6 +263,8 @@ async fn checked_swap(
     if store.dir != refresh.dir {
         return Err(take_edit::bad(
             "project changed while Update video was running; no clips changed",
+            "another project became active before the updated video could be attached",
+            "Open the intended project and call screen_record.take_refresh for its clip again.",
         ));
     }
     let take = &refresh.take;
@@ -272,11 +280,9 @@ async fn checked_swap(
         .recordings
         .iter()
         .find(|t| t.id == take.id)
-        .ok_or_else(|| take_edit::bad("recording was removed while baking"))?;
+        .ok_or_else(|| take_edit::bad("recording was removed while baking", "the recording is no longer in the open project", "Call project.state to find a current recording clip before calling screen_record.take_refresh again."))?;
     if current.pending_plan != take.pending_plan || current.asset != take.asset {
-        return Err(take_edit::bad(
-            "recording changed while baking; Update video again",
-        ));
+        return Err(take_edit::bad("recording changed while baking; Update video again", "the recording edit or video changed before the updated video could be attached", "Call screen_record.zoom_list for the current clip, then call screen_record.take_refresh again."));
     }
     let unchanged = refresh.cached && !take.stale() && !refresh.repair_needed;
     let asset_id = if unchanged {
@@ -309,10 +315,15 @@ async fn run(
     mut refresh: Refresh,
     actor: Actor,
 ) -> Result<Value, CutError> {
-    let asset = bake_and_probe(state, job, &mut refresh).await?;
+    let (asset, markers_notice) = bake_and_probe(state, job, &mut refresh).await?;
     let (asset_id, earlier) = checked_swap(state, &refresh, asset, actor).await?;
     let mut result = refresh.result(job, Some(&asset_id));
     result["earlier_render"] = earlier;
+    // The updated video is usable; markers that could not follow it are said so
+    // in the job's warnings (the same shape every verb warning has).
+    if let Some(notice) = markers_notice {
+        result["warnings"] = json!(super::clip_markers::notice_warnings(&Some(notice)));
+    }
     Ok(result)
 }
 
@@ -323,7 +334,13 @@ pub(crate) async fn start(
 ) -> Result<VerbResult, CutError> {
     let clip = args["clip"]
         .as_str()
-        .ok_or_else(|| take_edit::bad("clip is required"))?
+        .ok_or_else(|| {
+            take_edit::bad(
+                "clip is required",
+                "the clip argument is missing",
+                "Pass the recording clip id in clip; use project.state to find it.",
+            )
+        })?
         .to_owned();
     let (project, _, dir, _) = crate::dispatch::snapshot(state).await?;
     let refresh = Refresh::prepare(&project, dir, clip)?;
@@ -334,6 +351,9 @@ pub(crate) async fn start(
     let task_id = job_id.clone();
     jobs.clone().spawn(&job_id, async move {
         match run(&state, &task_id, refresh, actor).await {
+            Ok(value) if value.get("warnings").is_some() => {
+                jobs.finish_with_warnings(&task_id, value)
+            }
             Ok(value) => jobs.finish(&task_id, value),
             Err(error) => jobs.fail(&task_id, error),
         }
@@ -345,6 +365,48 @@ pub(crate) async fn start(
 mod tests {
     use super::super::take_edit::tests::{call, fixture};
     use super::*;
+
+    /// Markers that cannot be carried to the updated video are reported, not
+    /// dropped; a writable folder gives no notice. The sidecar's name is held by a
+    /// folder, so the write fails on every system and for any user.
+    #[test]
+    fn markers_that_cannot_follow_the_updated_video_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("baked.mp4");
+        std::fs::write(&output, b"video bytes").unwrap();
+        let sidecar = super::super::clip_markers::baked_sidecar_path(&output);
+        std::fs::create_dir(&sidecar).unwrap();
+        let seed = |ms| super::super::clip_markers::MarkerSeed {
+            source_ms: ms,
+            label: "m".into(),
+            note: None,
+            color: None,
+        };
+        let run = |markers: Vec<_>| {
+            write_refreshed_markers_sidecar(
+                dir.path(),
+                &dir.path().join("source.mp4"),
+                &output,
+                &dir.path().join("plan.json"),
+                5_000,
+                Some(markers),
+            )
+        };
+        let notice = run(vec![seed(100), seed(200), seed(9_000)]).expect("must be reported");
+        assert!(
+            notice.starts_with("2 take markers could not be saved with the updated video"),
+            "{notice}"
+        );
+        assert!(notice.contains("free space"), "names an action: {notice}");
+        assert_eq!(
+            run(vec![seed(9_000)]),
+            None,
+            "nothing carried, nothing lost"
+        );
+        std::fs::remove_dir(&sidecar).unwrap();
+        assert_eq!(run(vec![seed(100)]), None);
+        assert!(sidecar.is_file());
+    }
     async fn refresh(state: &AppState) -> Value {
         let reply = call(state, "screen_record.take_refresh", json!({"clip":"c1"})).await;
         tokio::time::timeout(Duration::from_secs(300), async {

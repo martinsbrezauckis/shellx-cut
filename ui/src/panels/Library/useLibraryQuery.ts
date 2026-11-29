@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { callVerb, type LibItem, type VerbArgs } from '../../lib/client'
-import type { LibraryCollection, SortKey, TypeFilter } from './model'
+import { LIBRARY_WORDS, type LibraryCollection, type SortKey, type TypeFilter } from './model'
 
 export const LIBRARY_PAGE_SIZE = 100
 
@@ -21,7 +21,9 @@ export interface LibraryQueryState {
   folders: string[]
   tags: string[]
   loading: boolean
+  /** The person's sentence; the engine's code stays in `errorDetail` (a data attribute). */
   error: string | null
+  errorDetail: string | null
   total: number
   offset: number
   limit: number
@@ -64,6 +66,7 @@ export function useLibraryQuery({
   const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = useState<string | null>(null)
   const [loadedQueryKey, setLoadedQueryKey] = useState<string | null>(null)
   const requestSeq = useRef(0)
   const exactIdsKey = Array.from(new Set(ids ?? [])).filter(Boolean).sort().join('\u0000')
@@ -97,6 +100,7 @@ export function useLibraryQuery({
     const seq = ++requestSeq.current
     setLoading(true)
     setError(null)
+    setErrorDetail(null)
     const args: VerbArgs['library.list'] = {
       sort,
       offset,
@@ -119,7 +123,8 @@ export function useLibraryQuery({
     void callVerb('library.list', args).then((result) => {
       if (seq !== requestSeq.current) return
       if (!result.ok || !result.result) {
-        setError(`${result.error?.code ?? 'failed'}: ${result.error?.message ?? 'library.list failed'}`)
+        setError(LIBRARY_WORDS.loadFailed)
+        setErrorDetail(`${result.error?.code ?? 'failed'}: ${result.error?.message ?? 'library.list failed'}`)
         setLoading(false)
         return
       }
@@ -142,7 +147,8 @@ export function useLibraryQuery({
       document.dispatchEvent(new CustomEvent('cut:library-changed'))
     }).catch((cause: unknown) => {
       if (seq !== requestSeq.current) return
-      setError(`failed: ${cause instanceof Error ? cause.message : 'library.list failed'}`)
+      setError(LIBRARY_WORDS.loadFailed)
+      setErrorDetail(`failed: ${cause instanceof Error ? cause.message : 'library.list failed'}`)
       setLoading(false)
     })
     return () => {
@@ -182,6 +188,7 @@ export function useLibraryQuery({
     tags,
     loading,
     error,
+    errorDetail,
     total,
     offset,
     limit,

@@ -70,7 +70,8 @@ pub(super) fn shaped_scale_points(
             error_codes::INVALID_ARGS,
             "invalid shaped overlay Scale keyframe",
             "Scale points must be finite and positive",
-        ));
+        )
+        .with_suggested_action("replace this overlay clip's Scale points with positive finite values using edit.keyframe"));
     }
     let max_scale = f64::from(max_bubble_diameter(w, h)) / f64::from(ow.max(2));
     let clamped = pts

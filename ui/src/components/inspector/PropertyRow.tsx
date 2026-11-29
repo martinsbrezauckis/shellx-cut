@@ -1,11 +1,15 @@
 // components/inspector/PropertyRow — the compact, uniform building block of
 // the Inspector.
 //
-// ROW GRAMMAR (left→right): label · numeric input · slider · reset-↺.
+// ROW GRAMMAR (left→right): label · numeric field · slider · reset-↺.
 // One row drives ONE numeric property of the selected clip and maps 1:1 to a verb
-// (agent-first preserved): the row never mutates project state itself — it reports
+// (agent-native preserved): the row never mutates project state itself — it reports
 // the value via `onCommit`, and the CALLER fires the verb (so the verb stays the
 // single writer, exactly like the chips/buttons it replaces).
+//
+// The field is the shared NumberField (unit drawn inside it, Enter/blur commit,
+// Escape restores, arrows step), the slider the shared Slider, the reset the
+// shared IconButton.
 //
 // ── WHY MODULE SCOPE (the single most important invariant) ────────────────────
 // This component is declared at MODULE level, NOT inside the Inspector. A
@@ -21,17 +25,27 @@
 //
 // ── COMMIT-ON-RELEASE (avoids op-log spam + cross-project frame-cache thrash) ──
 // Dragging the slider updates LOCAL state only via `onChange` (smooth, no verb
-// per pixel). The verb fires ONCE, through `onCommit`, on pointer-up (slider) or
-// blur/Enter (numeric input). Firing per `onChange` would append an op per frame
-// and re-key the content-addressed frame cache on every step (the cross-
-// project leak class of thrash), so commit-on-release is load-bearing, not just
-// tidy.
+// per pixel). The verb fires ONCE, through `onCommit`, when the drag or key run
+// ends (slider) or on blur/Enter (field). Firing per `onChange` would append an op
+// per frame and re-key the content-addressed frame cache on every step, so
+// commit-on-release is load-bearing, not just tidy.
 //
-// Deps: react (useState/useEffect), ./inspector-primitives.css (via Inspector's
-// inspector.css import — these primitives reuse the `pr-*` token-based classes).
-// Callers: panels/Inspector (Transform section + future Crop/Speed/Audio rows).
+// GREYING: a row inside the track-locked group takes the group's answer (one
+// `useControl` per part kind, ids below); the reset is greyed with the rule
+// `inspector.nothing-to-reset` when the value is already the default. A caller may
+// pass its own `availability` for the whole row.
+//
+// Deps: react, ds/inputs (NumberField, Slider), ds/controls (IconButton).
+// Callers: panels/Inspector (Transform, Cropping, Fades, Speed, Volume, Camera).
 
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
+import { Icon } from '../../icons'
+import { IconButton } from '../../ds/controls'
+import { NumberField, Slider } from '../../ds/inputs'
+import { useControl, type ControlAnswer } from '../../lib/availability'
+
+/** The Inspector invalidates its old rows before React removes them on a project switch. */
+export const PropertyRowCommitAllowed = createContext<(() => boolean) | null>(null)
 
 /** Props for one Inspector property row. */
 export interface PropertyRowProps {
@@ -46,43 +60,30 @@ export interface PropertyRowProps {
   max: number
   /** Slider/input step granularity. */
   step: number
-  /** Optional unit suffix shown after the numeric value (e.g. "%", "px"). */
+  /** Optional unit suffix shown inside the field (e.g. "%", "px"). */
   unit?: string
   /** The value the reset (↺) returns to (the property's identity/default). */
   default: number
   /** LIVE callback on every drag/type tick — for an optional live preview. The
    *  row does NOT fire the verb here; it only mirrors the local value out. */
   onChange?: (value: number) => void
-  /** COMMIT callback — fires ONCE on pointer-up / blur / Enter / reset. The caller
+  /** COMMIT callback — fires ONCE on release / blur / Enter / reset. The caller
    *  turns this into the actual verb call (the row stays verb-free). */
   onCommit: (value: number) => void
-  /** Disable the whole row (no selection / not applicable). */
-  disabled?: boolean
+  /** Grey the whole row (field, slider) with the caller's answer. Replaces the old
+   *  `disabled`; a row inside a greyed group needs none. */
+  availability?: ControlAnswer
   /** data-cut-* selector STEM for the gate + agent layer. The row stamps
-   *  `data-cut-prop-input`, `-slider`, `-keyframe`, `-reset` with this value so a
+   *  `data-cut-prop-input`, `-slider`, `-reset` with this value so a
    *  test can target one property unambiguously (e.g. "transform-x"). */
   propKey: string
 }
 
-/** Clamp `n` into [min,max] and snap toward `step` (kept simple — the engine is
- *  the real validator; this only keeps the UI value sane before committing). */
+/** Clamp `n` into [min,max]; the engine is the real validator, this only keeps the
+ *  UI value sane before committing. */
 function clamp(n: number, min: number, max: number): number {
   if (Number.isNaN(n)) return min
   return Math.min(max, Math.max(min, n))
-}
-
-/**
- * Parse text from the editable numeric field without treating an unfinished
- * sign or decimal as a value. `type="number"` sanitizes `-` and `-.` before
- * React can retain them, so the field is text-backed while it is being edited.
- */
-export function propertyRowNumericDraft(text: string, min: number, max: number): number | null {
-  // Keep the browser number-field grammar without its eager sanitization. This
-  // rejects Number-only spellings such as `0x10` while retaining normal decimal
-  // and exponent entry (`-.5`, `1.`, `1e-3`).
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null
-  const value = Number(text)
-  return Number.isFinite(value) ? clamp(value, min, max) : null
 }
 
 /**
@@ -90,9 +91,8 @@ export function propertyRowNumericDraft(text: string, min: number, max: number):
  * inside a component freezes the slider mid-drag.
  *
  * Side effects: none beyond invoking the `onChange`/`onCommit` callbacks the
- * caller supplies. Holds a local numeric `draft` for the slider plus an editing
- * text draft for the field, so a human can type a signed or decimal value without
- * formatting it away before the one blur/Enter commit.
+ * caller supplies. Holds a local numeric `draft` so the slider follows a drag or a
+ * typed number before the one release/blur/Enter commit.
  */
 export default function PropertyRow({
   label,
@@ -104,166 +104,71 @@ export default function PropertyRow({
   default: dflt,
   onChange,
   onCommit,
-  disabled = false,
+  availability,
   propKey,
 }: PropertyRowProps) {
+  const commitAllowed = useContext(PropertyRowCommitAllowed)
   // Local draft for smooth dragging/typing. The committed `value` is the source of
-  // truth; we re-seed the draft whenever it changes externally (selection change,
-  // verb result, reset from elsewhere) so the row reflects reality between drags.
+  // truth; the draft re-seeds whenever it changes externally.
   const [draft, setDraft] = useState<number>(value)
-  const [inputDraft, setInputDraft] = useState<string | null>(null)
-  const inputPreviewValue = useRef<number | null>(null)
-  const editingInput = useRef(false)
-  const hasValueEffect = useRef(false)
-  useEffect(() => {
-    const firstValueEffect = !hasValueEffect.current
-    hasValueEffect.current = true
-    setDraft(value)
-    // A live preview can feed the same value back through the parent while the
-    // user is still completing (for example) `-6.`. Keep that text intact; a
-    // different external value replaces the edit draft. The first effect can
-    // arrive after the initial browser focus, so it must not erase that input.
-    if (!firstValueEffect && (!editingInput.current || inputPreviewValue.current !== value)) setInputDraft(null)
-  }, [value])
+  useEffect(() => { setDraft(value) }, [value])
+  // Inside a greyed group this is the group's answer; outside it is ready.
+  const group = useControl('inspector-prop', {})
+  const resetAnswer = useControl('inspector-prop-reset', { 'inspector.nothing-to-reset': draft === dflt })
+  const rowAnswer = availability ?? group
 
-  // Mirror live changes out (optional preview); does NOT fire the verb.
-  const live = (n: number, retainInputDraft = false) => {
+  const live = (n: number) => {
     const c = clamp(n, min, max)
     setDraft(c)
-    if (!retainInputDraft) {
-      inputPreviewValue.current = null
-      setInputDraft(null)
-    }
     onChange?.(c)
   }
-  // Commit-on-release: the ONE place the verb is asked to fire.
   const commit = (n: number) => {
+    if (commitAllowed && !commitAllowed()) return
     const c = clamp(n, min, max)
-    inputPreviewValue.current = null
-    setInputDraft(null)
     setDraft(c)
     onCommit(c)
   }
 
-  const previewInput = (text: string) => {
-    setInputDraft(text)
-    const next = propertyRowNumericDraft(text, min, max)
-    if (next === null) return
-    inputPreviewValue.current = next
-    live(next, true)
-  }
-
-  const commitInput = (text: string) => {
-    const next = propertyRowNumericDraft(text, min, max)
-    if (next !== null) {
-      commit(next)
-      return
-    }
-    // An unfinished sign/decimal is not a numeric edit. Restore the last
-    // committed source value and issue no verb.
-    inputPreviewValue.current = null
-    setInputDraft(null)
-    setDraft(value)
-  }
-
-  // Display value — round to the step's decimal precision so e.g. 0.10 reads "0.1"
-  // not "0.10000000000000009".
-  const decimals = step < 1 ? Math.max(0, -Math.floor(Math.log10(step))) : 0
-  const shown = Number.isFinite(draft) ? draft.toFixed(decimals) : ''
-  const inputValue = inputDraft ?? shown
-
-  const stepInput = (direction: 1 | -1) => {
-    const current = propertyRowNumericDraft(inputValue, min, max) ?? draft
-    const next = clamp(Number((current + direction * step).toFixed(decimals)), min, max)
-    inputPreviewValue.current = next
-    setInputDraft(next.toFixed(decimals))
-    live(next, true)
-  }
-
   return (
-    <div className="pr" data-cut-prop={propKey} aria-disabled={disabled || undefined}>
+    <div className="pr" data-cut-prop={propKey}>
       <label className="pr__label" htmlFor={`pr-${propKey}`}>{label}</label>
-
-      {/* Numeric field — commit on blur or Enter (typing then tab/click out). */}
-      <div className="pr__num-wrap">
-        <input
-          id={`pr-${propKey}`}
-          className="pr__num"
-          data-cut-prop-input={propKey}
-          type="text"
-          inputMode="decimal"
-          role="spinbutton"
-          aria-valuemin={min}
-          aria-valuemax={max}
-          aria-valuenow={draft}
-          aria-valuetext={inputValue}
-          value={inputValue}
-          disabled={disabled}
-          onFocus={() => {
-            editingInput.current = true
-            inputPreviewValue.current = null
-          }}
-          onChange={(e) => previewInput(e.target.value)}
-          onBlur={(e) => {
-            editingInput.current = false
-            commitInput(inputDraft ?? e.target.value)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-              e.preventDefault()
-              stepInput(e.key === 'ArrowUp' ? 1 : -1)
-              return
-            }
-            if (e.key === 'Enter') {
-              // Pointer regression: blur commits because onBlur is the
-              // SOLE committer. The old code called commit() AND blur(), and the
-              // programmatic blur re-fired onBlur→commit, logging TWO ops per Enter
-              // (an extra undo step, double verb round-trip + preview refresh).
-              ;(e.target as HTMLInputElement).blur()
-            }
-          }}
-        />
-        {unit && <span className="pr__unit">{unit}</span>}
-      </div>
-
-      {/* Slider — onChange = LOCAL draft only (smooth); verb fires on pointer-up /
-          keyboard release via onMouseUp/onKeyUp → commit. */}
-      <input
-        className="pr__slider"
-        data-cut-prop-slider={propKey}
-        type="range"
+      <NumberField
+        id={`pr-${propKey}`}
+        className="pr__num"
+        data-cut-prop-input={propKey}
+        size="sm"
+        value={Number.isFinite(value) ? value : min}
         min={min}
         max={max}
         step={step}
-        value={Number.isFinite(draft) ? draft : min}
-        disabled={disabled}
-        onChange={(e) => live(Number(e.target.value))}
-        onMouseUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
-        onTouchEnd={(e) => commit(Number((e.target as HTMLInputElement).value))}
-        onKeyUp={(e) => {
-          if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
-            commit(Number((e.target as HTMLInputElement).value))
-          }
-        }}
-        aria-label={label}
+        unit={unit}
+        blurOnEnter
+        onPreview={live}
+        onCommit={commit}
+        availability={rowAnswer}
       />
-
-      {/* Reserved column keeps Reset aligned and leaves room for a future
-          keyframe surface once a caller and complete interaction exist. */}
-      <span className="pr__action-spacer" aria-hidden="true" />
-
-      {/* Reset ↺ — return to the property's default and COMMIT (so a verb fires). */}
-      <button
-        type="button"
-        className="pr__reset"
+      <Slider
+        className="pr__slider"
+        data-cut-prop-slider={propKey}
+        aria-label={label}
+        size="sm"
+        value={Number.isFinite(draft) ? draft : min}
+        min={min}
+        max={max}
+        step={step}
+        onChange={live}
+        onCommit={commit}
+        availability={rowAnswer}
+      />
+      <IconButton
+        size="xs"
+        label={`Reset ${label} to ${dflt}${unit ?? ''}`}
+        icon={<Icon name="reset" size={14} />}
+        data-cut-action="inspector-prop-reset"
         data-cut-prop-reset={propKey}
-        disabled={disabled || draft === dflt}
-        aria-label={`Reset ${label} to ${dflt}${unit ?? ''}`}
-        title={`Reset ${label} to ${dflt}${unit ?? ''}`}
+        availability={rowAnswer.state !== 'ready' ? rowAnswer : resetAnswer}
         onClick={() => commit(dflt)}
-      >
-        ↺
-      </button>
+      />
     </div>
   )
 }

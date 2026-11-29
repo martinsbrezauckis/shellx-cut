@@ -44,7 +44,7 @@ impl ProcessControl {
         if (self.cancelled)() {
             return Err(RecordError::new(
                 "render_cancelled",
-                "screen-record render cancelled",
+                "screen-record render canceled",
                 context,
             ));
         }

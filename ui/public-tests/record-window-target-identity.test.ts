@@ -71,12 +71,13 @@ assert.match(macosTarget, /selected window is no longer available; reopen the so
 assert.doesNotMatch(macosTarget, /title\(\)[\s\S]*want_id|want_id[\s\S]*title\(\)/,
   'the macOS target owner never substitutes a title for the opaque identity')
 
-assert.match(sourceControl, /value=\{`win:\$\{window\.id\}`\}/, 'the visible option carries the opaque identity')
+const sourceList = readFileSync(new URL('../src/panels/Record/recordingSourceList.ts', import.meta.url), 'utf8')
+assert.match(sourceList, /value: `win:\$\{window\.id\}`/, 'the visible option carries the opaque identity')
 assert.match(record, /windowTargetId \? \{ kind: 'window' as const, windowId: windowTargetId \}/, 'Record stores the selected opaque window identity')
 assert.match(session, /if \(preset\.source\.kind === 'window'\) args\.window = preset\.source\.windowId/, 'shared Start returns the identity unchanged')
 assert.match(record, /selectedWindowMissing/, 'the UI keeps a vanished selection visible')
-assert.match(record, /selected window is no longer available/, 'the UI explains the refusal')
-assert.match(record, /if \(selectedWindowMissing\) return 'The selected window is no longer available/, 'a vanished target cannot start capture')
+assert.match(sourceControl, /data-cut-rec-window-missing/, 'the UI explains the vanished window under the list')
+assert.match(record, /sourceKind === 'window' && \(!windowCaptureSupported \|\| selectedWindowMissing/, 'a vanished target cannot start capture: Start says to choose a source')
 assert.doesNotMatch(session, /args\.window = windowTitle/, 'the UI never submits display copy')
 
 for (const name of ['screen_record.start', 'debug.screenshot']) {

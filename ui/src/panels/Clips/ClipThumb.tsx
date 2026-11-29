@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Icon } from '../../icons'
+import { Thumb } from '../../ds/containers'
 import { scopeMediaUrl } from '../../lib/mediaScope'
 import { takeThumbTurn } from './thumbTurns'
 
-/** One suggestion's frame. It keeps the placeholder icon when the frame cannot be loaded. */
+/** One suggestion's frame. Cards take turns asking for it (thumbTurns); the shared Thumb shows the picture, a
+ * spinner while it waits, and the video glyph when the frame cannot be loaded. */
 export default function ClipThumb({ atMs }: { atMs: number }) {
   const [src, setSrc] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -24,22 +25,27 @@ export default function ClipThumb({ atMs }: { atMs: number }) {
     }
   }, [atMs])
 
+  // The turn is held until the frame has loaded or failed; a probe image watches the same address the Thumb draws.
+  useEffect(() => {
+    if (!src) return
+    const probe = new Image()
+    probe.onload = () => release?.()
+    probe.onerror = () => { setFailed(true); release?.() }
+    probe.src = src
+    return () => { probe.onload = null; probe.onerror = null }
+  }, [src, release])
+
   return (
-    <div className="clip-thumb-wrap" data-cut-clip-thumb-wrap data-cut-thumb-error={failed ? 'true' : undefined}>
-      <span className="clip-thumb-fallback" data-cut-clip-thumb-fallback aria-hidden="true">
-        <Icon name="image" size={20} />
-      </span>
-      {src && (
-        <img
-          className="clip-thumb"
-          data-cut-clip-thumb
-          alt={`frame at ${atMs}ms`}
-          src={src}
-          hidden={failed}
-          onLoad={() => release?.()}
-          onError={() => { setFailed(true); release?.() }}
-        />
-      )}
-    </div>
+    <Thumb
+      size="md"
+      kind="video"
+      state={src === null && !failed ? 'loading' : failed ? 'missing' : 'ready'}
+      src={src ?? undefined}
+      alt="A frame from this moment"
+      data-cut-clip-thumb-wrap
+      data-cut-thumb-error={failed ? 'true' : undefined}
+      data-cut-clip-thumb
+      onImageError={() => { setFailed(true); release?.() }}
+    />
   )
 }

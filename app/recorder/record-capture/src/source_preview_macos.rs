@@ -271,7 +271,7 @@ fn admission_timeout() -> RecordError {
 fn admission_cancelled() -> RecordError {
     RecordError::new(
         error_codes::CAPTURE,
-        "ScreenCaptureKit preview admission was cancelled",
+        "ScreenCaptureKit preview admission was canceled",
         "the caller released preview ownership before native admission completed",
     )
 }

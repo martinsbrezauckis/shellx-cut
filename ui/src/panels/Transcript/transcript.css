@@ -1,7 +1,11 @@
 /* transcript.css — Transcript panel styles (tokens from theme.css).
-   Flowing words at --fs-body/1.8 --ink-2; playhead word gets
+   Flowing words at --fs-xl/1.8 --ink-2; playhead word gets
    --ink + 2px --cut underline; selection --cut-dim; removed spans struck +
    collapsed; fillers dotted --amber; floating Cut toolbar above selection. */
+
+/* The panel is its own stacking context: its header and body controls order among themselves (the header stays above the
+   body's recovery and range controls) and the whole panel stays below the Comments slide-over that covers its left edge. */
+.tx { isolation: isolate; }
 
 /* Header: [search] [pass-note] [spacer] [Tools ▾] — search inline,
    secondary actions under the Tools menu. Reset the panel-header uppercase/
@@ -11,128 +15,44 @@
   z-index: calc(var(--z-dropdown) + 1);
   text-transform: none;
   letter-spacing: 0;
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 .tx__header-spacer { flex: 1; }
+/* The row never cuts a control: below about 340 px of pane the view switch and Tools take a second line.
+   (The app shell's .panel__header sets the 40 px height and loads after this file: the longer selector wins.) */
+.tx .tx__header { flex-wrap: wrap; height: auto; min-height: 40px; padding-block: var(--space-1); }
 
 .tx__pass-note {
   font-family: var(--mono);
-  font-size: var(--fs-mono-xs);
+  font-size: var(--fs-micro);
   color: var(--ink-3);
   max-width: 130px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 /* ---- Tools dropdown ------------------------------------------------------- */
-.tx__tools { position: relative; flex: none; }
-.tx__tools-btn { display: inline-flex; align-items: center; gap: 5px; }
-.tx__tools-caret { opacity: 0.7; }
 
-.tx__tools-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: var(--z-dropdown);
-  min-width: 180px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: var(--space-1);
-  background: var(--surface-3);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-button);
-  box-shadow: var(--shadow-dropdown);
-}
-
-.tx__tools-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-chip);
-  color: var(--ink-2);
-  font-family: var(--sans);
-  font-size: var(--fs-ui-sm);
-  padding: 5px 8px;
-  cursor: pointer;
-}
-.tx__tools-item:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
-.tx__tools-item:disabled { color: var(--ink-4); cursor: not-allowed; }
-.tx__tools-item--on { color: var(--cut-soft); }
-.tx__tools-item--inline { flex: 1; }
-.tx__tools-check { width: 12px; color: var(--cut-soft); }
-
-.tx__tools-row { display: flex; align-items: center; gap: 6px; }
-.tx__tools-sep { height: 1px; background: var(--hairline); margin: 3px 4px; }
-.tx__speech-tools { display: grid; gap: 3px; padding: 2px 0; }
+.tx__tools-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
+.tx__tools-row .ds-reason { flex: 1 0 100%; }
 .tx__speech-tools-title {
   padding: 2px 8px 1px;
   color: var(--ink-4);
-  font: 600 var(--fs-mono-xs) var(--mono);
+  font: var(--type-mono-micro-strong);
   text-transform: uppercase;
 }
 .tx__speech-status {
   margin: 1px 8px 2px;
   color: var(--ink-4);
-  font: var(--fs-mono-xs)/1.35 var(--mono);
+  font: var(--type-mono-micro);
 }
 .tx__speech-status[data-cut-transcript-speech-status="success"] { color: var(--green); }
 .tx__speech-status[data-cut-transcript-speech-status="error"],
 .tx__speech-status[data-cut-transcript-speech-status="stale"] { color: var(--amber); }
-.tx__speech-setup {
-  justify-self: start;
-  margin: 1px 8px 3px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--cut-soft);
-  cursor: pointer;
-  font: var(--fs-mono-xs) var(--mono);
-}
-.tx__speech-setup:hover { color: var(--cut); text-decoration: underline; }
-.tx__speech-setup:focus-visible { outline: 1px solid var(--cut); outline-offset: 2px; }
 
-/* aggressiveness select — .field pattern; the empty option gates the pass */
-.tx__aggr {
-  background: var(--surface-2);
-  color: var(--ink-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  font: 400 var(--fs-ui-xs) var(--sans);
-  padding: 3px 6px;
-  outline: none;
-  transition: border-color 120ms ease;
-}
-.tx__aggr:hover, .tx__aggr:focus { border-color: var(--border); }
 
 /* pass buttons — ghost buttons (artifact-base .btn--ghost) */
-.tx__pass-btn {
-  background: transparent;
-  color: var(--ink-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  font: 500 var(--fs-ui-xs) var(--sans);
-  padding: 3px 9px;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.tx__pass-btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border); color: var(--ink); }
-.tx__pass-btn:disabled { color: var(--ink-4); cursor: not-allowed; }
 
 /* reel-mode toggle, active state — blue accent = "where the action is" (rule 4) */
-.tx__pass-btn--on {
-  background: var(--cut-dim);
-  border-color: rgba(59, 130, 246, 0.4);
-  color: var(--cut-soft);
-}
-.tx__pass-btn--on:hover:not(:disabled) {
-  background: var(--cut-dim);
-  border-color: var(--cut);
-  color: var(--cut-soft);
-}
 
 /* ---- chapter navigation ----------------------------------------------------
    Source chapter starts resolve through the current video EDL. Keep the rail
@@ -140,26 +60,18 @@
    media opens a deliberate choice rather than guessing a clip. */
 .tx__chapters {
   border-bottom: 1px solid var(--hairline);
-  background: var(--surface-1);
+  background: var(--surface-2);
   padding: var(--space-2) var(--space-3);
 }
 .tx__chapters-header { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tx__chapters-title { color: var(--ink-2); font: 600 var(--fs-ui-xs) var(--sans); }
+.tx__chapters-title { color: var(--ink-2); font: var(--type-caption-strong); }
 .tx__chapters-count, .tx__chapter-source, .tx__chapter-status {
   color: var(--ink-4);
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
 }
 .tx__chapters-count { min-width: 1.5em; }
-.tx__chapters-page {
-  margin-left: auto;
-  max-width: 84px;
-  background: var(--surface-2);
-  border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
-  color: var(--ink-2);
-  font: var(--fs-mono-xs) var(--mono);
-  padding: 2px 4px;
-}
+/* The chapter page list is the shared Select; it only sits at the end of the header row. */
+.tx__chapters-page { margin-left: auto; }
 .tx__chapters-list { display: grid; gap: 3px; margin: 5px 0 0; padding: 0; list-style: none; }
 .tx__chapter {
   display: flex;
@@ -173,21 +85,21 @@
   max-width: min(32ch, 48%);
   overflow: hidden;
   color: var(--ink-2);
-  font: var(--fs-ui-xs) var(--sans);
+  font: var(--fs-xs) var(--sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tx__chapter-seek, .tx__chapter-choose, .tx__chapter-occurrence {
+.tx__chapter-seek, .tx__chapter-occurrence {
   border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
-  color: var(--cut-soft);
+  color: var(--cut-ink);
   cursor: pointer;
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
   padding: 2px 5px;
 }
-.tx__chapter-seek:hover, .tx__chapter-choose:hover, .tx__chapter-occurrence:hover { border-color: var(--cut); color: var(--cut); }
-.tx__chapter-seek:focus-visible, .tx__chapter-choose:focus-visible, .tx__chapter-occurrence:focus-visible, .tx__chapters-page:focus-visible { outline: 1px solid var(--cut); outline-offset: 1px; }
+.tx__chapter-seek:hover, .tx__chapter-occurrence:hover { border-color: var(--cut); color: var(--cut); }
+.tx__chapter-seek:focus-visible, .tx__chapter-occurrence:focus-visible { outline: 1px solid var(--cut); outline-offset: 1px; }
 .tx__chapter-status { flex: 1 0 100%; line-height: 1.35; }
 .tx__chapter-occurrences { display: flex; flex: 1 0 100%; gap: 4px; padding-left: 7px; }
 
@@ -195,7 +107,7 @@
   .tx__chapters { padding-inline: var(--space-2); }
   .tx__chapter-title { max-width: 38%; }
   .tx__chapter-source { order: 3; }
-  .tx__chapter-status { font-size: 10px; }
+  .tx__chapter-status { font-size: var(--fs-micro); }
 }
 
 .tx__body {
@@ -213,26 +125,10 @@
   padding: 0 var(--space-4);
   text-align: center;
   color: var(--ink-4);
-  font-size: var(--fs-ui-sm);
+  font-size: var(--fs-md);
 }
 .tx__setup-err ~ .tx__empty { top: 48px; }
 /* …a real CTA button when a project is open (opens the topbar Import dialog) */
-.tx__empty--cta {
-  all: unset;
-  box-sizing: border-box;
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  cursor: pointer;
-  color: var(--cut-soft);
-  font-size: var(--fs-ui-sm);
-  transition: color 120ms ease, background 120ms ease;
-}
-.tx__empty--cta:hover { color: var(--cut); background: var(--cut-dim); }
-.tx__empty--cta:focus-visible { color: var(--cut); outline: 1px solid var(--cut); outline-offset: -2px; }
 
 /* Cold-install perception setup card (transcription engine not ready). */
 .tx__setup {
@@ -246,40 +142,19 @@
   padding: 24px;
   text-align: center;
 }
-.tx__setup-title {
-  margin: 0;
-  font: 600 var(--fs-ui)/1.3 var(--sans);
-  color: var(--ink);
-}
 .tx__setup-body {
   margin: 0;
   max-width: 34ch;
   color: var(--ink-3);
-  font: var(--fs-ui-sm)/1.5 var(--sans);
+  font-family: var(--sans); font-size: var(--fs-md); line-height: var(--lh-body);
 }
 .tx__setup-err {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   margin: 0;
-  color: #ff9a9a;
-  font-size: var(--fs-ui-sm);
+  color: var(--err);
+  font-size: var(--fs-md);
 }
-.tx__setup-progress {
-  margin: 0;
-  color: var(--cut-soft);
-  font-size: var(--fs-ui-sm);
-}
-.tx__setup-btn {
-  margin-top: 2px;
-  padding: 8px 16px;
-  border: 1px solid var(--cut);
-  border-radius: 8px;
-  background: var(--cut-dim);
-  color: var(--cut);
-  font: 600 var(--fs-ui-sm)/1 var(--sans);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.tx__setup-btn:hover { background: var(--cut); color: var(--surface-0, #0e0f12); }
-.tx__setup-btn:focus-visible { outline: 1px solid var(--cut); outline-offset: 2px; }
 
 /* sticky mini-header per asset */
 .tx__asset-header {
@@ -287,7 +162,7 @@
   top: 0;
   z-index: var(--z-sticky);
   background: var(--surface);
-  font: 500 var(--fs-mono-xs) var(--mono);
+  font: var(--type-mono-micro);
   color: var(--ink-3);
   padding: var(--space-1) 0;
   border-bottom: 1px solid var(--hairline);
@@ -296,7 +171,7 @@
 
 .tx__flow {
   margin: 0 0 var(--space-4);
-  font-size: var(--fs-body);
+  font-size: var(--fs-xl);
   line-height: 1.8;
   color: var(--ink-2);
 }
@@ -305,15 +180,15 @@
    source has no transcribed words — distinguishes "no speech" from "broken" */
 .tx__flow--empty {
   color: var(--ink-4);
-  font-size: var(--fs-ui-sm);
+  font-size: var(--fs-md);
   font-style: italic;
 }
 
 /* ---- words ---------------------------------------------------------------- */
 .tx-word {
   cursor: pointer;
-  border-radius: 3px;
-  transition: background 120ms ease, color 120ms ease;
+  border-radius: var(--radius-xs);
+  transition: var(--transition-control);
 }
 .tx-word:hover { color: var(--ink); }
 
@@ -327,7 +202,7 @@
 .tx-word--sel { background: var(--cut-dim); color: var(--accent); }
 
 /* in-flight cut (verb sent, op_applied pending) — ghost, never committed look */
-.tx-word--pending { opacity: 0.45; background: var(--cut-dim); }
+.tx-word--pending { color: var(--ink-3); background: var(--cut-dim); }
 
 /* filler words pre-removal: dotted --amber underline */
 .tx-word--filler {
@@ -338,7 +213,7 @@
 /* Non-destructive MUTE: amber strike + dim — the word still occupies its
    time (unlike the grey strike of a CUT), it just plays silent. */
 .tx-word--muted {
-  opacity: 0.6;
+  color: var(--ink-3);
   text-decoration: line-through var(--amber);
 }
 
@@ -356,8 +231,8 @@
   color: var(--ink-4);
   text-decoration: line-through;
   font-size: 60%;
-  border-radius: 3px;
-  transition: background 120ms ease, color 120ms ease;
+  border-radius: var(--radius-xs);
+  transition: var(--transition-control);
 }
 .tx-removed .tx-word { color: inherit; cursor: default; }
 .tx-removed:hover { color: var(--ink-3); }
@@ -365,8 +240,8 @@
 /* rail-hover highlight (Review row hover toggles .op-link-hot via op-id) */
 .tx-removed.op-link-hot {
   background: var(--cut-dim);
-  color: var(--cut-soft);
-  animation: tx-flash 300ms ease;
+  color: var(--cut-ink);
+  animation: tx-flash var(--motion-panel) var(--ease-out);
 }
 @keyframes tx-flash {
   0% { background: var(--cut-glow); }
@@ -380,7 +255,7 @@
   color: var(--green);
   border: 1px solid var(--hairline-2);
   border-radius: var(--radius-pill);
-  font: 500 var(--fs-mono-xs) var(--sans);
+  font: var(--type-micro);
   padding: 1px 8px;
   margin: 0 4px;
   cursor: pointer;
@@ -391,9 +266,9 @@
   opacity: 1;
   pointer-events: auto;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  transition: var(--transition-control), opacity var(--motion-fast) var(--ease-out);
 }
-.tx-restore:hover { background: rgba(34, 197, 94, 0.1); border-color: var(--green); }
+.tx-restore:hover { background: var(--green-bg); border-color: var(--green); }
 
 /* ---- floating Cut toolbar (Canvas ContextToolbar pattern) ----------------- */
 .tx__cut-toolbar {
@@ -406,25 +281,13 @@
   max-width: min(360px, calc(100% - 16px));
   background: var(--surface-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-button);
+  border-radius: var(--radius-md);
   padding: 4px 6px;
-  box-shadow: var(--shadow-dropdown);
+  box-shadow: var(--shadow-pop);
 }
-
-.tx__cut-btn {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border: none;
-  border-radius: var(--radius-chip);
-  font: 600 var(--fs-ui-sm) var(--sans);
-  padding: 4px 12px;
-  cursor: pointer;
-  transition: background 120ms ease;
-}
-.tx__cut-btn:hover { background: var(--accent-hover); }
 
 .tx__cut-tc {
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
   padding-right: 4px;
@@ -450,15 +313,15 @@
 }
 
 .tx__reel-title {
-  font: 600 var(--fs-mono-xs) var(--mono);
+  font: var(--type-mono-micro-strong);
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--cut-soft);
+  color: var(--cut-ink);
 }
 .tx__reel-asset { color: var(--ink-3); text-transform: none; letter-spacing: 0; }
 
 .tx__reel-meta {
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
@@ -471,22 +334,10 @@
 }
 
 /* primary assemble button — white-on-dark (.btn primary) */
-.tx__reel-assemble {
-  background: var(--accent);
-  color: var(--accent-ink);
-  border: none;
-  border-radius: var(--radius-chip);
-  font: 600 var(--fs-ui-xs) var(--sans);
-  padding: 4px 12px;
-  cursor: pointer;
-  transition: background 120ms ease;
-}
-.tx__reel-assemble:hover:not(:disabled) { background: var(--accent-hover); }
-.tx__reel-assemble:disabled { background: var(--surface-3); color: var(--ink-4); cursor: not-allowed; }
 
 .tx__reel-empty {
   margin: var(--space-2) 0 0;
-  font-size: var(--fs-ui-sm);
+  font-size: var(--fs-md);
   color: var(--ink-4);
   font-style: italic;
 }
@@ -506,7 +357,7 @@
   gap: var(--space-2);
   background: var(--surface-2);
   border: 1px solid var(--hairline-2);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-sm);
   padding: 3px 6px 3px 8px;
 }
 
@@ -515,147 +366,61 @@
   flex: 0 0 auto;
   min-width: 16px;
   text-align: center;
-  font: 600 var(--fs-mono-xs) var(--mono);
+  font: var(--type-mono-micro-strong);
   font-variant-numeric: tabular-nums;
-  color: var(--cut-soft);
+  color: var(--cut-ink);
 }
 
 .tx__reel-snippet {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--fs-ui-sm);
+  font-size: var(--fs-md);
   color: var(--ink-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.tx__reel-range {
-  flex: 0 0 auto;
-  font: var(--fs-mono-xs) var(--mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
-}
-
-.tx__reel-rm {
-  flex: 0 0 auto;
-  background: transparent;
-  color: var(--ink-3);
-  border: none;
-  border-radius: var(--radius-chip);
-  font: 600 var(--fs-ui-sm) var(--sans);
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-.tx__reel-rm:hover { background: var(--receipt-fail-bg); color: var(--err); }
-
 .tx__reel-note {
   margin: var(--space-2) 0 0;
-  font: var(--fs-mono-xs) var(--mono);
+  font: var(--fs-micro) var(--mono);
   color: var(--ink-3);
 }
 
 /* transcript.search — header find box */
-.tx__search { display: inline-flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
-.tx__search-input {
-  font-family: var(--mono); font-size: var(--fs-mono-xs);
-  background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
-  border-radius: var(--radius-chip); padding: 3px 7px; flex: 1 1 auto; min-width: 70px; max-width: 180px;
+/* Inline only while its whole hint fits (TranscriptSearchField measures); below that a search button opens the field over the row. */
+.tx__search { display: inline-flex; align-items: center; gap: var(--space-1_5); flex: 1 1 150px; min-width: 150px; max-width: 220px; }
+.tx__search .ds-field, .tx__search .ds-search { flex: 1 1 auto; min-width: 0; }
+.tx__search--collapsed { flex: none; min-width: 0; }
+.tx__search-over {
+  position: absolute; inset: 0; z-index: var(--z-dropdown);
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: 0 var(--space-3); background: var(--bg);
 }
-.tx__search-input::placeholder { color: var(--ink-4); }
-.tx__search-note { font-family: var(--mono); font-size: var(--fs-mono-xs); color: var(--cut); white-space: nowrap; }
+.tx__header > .ds-btn, .tx__viewtoggle .ds-btn { flex: none; }
+.tx__search-note { font-family: var(--mono); font-size: var(--fs-micro); color: var(--cut); white-space: nowrap; }
 
 /* view toggle (Clip / Program / Source) + EDL timeline transcript view. */
 .tx__viewtoggle {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  border-radius: 7px;
-  background: var(--surface-2, #1b1e24);
-}
-.tx__viewbtn {
-  border: none;
-  background: transparent;
-  color: var(--ink-3, #aab1bd);
-  font: 600 var(--fs-ui-xs, 11px)/1 var(--sans);
-  padding: 4px 8px;
-  border-radius: 5px;
-  cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
-}
-.tx__viewbtn:hover { color: var(--ink, #f2f3f5); }
-.tx__viewbtn--on {
-  background: var(--cut, #2563eb);
-  color: #fff;
-}
-
-.txv {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px 64px;
-}
-.txv__clip { display: flex; flex-direction: column; gap: 4px; }
-.txv__clip-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 2px 0;
-  border-top: 1px solid var(--hairline, rgba(255, 255, 255, 0.07));
-}
-.txv__clip-line {
-  font: 700 var(--fs-ui-xs, 11px)/1 var(--mono, ui-monospace);
-  color: var(--cut, #2563eb);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.txv__clip-id { font: var(--fs-ui-xs, 11px)/1 var(--mono, ui-monospace); color: var(--ink-4, #6b7280); }
-.txv__flow {
-  margin: 0;
-  font: var(--fs-ui)/1.7 var(--sans);
-  color: var(--ink-2, #d6dae0);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
 }
 .txv__w {
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   padding: 0 1px;
-  transition: background 80ms ease, color 80ms ease;
+  transition: var(--transition-control);
 }
-.txv__w:hover { background: var(--surface-2, #1b1e24); color: var(--ink, #f2f3f5); }
-.txv__w--sel { background: var(--cut-dim, rgba(37, 99, 235, 0.25)); color: var(--ink, #f2f3f5); }
-.txv__w--play { box-shadow: inset 0 -2px 0 var(--cut, #2563eb); color: var(--ink, #f2f3f5); }
-.txv__cut-bar {
-  position: sticky;
-  bottom: 10px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 8px auto 0;
-  padding: 6px 8px;
-  width: fit-content;
-  border-radius: 9px;
-  background: var(--surface-3, #21252c);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-}
-.txv__cut-note { color: var(--ink-3, #aab1bd); font-size: var(--fs-ui-sm); padding: 0 4px; }
-.txv__cut-btn {
-  border: none;
-  background: var(--cut, #2563eb);
-  color: #fff;
-  font: 600 var(--fs-ui-sm)/1 var(--sans);
-  padding: 7px 12px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.txv__cut-btn:hover { filter: brightness(1.1); }
-.txv__cut-x {
-  border: none;
-  background: transparent;
-  color: var(--ink-4, #6b7280);
-  cursor: pointer;
-  font-size: 13px;
-  padding: 4px 6px;
-}
-.txv__cut-x:hover { color: var(--ink, #f2f3f5); }
+.txv__w:hover { background: var(--surface-2); color: var(--ink); }
+.txv__w--sel { background: var(--cut-dim); color: var(--ink); }
+
+/* The empty places draw the shared EmptyState in the body's own box; a note or an error sits under it. */
+.tx__empty .ds-empty { width: 100%; max-width: 30rem; }
+.tx__setup .ds-empty { position: static; }
+.tx__pass-note-line { margin: var(--space-3) var(--space-4); color: var(--ink-3); font: var(--type-mono); }
+.tx__reel-empty-detail { display: block; margin-top: var(--space-0_5); font-style: normal; color: var(--ink-4); }
+.tx__tools-section { padding-top: var(--space-1); }
+.tx__empty .ds-empty__actions .ds-reason { justify-content: center; text-align: center; }

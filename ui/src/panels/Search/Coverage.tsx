@@ -1,5 +1,9 @@
 import type { MediaEvidenceKind, MediaIntelligenceStatusResult } from '../../lib/client'
 import { Icon } from '../../icons'
+import { Button, IconButton } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
+import { Progress } from '../../ds/feedback'
+import { useControl } from '../../lib/availability'
 import { coverageSummary, KIND_PRESENTATION } from './model'
 
 interface CoverageProps {
@@ -16,6 +20,7 @@ const KINDS: MediaEvidenceKind[] = ['transcript', 'visual', 'scene', 'beat', 'ma
 export default function Coverage({ status, busy, rebuild, onPrepare, onCancel, onRefresh }: CoverageProps) {
   const needsAttention = !status?.index_id || status?.stale || !status?.complete
   const actionLabel = status?.index_id ? 'Refresh search' : 'Prepare search'
+  const refresh = useControl('intelligence-refresh', { 'drawers.search-preparing': Boolean(rebuild) })
 
   return (
     <section className="mi-coverage" data-cut-intelligence-coverage={status?.complete ? 'complete' : 'partial'}>
@@ -25,34 +30,41 @@ export default function Coverage({ status, busy, rebuild, onPrepare, onCancel, o
           {rebuild ? rebuild.message : coverageSummary(status)}
         </span>
         <div className="mi-coverage__actions">
-          {rebuild ? (
-            <button type="button" className="cd-btn cd-btn--sm cd-btn--ghost" onClick={onCancel} disabled={rebuild.cancelling} data-cut-intelligence-cancel>
-              {rebuild.cancelling ? 'Cancelling…' : 'Cancel'}
-            </button>
-          ) : (
-            <button type="button" className="cd-btn cd-btn--sm" onClick={onPrepare} disabled={busy} data-cut-intelligence-prepare>{actionLabel}</button>
+          {rebuild ? null : (
+            <Button size="sm" onClick={onPrepare} busy={busy ? 'quiet' : undefined} data-cut-intelligence-prepare>{actionLabel}</Button>
           )}
-          <button type="button" className="mi-icon-button" onClick={onRefresh} disabled={busy || Boolean(rebuild)} title="Check search coverage again" aria-label="Check search coverage again" data-cut-intelligence-refresh>
-            <Icon name="reset" size={14} />
-          </button>
+          <IconButton
+            size="sm"
+            label="Check search coverage again"
+            icon={<Icon name="reset" size={14} />}
+            busy={busy ? 'quiet' : undefined}
+            onClick={onRefresh}
+            availability={refresh}
+            data-cut-intelligence-refresh
+            data-cut-action="intelligence-refresh"
+          />
         </div>
       </div>
       {rebuild && (
-        <div className="mi-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(rebuild.progress * 100)}>
-          <span style={{ width: `${Math.max(3, Math.round(rebuild.progress * 100))}%` }} />
-        </div>
+        <Progress
+          value={Math.round(rebuild.progress * 100)}
+          label="Preparing search"
+          onCancel={onCancel}
+          cancelLabel={rebuild.cancelling ? 'Canceling…' : 'Cancel'}
+          cancelBusy={rebuild.cancelling}
+          cancelProps={{ 'data-cut-intelligence-cancel': '' }}
+        />
       )}
       {status && needsAttention && (
-        <details className="mi-coverage__details" data-cut-intelligence-coverage-details>
-          <summary data-cut-intelligence-coverage-toggle>Coverage details</summary>
-          <dl>
+        <Disclosure title="Coverage details" variant="details" data-cut-intelligence-coverage-toggle containerProps={{ 'data-cut-intelligence-coverage-details': '' }}>
+          <dl className="mi-coverage__list">
             {KINDS.map((kind) => {
               const coverage = status.coverage[kind]
               return <div key={kind}><dt>{KIND_PRESENTATION[kind].label}</dt><dd>{coverage.ready}/{coverage.total} ready{coverage.stale ? ` · ${coverage.stale} stale` : ''}</dd></div>
             })}
           </dl>
           <p>Prepare search only derives citations from analysis already stored in this project.</p>
-        </details>
+        </Disclosure>
       )}
     </section>
   )

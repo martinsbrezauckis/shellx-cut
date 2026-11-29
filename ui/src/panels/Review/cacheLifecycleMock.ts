@@ -152,7 +152,7 @@ export function handleCacheLifecycleMock(
             state: cancelled ? 'failed' : done ? 'done' : 'running',
             progress: cancelled || done ? 1 : 0.35,
             message: cancelled
-              ? 'Cache rebuild cancelled. Missing cache can be rebuilt again.'
+              ? 'Cache rebuild canceled. Missing cache can be rebuilt again.'
               : done
                 ? 'Cache rebuild completed.'
                 : 'Rebuilding missing editing cache.',
@@ -168,7 +168,7 @@ export function handleCacheLifecycleMock(
           kind: 'cache_purge',
           state: cancelled ? 'failed' : 'running',
           progress: cancelled ? 1 : 0.35,
-          message: cancelled ? 'Cache cleanup cancelled.' : 'Revalidating cache ownership.',
+          message: cancelled ? 'Cache cleanup canceled.' : 'Revalidating cache ownership.',
           outcome: cancelled ? 'cancelled' : undefined,
           result: cancelled
             ? {

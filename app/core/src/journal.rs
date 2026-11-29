@@ -190,9 +190,10 @@ pub(crate) fn open_plain_journal(
     if !leaf.file_type().is_file() || leaf.file_type().is_symlink() || reparse {
         return Err(CutError::new(
             codes::INVALID_ARGS,
-            "operation journal is not a plain file",
-            format!("refusing linked or non-file journal {}", path.display()),
-        ));
+            "Project history is not a regular file",
+            format!("{} is a link or is not a file", path.display()),
+        )
+        .with_suggested_action("Restore the project history as a regular file from a trusted project copy, then open the project again."));
     }
     let mut options = OpenOptions::new();
     options.read(true).write(write).append(append);
@@ -228,9 +229,13 @@ pub(crate) fn open_plain_journal(
     {
         return Err(CutError::new(
             codes::CONFLICT,
-            "operation journal changed while opening",
-            format!("journal identity changed at {}", path.display()),
-        ));
+            "Project history changed while opening",
+            format!(
+                "the file at {} changed while it was being opened",
+                path.display()
+            ),
+        )
+        .with_suggested_action("Close other copies of this project, then open it again."));
     }
     Ok(file)
 }
@@ -323,9 +328,13 @@ pub(crate) fn open_and_recover(path: &Path) -> Result<JournalScan, CutError> {
     if read_file.metadata()?.len() != bytes.len() as u64 {
         return Err(CutError::new(
             codes::CONFLICT,
-            "operation journal changed while opening",
-            format!("journal length changed at {}", path.display()),
-        ));
+            "Project history changed while opening",
+            format!(
+                "the file at {} changed size while it was being opened",
+                path.display()
+            ),
+        )
+        .with_suggested_action("Close other copies of this project, then open it again."));
     }
     let parsed = parse(&bytes)?;
     if parsed.torn_tail.is_none() && !bytes.is_empty() && bytes.last() != Some(&b'\n') {
@@ -339,9 +348,13 @@ pub(crate) fn open_and_recover(path: &Path) -> Result<JournalScan, CutError> {
             if file.metadata()?.len() != bytes.len() as u64 {
                 return Err(CutError::new(
                     codes::CONFLICT,
-                    "operation journal changed during recovery",
-                    format!("journal length changed at {}", path.display()),
-                ));
+                    "Project history changed during recovery",
+                    format!(
+                        "the file at {} changed size during recovery",
+                        path.display()
+                    ),
+                )
+                .with_suggested_action("Close other copies of this project, then open it again."));
             }
             Some(file)
         } else {

@@ -1,3 +1,4 @@
+import { displayMediaPath } from '../../lib/mediaPath'
 import { useEffect, useMemo, useState } from 'react'
 import { callVerb, type McpSelfTestResult } from '../../lib/client'
 import {
@@ -6,10 +7,17 @@ import {
   type AgentDiscovery,
 } from '../../lib/agentControl'
 import { writeClipboardText } from '../../lib/clipboard'
+import { Badge, Button } from '../../ds/controls'
+import { Disclosure, FactList, List, Row } from '../../ds/containers'
+import { EmptyState } from '../../ds/feedback'
+import { AvailabilityGroup } from '../../lib/availability'
+import { agentDetailsConditions } from './settingsConditions'
 import type { DoctorReport } from '../../lib/doctor'
 
 type CopyState = 'api' | 'mcp' | 'error' | null
 type TestState = 'idle' | 'running' | 'ok' | 'error'
+
+const MCP_BADGE: Record<string, 'success' | 'review' | 'error' | 'neutral'> = { ok: 'success', degraded: 'review', missing: 'error', unknown: 'neutral' }
 
 export default function AgentControl({ report }: { report: DoctorReport | null }) {
   const [copyState, setCopyState] = useState<CopyState>(null)
@@ -18,6 +26,7 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
   const [testState, setTestState] = useState<TestState>('idle')
   const [testResult, setTestResult] = useState<McpSelfTestResult | null>(null)
   const [testError, setTestError] = useState('')
+  const [attempt, setAttempt] = useState(0)
   const addr = report?.addr ?? discovery?.runtime.addr ?? ''
   const origin = addr ? (/^https?:\/\//.test(addr) ? addr : `http://${addr}`) : ''
   const restRoute = origin ? `${origin}/api/verb/{name}` : ''
@@ -29,6 +38,7 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
 
   useEffect(() => {
     const controller = new AbortController()
+    setDiscoveryError('')
     void fetchAgentDiscovery(controller.signal)
       .then((value) => {
         setDiscovery(value)
@@ -36,11 +46,11 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
-          setDiscoveryError(error instanceof Error ? error.message : 'Agent discovery failed')
+          setDiscoveryError(error instanceof Error ? error.message : 'Cut could not read its connection details.')
         }
       })
     return () => controller.abort()
-  }, [])
+  }, [attempt])
 
   const copy = async (kind: Exclude<CopyState, 'error' | null>, value: string) => {
     try {
@@ -70,6 +80,10 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
     }
   }
 
+  const displayConfig = discovery ? mcpConfigText({ ...discovery, mcp_client_config: { mcpServers: { 'shellx-cut': { ...discovery.mcp_client_config.mcpServers['shellx-cut'], command: displayMediaPath(discovery.mcp_client_config.mcpServers['shellx-cut'].command) } } } }) : ''
+
+  const loading = !discovery && !discoveryError
+  const failed = !discovery && Boolean(discoveryError)
   const mcpStatus = testState === 'ok'
     ? 'ok'
     : testState === 'error'
@@ -78,54 +92,72 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
         ? 'degraded'
         : 'unknown'
 
+  const rows = (
+    <List label="Connections" selection="none">
+      <Row
+        as="li"
+        role="group"
+        rowKey="api"
+        aria-label="Debug API"
+        data-cut-agent-control-api
+        leading={<Badge status={restRoute ? 'success' : 'neutral'} dot size="sm" aria-hidden="true" className={`settings-status settings-status--${restRoute ? 'ok' : 'unknown'}`} />}
+        primary="Debug API"
+        secondary={restRoute ? (loopback ? 'Connected locally to the running Cut engine.' : 'Warning: Cut is reachable from the network, not only from this computer.') : 'Waiting for the local engine.'}
+        actions={restRoute ? (
+          <Button data-cut-agent-control-copy-rest onClick={() => void copy('api', restRoute)}>
+            Copy REST route
+          </Button>
+        ) : undefined}
+      />
+      <Row
+        as="li"
+        role="group"
+        rowKey="mcp"
+        aria-label="MCP proxy"
+        data-cut-agent-control-mcp
+        leading={<Badge status={MCP_BADGE[mcpStatus]} dot size="sm" aria-hidden="true" className={`settings-status settings-status--${mcpStatus}`} />}
+        primary="MCP proxy"
+        secondary={testState === 'ok'
+          ? `Connected to this engine with ${testResult?.tools ?? 0} tools.`
+          : testState === 'error'
+            ? 'The test failed. Cut does not treat MCP as connected.'
+            : 'Ready to test. Uses the same validated verbs and running project as the Debug API.'}
+        actions={(
+          <>
+            <Button data-cut-agent-control-copy-mcp onClick={() => void copy('mcp', config)}>
+              Copy MCP setup
+            </Button>
+            <Button
+              data-cut-agent-control-test
+              busy={testState === 'running'}
+              onClick={() => void testMcp()}
+            >
+              {testState === 'running' ? 'Testing…' : 'Test MCP'}
+            </Button>
+          </>
+        )}
+      />
+    </List>
+  )
+
   return (
     <div className="settings-control-list" data-cut-agent-control>
-      <div className="settings-control-row" data-cut-agent-control-api>
-        <span className={`settings-status settings-status--${restRoute ? 'ok' : 'unknown'}`} aria-hidden="true" />
-        <span className="settings-control-copy">
-          <strong>Debug API</strong>
-          <span>{restRoute ? (loopback ? 'Connected locally to the running Cut engine.' : 'Warning: engine address is not loopback.') : 'Waiting for the local engine.'}</span>
-        </span>
-        <div className="settings-control-actions">
-          <button type="button" className="env-btn env-btn--ghost" data-cut-agent-control-copy-rest disabled={!restRoute} onClick={() => void copy('api', restRoute)}>
-            Copy REST route
-          </button>
-        </div>
-      </div>
+      {loading && (
+        <AvailabilityGroup id="settings-agent-details" conditions={agentDetailsConditions({ loading: true })} blocked="replace" />
+      )}
+      {failed && (
+        <EmptyState
+          variant="error"
+          text="Cut could not read its connection details."
+          data-cut-agent-control-failed
+          action={<Button data-cut-action="settings-agent-retry" data-cut-agent-control-retry onClick={() => setAttempt((n) => n + 1)}>Try again</Button>}
+        />
+      )}
+      {discovery && rows}
 
-      <div className="settings-control-row" data-cut-agent-control-mcp>
-        <span className={`settings-status settings-status--${mcpStatus}`} aria-hidden="true" />
-        <span className="settings-control-copy">
-          <strong>MCP proxy</strong>
-          <span>
-            {testState === 'ok'
-              ? `Connected to this engine with ${testResult?.tools ?? 0} tools.`
-              : testState === 'error'
-                ? 'Self-test failed; Cut did not claim a working MCP connection.'
-                : discovery
-                  ? 'Ready to test. Uses the same validated verbs and running project as the Debug API.'
-                  : 'Loading the installed MCP command…'}
-          </span>
-        </span>
-        <div className="settings-control-actions">
-          <button type="button" className="env-btn env-btn--ghost" data-cut-agent-control-copy-mcp disabled={!config} onClick={() => void copy('mcp', config)}>
-            Copy MCP setup
-          </button>
-          <button
-            type="button"
-            className="env-btn env-btn--primary"
-            data-cut-agent-control-test
-            disabled={!discovery || testState === 'running'}
-            onClick={() => void testMcp()}
-          >
-            {testState === 'running' ? 'Testing…' : 'Test MCP'}
-          </button>
-        </div>
-      </div>
-
-      {(copyState || discoveryError || testState === 'ok' || testState === 'error') && (
+      {(copyState || testState === 'ok' || testState === 'error') && (
         <div
-          className={`settings-copy-note${copyState === 'error' || discoveryError || testState === 'error' ? ' settings-copy-note--error' : ''}`}
+          className={`settings-copy-note${copyState === 'error' || testState === 'error' ? ' settings-copy-note--error' : ''}`}
           data-cut-agent-control-test-result
           role="status"
           aria-live="polite"
@@ -134,7 +166,7 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
             ? testError
             : testState === 'ok' && testResult
               ? `MCP connected · protocol ${testResult.protocol_version} · ${testResult.tools} tools · same engine confirmed.`
-              : discoveryError || (copyState === 'error'
+              : (copyState === 'error'
                 ? 'Could not copy. Open Advanced connection details to select the value.'
                 : `${copyState === 'api' ? 'REST route' : 'MCP setup'} copied.`)}
         </div>
@@ -146,17 +178,24 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
         <p>The Debug API and MCP both dispatch through that one running engine. Proxy mode does not open another project or keep separate edit state.</p>
       </div>
 
-      <details className="settings-advanced" data-cut-agent-control-advanced>
-        <summary data-cut-agent-control-advanced-toggle>Advanced connection details</summary>
-        <dl>
-          <div><dt>REST route</dt><dd><code>{restRoute || 'Not available'}</code></dd></div>
-          <div><dt>Installed executable</dt><dd><code>{discovery?.runtime.executable ?? 'Loading…'}</code></dd></div>
-          <div><dt>MCP command</dt><dd><code>{discovery ? `${JSON.stringify(discovery.runtime.executable)} mcp` : 'Loading…'}</code></dd></div>
-          <div><dt>Default mode</dt><dd>Proxy to the running Cut engine (recommended).</dd></div>
-          <div><dt>Standalone</dt><dd>{discovery?.runtime.standalone.warning ?? 'Separate-state mode; advanced testing only.'}</dd></div>
-        </dl>
-        {config && <pre className="settings-agent-config" data-cut-agent-control-config>{config}</pre>}
-      </details>
+      <Disclosure
+        variant="details"
+        keepMounted title="Advanced connection details"
+        className="settings-advanced"
+        data-cut-agent-control-advanced-toggle
+        containerProps={{ 'data-cut-agent-control-advanced': '' }}
+      >
+        <FactList
+          items={[
+            { label: 'REST route', value: restRoute || 'Not known yet', mono: true },
+            { label: 'Installed executable', value: discovery ? displayMediaPath(discovery.runtime.executable) : 'Loading…', mono: true },
+            { label: 'MCP command', value: discovery ? `${JSON.stringify(displayMediaPath(discovery.runtime.executable))} mcp` : 'Loading…', mono: true },
+            { label: 'Default mode', value: 'Proxy to the running Cut engine (recommended).' },
+            { label: 'Standalone', value: discovery?.runtime.standalone.warning ?? 'Separate-state mode; advanced testing only.' },
+          ]}
+        />
+        {config && <pre className="settings-agent-config" data-cut-agent-control-config>{displayConfig}</pre>}
+      </Disclosure>
     </div>
   )
 }

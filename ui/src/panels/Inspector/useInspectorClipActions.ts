@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { callVerb, type Project, type TrackKind } from '../../lib/client'
+import type { Project, TrackKind } from '../../lib/client'
+import { runUserVerb } from '../../lib/userActionFeedback'
 import { replacementCandidates } from './model'
+import { checkedReplaceSourceArgs } from '../../lib/replaceSource'
 
 export interface InspectorClipActionSelection {
   clip: {
     id: string
     asset: string
+    src_in_ms: number
+    src_out_ms: number
+    speed?: number
+    speed_ramp?: { points?: Array<{ at_ms: number; factor: number }>; segments?: number; timebase_fps?: number | null } | null
   }
   trackKind: TrackKind
 }
@@ -30,39 +36,35 @@ export function useInspectorClipActions({ project, sel }: InspectorClipActionsAr
     })
   }, [replaceOptions])
 
+  // A refusal is shown by runUserVerb as a sentence; only a success leaves a note here.
   const runReplaceSource = useCallback(async () => {
     if (!sel || !replaceAssetId) return
     setClipActionNote(null)
-    const r = await callVerb('edit.replace', {
-      target_clip: sel.clip.id,
-      asset: replaceAssetId,
+    const label = replaceOptions.find((asset) => asset.id === replaceAssetId)?.label ?? 'the chosen clip'
+    const args = await checkedReplaceSourceArgs(sel.clip, replaceAssetId, project?.assets?.[replaceAssetId])
+    const r = await runUserVerb('edit.replace', {
+      ...args,
       rationale: `inspector: replace ${sel.clip.id} source with ${replaceAssetId}`,
-    })
-    if (r.ok) {
-      setClipActionNote(`Source replaced with ${replaceAssetId}`)
+    }, 'The source could not be replaced. Try again.')
+    if (r?.ok) {
+      setClipActionNote(`Source replaced with ${label}.${args.link_audio === false ? ' Any separate audio was kept.' : ''}`)
       if (sel.trackKind === 'video') document.dispatchEvent(new CustomEvent('cut:show-composed'))
-    } else {
-      setClipActionNote(r.error?.message ?? r.error?.code ?? 'could not replace source')
+      setTimeout(() => setClipActionNote(null), 6000)
     }
-    setTimeout(() => setClipActionNote(null), 6000)
-  }, [sel, replaceAssetId])
+  }, [sel, replaceAssetId, replaceOptions, project])
 
   const runDetachAudio = useCallback(async () => {
     if (!sel || sel.trackKind !== 'video') return
     setClipActionNote(null)
-    const r = await callVerb('edit.detach_audio', {
+    const r = await runUserVerb('edit.detach_audio', {
       clip: sel.clip.id,
       rationale: `inspector: detach audio from ${sel.clip.id}`,
-    })
-    if (r.ok) {
-      const result = r.result as { detached?: boolean; audio_track?: string; reason?: string } | undefined
-      setClipActionNote(result?.detached
-        ? `Audio detached to ${result.audio_track ?? 'a new audio track'}`
-        : (result?.reason ?? 'Audio is already editable separately'))
-    } else {
-      setClipActionNote(r.error?.message ?? r.error?.code ?? 'could not detach audio')
+    }, 'The audio could not be detached. Try again.')
+    if (r?.ok) {
+      const result = r.result as { detached?: boolean } | undefined
+      setClipActionNote(result?.detached ? 'Audio moved to a new audio track.' : 'The audio is already on its own track.')
+      setTimeout(() => setClipActionNote(null), 6000)
     }
-    setTimeout(() => setClipActionNote(null), 6000)
   }, [sel])
 
   return {

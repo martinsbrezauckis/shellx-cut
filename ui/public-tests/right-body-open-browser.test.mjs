@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { openStripTab } from './lib/openStripTab.mjs'
 
 const uiRoot = resolve(import.meta.dirname, '..')
 const requireFromUi = createRequire(join(uiRoot, 'package.json'))
@@ -115,7 +116,7 @@ test('mounted right rail reports a painted body and refuses blocked ui.open unti
     await page.waitForFunction(() => window.currentState.current.right.body_status === 'loaded')
     assert.ok(await page.evaluate(() => window.currentState.current.open_surface_ids.includes('color')))
 
-    await page.locator('[data-cut-right-tab="properties"]').click()
+    await openStripTab(page, '[data-cut-right-tab="properties"]')
     await page.locator('[data-cut-right-body-loaded="properties"]').waitFor({ state: 'attached' })
     const loadedId = await page.evaluate(() => window.command('color'))
     await page.waitForFunction(id => window.answers.some(answer => answer.request_id === id), loadedId)

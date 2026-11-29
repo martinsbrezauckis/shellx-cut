@@ -62,7 +62,7 @@ export default function EnvCards({
       {visible.has('perception') && <CardGroup label="Captions and transcription" cards={g.perception} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
       {visible.has('matte') && <CardGroup label="Background removal" cards={g.matte} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
       {visible.has('services') && <CardGroup label="Voice & speaker services" cards={g.services} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
-      {visible.has('judges') && <CardGroup label="Delivery review" cards={g.judges} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
+      {visible.has('judges') && <CardGroup label="Assistants" cards={g.judges} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
       {visible.has('disk') && <CardGroup label="Storage" cards={g.disk} os={report.os} arch={report.arch} onChanged={onChanged} report={report} />}
       {showMeta && (
         <div className="env-meta" data-cut-env-meta>

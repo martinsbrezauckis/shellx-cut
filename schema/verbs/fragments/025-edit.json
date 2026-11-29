@@ -57,11 +57,11 @@
                   "type": "number",
                   "minimum": 10,
                   "maximum": 20000,
-                  "description": "Band centre frequency, Hz"
+                  "description": "Band center frequency, Hz"
                 },
                 "gain_db": {
                   "type": "number",
-                  "description": "Boost (+) or cut (-) at the centre, dB"
+                  "description": "Boost (+) or cut (-) at the center, dB"
                 },
                 "q": {
                   "type": "number",

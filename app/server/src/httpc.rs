@@ -573,17 +573,17 @@ fn verified_roundtrip(
     stream.write_all(req.as_bytes()).map_err(|e| {
         Verified::Io(CutError::new(
             error_codes::IO,
-            "sending the verb failed",
+            "sending the command failed",
             e.to_string(),
-        ))
+        ).with_suggested_action("Check the current project state before retrying the command, because it may already have been received."))
     })?;
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf).map_err(|e| {
         Verified::Io(CutError::new(
             error_codes::IO,
-            "reading the verb reply failed",
+            "reading the command reply failed",
             e.to_string(),
-        ))
+        ).with_suggested_action("Check the current project state before retrying the command, because it may already have run."))
     })?;
     Ok(buf)
 }
@@ -665,9 +665,9 @@ fn parse_body(raw: &[u8]) -> Result<serde_json::Value, CutError> {
     let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| {
         CutError::new(
             error_codes::IO,
-            "malformed HTTP response",
-            "no header/body separator",
-        )
+            "the reply could not be read",
+            "the response has no header and body separator",
+        ).with_suggested_action("Check the current project state before retrying, and report the unreadable reply if it continues.")
     })?;
     let body = if head
         .to_ascii_lowercase()
@@ -693,9 +693,9 @@ fn parse_body(raw: &[u8]) -> Result<serde_json::Value, CutError> {
     serde_json::from_str(body.trim()).map_err(|e| {
         CutError::new(
             error_codes::IO,
-            "server response was not JSON",
+            "the reply could not be read",
             e.to_string(),
-        )
+        ).with_suggested_action("Check the current project state before retrying, and report the unreadable reply if it continues.")
     })
 }
 

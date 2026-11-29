@@ -131,8 +131,9 @@ fn export_format(
         other => Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("unknown screen_record.export format '{other}'"),
-            "format must be mp4 | gif",
-        )),
+            format!("'{other}' is not a supported export format"),
+        )
+        .with_suggested_action("Pass format as mp4 or gif to screen_record.export.")),
     }
 }
 

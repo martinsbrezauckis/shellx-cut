@@ -40,9 +40,9 @@ pub(super) fn checked_media_page(
             .ok_or_else(|| {
                 CutError::new(
                     error_codes::NOT_FOUND,
-                    format!("asset cursor '{cursor}' is not in the current project"),
-                    "asset pages are revision-bound; restart project.health without cursor",
-                )
+                    format!("Media page marker '{cursor}' is not in the current project"),
+                    format!("asset '{cursor}' is absent from this project's current media list"),
+                ).with_suggested_action("Call project.health again without cursor, then use its next_cursor to continue.")
             })?,
     };
     let end = start.saturating_add(limit).min(asset_ids.len());

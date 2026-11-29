@@ -113,7 +113,7 @@ pub fn status() -> Status {
 pub fn about_text() -> String {
     format!(
         "Downloads Microsoft's Visual C++ Redistributable (about 20 MB) from Microsoft and installs it for all \
-         of Windows. Licence: {LICENSE_NAME} ({LICENSE_URL}). Microsoft's installer shows its progress; Windows \
+         of Windows. License: {LICENSE_NAME} ({LICENSE_URL}). Microsoft's installer shows its progress; Windows \
          asks for administrator permission. ShellX Cut checks Microsoft's signature before running it."
     )
 }
@@ -334,6 +334,9 @@ pub fn install(
             error_codes::UNSUPPORTED_PLATFORM,
             "The Microsoft Visual C++ runtime is only needed on Windows",
             format!("this is {}", std::env::consts::OS),
+        )
+        .with_suggested_action(
+            "continue without installing this Windows-only runtime on this computer",
         ))
     }
 }
@@ -346,10 +349,11 @@ fn staging_dir() -> Result<tempfile::TempDir, CutError> {
             error_codes::IO,
             "no app-data tools directory available (LOCALAPPDATA unset)",
             "cannot determine where to download Microsoft's installer",
-        )
+        ).with_suggested_action("restore LOCALAPPDATA for this Windows account, then choose Install for the Visual C++ runtime again")
     })?;
     std::fs::create_dir_all(&tools)
-        .map_err(|e| CutError::new(error_codes::IO, "create tools dir failed", e.to_string()))?;
+        .map_err(|e| CutError::new(error_codes::IO, "create tools dir failed", e.to_string())
+            .with_suggested_action("restore write access to this account's app-data tools folder, then choose Install again"))?;
     tempfile::Builder::new()
         .prefix(".vc-runtime-")
         .tempdir_in(&tools)
@@ -358,7 +362,7 @@ fn staging_dir() -> Result<tempfile::TempDir, CutError> {
                 error_codes::IO,
                 "create download folder failed",
                 e.to_string(),
-            )
+            ).with_suggested_action("free space and restore write access in this account's app-data tools folder, then choose Install again")
         })
 }
 

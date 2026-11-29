@@ -1,4 +1,9 @@
 import { useState } from 'react'
+import { Button } from '../../ds/controls'
+import { Disclosure } from '../../ds/containers'
+import { Select } from '../../ds/inputs'
+import { useControl } from '../../lib/availability'
+import { sttDefaultConditions } from './settingsConditions'
 import {
   setSttModel,
   STT_DEFAULT_MODEL,
@@ -8,13 +13,18 @@ import {
 } from '../../lib/doctor'
 
 export function SttModelControl({ card, onChanged }: { card: DoctorCard; onChanged: () => void }) {
+  if (card.id !== 'perception') return null
+  return <SttModelRow card={card} onChanged={onChanged} />
+}
+
+function SttModelRow({ card, onChanged }: { card: DoctorCard; onChanged: () => void }) {
   const [sttBusy, setSttBusy] = useState(false)
   const [sttNote, setSttNote] = useState<string | null>(null)
-  if (card.id !== 'perception') return null
 
   const sttModel = card.details?.stt_model as string | undefined
   const sttIsDefault = card.details?.stt_model_default === true
   const sttIsRecommended = !!sttModel && STT_MODELS.some((m) => m.id === sttModel)
+  const useDefault = useControl('env-stt-reset', sttDefaultConditions({ known: !!sttModel, isDefault: sttIsDefault }))
   const changeStt = async (model: string | null) => {
     setSttBusy(true)
     setSttNote(null)
@@ -43,45 +53,32 @@ export function SttModelControl({ card, onChanged }: { card: DoctorCard; onChang
       <div className="env-ff-row">
         <span className="env-ff-label">Caption model:</span>
         {sttIsRecommended ? (
-          <select
-            className="env-btn env-btn--sm"
+          <Select
+            size="sm"
+            fit="widest"
             data-cut-env-stt-model
+            aria-label="Caption model"
             value={sttModel}
-            disabled={sttBusy}
-            title="Speech-to-text model used for transcription and captions. Applies to the next transcription."
-            onChange={(e) => void changeStt(e.target.value)}
-          >
-            {STT_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </select>
+            loading={sttBusy}
+            options={STT_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+            onChange={(value) => { if (!sttBusy) void changeStt(value) }}
+          />
         ) : (
-          <>
-            {/* Active model is a custom/advanced id — show it read-only (honest:
-                we don't pretend the two-item switch represents it) + offer reset. */}
-            <span className="env-ff-label" data-cut-env-stt-custom>Custom model</span>
-            <button
-              className="env-btn env-btn--sm"
-              data-cut-env-stt-reset
-              disabled={sttBusy}
-              onClick={() => void changeStt(null)}
-              title="Return to the recommended caption model"
-            >
-              Use default
-            </button>
-          </>
+          // Active model is a custom/advanced id: show it read-only (honest: the
+          // two-item list does not pretend to represent it).
+          <span className="env-ff-label" data-cut-env-stt-custom>Custom model</span>
         )}
-        {sttIsRecommended && !sttIsDefault && (
-          <button
-            className="env-btn env-btn--sm"
-            data-cut-env-stt-reset
-            disabled={sttBusy}
-            onClick={() => void changeStt(null)}
-            title="Return to the recommended caption model"
-          >
-            Default
-          </button>
-        )}
+        <Button
+          size="sm"
+
+          data-cut-action="env-stt-reset" data-cut-env-stt-reset
+          availability={useDefault}
+          busy={sttBusy}
+          tooltip="Return to the recommended caption model"
+          onClick={() => void changeStt(null)}
+        >
+          Use default
+        </Button>
       </div>
       <div className="env-ff-note" data-cut-env-stt-langs>
         {sttModel?.startsWith('nemo-canary')
@@ -90,14 +87,13 @@ export function SttModelControl({ card, onChanged }: { card: DoctorCard; onChang
             ? 'Fallback for broad language coverage. Larger download and slower first run.'
             : 'Recommended for most caption and transcript edits. Switch when the transcript language needs it.'}
       </div>
-      <details className="env-advanced env-advanced--nested" data-cut-env-stt-advanced>
-        <summary className="env-advanced-summary" data-cut-env-stt-advanced-toggle>Model details</summary>
+      <Disclosure variant="details" keepMounted title="Model details" className="env-advanced env-advanced--nested" data-cut-env-stt-advanced-toggle containerProps={{ 'data-cut-env-stt-advanced': '' }}>
         <div className="env-advanced-note">
           {!sttIsRecommended && sttModel && <>Current custom model: <code>{sttModel}</code>. </>}
           Fast captions uses {STT_DEFAULT_MODEL}. Smaller languages uses nemo-canary-1b-v2 with MMS_FA word
           alignment. Compatibility fallback uses whisperx-large-v3. Fast captions covers: {STT_V3_LANGUAGES}.
         </div>
-      </details>
+      </Disclosure>
       {sttNote && <div className="env-ff-note" data-cut-env-stt-note>{sttNote}</div>}
     </div>
   )

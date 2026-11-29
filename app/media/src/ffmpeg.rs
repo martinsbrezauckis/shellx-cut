@@ -20,6 +20,7 @@ mod input_policy_tests;
 mod process;
 #[cfg(test)]
 mod real_tool_escape_tests;
+pub(crate) use process::bounded_current_control;
 pub(crate) use process::current_render_process_control;
 pub(crate) use process::scoped_render_process_control;
 pub use process::{
@@ -99,6 +100,19 @@ fn ffmpeg_bin_for_args(args: &[String]) -> OsString {
     // in args → plain ffmpeg_bin(), so it is never forced onto a zscale build.
     if needs("zscale") {
         feats.push(FfmpegFeature::Zscale);
+    }
+    if args
+        .windows(2)
+        .any(|a| a[0] == "-pix_fmt" && a[1] == "yuv420p10le")
+    {
+        if args.windows(2).any(|a| a[0] == "-c:v" && a[1] == "libx265") {
+            feats.push(FfmpegFeature::X26510Bit);
+        } else if args
+            .windows(2)
+            .any(|a| a[0] == "-c:v" && a[1] == "libsvtav1")
+        {
+            feats.push(FfmpegFeature::SvtAv110Bit);
+        }
     }
     if feats.is_empty() {
         ffmpeg_bin()
@@ -576,6 +590,7 @@ fn render_command_governed(
 ) -> Result<(Command, graph_file::GraphFiles), CutError> {
     let normalized_args = normalize_ffmpeg_args(args)?;
     let bin = ffmpeg_bin_for_args(&normalized_args);
+    tracing::debug!(ffmpeg = ?bin, "selected FFmpeg for render");
     // After the build choice (it reads the graph): a long graph goes in a file,
     // owned by the caller until ffmpeg has exited.
     let (normalized_args, graphs) = graph_file::long_graphs_from_files(&bin, &normalized_args)?;
@@ -649,6 +664,15 @@ pub(crate) fn run_owned_concat_atomic_output(args: &[String], out: &Path) -> Res
     })
 }
 
+fn stderr_cause(stderr: &[u8]) -> String {
+    let details = String::from_utf8_lossy(stderr);
+    if details.trim().is_empty() {
+        "the video tool stopped without an error detail".to_string()
+    } else {
+        details.into_owned()
+    }
+}
+
 fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
     let bin = ffmpeg_bin_for_args(normalized_args);
     let mut command = Command::new(&bin);
@@ -667,8 +691,12 @@ fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
         return Err(CutError::new(
             error_codes::FFMPEG,
             format!("ffmpeg exited with {}", out.status),
-            tail,
-        ));
+            if tail.trim().is_empty() {
+                "video processing stopped without an error detail".to_string()
+            } else {
+                tail
+            },
+        ).with_suggested_action("Check the source file and the video tool in Settings > Video tool, then retry the export or preview that stopped."));
     }
     Ok(())
 }
@@ -926,21 +954,21 @@ pub fn ffprobe_json(path: &Path) -> Result<serde_json::Value, CutError> {
             error_codes::FFMPEG,
             "failed to spawn ffprobe",
             e.to_string(),
-        )
+        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
     })?;
     if !out.status.success() {
         return Err(CutError::new(
             error_codes::FFMPEG,
             format!("ffprobe failed on {}", path.display()),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
+            stderr_cause(&out.stderr),
+        ).with_suggested_action("Check that the source file is readable, then check Settings > Video tool and retry the media check."));
     }
     let mut raw: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
             "ffprobe emitted unparseable JSON",
             e.to_string(),
-        )
+        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
     })?;
     maybe_enrich_hdr10_frame_side_data(path, &mut raw);
     Ok(raw)
@@ -1062,15 +1090,15 @@ pub fn ffprobe_packet_counts(path: &Path) -> Result<Vec<(u32, u64)>, CutError> {
         return Err(CutError::new(
             error_codes::FFMPEG,
             format!("ffprobe could not count the packets of {}", path.display()),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
+            stderr_cause(&out.stderr),
+        ).with_suggested_action("Check that the source file is readable, then choose a working video tool in Settings > Video tool before retrying the media check."));
     }
     let raw: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
             "ffprobe emitted unparseable JSON",
             e.to_string(),
-        )
+        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the packet check.")
     })?;
     Ok(raw["streams"]
         .as_array()

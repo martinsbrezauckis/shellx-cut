@@ -122,7 +122,7 @@ fn a_staged_file_swapped_by_another_user_is_not_published() {
     assert_eq!(error.code, error_codes::FFMPEG);
     assert_eq!(
         error.message,
-        "the staged output was replaced while the render ran"
+        "The export file changed before it could be saved"
     );
     assert!(!out.exists(), "a swapped file is never published");
 }
@@ -338,6 +338,10 @@ fn zero_byte_success_is_rejected_before_it_can_be_published() {
     .unwrap_err();
 
     assert_eq!(error.code, error_codes::FFMPEG);
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Try exporting again; if the file is still empty, report this message.")
+    );
     assert!(!out.exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -522,4 +526,13 @@ fn process_is_running_distinguishes_live_and_exited_children() {
     assert!(super::process_is_running(pid));
     child.kill_and_wait();
     assert!(!super::process_is_running(pid));
+}
+
+#[test]
+fn output_without_file_name_suggests_one() {
+    let error = super::split_target(std::path::Path::new("/")).unwrap_err();
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Choose an output folder and provide a file name for the export.")
+    );
 }

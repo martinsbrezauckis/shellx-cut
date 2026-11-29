@@ -3,6 +3,7 @@ import type { Comment, Marker, Project } from '../../lib/client'
 import { MARKER_COLOR_SWATCH } from '../../lib/clientModel'
 import { resolveCommentTime } from '../../lib/commentAnchors'
 import { markerClass, msToPx, RAIL_W, timecode, type RulerTick } from './layout'
+import { Hint } from '../../components/Hint'
 
 interface TimelineRulerProps {
   innerW: number
@@ -37,7 +38,7 @@ export default function TimelineRuler({
   onOpenComment,
 }: TimelineRulerProps) {
   return (
-    <div className="tl-ruler" style={{ width: innerW }} data-cut-action="ruler" data-cut-ruler title="Click to seek · drag to select a range for export" onMouseDown={onRulerRangeDown}>
+    <Hint as="div" className="tl-ruler" style={{ width: innerW }} data-cut-action="ruler" data-cut-ruler tip="Click to seek · drag to select a range for export" onMouseDown={onRulerRangeDown}>
       <div className="tl-ruler-corner" onMouseDown={(e) => e.stopPropagation()} />
       <div className="tl-ruler-content" style={{ left: RAIL_W, width: contentW }}>
         {ticks.map((t) => (
@@ -61,7 +62,7 @@ export default function TimelineRuler({
             }))
           }
           return (
-            <div
+            <Hint as="div"
               key={m.id}
               className={`tl-marker-tri tl-marker-tri--${cls}${dragging ? ' tl-marker-tri--dragging' : ''}${draggable ? '' : ' tl-marker-tri--fixed'}`}
               style={{
@@ -71,7 +72,7 @@ export default function TimelineRuler({
                 // a color (core refuses coloring system markers).
                 ...(m.color && cls === 'plain' ? { borderTopColor: MARKER_COLOR_SWATCH[m.color] } : {}),
               }}
-              title={`${m.label}${m.note ? ` · ${m.note}` : ''}${draggable ? ' — drag to move' : ''}`}
+              tip={`${m.label}${m.note ? ` · ${m.note}` : ''}${draggable ? ' — drag to move' : ''}`}
               data-cut-marker={m.id}
               data-cut-action="timeline-marker"
               data-cut-marker-class={cls}
@@ -89,11 +90,11 @@ export default function TimelineRuler({
           .filter((c) => c.status !== 'dismissed')
           .map((c) => ({ comment: c, time: resolveCommentTime(project, c) }))
           .map(({ comment: c, time }) => (
-            <button
+            <Hint as="button"
               key={c.id}
               className={`tl-comment-pin tl-comment-pin--${c.status} tl-comment-pin--anchor-${time.status}`}
               style={{ left: msToPx(time.atMs, zoom) }}
-              title={`${timecode(time.atMs)} — ${c.text}${time.status === 'stale' ? ' · original clip missing' : ''}`}
+              tip={`${timecode(time.atMs)} — ${c.text}${time.status === 'stale' ? ' · original clip missing' : ''}`}
               data-cut-comment-pin={c.id}
               data-cut-comment-anchor={time.status}
               aria-label={`review comment: ${c.text}`}
@@ -113,6 +114,6 @@ export default function TimelineRuler({
           />
         )}
       </div>
-    </div>
+    </Hint>
   )
 }
