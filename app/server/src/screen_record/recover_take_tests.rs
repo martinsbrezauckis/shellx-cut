@@ -357,6 +357,36 @@ async fn a_finished_take_with_sound_is_joined_and_placed() {
     assert_eq!(result["microphone_recovered"], json!(true));
     assert!(capture.join(TAKE_FILE).is_file());
     assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1);
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        let asset = store
+            .project
+            .tracks
+            .iter()
+            .filter(|track| {
+                matches!(
+                    track.kind,
+                    cut_core::TrackKind::Video | cut_core::TrackKind::Audio
+                )
+            })
+            .flat_map(|track| &track.clips)
+            .filter(|clip| matches!(clip, cut_core::Clip::Media(_)))
+            .count();
+        assert_eq!(
+            asset, 2,
+            "first recovery places picture and its sound on separate tracks"
+        );
+        let before = store.project.tracks.clone();
+        store.undo(Actor::system()).unwrap();
+        assert!(store
+            .project
+            .tracks
+            .iter()
+            .all(|track| track.clips.is_empty()));
+        store.redo(Actor::system()).unwrap();
+        assert_eq!(store.project.tracks, before);
+    }
     assert!(
         !super::super::pending_recordings::has_recoverable_media(&capture),
         "a recording added to the timeline is not offered again"
@@ -700,6 +730,16 @@ async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
         .unwrap(),
     )
     .unwrap();
+    let before_ops = state
+        .project
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .log
+        .read_all()
+        .unwrap()
+        .len();
     let reply = recover_handler(&state, json!({"capture_id":id}), Actor::system())
         .await
         .unwrap();
@@ -708,6 +748,31 @@ async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
         .unwrap()
         .clone();
     assert_eq!(ids.len(), 2, "picture and recovered sound tail");
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        let ops = store.log.read_all().unwrap();
+        let timeline: Vec<_> = ops[before_ops..]
+            .iter()
+            .filter(|op| op.verb != "media.import")
+            .collect();
+        assert_eq!(
+            timeline.len(),
+            1,
+            "recovery must write one history record: {timeline:?}"
+        );
+        assert!(timeline[0]
+            .effects
+            .iter()
+            .any(|e| e.detail.get("recording_landing").is_some()));
+        let before = store.project.tracks.clone();
+        store.undo(Actor::system()).unwrap();
+        for id in &ids {
+            assert!(store.project.find_clip(id.as_str().unwrap()).is_none());
+        }
+        store.redo(Actor::system()).unwrap();
+        assert_eq!(store.project.tracks, before);
+    }
     let store = state.project.write().await.take().unwrap();
     let before = store.project.tracks.clone();
     let journal = std::fs::read(dir.join("ops.jsonl")).unwrap();
@@ -715,25 +780,10 @@ async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
     let mut reopened = cut_core::ProjectStore::open(&dir).expect("real recovery must reopen");
     assert_eq!(reopened.project.tracks, before);
     assert_eq!(std::fs::read(dir.join("ops.jsonl")).unwrap(), journal);
-    // Recovery retains its existing separate inserts; one Undo removes the
-    // last insert (sound tail and its markers), then Redo restores it exactly.
-    let tail = ids[1].as_str().unwrap();
     reopened.undo(Actor::system()).unwrap();
-    assert!(reopened.project.find_clip(tail).is_none());
-    assert!(reopened
-        .project
-        .find_clip(ids[0].as_str().unwrap())
-        .is_some());
+    for id in &ids {
+        assert!(reopened.project.find_clip(id.as_str().unwrap()).is_none());
+    }
     reopened.redo(Actor::system()).unwrap();
     assert_eq!(reopened.project.tracks, before);
-    let ops = reopened.log.read_all().unwrap();
-    for op in ops.iter().filter(|op| {
-        op.verb == "edit.insert" && op.rationale.as_deref() == Some("auto: screen_record.recover")
-    }) {
-        assert!(
-            op.args["src_range_ms"].is_array(),
-            "new recovery must record its range: {}",
-            op.op_id
-        );
-    }
 }

@@ -4,6 +4,7 @@ import { Button, IconButton, Segmented } from '../ds/controls/index'
 import { Popover } from '../ds/overlays/index'
 import { TextField } from '../ds/inputs/index'
 import { callVerb, type Project, type SequenceSummary } from '../lib/client'
+import { messageWithNextStep } from '../lib/jobFailureText'
 import { explainIfUnavailable, useControl } from '../lib/availability'
 import { confirmAction } from '../lib/tauri'
 
@@ -49,12 +50,12 @@ export default function SequenceSwitcher({ project, onProjectChanged, onSequence
   }, [activeId, project.sequences, sequences])
 
   const refresh = async () => {
-    const response = await callVerb('project.sequence_list', {})
+    const response = await callVerb('project.sequence_list', {}).catch(() => ({ ok: false as const, error: { message: 'Could not complete the request.' } }))
     if (response.ok && response.result) {
       setSequences(listedSequences(response.result))
       setError(null)
     } else {
-      setError(response.error?.message ?? 'Could not load sequences')
+      setError(messageWithNextStep(response.error, 'Could not load sequences.'))
     }
   }
 
@@ -68,7 +69,7 @@ export default function SequenceSwitcher({ project, onProjectChanged, onSequence
     try {
       const response = await action()
       if (!response.ok) {
-        setError(response.error?.message ?? 'Sequence action failed')
+        setError(messageWithNextStep(response.error, 'Sequence action failed.'))
         return false
       }
       if (activeChanged) onSequenceChanged?.()

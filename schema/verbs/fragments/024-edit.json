@@ -79,7 +79,7 @@
         "properties": {
           "clip": {
             "type": "string",
-            "description": "Base-track video clip id."
+            "description": "ID of the video clip to mask, on the first video track."
           },
           "shape": {
             "type": "string",
@@ -172,7 +172,7 @@
         "properties": {
           "clip": {
             "type": "string",
-            "description": "Base-track video clip id."
+            "description": "ID of the video clip to mask, on the first video track."
           },
           "shape": {
             "type": "string",

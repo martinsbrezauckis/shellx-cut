@@ -22,6 +22,7 @@
 // confirmed ops (rule 8 — in-flight cut shows a pending tint until op_applied).
 // Callers: App.tsx. Deps: lib/client, lib/events, Review/shared.
 
+import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import { noTranscriptKind, transcriptActionFailure } from '../../lib/noTranscript'
 import { useTopbarJobs } from '../../topbar/useTopbarJobs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -36,7 +37,7 @@ import ReelTray from './ReelTray'
 import TranscriptPhraseList from './TranscriptPhraseList'
 import type { TimelineWord } from '../../lib/client'
 import { chaptersOf, isObject, numberField, reelSnippet, searchResultFrom, selRange, timelineEntriesFrom, type Aggressiveness, type ReelSpan, type Sel } from './model'
-import { TRANSCRIPT_CHAPTER_REQUEST_LIMIT, type ChapterAssetAvailability, type TranscriptChapter } from './chapterNavigationModel'
+import { TRANSCRIPT_CHAPTER_REQUEST_LIMIT, type TranscriptChapter } from './chapterNavigationModel'
 import { activeCutSpans, dispatchVerb, fmtDur, seekPlayhead } from '../Review/shared'
 import { sourceAtPlayhead, sourceTimelineOccurrences } from '../Timeline/layout'
 import { runUserVerb } from '../../lib/userActionFeedback'
@@ -116,7 +117,10 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   /** transcript.chapters returns SOURCE starts. Current occurrence resolution
    * stays live in ChapterNavigation; this state retains no translated time. */
   const [chapterResult, setChapterResult] = useState<{ asset: string; chapters: TranscriptChapter[] } | null>(null)
-  const [chapterAvailability, setChapterAvailability] = useState<ChapterAssetAvailability>('checking')
+  const { offlineAssetIds, healthKnown, checking } = useOfflineMedia()
+  const chapterAvailability = !chapterResult || !project?.assets[chapterResult.asset] ? 'unknown'
+    : !healthKnown ? checking ? 'checking' : 'unknown'
+      : offlineAssetIds.has(chapterResult.asset) ? 'offline' : 'available'
   const chapterRequestRef = useRef(0)
   // --- reel authoring (highlight reel) — pure VIEW state, zero-local-mutation contract ------------
   /** Reel mode toggle: when on, the selection toolbar offers "Add to reel"
@@ -296,7 +300,6 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   useEffect(() => {
     chapterRequestRef.current++
     setChapterResult(null)
-    setChapterAvailability('checking')
     setPassBusy((busy) => busy === 'chapters' ? '' : busy)
   }, [project?.active_sequence, projectKey])
 
@@ -798,7 +801,6 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setPassBusy('chapters')
     setPassNote('')
     setChapterResult(null)
-    setChapterAvailability('checking')
     setToolsOpen(false)
     const r = await callVerb('transcript.chapters', { asset, max_chapters: TRANSCRIPT_CHAPTER_REQUEST_LIMIT })
     if (request !== chapterRequestRef.current) return
@@ -811,12 +813,6 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
       }
       setChapterResult({ asset, chapters })
       setPassNote(transcriptNotes.chapters(chapters.length))
-      const availability = await callVerb('media.check', { asset })
-      if (request !== chapterRequestRef.current) return
-      const row = availability.ok && availability.result
-        ? availability.result.assets.find((entry) => entry.asset === asset)
-        : undefined
-      setChapterAvailability(row?.exists === true ? 'available' : row?.exists === false ? 'offline' : 'unknown')
     } else {
       setPassNote(noTranscriptKind(r.error) ? transcriptActionFailure('Could not find chapters', r.error) : transcriptNotes.chaptersFailed(r.error?.message ?? 'try again.'))
     }

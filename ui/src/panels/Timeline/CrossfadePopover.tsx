@@ -51,17 +51,19 @@ interface CrossfadePopoverProps {
   seam: Seam
   leftPx: number
   topPx: number
+  heightPx: number
   onApply: (durationMs: number, transition: string) => void
   onClose: (reason: PopoverCloseReason) => void
 }
 
 /** Crossfade duration editor for a selected seam. The parent owns the actual
- * edit.crossfade dispatch; this component owns the floating control surface: a 1 px anchor where the seam is (the layer treats a zero-size anchor as out of sight)
+ * edit.crossfade dispatch; this component owns the floating control surface: an anchor spanning the seam lane
  * (inside the scrolling content, so the popover follows it) and the shared Popover drawn in the layer root. */
 export default function CrossfadePopover({
   seam,
   leftPx,
   topPx,
+  heightPx,
   onApply,
   onClose,
 }: CrossfadePopoverProps) {
@@ -92,9 +94,10 @@ export default function CrossfadePopover({
 
   return (
     <>
-      <span ref={setAnchor} data-cut-xfade-anchor="" aria-hidden="true" style={{ position: 'absolute', left: leftPx, top: topPx, width: 1, height: 1 }} />
+      <span ref={setAnchor} data-cut-xfade-anchor="" aria-hidden="true" style={{ position: 'absolute', left: leftPx, top: topPx, width: 1, height: heightPx }} />
       <Popover
         anchor={anchor}
+        side="top"
         align="center"
         size="sm"
         title="Crossfade"

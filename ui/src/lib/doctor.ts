@@ -416,6 +416,7 @@ export function hasFetchAction(card: DoctorCard, os: string, arch: string): bool
   // Microsoft's runtime: the engine says when its own download applies.
   if (card.id === 'vc-runtime') return card.status === 'missing' && card.details?.fetch_available === true
   if (card.id !== 'ffmpeg' && card.id !== 'ffprobe') return false
+  if (card.id === 'ffmpeg' && card.details?.download_would_not_change_selection === true) return false
   if (ffmpegVersionAdvice(card)) {
     return (os === 'windows' || os === 'linux') && arch === 'x86_64'
       && (ffmpegSetupGuide(card)?.fetch_available ?? true)
@@ -641,4 +642,12 @@ export function optionalExtrasNote(doctor: DoctorReport | null): string | null {
   if (!doctor) return null
   const open = doctor.cards.filter((card) => isOptionalCard(card) && card.status !== 'ok')
   return open.length ? `Optional extras you can set up: ${open.map((card) => card.id).join(', ')}.` : null
+}
+
+/** Explain the existing download and the control that can change the choice. */
+export function ffmpegInstalledDownloadHint(card: DoctorCard): string {
+  const reason = (card.details?.selection as { reason?: unknown } | undefined)?.reason
+  if (reason === 'environment') return 'Cut’s download is already installed. Remove the SHELLX_CUT_FFMPEG setting to allow another choice.'
+  if (reason === 'chosen') return 'Cut’s download is already installed. Under Faster exports, use automatic, then choose a suitable video tool.'
+  return 'Cut’s download is already installed. Under Faster exports, choose a suitable video tool.'
 }

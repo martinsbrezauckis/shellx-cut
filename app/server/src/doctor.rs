@@ -540,6 +540,7 @@ fn ffmpeg_card_with_selection_pool(pool: &fast_scan::FfmpegScanPool) -> Card {
     if let Some(details) = card.details.as_object_mut() {
         details.insert("selection".into(), json!(selection));
     }
+    chosen_ffmpeg::mark_installed_download(&mut card, pool);
     card
 }
 
@@ -1937,11 +1938,7 @@ fn gpu_encode_card_with_pool(
         }
     };
 
-    // Best by acceleration rank; ties prefer the resolved/default binary.
-    let best = candidates
-        .iter()
-        .cloned()
-        .max_by_key(|c| (c.rank(), is_resolved(c) as u8));
+    let best = cut_media::hwencode::best_ffmpeg(&candidates).cloned();
     let resolved_caps = candidates.iter().find(|c| is_resolved(c)).cloned();
 
     let any_hw = best.as_ref().map(|b| b.hw.any()).unwrap_or(false);

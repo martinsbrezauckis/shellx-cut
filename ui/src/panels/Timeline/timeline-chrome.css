@@ -295,7 +295,7 @@
 }
 .tl-voiceover__title { grid-column: 1 / -1; color: var(--ink); font-weight: var(--fw-semibold); }
 .tl-voiceover__title b { color: var(--cut-ink); font-family: var(--mono); font-weight: var(--fw-medium); }
-.tl-voiceover__field { min-width: 0; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 5px; align-items: center; color: var(--ink-3); }
+.tl-voiceover__field { grid-column: 1 / -1; min-width: 0; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 5px; align-items: center; color: var(--ink-3); }
 .tl-voiceover__field select { min-width: 0; height: 24px; color: var(--ink); background: var(--surface); border: 1px solid var(--hairline-2); border-radius: var(--radius-xs); font: var(--type-caption); }
 .tl-voiceover__range, .tl-voiceover__countdown, .tl-voiceover__monitoring { align-self: center; color: var(--ink-3); font: var(--type-mono-micro); white-space: nowrap; }
 .tl-voiceover__range { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; }

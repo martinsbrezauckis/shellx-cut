@@ -140,7 +140,7 @@ async function runVite(buildDir) {
     fail('local Vite is unavailable at ui/node_modules; run npm ci in ui on the designated build host before staging')
   }
   // On Windows node_modules/.bin/vite is a shell shim that cannot be spawned directly (.cmd needs a shell), so run Vite's entry script through Node.
-  const viteArgs = ['build', '--base=./', '--outDir', buildDir, '--emptyOutDir', '--manifest']
+  const viteArgs = ['build', '--mode', 'manual-publication', '--base=./', '--outDir', buildDir, '--emptyOutDir', '--manifest']
   const [command, args] = process.platform === 'win32'
     ? [process.execPath, [resolve(uiRoot, 'node_modules/vite/bin/vite.js'), ...viteArgs]]
     : [viteBin, viteArgs]

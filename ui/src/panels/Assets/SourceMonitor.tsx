@@ -4,6 +4,7 @@ import { Button } from '../../ds/controls'
 import { Select, TextField } from '../../ds/inputs'
 import { Dialog } from '../../ds/overlays'
 import { callVerb, sourceUrl, type Project } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { scopeMediaUrl } from '../../lib/mediaScope'
 import {
   overwriteSourceRange,
@@ -293,7 +294,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           rationale: `overwrite source range ${sourceIn}-${sourceOut}ms from ${asset.id}`,
         })
       if (!result.ok) {
-        setNote('The range could not be overwritten. Try again.')
+        setNote(messageWithNextStep(result.error, 'The range could not be overwritten.'))
       } else {
         const destinations = [videoTarget && `V ${videoTarget}`, !isStill && audioTarget && `A ${audioTarget}`].filter(Boolean).join(' + ')
         setNote(isStill

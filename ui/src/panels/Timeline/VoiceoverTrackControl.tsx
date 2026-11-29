@@ -5,6 +5,7 @@ import { Select } from '../../ds/inputs'
 import { useControl } from '../../lib/availability'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { callVerb, type VerbArgs } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import {
   activeVoiceoverOwner,
   clearVoiceoverOwner,
@@ -247,8 +248,8 @@ export function VoiceoverTrackControl({
     const args: VerbArgs['screen_record.microphone_selection'] = value === 'system_default'
       ? { mode: 'system_default' }
       : { mode: 'selected', microphone_token: value }
-    const response = await callVerb('screen_record.microphone_selection', args)
-    if (!response.ok) setError(response.error?.suggested_action ?? response.error?.message ?? 'Could not change microphone input.')
+    const response = await callVerb('screen_record.microphone_selection', args).catch(() => ({ ok: false as const, error: { message: 'Could not complete the request.' } }))
+    if (!response.ok) setError(messageWithNextStep(response.error, 'Could not change microphone input.'))
     await refreshCapability()
   }, [refreshCapability])
 

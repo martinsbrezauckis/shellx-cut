@@ -129,7 +129,7 @@ function localRevealRequest(value: unknown): ManualRevealRequest | null {
 }
 
 function targetLabel(target: ManualFeatureTarget): string {
-  return target.featureId.replace(/^cut\./, '').replaceAll('.', ' · ')
+  return MANUAL_FEATURE_BY_ID.get(target.featureId)?.title ?? 'Control'
 }
 
 /**
@@ -223,7 +223,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
           reply({ status: 'missing', message: 'The control is not available in this editor view.' })
           return
         }
-      } else if (opener instanceof HTMLInputElement && opener.type === 'checkbox' && opener.checked && revealOpenerAllowed(target.openSelector, embedded)) {
+      } else if (opener instanceof HTMLInputElement && opener.type === 'checkbox' && opener.checked) {
         // A switch that is already on has already shown its controls: pressing it again would hide them.
       } else if (revealOpenerAllowed(target.openSelector, embedded) && !shouldPressOpener(isExpanded(opener))) {
         // Its menu is already open (the person's, or this bridge's from the entry before): pressing would close it.
@@ -290,7 +290,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
       openingsRef.current,
       openedByReveal(need, worldBefore, readOpenWorld(need.openers)),
     )
-    if (element && highlightSelector) {
+    if (isShown(element) && highlightSelector) {
       document.dispatchEvent(new CustomEvent('cut:local-highlight', {
         detail: {
           selector: highlightSelector,
@@ -298,7 +298,9 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
           description: usedFallback && target.fallbackGuidance
             ? MANUAL_FEATURE_BY_ID.get(target.featureId)?.[target.fallbackGuidance]
             : usedFallback && target.fallbackHint ? target.fallbackHint : actionOpenerWasSkipped
-            ? 'This action is highlighted but was not run from the manual.'
+            ? target.openSelector === '[data-cut-rec-camera-toggle]'
+              ? 'Turn on Camera to show this control.'
+              : 'This action is highlighted but was not run from the manual.'
             : undefined,
           duration_ms: 0,
           dismissOnInteraction: true,

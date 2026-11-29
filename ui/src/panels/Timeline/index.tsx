@@ -1648,11 +1648,11 @@ export default function Timeline(props: TimelineProps) {
             onPlayheadMouseDown={onRulerDown}
           />
 
-          {/* Crossfade duration popover, pinned just below the
+          {/* Crossfade duration popover, anchored to the height of the
               selected seam's lane. Content-space coords (inside .tl-inner). */}
           {activeSeam && (() => {
             const row = rows.find((r) => r.id === activeSeam.trackId)
-            const top = RULER_H + (row ? row.top + row.height + 2 : 0)
+            const top = RULER_H + (row ? row.top : 0)
             // laidMs = visible boundary (render space); atMs is the EDITORIAL
             // dispatch coordinate and drifts left of the drawn seam after an
             // upstream crossfade.
@@ -1662,6 +1662,7 @@ export default function Timeline(props: TimelineProps) {
                 seam={activeSeam}
                 leftPx={left}
                 topPx={top}
+                heightPx={row?.height ?? 1}
                 onApply={(ms, transition) => applyCrossfade(activeSeam, ms, transition)}
                 onClose={(reason) => { if (reason === 'outside' && pressedSeamRef.current) return; setActiveSeam(null) }}
               />

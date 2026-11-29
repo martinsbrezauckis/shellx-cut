@@ -12,6 +12,7 @@ import { greyAnswer } from '../lib/availability/greyRules'
 import { Button } from '../ds/controls'
 import { projectChangeRefusal, publishProjectChangeRefusal, type ProjectChangeRefusal, type RetryChange } from '../lib/projectChangeRefusal'
 import { pendingNotices, projectCaptureNotices, recoverOutcome, type RecoveryNotice } from './recordingRecoveryModel'
+import { beforePreparationDeadline, checkPreparationDeadline, PreparationTimedOut, startPreparationWait, waitForLocalRecoveryPreparation, waitForRecoveryPreparation, type PreparationWaitOptions } from './recoveryPreparation'
 
 export const OPEN_RECORDING_RECOVERY_EVENT = 'cut:open-recording-recovery'
 
@@ -24,6 +25,8 @@ export type Outcome = Partial<Pick<Row, 'busy' | 'result' | 'canRecover' | 'owne
 export interface RecoveryEffects {
   call: typeof callVerb
   update: (row: Row, patch: Outcome) => void
+  /** Short limits can be injected by focused tests; normal use takes the shared defaults. */
+  preparation?: PreparationWaitOptions
   /** The engine refused to open the recording's project because the old project's work is still stopping: the refusal and the retry of this
    *  same recovery (the banner shows both; the row keeps its Add to timeline). */
   refused?: (refusal: ProjectChangeRefusal, retry: RetryChange) => void
@@ -33,10 +36,11 @@ export interface RecoveryEffects {
  *  then recover the capture and show what happened. */
 export async function recoverRecording(row: Row, effects: RecoveryEffects, announce = true): Promise<ProjectChangeRefusal | null> {
   const { call, update } = effects
+  const wait = startPreparationWait(effects.preparation)
   update(row, { busy: true, result: row.projectPath ? `Opening “${row.projectName ?? 'the project'}”…` : 'Recovering…' })
   try {
     if (row.projectPath) {
-      const opened = await call('project.open', { path: row.projectPath })
+      const opened = await beforePreparationDeadline(wait, (signal) => call('project.open', { path: row.projectPath! }, signal))
       if (!opened.ok) {
         const refusal = projectChangeRefusal(opened.error)
         if (refusal && effects.refused) {
@@ -50,16 +54,29 @@ export async function recoverRecording(row: Row, effects: RecoveryEffects, annou
       }
       // project.open returns a project without its origin identity; project.state
       // supplies the same identity used by App, independently of React's timing.
-      const state = await call('project.state', {})
+      const state = await beforePreparationDeadline(wait, (signal) => call('project.state', {}, signal))
       if (!state.ok) throw new Error('the opened project could not be identified')
       const ownerKey = projectIdentityKey(state.result)
       if (!ownerKey) throw new Error('the opened project could not be identified')
+      update(row, { result: 'This recording is still being prepared. Cut will try to add it when preparation finishes.', ownerKey })
+      if (await waitForRecoveryPreparation(call, opened.result, wait)) {
+        const current = await beforePreparationDeadline(wait, (signal) => call('project.state', {}, signal))
+        if (!current.ok || projectIdentityKey(current.result) !== ownerKey) throw new Error('the project changed while the recording was being prepared; open it and try again')
+      }
       update(row, { result: 'Recovering…', ownerKey })
+    } else {
+      update(row, { result: 'This recording is still being prepared. Cut will try to add it when preparation finishes.' })
+      if (await waitForLocalRecoveryPreparation(call, wait)) {
+        const current = await beforePreparationDeadline(wait, (signal) => call('project.state', {}, signal))
+        if (!current.ok || projectIdentityKey(current.result) !== row.ownerKey) throw new Error('the project changed while the recording was being prepared; open it and try again')
+      }
+      update(row, { result: 'Recovering…' })
     }
+    checkPreparationDeadline(wait)
     const reply = await call('screen_record.recover', { capture_id: row.captureId })
     update(row, { busy: false, canRecover: !reply.ok && row.canRecover, result: recoverOutcome(reply) })
   } catch (error) {
-    update(row, { busy: false, result: `Recovery failed: ${error instanceof Error ? error.message : 'server unavailable'}.` })
+    update(row, { busy: false, result: error instanceof PreparationTimedOut ? error.message : `Recovery failed: ${error instanceof Error ? error.message : 'server unavailable'}.` })
   }
   return null
 }
@@ -101,7 +118,7 @@ export function RecoveryRowView({ row, onRecover, onDismiss }: {
         {row.result ?? row.message}
         {!row.result && !row.canRecover && row.filesFolder && <> The files stay in {displayMediaPath(row.filesFolder)}.</>}
       </span>
-      {!row.result && row.canRecover && (
+      {row.canRecover && (
         <Button size="sm" variant="quiet" data-cut-action="recording-recover" busy={row.busy === true} onClick={onRecover}>
           Add to timeline
         </Button>

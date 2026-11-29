@@ -1,10 +1,12 @@
-import { useCallback, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, type Dispatch, type SetStateAction } from 'react'
 import { callVerb, type LibItem } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import { bulkResultSentence, notAddedToProjectSentence, type LibraryWorking } from './model'
 
 interface BulkOptions {
   selectedItems: LibItem[]
+  pendingBulk: number | null
+  setPendingBulk: Dispatch<SetStateAction<number | null>>
   hasProject: boolean
   working: LibraryWorking | null
   setWorking: Dispatch<SetStateAction<LibraryWorking | null>>
@@ -21,8 +23,13 @@ interface BulkOptions {
 
 /** The bulk bar's four runs: each iterates the selection, reports one plain sentence, clears the selection and reloads once. */
 export function useLibraryBulkActions({
-  selectedItems, hasProject, working, setWorking, bulkTagDraft, setBulkTagOpen, setBulkTagDraft, clearSelection, reload, flash, setErr, refuseBusy, onAddedToProject,
+  selectedItems, pendingBulk, setPendingBulk, hasProject, working, setWorking, bulkTagDraft, setBulkTagOpen, setBulkTagDraft, clearSelection, reload, flash, setErr, refuseBusy, onAddedToProject,
 }: BulkOptions) {
+  // A refresh can empty the selection while the question is open. Close it before it can offer a no-op.
+  useEffect(() => {
+    if (pendingBulk !== null && selectedItems.length === 0) setPendingBulk(null)
+  }, [pendingBulk, selectedItems.length, setPendingBulk])
+
   const bulkMove = useCallback(async (dest: string) => {
     let ok = 0
     for (const it of selectedItems) {

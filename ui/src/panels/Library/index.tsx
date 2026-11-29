@@ -420,7 +420,7 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
   )
 
   const { bulkMove, bulkAddTags, bulkAddToProject, bulkRemove } = useLibraryBulkActions({
-    selectedItems, hasProject, working, setWorking, bulkTagDraft, setBulkTagOpen, setBulkTagDraft, clearSelection, reload, flash, setErr, refuseBusy, onAddedToProject,
+    selectedItems, pendingBulk, setPendingBulk, hasProject, working, setWorking, bulkTagDraft, setBulkTagOpen, setBulkTagDraft, clearSelection, reload, flash, setErr, refuseBusy, onAddedToProject,
   })
 
   const markPosterFail = useCallback((id: string) => {
@@ -717,7 +717,7 @@ export default function LibraryPanel({ project, onAddedToProject, active, playhe
         controller={contextMenuController}
       />
 
-      <LibraryRemoveQuestion open={pendingRemove !== null || pendingBulk !== null} count={pendingBulk ?? 1} onCancel={() => answerRemove(false)} onConfirm={() => answerRemove(true)} />
+      <LibraryRemoveQuestion open={pendingRemove !== null || (pendingBulk !== null && selectedItems.length > 0)} count={pendingBulk !== null ? selectedItems.length : 1} onCancel={() => answerRemove(false)} onConfirm={() => answerRemove(true)} />
     </section>
   )
 }

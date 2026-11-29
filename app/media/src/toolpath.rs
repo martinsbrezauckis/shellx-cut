@@ -353,7 +353,7 @@ fn auto_enabled() -> bool {
 fn auto_best_ffmpeg() -> Option<OsString> {
     static BEST: ToolCache<Option<OsString>> = ToolCache::new();
     BEST.get_or_init(|| {
-        let best = all_candidate_caps().iter().max_by_key(|c| c.rank())?;
+        let best = crate::hwencode::best_ffmpeg(all_candidate_caps())?;
         // Only auto-switch to a HARDWARE-capable build; software-only stays on the
         // ladder default so deterministic software renders never silently change.
         best.hw.any().then(|| OsString::from(best.path.clone()))
@@ -483,10 +483,11 @@ fn best_candidate(
     candidates: &[crate::hwencode::FfmpegCaps],
     has_features: impl Fn(&crate::hwencode::FfmpegCaps) -> bool,
 ) -> Option<&crate::hwencode::FfmpegCaps> {
-    candidates
-        .iter()
-        .filter(|c| c.version.is_some() && has_features(c))
-        .max_by_key(|c| c.rank())
+    crate::hwencode::best_ffmpeg(
+        candidates
+            .iter()
+            .filter(|c| c.version.is_some() && has_features(c)),
+    )
 }
 
 /// Whether the ffmpeg at `program` lists every filter `features` need, from
@@ -843,9 +844,6 @@ mod tests {
         std::env::remove_var(key);
     }
 
-    /// No required features ⇒ the feature-aware selector is identical to the normal
-    /// resolver (non-caption renders keep auto-best-HW unchanged). Portable: holds
-    /// regardless of which ffmpegs exist on the box.
     #[test]
     fn ffmpeg_for_empty_features_matches_default() {
         assert_eq!(ffmpeg_for(&[]), ffmpeg());
@@ -864,12 +862,11 @@ mod tests {
             libass: true,
             vidstab: false,
             zscale: true,
+            export_caps: [false; 4],
             diagnosis: Default::default(),
         };
         assert!(caps_has(&caps, FfmpegFeature::Libass));
         assert!(!caps_has(&caps, FfmpegFeature::Vidstab));
-        // zscale maps to its own bit — a color-managed render is routed to a
-        // libzimg-capable build even when a faster build dropped zscale.
         assert!(caps_has(&caps, FfmpegFeature::Zscale));
     }
 
@@ -894,6 +891,7 @@ mod tests {
             libass: false,
             vidstab: false,
             zscale: false,
+            export_caps: [false; 4],
             diagnosis: Default::default(),
         };
         // Slower software build that HAS zscale (e.g. ffmpeg-full / a static build).
@@ -905,6 +903,7 @@ mod tests {
             libass: true,
             vidstab: true,
             zscale: true,
+            export_caps: [false; 4],
             diagnosis: Default::default(),
         };
         // Sanity: the no-zscale build really is the FASTER one (so a HW-only ranker
@@ -944,6 +943,7 @@ mod tests {
             libass: false,
             vidstab: false,
             zscale: true,
+            export_caps: [false; 4],
             diagnosis: Default::default(),
         };
         let cands = [

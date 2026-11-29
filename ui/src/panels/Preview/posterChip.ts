@@ -30,6 +30,8 @@ export interface PosterChipInput {
   /** Base-track asset ids that cannot play live here. */
   failedSources: ReadonlySet<string>
   imageAssets: ReadonlySet<string>
+  /** No still is visible while its frame request has failed. */
+  frameFailed?: boolean
   /** Overlay video layers drawn above the base at the playhead. */
   overlayCount: number
 }
@@ -54,6 +56,7 @@ export function posterChip(input: PosterChipInput): PosterChip | null {
   const { project } = input
   const asset = project ? baseClipAsset(project, input.playheadMs) : null
   if (asset && !input.imageAssets.has(asset) && input.failedSources.has(asset)) {
+    if (input.frameFailed) return null
     return {
       label: 'STILL FRAME',
       title: 'This clip could not play live, so a still frame is shown. Pause on a frame to check the picture.',

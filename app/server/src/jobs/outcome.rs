@@ -36,6 +36,8 @@ pub enum JobOutcomeReason {
     /// A batch job (a render queue) finished, but some of its items failed:
     /// the delivered items are real, the failed ones are named in the result.
     ItemsFailed,
+    /// Auto-fix stopped waiting; its named export may still be running.
+    WaitEnded,
     TrueFailure,
     UserCancelled,
     ProjectSwitchCancelled,
@@ -138,6 +140,11 @@ impl JobManager {
                 JobOutcome::Cancelled,
                 JobOutcomeReason::UserCancelled,
                 "canceled",
+            ),
+            "job_wait_ended" => (
+                JobOutcome::Failed,
+                JobOutcomeReason::WaitEnded,
+                "stopped waiting; export may still be running",
             ),
             "job_superseded" => (
                 JobOutcome::Superseded,

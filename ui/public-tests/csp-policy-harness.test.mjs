@@ -1,3 +1,4 @@
+import { mockBuild } from './lib/mockBuild.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
@@ -66,7 +67,7 @@ test('CSP harness rejects securitypolicyviolation in Chromium and built ui/dist 
   assertCspPolicyTight(desktopCsp, { requireFrameAncestors: false })
   assertCspPolicyTight(httpCsp, { requireFrameAncestors: true })
 
-  const distRoot = resolve(UI_ROOT, 'dist')
+  let distRoot = resolve(UI_ROOT, 'dist')
   const server = createServer(async (req, res) => {
     const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname
     if (pathname === '/bad-csp') {
@@ -140,6 +141,7 @@ test('CSP harness rejects securitypolicyviolation in Chromium and built ui/dist 
 
   // Built manual + same-origin embedded live iframe (/manual.html?manual=embed&mock=1) when dist is built.
   if (existsSync(resolve(distRoot, 'manual.html'))) {
+    distRoot = await mockBuild()
     const manualBrowser = await chromium.launch({ headless: true, ...sealedPlaywrightChromiumLaunchOptions() })
     t.after(() => manualBrowser.close())
     const manualPage = await manualBrowser.newPage({ viewport: { width: 1280, height: 800 } })

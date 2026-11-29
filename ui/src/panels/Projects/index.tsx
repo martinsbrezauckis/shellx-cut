@@ -104,11 +104,14 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const [newName, setNewName] = useState('')
   const [projectMenu, setProjectMenu] = useState<ProjectContextMenuState | null>(null)
   const newRef = useRef<HTMLInputElement | null>(null)
+  const loadRequest = useRef(0)
 
   const load = useCallback(async () => {
+    const request = ++loadRequest.current
     setLoading(true)
     setErr(null)
     const r = await callVerb('project.list', { sort: 'recent' })
+    if (request !== loadRequest.current) return
     if (r.ok && r.result) setProjects(r.result.projects)
     else setErr(explainProjectError(r.error, 'Projects could not be loaded.'))
     setLoading(false)
@@ -117,7 +120,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   // Refresh then as well as when the tab is opened so the new project is listed.
   useEffect(() => {
     if (active) void load()
-  }, [active, currentName, load])
+  }, [active, currentName, projectRevision, load])
 
   // Each change returns the refusal when the engine refused it for the stopping work (and keeps it for Try again), else null.
   const openProject = useCallback(

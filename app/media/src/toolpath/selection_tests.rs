@@ -145,3 +145,103 @@ fn every_reason_reads_as_one_plain_sentence() {
     }
     assert!(describe(AutomaticHardware, AutomaticPick::On, 1).contains("the only FFmpeg found"));
 }
+
+#[test]
+fn equal_hardware_prefers_more_features_then_earlier_candidate() {
+    use crate::hwencode::{FfmpegCaps, HwCaps};
+    let candidate = |path: &str, libass: bool| FfmpegCaps {
+        path: path.into(),
+        version: Some("9".into()),
+        hw: HwCaps {
+            h264: Some("h264_nvenc".into()),
+            ..Default::default()
+        },
+        cuda_filters: true,
+        libass,
+        vidstab: true,
+        zscale: true,
+        export_caps: [false; 4],
+        diagnosis: Default::default(),
+    };
+    let full = candidate("own", true);
+    let incomplete = candidate("foreign", false);
+    for pair in [
+        [full.clone(), incomplete.clone()],
+        [incomplete.clone(), full.clone()],
+    ] {
+        assert_eq!(
+            super::super::best_candidate(&pair, |_| true).unwrap().path,
+            "own"
+        );
+    }
+    let pair = [
+        full.clone(),
+        FfmpegCaps {
+            path: "later".into(),
+            ..full
+        },
+    ];
+    assert_eq!(
+        super::super::best_candidate(&pair, |_| true).unwrap().path,
+        "own"
+    );
+}
+
+#[test]
+fn ranking_prefers_av1_then_search_order_but_never_over_hardware() {
+    use crate::hwencode::{best_ffmpeg, FfmpegCaps, HwCaps};
+    let candidate = |path: &str, av1: bool, cuda: bool| FfmpegCaps {
+        path: path.into(),
+        version: Some("9".into()),
+        hw: HwCaps {
+            h264: Some("h264_nvenc".into()),
+            ..Default::default()
+        },
+        cuda_filters: cuda,
+        libass: true,
+        vidstab: true,
+        zscale: true,
+        export_caps: [true, true, av1, true],
+        diagnosis: Default::default(),
+    };
+    let own = candidate("own", true, false);
+    let foreign = candidate("foreign", false, false);
+    for pair in [
+        [own.clone(), foreign.clone()],
+        [foreign.clone(), own.clone()],
+    ] {
+        assert_eq!(best_ffmpeg(&pair).unwrap().path, "own");
+    }
+    let faster = candidate("faster", false, true);
+    assert_eq!(best_ffmpeg(&[own, faster]).unwrap().path, "faster");
+}
+
+#[test]
+fn ranking_counts_the_same_stabilization_fact_as_the_doctor_card() {
+    use crate::hwencode::{best_ffmpeg, FfmpegCaps, HwCaps};
+    let detect_only = FfmpegCaps {
+        path: "detect".into(),
+        version: Some("9".into()),
+        hw: HwCaps::default(),
+        cuda_filters: false,
+        libass: false,
+        vidstab: false,
+        zscale: false,
+        export_caps: [false, false, false, true],
+        diagnosis: Default::default(),
+    };
+    let absent = FfmpegCaps {
+        path: "absent".into(),
+        export_caps: [false; 4],
+        ..detect_only.clone()
+    };
+    assert_eq!(best_ffmpeg(&[absent, detect_only]).unwrap().path, "detect");
+}
+
+#[test]
+fn automatic_description_explains_hardware_and_tie_breaks() {
+    let text = describe(SelectionReason::AutomaticHardware, AutomaticPick::On, 2);
+    assert!(text.contains("highest graphics hardware level"), "{text}");
+    assert!(text.contains("more supported features"), "{text}");
+    assert!(text.contains("search order"), "{text}");
+}

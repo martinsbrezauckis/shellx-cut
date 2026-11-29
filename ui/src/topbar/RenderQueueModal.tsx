@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type VerbArgs } from '../lib/client'
+import { messageWithNextStep } from '../lib/jobFailureText'
 import { outputDirectoryForPath } from '../lib/exportDestination'
 import { Availability, availabilitySentence, useAvailability, AvailabilityGroup, ReasonLine, useControl } from '../lib/availability'
 import { mediaBasename } from '../lib/mediaPath'
@@ -201,7 +202,7 @@ export function RenderQueueContent({ onClose, onPreflight, owner, videoToolsMiss
     setStopping(true)
     try {
       const r = await callVerb('jobs.cancel', { job_id: queueId })
-      if (!r.ok) toast.show({ tone: 'error', title: 'The queue could not be stopped.', text: r.error?.message ?? 'The program did not say why.', key: 'render-queue-stop' })
+      if (!r.ok) toast.show({ tone: 'error', title: 'The queue could not be stopped.', text: messageWithNextStep(r.error, 'The program did not say why.'), key: 'render-queue-stop' })
     } catch {
       toast.show({ tone: 'error', title: 'The queue could not be stopped.', text: 'The program could not be reached.', key: 'render-queue-stop' })
     } finally {

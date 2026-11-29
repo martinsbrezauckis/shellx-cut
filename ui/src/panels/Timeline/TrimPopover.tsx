@@ -13,6 +13,7 @@ import { Button } from '../../ds/controls'
 import { Notice } from '../../ds/feedback'
 import { Popover } from '../../ds/overlays'
 import { callVerb } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { Hint } from '../../components/Hint'
 
 interface TrimPopoverProps {
@@ -40,16 +41,8 @@ export function clampPopover(el: HTMLElement, x: number, y: number): void {
 
 type Kind = 'slip' | 'slide' | 'roll'
 
-/** What each trim needs, said when the engine refuses (place text; the engine's own message names clip ids). */
-export const TRIM_REFUSED: Record<Kind, string> = {
-  slip: 'Slip did not apply. There may not be enough unused picture; try a smaller step.',
-  slide: 'Slide did not apply. It needs a clip on both sides; try a smaller step.',
-  roll: 'Roll did not apply. It needs the next clip right after this one, with no crossfade.',
-}
-
 const STEPS = [-10, -1, 1, 10]
-/** A server that does not answer is a refusal too: the same sentence, never a silent click. */
-const unreachable = () => ({ ok: false as const })
+const unreachable = () => ({ ok: false as const, error: { message: 'Could not reach the program. Check the connection and try again.' } })
 
 export default function TrimPopover({ x, y, clipId, trackId, clipEndMs, fps, onClose }: TrimPopoverProps) {
   const [note, setNote] = useState<string | null>(null)
@@ -63,13 +56,13 @@ export default function TrimPopover({ x, y, clipId, trackId, clipEndMs, fps, onC
     setNote(null)
     if (kind === 'slip') {
       const r = await callVerb('edit.slip', { clip: clipId, by_ms: by, rationale: `user slip ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(TRIM_REFUSED.slip)
+      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
     } else if (kind === 'slide') {
       const r = await callVerb('edit.slide_edit', { clip: clipId, by_ms: by, rationale: `user slide ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(TRIM_REFUSED.slide)
+      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
     } else {
       const r = await callVerb('edit.roll', { track: trackId, at_ms: seamMs, by_ms: by, rationale: `user roll cut @ ${seamMs}ms ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(TRIM_REFUSED.roll)
+      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
       else setSeamMs((s) => s + by)
     }
   }

@@ -27,6 +27,7 @@
 // no product caller and exposed a Close action that users and agents could never
 // reach. Deps: lib/client (callVerb), generate.css (its own styles).
 
+import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   callVerb,
@@ -191,8 +192,9 @@ export default function GenerateDrawer({
     ? baseVideoTrackId(project.tracks) ?? videoTracks[0]?.id ?? ''
     : ''
   const insertTrackReady = videoTracks.some((track) => track.id === insertTrack && track.locked !== true)
+  const { offlineAssetIds, healthKnown } = useOfflineMedia()
   const historyScope = project
-    ? `${project.name}\u0000${Object.entries(project.assets ?? {}).map(([id, asset]) => `${id}:${asset.hash}`).sort().join('\u0000')}`
+    ? `${project.name}\u0000${Object.entries(project.assets ?? {}).map(([id, asset]) => `${id}:${asset.hash}:${asset.path}`).sort().join('\u0000')}\u0000${healthKnown}:${[...offlineAssetIds].sort().join(',')}`
     : ''
 
   const meta = PROVIDERS.find((p) => p.id === provider)!

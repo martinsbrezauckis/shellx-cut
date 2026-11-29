@@ -16,7 +16,7 @@ export interface JobRetryRecoveryView {
   rootJobId: string
   attempt: number
   label: string
-  terminalLabel: 'Failed' | 'Canceled' | 'Superseded' | 'Interrupted'
+  terminalLabel: 'Failed' | 'Canceled' | 'Superseded' | 'Interrupted' | 'Stopped waiting; export may still be running'
   canRetry: boolean
   /** The engine's reason and suggested next step, for a true failure. */
   failureText?: string
@@ -25,6 +25,7 @@ export interface JobRetryRecoveryView {
 }
 
 function terminalLabel(job: JobRecord): JobRetryRecoveryView['terminalLabel'] {
+  if (job.outcome_reason === 'wait_ended') return 'Stopped waiting; export may still be running'
   if (job.outcome === 'cancelled' || job.outcome_reason === 'user_cancelled' || job.outcome_reason === 'project_switch_cancelled') return 'Canceled'
   if (job.outcome === 'superseded' || job.outcome_reason === 'superseded') return 'Superseded'
   if (job.outcome === 'interrupted' || job.outcome_reason === 'restart_interrupted') return 'Interrupted'
@@ -57,6 +58,8 @@ export function failedJobRetryViews(records: JobRecord[]): JobRetryRecoveryView[
           ? 'Canceled work is not retried.'
           : terminal === 'Superseded'
             ? 'Replaced work is not retried.'
+            : job.outcome_reason === 'wait_ended'
+              ? 'Check the named export before starting Auto-fix again.'
             : job.retry?.reason ?? 'This work cannot be retried. Run it again from where you started it.'
       return {
         jobId: job.job_id,
@@ -68,7 +71,7 @@ export function failedJobRetryViews(records: JobRecord[]): JobRetryRecoveryView[
         label: jobTaskName(job.kind),
         terminalLabel: terminal,
         canRetry,
-        ...(terminal === 'Failed' && (job.error?.message || job.error?.suggested_action)
+        ...((terminal === 'Failed' || job.outcome_reason === 'wait_ended') && (job.error?.message || job.error?.suggested_action)
           ? { failureText: jobFailureText(job, '') }
           : {}),
         unavailableReason,

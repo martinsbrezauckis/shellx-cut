@@ -2,6 +2,7 @@ import { Availability, availabilitySentence, useAvailability, useControl } from 
 import type { GreyConditions } from '../../lib/availability/types'
 import { Button } from '../../ds/controls'
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { isMockRuntime } from '../../mockBootstrap'
 import { recordingNotice } from './recordingUiModel'
 import { studioBackgroundPreset, type StudioState } from './studioTypes'
 import type { RecordingSourcePreviewPresentation } from './recordingNativeSourcePreview'
@@ -56,7 +57,7 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
     })
   }
   const preset = studioBackgroundPreset(studio.background)
-  const offlineFixture = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
+  const offlineFixture = typeof window !== 'undefined' && isMockRuntime()
   const liveCaptureId = phase === 'recording' && activeCaptureId ? activeCaptureId : null
   const live = useRecordingLiveFrame(liveCaptureId)
   const showLive = phase === 'recording'

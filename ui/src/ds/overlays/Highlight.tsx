@@ -11,9 +11,11 @@
 // drawn until the target is fully inside the window, so no chip points at an off-screen, clipped ring. Beside the
 // window's edge the ring hugs in a few pixels instead of being painted off-window. The chip is announced in a polite
 // live region (the label and the description), and the control keeps its own name. The pulse stops under reduced motion.
-import { useEffect, useState, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode, type Ref } from 'react'
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { cx, Layer, layerClassName, scopeOf } from '../base'
 import { CloseButton } from './CloseButton'
+import { placeMeasuredChip } from './highlightPlacement'
+export { placeMeasuredChip } from './highlightPlacement'
 
 /** The default name of the chip's close button (`closeLabel` replaces it). */
 export const DEFAULT_HIGHLIGHT_CLOSE_LABEL = 'Close highlight'
@@ -81,6 +83,8 @@ export interface HighlightProps extends Omit<HTMLAttributes<HTMLDivElement>, 'ti
 
 export function Highlight({ target, label, description, alwaysChip, notFound, onClose, closeLabel = DEFAULT_HIGHLIGHT_CLOSE_LABEL, closeProps, className, ref, ...rest }: HighlightProps) {
   const [box, setBox] = useState<Box | null>(null)
+  const [measurement, setMeasurement] = useState<{ target: Element; top: number; left: number } | null>(null)
+  const chipRef = useRef<HTMLDivElement>(null)
   const [announce, setAnnounce] = useState('')
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
 
@@ -95,6 +99,19 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
       setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }))
       const next: Box | null = insideWindow(rect, width, height) ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height } : null
       setBox((previous) => (previous === next || (previous && next && previous.top === next.top && previous.left === next.left && previous.width === next.width && previous.height === next.height) ? previous : next))
+      const chip = chipRef.current
+      const chipBox = chip?.getBoundingClientRect()
+      if (next && chipBox && chipBox.width && chipBox.height) {
+        const boxes = (selector: string) => Array.from(document.querySelectorAll(selector)).filter((el) => {
+          const style = getComputedStyle(el)
+          const r = el.getBoundingClientRect()
+          return r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+        }).map((el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height } })
+        const surfaces = boxes('.ds-pop, .ds-drawer, .ds-dialog, [role=menu], [role=dialog], [role=listbox]')
+        const topbar = boxes('[data-cut-panel="topbar"]')[0] ?? null
+        const point = placeMeasuredChip(ringBox(next, width, height), width, height, { width: chipBox.width, height: chipBox.height }, surfaces, topbar)
+        setMeasurement((previous) => previous && previous.target === target && previous.left === point.left && previous.top === point.top ? previous : { target, ...point })
+      }
       frame = requestAnimationFrame(measure)
     }
     measure()
@@ -111,12 +128,7 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
   const missing = target === null
   const scope = scopeOf(target)
   const ring = box ? ringBox(box, size.width, size.height) : null
-  // Open floating panels are obstacles, unless this target lives inside that panel.
-  const obstacles = box && target ? Array.from(document.querySelectorAll('.ds-pop')).filter((el) => !el.contains(target)).map((el) => {
-    const rect = el.getBoundingClientRect()
-    return { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
-  }) : []
-  const place = box ? chipPlace(box, size.width, size.height, obstacles) : null
+  const place = box && measurement?.target === target ? measurement : null
   return (
     <Layer>
       <HighlightView
@@ -129,6 +141,8 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
         missing={missing}
         ring={ring}
         chipAt={place}
+        chipRef={chipRef}
+        measuring={Boolean(box && !place)}
         label={label}
         description={description}
         notFound={notFound}
@@ -149,6 +163,8 @@ export interface HighlightViewProps extends Omit<HTMLAttributes<HTMLDivElement>,
   missing: boolean
   ring: Box | null
   chipAt: { top: number; left: number } | null
+  chipRef?: Ref<HTMLDivElement>
+  measuring?: boolean
   label?: ReactNode
   description?: ReactNode
   notFound?: ReactNode
@@ -161,7 +177,7 @@ export interface HighlightViewProps extends Omit<HTMLAttributes<HTMLDivElement>,
 }
 
 /** What Highlight draws, given the boxes: the ring, the chip, the live region. The component sheet draws it in a box. */
-export function HighlightView({ theme, media, announce, missing, ring, chipAt, label, description, notFound, showChip, onClose, closeLabel, closeProps, inline, className, ref, ...rest }: HighlightViewProps) {
+export function HighlightView({ theme, media, announce, missing, ring, chipAt, chipRef, measuring, label, description, notFound, showChip, onClose, closeLabel, closeProps, inline, className, ref, ...rest }: HighlightViewProps) {
   return (
     <div
       {...rest}
@@ -172,7 +188,7 @@ export function HighlightView({ theme, media, announce, missing, ring, chipAt, l
       <div role="status" className="ds-sr-only">{announce}</div>
       {!missing && ring ? <div className="ds-hl__ring" style={ring} aria-hidden="true" /> : null}
       {showChip ? (
-        <div className="ds-hl__chip" data-ds-hl-chip="" style={missing || !chipAt ? undefined : { top: chipAt.top, left: chipAt.left }}>
+        <div ref={chipRef} className="ds-hl__chip" data-ds-hl-chip="" style={missing ? undefined : chipAt ? { top: chipAt.top, left: chipAt.left } : measuring ? { top: 8, left: 8, visibility: 'hidden' } : undefined}>
           <div className="ds-hl__copy">
             <div className="ds-hl__label">{label}</div>
             {missing ? (notFound ? <div className="ds-hl__description">{notFound}</div> : null) : description ? <div className="ds-hl__description">{description}</div> : null}

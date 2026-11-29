@@ -60,7 +60,8 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
         if (name === 'media.import') imported = true
         if (name === 'screen_record.recover') recovered = true
         if (name === 'project.state') stateReads += 1
-        const result = name === 'screen_record.doctor' ? doctor
+        const result = name === 'jobs.list' ? { jobs: [] }
+          : name === 'screen_record.doctor' ? doctor
           : name === 'screen_record.start' ? { capture_id: `take-${take}`, pause: { enabled: false } }
             : name === 'screen_record.stop' ? { capture_id: `take-${take}`, raw_path: '/fixture/reused-raw.mp4' }
               : name === 'media.import' ? { asset_id: 'raw-asset', job_id: 'raw-job' }

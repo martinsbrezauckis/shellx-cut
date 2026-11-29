@@ -22,7 +22,7 @@
           "tool": "ffmpeg",
           "accept_license": true
         },
-        "person": "before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}"
+        "person": "before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first."
       }
     },
     {

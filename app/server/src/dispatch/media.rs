@@ -10,7 +10,7 @@ use std::sync::Arc;
 mod cache_cleanup;
 mod decode_check;
 mod format_adoption;
-pub(super) use format_adoption::adopt_first_clip_format;
+pub(crate) use format_adoption::adopt_first_clip_format;
 mod picture_check;
 mod placement_turn;
 mod probe_recheck;

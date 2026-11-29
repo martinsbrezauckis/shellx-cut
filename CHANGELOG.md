@@ -1,5 +1,18 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.201 - 2026-11-29
+- When Cut chooses the FFmpeg build by itself and two builds are equally capable, it takes the first one it finds, and its download folder is checked before system PATH. When a working build in Cut's download folder reports the pinned version and a different working build is selected, Setup explains how to change the choice instead of offering Download again.
+- After an interrupted recording, Add to timeline waits for preparation jobs Cut can identify before trying to add the recording. If Cut cannot finish the checks before adding it within two minutes, it says so and the button can be pressed again.
+- Adding a recovered recording to the timeline is one Undo step.
+- The preview's error message fits a narrow preview: a short sentence, with the details behind a button.
+- More places show Cut's own refusal message, with its next step when there is one: trim, paste attributes, comments, Source Monitor overwrite, the sequence list, canceling a render, the voiceover microphone and the effect chain.
+- Manual: Show in Cut places its label beside the control it points at, clear of the top bar and of an open menu, where there is room. When the Camera position control is hidden because Camera is off, the installed app points to the Camera switch and does not turn it on.
+- Canceling Update video says that it was canceled and whether the earlier video stays.
+- An Auto-fix that stops waiting for a long export says that the export may still be running.
+- Windows: a .cmd or .bat wrapper chosen as the video tool is refused with a sentence that says to choose ffmpeg.exe itself.
+- For agents: an Auto-fix that stops waiting for an export reports the outcome reason `wait_ended` and the error `job_wait_ended`; `edit.insert` refuses a source on an audio track when its stored probe says it has no sound; recipe help uses plain words.
+- Smaller fixes.
+
 ## 0.6.200 - 2026-11-29
 - One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
 - A control that cannot work right now stays in its place, grayed, and says why in a short sentence.

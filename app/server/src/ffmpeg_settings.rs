@@ -30,12 +30,17 @@ pub(crate) async fn system_set_ffmpeg(
                 .version
                 .is_none()
         {
+            // The wrapper sentence is for Windows only: no other system reads a program header here.
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
                 format!("'{p}' is not a runnable ffmpeg"),
                 "the chosen video tool did not report a usable version",
             )
-            .with_suggested_action("Choose a working FFmpeg executable with ffprobe beside it in Settings > Video tool, or call system.set_ffmpeg without path to use automatic selection."));
+            .with_suggested_action(if cfg!(windows) {
+                "A .cmd or .bat wrapper cannot be used; choose ffmpeg.exe itself. Choose a working FFmpeg executable with ffprobe beside it in Settings > Video tool, or call system.set_ffmpeg without path to use automatic selection."
+            } else {
+                "Choose a working FFmpeg executable with ffprobe beside it in Settings > Video tool, or call system.set_ffmpeg without path to use automatic selection."
+            }));
         }
         ffprobe_for_choice(
             std::path::Path::new(p),

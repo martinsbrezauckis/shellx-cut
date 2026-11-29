@@ -210,7 +210,7 @@ if ($deleteData) {
     $state = Join-Path $env:USERPROFILE '.shellx-cut'
     if ((Test-Path -LiteralPath $state) -and -not (Test-Link $state)) {
       # jobs\running holds the notes about work a quit interrupted (shown at the next start).
-      foreach ($relative in @('projects.json', 'projects.last-good.json', 'projects.json.lock', 'microphone-preference.json', 'export-folder.json', 'jobs', 'recording-render-origins')) { Remove-Owned $state $relative }
+      foreach ($relative in @('projects.json', 'projects.last-good.json', 'projects.json.lock', 'microphone-preference.json', 'export-folder.json', 'jobs', 'recording-render-origins', 'job-temporary-key')) { Remove-Owned $state $relative }
       foreach ($relative in @('library', 'recordings')) {
         $kept = Join-Path $state $relative
         if (Test-Path -LiteralPath $kept) { Write-Line ('Kept (your media): ' + $kept) }

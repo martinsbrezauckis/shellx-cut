@@ -1194,9 +1194,9 @@ mod review_handoff;
 use review_handoff::{comment_export, comment_import};
 mod media;
 pub(crate) use media::{
-    asset_info, asset_source_path, media_import, project_paths, proxy_binding,
-    spawn_plain_import_chain, update_asset, verify_attested_media_source, PlacementTurns,
-    ANALYSIS_MAX_RUNNING,
+    adopt_first_clip_format, asset_info, asset_source_path, media_import, project_paths,
+    proxy_binding, spawn_plain_import_chain, update_asset, verify_attested_media_source,
+    PlacementTurns, ANALYSIS_MAX_RUNNING,
 };
 use media::{
     media_bin_delete, media_bin_list, media_bin_save, media_check, media_filmstrip,

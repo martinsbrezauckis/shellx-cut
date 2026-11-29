@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/published-test-inventory@1",
-  "version": "0.6.200",
+  "version": "0.6.201",
   "contract": {
     "node_test_count": 19,
     "python_test_count": 11,

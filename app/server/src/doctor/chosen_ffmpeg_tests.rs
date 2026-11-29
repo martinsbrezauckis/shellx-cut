@@ -129,3 +129,25 @@ fn applying_missing_chosen_updates_cached_report_and_gpu_card() {
     assert_eq!(gpu.details["override_setting"], "/custom/ffmpeg");
     assert_eq!(gpu.details["size_limits"], json!([]));
 }
+
+#[test]
+fn installed_download_is_not_offered_again_when_another_build_is_used() {
+    let mut card = missing_chosen_card_for("/chosen/ffmpeg", 2, true);
+    card.status = crate::doctor::CardStatus::Degraded;
+    super::chosen_ffmpeg::suppress_redundant_download(&mut card, "/own/ffmpeg");
+    assert_eq!(card.details["download_would_not_change_selection"], true);
+    assert!(card.hint.as_deref().unwrap().contains("Choose ffmpeg"));
+}
+
+#[test]
+fn installed_download_hint_is_a_sentence_without_a_previous_hint() {
+    let mut card = missing_chosen_card_for("/chosen/ffmpeg", 2, true);
+    card.status = CardStatus::Ok;
+    card.hint = None;
+    super::chosen_ffmpeg::suppress_redundant_download(&mut card, "/own/ffmpeg");
+    assert!(card
+        .hint
+        .as_deref()
+        .unwrap()
+        .starts_with("Cut's downloaded FFmpeg"));
+}

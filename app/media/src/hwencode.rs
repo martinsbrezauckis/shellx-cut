@@ -19,8 +19,10 @@
 //! Dependencies: std::process, crate::ffmpeg (resolved ffmpeg path). Primary
 //! caller: render::format_codec_args (HW-aware selection) + the server doctor.
 
+mod selection_rank;
 use crate::ffmpeg::{ffmpeg_bin, run_owned_command, OwnedProcessControl};
 use crate::toolpath::ToolCache;
+pub use selection_rank::best_ffmpeg;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -1003,9 +1005,7 @@ pub fn cuda_total_vram_bytes() -> Option<u64> {
 
 // ── Per-binary capability probe (the doctor's "find any installed ffmpeg") ──────
 
-/// The capabilities of ONE specific ffmpeg binary, learned by running it. The
-/// doctor builds one per discovered candidate to report the most capable ffmpeg
-/// and to suggest a download when none is hardware-accelerated.
+/// Capabilities of one specific ffmpeg binary, learned by running it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct FfmpegCaps {
     /// The probed binary's path (display form).
@@ -1038,38 +1038,12 @@ pub struct FfmpegCaps {
     /// for a color-managed render even when it is not the fastest.
     #[serde(default)]
     pub zscale: bool,
-    /// Why this binary has no working hardware encoder (empty when it has one,
-    /// or when it did not run).
+    /// HEVC, VP9, AV1 and either stabilization filter as listed by the probe.
+    #[serde(skip)]
+    pub export_caps: [bool; 4],
+    /// Why this binary has no working hardware encoder.
     #[serde(default)]
     pub diagnosis: HwDiagnosis,
-}
-
-impl FfmpegCaps {
-    /// Short backend label from any detected encoder (nvenc|qsv|amf|videotoolbox).
-    pub fn backend(&self) -> Option<String> {
-        self.hw
-            .h264
-            .as_deref()
-            .or(self.hw.hevc.as_deref())
-            .or(self.hw.av1.as_deref())
-            .and_then(|e| e.rsplit('_').next())
-            .map(|b| b.to_string())
-    }
-    /// Acceleration rank used to pick the BEST candidate (higher = better):
-    /// 3 = full GPU fast-track (cuda filters + nvenc), 2 = HW encode only,
-    /// 1 = runnable software, 0 = not runnable. Lets the doctor rank by
-    /// `max_by_key(FfmpegCaps::rank)`.
-    pub fn rank(&self) -> u8 {
-        if self.cuda_filters {
-            3
-        } else if self.hw.any() {
-            2
-        } else if self.version.is_some() {
-            1
-        } else {
-            0
-        }
-    }
 }
 
 /// The version token from `ffmpeg -version` (3rd whitespace field of line 1), or
@@ -1311,6 +1285,7 @@ fn probe_ffmpeg_internal(ffmpeg: &Path, include_10bit: bool, probe_cuda: bool) -
                 libass: false,
                 vidstab: false,
                 zscale: false,
+                export_caps: [false; 4],
                 diagnosis: HwDiagnosis::default(),
             },
             version_outcome,
@@ -1388,6 +1363,12 @@ fn probe_ffmpeg_internal(ffmpeg: &Path, include_10bit: bool, probe_cuda: bool) -
             libass,
             vidstab,
             zscale,
+            export_caps: [
+                encoder_caps.is_some_and(|e| e.0),
+                encoder_caps.is_some_and(|e| e.1),
+                encoder_caps.is_some_and(|e| e.2),
+                filter_caps.is_some_and(|f| f.1),
+            ],
             diagnosis,
         },
         version_outcome,
@@ -1500,6 +1481,7 @@ printf 'end %s %s\n' "$enc" "$(/bin/date +%s)" >> '{log}'
             libass: false,
             vidstab: false,
             zscale: false,
+            export_caps: [false; 4],
             diagnosis: HwDiagnosis::default(),
         };
         assert_eq!(

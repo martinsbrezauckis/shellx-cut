@@ -1,3 +1,4 @@
+import { mockBuild } from './lib/mockBuild.mjs'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -8,7 +9,7 @@ import { extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const uiRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const distRoot = resolve(uiRoot, 'dist')
+let distRoot
 const requireFromUi = createRequire(resolve(uiRoot, 'package.json'))
 const articleIds = [
   'cut.preview.ffmpeg_setup',
@@ -23,6 +24,7 @@ const contentTypes = {
 }
 
 async function startStaticUi() {
+  distRoot = await mockBuild()
   const server = createServer(async (request, response) => {
     try {
       const pathname = decodeURIComponent(new URL(request.url || '/', 'http://cut.local').pathname)
@@ -53,7 +55,7 @@ test('built mock editor opens contextual manual articles locally without reveali
     : 'set SHELLX_CUT_RUN_LOCAL_MANUAL_BROWSER_TEST=1 on a browser-capable UI build host',
   timeout: 120_000,
 }, async () => {
-  assert.equal(existsSync(join(distRoot, 'index.html')), true, 'build the UI before the local-manual browser check')
+  assert.equal(existsSync(join(await mockBuild(), 'index.html')), true, 'build the UI before the local-manual browser check')
   const { chromium } = requireFromUi('playwright')
   const { server, url } = await startStaticUi()
   const browser = await chromium.launch({ headless: true })

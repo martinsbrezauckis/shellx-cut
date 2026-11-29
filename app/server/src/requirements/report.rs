@@ -28,6 +28,8 @@ fn state_json(requirement: &Requirement, state: &State) -> Value {
 struct Evaluated<'a> {
     registry: &'a Registry,
     states: BTreeMap<&'a str, State>,
+    download_cannot_help: bool,
+    environment_pin: bool,
 }
 
 impl<'a> Evaluated<'a> {
@@ -38,12 +40,31 @@ impl<'a> Evaluated<'a> {
             .iter()
             .map(|item| (item.id.as_str(), evaluate(item, report, facts)))
             .collect();
-        Self { registry, states }
+        let download_cannot_help = report
+            .cards
+            .iter()
+            .any(|c| c.id == "ffmpeg" && c.details["download_would_not_change_selection"] == true);
+        Self {
+            registry,
+            states,
+            download_cannot_help,
+            environment_pin: report.cards.iter().any(|c| {
+                c.id == "ffmpeg"
+                    && c.details
+                        .pointer("/selection/reason")
+                        .and_then(Value::as_str)
+                        == Some("environment")
+            }),
+        }
     }
 
     fn entry(&self, id: &str) -> Option<Value> {
         let requirement = self.registry.requirement(id)?;
-        Some(state_json(requirement, self.states.get(id)?))
+        let mut value = state_json(requirement, self.states.get(id)?);
+        if id == "ffmpeg" && self.download_cannot_help && value.get("get").is_some() {
+            value["get"] = choose_ffmpeg(self.environment_pin);
+        }
+        Some(value)
     }
 
     fn state(&self, id: &str) -> Option<&State> {
@@ -166,7 +187,14 @@ pub(crate) fn doctor_section(report: &DoctorReport, facts: &EngineFacts) -> Valu
             if let Value::Object(map) = &mut entry {
                 map.insert("kind".into(), json!(item.kind));
                 map.insert("what".into(), json!(item.what));
-                map.insert("get".into(), item.get.clone());
+                map.insert(
+                    "get".into(),
+                    if item.id == "ffmpeg" && evaluated.download_cannot_help {
+                        choose_ffmpeg(evaluated.environment_pin)
+                    } else {
+                        item.get.clone()
+                    },
+                );
                 map.insert("needed_for".into(), json!(needed_for));
                 map.insert("improves".into(), json!(improves));
                 if let Some(card) = &item.state.doctor_card {
@@ -308,4 +336,11 @@ pub(crate) fn feature_check(
         }
     }
     Ok(out)
+}
+
+fn choose_ffmpeg(environment_pin: bool) -> Value {
+    if environment_pin {
+        return json!({"settings": "settings-video-performance", "person": "Remove the SHELLX_CUT_FFMPEG environment setting first; it pins the current build. Then choose a suitable FFmpeg build."});
+    }
+    json!({"button": "Choose ffmpeg", "verb": "system.set_ffmpeg", "settings": "settings-video-performance", "person": "Cut's download is already installed. Choose a suitable build with system.set_ffmpeg {path}; if SHELLX_CUT_FFMPEG pins a build, remove that setting first."})
 }

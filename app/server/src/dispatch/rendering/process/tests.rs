@@ -334,3 +334,16 @@ fn server_shutdown_reaps_direct_foreground_render_tree() {
     assert_eq!(error.code, error_codes::RENDER_CANCELLED);
     assert_gone(pid);
 }
+
+#[test]
+fn autopilot_wait_ended_is_not_a_true_failure() {
+    let jobs = crate::jobs::JobManager::new(crate::events::EventBus::new());
+    let job = jobs.create("autopilot");
+    jobs.fail(&job.job_id, autopilot_wait_timeout("job_123"));
+    let record = serde_json::to_value(jobs.get(&job.job_id).unwrap()).unwrap();
+    assert_eq!(record["outcome_reason"], "wait_ended");
+    assert!(record["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("job_123"));
+}

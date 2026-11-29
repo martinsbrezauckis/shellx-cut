@@ -186,8 +186,8 @@ pub fn ffmpeg_selection_using(
 ) -> FfmpegSelection {
     let (program, step) = super::choose_ffmpeg_using(|| {
         let caps = probe_all();
-        let best = caps.into_iter().max_by_key(|c| c.rank())?;
-        best.hw.any().then(|| OsString::from(best.path))
+        let best = crate::hwencode::best_ffmpeg(&caps)?;
+        best.hw.any().then(|| OsString::from(&best.path))
     });
     finish_selection(program, step, candidates.len())
 }
@@ -230,8 +230,8 @@ pub fn describe(reason: SelectionReason, automatic: AutomaticPick, found: usize)
              FFmpeg found, and it can encode with the graphics hardware."
             .into(),
         SelectionReason::AutomaticHardware => format!(
-            "Picked automatically: of the {found} FFmpeg builds found, this one can encode with \
-             the graphics hardware."
+            "Picked automatically: of the {found} FFmpeg builds found, this one has the highest \
+             graphics hardware level; ties favor more supported features, then search order."
         ),
         SelectionReason::AutomaticNoHardware => format!(
             "Picked automatically: none of the {found} FFmpeg builds found can encode with the \

@@ -5,8 +5,8 @@ import { Dialog } from '../../ds/overlays'
 import { restoreDialogProps, type RestoreAnswerProps } from './RestorePointDialog'
 import { AUTOPILOT_RESTORE_WORDS, libraryRemoveWords, RECIPE_RESTORE_WORDS } from './restoreConfirmModel'
 
-/** A question opened inside a drawer cannot rely on the dialog's own focus return (the drawer is still a blocking overlay, so the
- * dialog leaves focus alone). The place hands focus to its button after a Cancel, or to its neighbour after Restore (the button is gone); the first target that can really take focus wins. */
+/** Fallback for an opener that disappears (for example after Restore), or a menu item that closes before the question.
+ * The first target that can really take focus wins; ordinary dialog focus return is owned by the shared overlay hook. */
 export function returnFocus(selector: string | string[]): void {
   setTimeout(() => {
     for (const one of Array.isArray(selector) ? selector : [selector]) {

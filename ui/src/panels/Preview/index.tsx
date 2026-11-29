@@ -1001,7 +1001,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
           posterActive={!!posterSrc}
           showSpinner={showSpinner}
           posterChip={posterChip({
-            project, playheadMs, durationMs, proxyBuilding, composed, failedSources, imageAssets,
+            project, playheadMs, durationMs, proxyBuilding, composed, failedSources, imageAssets, frameFailed: !!posterFailed,
             overlayCount: overlays.length,
           })}
           livePreviewNotice={showVideo && !composedOnTop ? livePreviewNotice(hiddenLive, composed) : null}

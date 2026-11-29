@@ -231,3 +231,73 @@ async fn overwrite_rejects_ambiguous_source_forms_and_missing_destinations() {
         "validation produced no new operation"
     );
 }
+
+#[tokio::test]
+async fn insert_refuses_video_without_audio_on_audio_track() {
+    let state = overwrite_state().await;
+    {
+        let mut guard = state.project.write().await;
+        let source = guard
+            .as_mut()
+            .unwrap()
+            .project
+            .assets
+            .get_mut("a2")
+            .unwrap();
+        source.probe.as_mut().unwrap()["has_audio"] = json!(false);
+    }
+    let before =
+        serde_json::to_value(&state.project.read().await.as_ref().unwrap().project).unwrap();
+    let result = dispatch(
+        &state,
+        "edit.insert",
+        json!({"asset":"a2", "track":"a1t", "at_ms":0, "src_range_ms":[0,1000], "ripple":false}),
+        test_actor(),
+    )
+    .await;
+    assert!(!result.ok, "soundless source must be refused");
+    let error = result.error.unwrap();
+    assert_eq!(error.code, "invalid_args");
+    assert!(error.message.contains("no audio"));
+    let after =
+        serde_json::to_value(&state.project.read().await.as_ref().unwrap().project).unwrap();
+    assert_eq!(before, after);
+    let video = dispatch(
+        &state,
+        "edit.insert",
+        json!({"asset":"a2", "track":"v1", "at_ms":4000, "src_range_ms":[0,1000], "ripple":false}),
+        test_actor(),
+    )
+    .await;
+    assert!(video.ok, "soundless video remains usable on video tracks");
+}
+
+#[tokio::test]
+async fn existing_soundless_audio_clip_still_opens() {
+    let state = overwrite_state().await;
+    let path;
+    {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().unwrap();
+        path = store.dir.clone();
+        let mut silent = media_asset("/fixture/silent.mp4", "sha256:silent");
+        silent.probe.as_mut().unwrap()["has_audio"] = json!(false);
+        store
+            .record_import(Some("silent".into()), silent, test_actor(), None)
+            .unwrap();
+        // A legacy journal could contain this insert before the live admission guard.
+        store.apply("edit.insert", json!({"asset":"silent", "track":"a1t", "at_ms":4000, "src_range_ms":[0,1000], "ripple":false}), test_actor(), None).unwrap();
+    }
+    let reopened = dispatch(&state, "project.open", json!({"path":path}), test_actor()).await;
+    assert!(reopened.ok, "legacy clip must open: {:?}", reopened.error);
+    let guard = state.project.read().await;
+    assert!(guard
+        .as_ref()
+        .unwrap()
+        .project
+        .track("a1t")
+        .unwrap()
+        .clips
+        .iter()
+        .any(|clip| matches!(clip, cut_core::Clip::Media(media) if media.asset == "silent")));
+}

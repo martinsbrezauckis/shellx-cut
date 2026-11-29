@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
+<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.200 source; v0.6.200 is the latest published release.
+This reference describes the Debug API in v0.6.201 source; v0.6.201 is the latest published release.
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -36,7 +36,7 @@ The automatic pick is on by default. `SHELLX_CUT_FFMPEG_AUTO=0` turns it off and
 `=1` turns it on. A source build (a `cutd` or test binary inside a cargo target
 folder) keeps it off unless `=1` is set, so tests stay deterministic.
 `system.doctor`'s `ffmpeg` card reports the build in `details.resolved` and the
-reason in `details.selection` (`reason`, `automatic`, `found`, `text`).
+reason in `details.selection` (`reason`, `automatic`, `found`, `text`). At equal hardware capability the build with more listed caption, stabilization, color, HEVC, VP9 and AV1 features wins, then the earlier search result. Ten-bit support does not affect this choice. If the pinned download is installed but a different build is selected, `details.download_would_not_change_selection` is true, `details.installed_download` names it, and the requirement points to changing the selection; an environment pin must be removed first.
 
 **Port discovery:** on startup `cutd` writes its bound address to
 `engine.addr` in the app-data dir and removes it on graceful shutdown: closing
@@ -424,12 +424,12 @@ promise. `queue` clears when its slot is acquired, `waiting_on` clears when the
 child returns, and both clear when the owning job becomes terminal. Clients can
 explain a wait without guessing from a zero progress value.
 New terminal records also report `outcome` and `outcome_reason`: a user cancel,
-project-switch cancel, restart interruption, supersession, and true failure
+project-switch cancel, restart interruption, supersession, wait ended, and true failure
 stay distinct even though they retain `state:"failed"` for existing clients.
 `outcome` answers "did the job do what was asked": `succeeded` yes (warnings in
 `result.warnings`), `partial` it ran to its end (`state:"done"`) but did not
 fully deliver (`outcome_reason` `checks_failed` or `items_failed`), anything
-else no. Older persisted records omit these fields.
+else no. `wait_ended` (error code `job_wait_ended`) means Auto-fix stopped waiting; the export named in the error may still be running. Check its job before retrying. Older persisted records omit these fields.
 Job JSON is written atomically. On project reopen, a malformed job record is
 kept under the project's `jobs/quarantine/` folder and reported through
 `jobs.list.result.persistence_notices`; it is never silently ignored or reused
@@ -1743,3 +1743,5 @@ editor, Projects → Make a copy selects a destination through the native folder
 picker, previews counts, dedupe, cache exclusion, and target availability, then
 requires an explicit confirmation. Library “Keep a copy” remains a different
 global-Library action.
+
+`edit.insert` refuses an audio-track insert with `invalid_args` when the source probe explicitly says `has_audio:false`; choose a source with audio or a video track. Unknown audio facts are not treated as soundless. Existing projects with such clips can still open.

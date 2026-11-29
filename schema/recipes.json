@@ -391,7 +391,7 @@
         "clip": {
           "type": "string",
           "required": true,
-          "description": "Base-track video clip id to mask."
+          "description": "ID of the video clip to mask, on the first video track."
         },
         "effect": {
           "type": "string",
@@ -402,32 +402,32 @@
         "strength": {
           "type": "number",
           "default": 18,
-          "description": "Blur sigma or pixel block size."
+          "description": "Blur strength (sigma in pixels) or pixel block size in pixels."
         },
         "feather": {
           "type": "number",
           "default": 0.02,
-          "description": "Soft edge amount as a fraction of frame height."
+          "description": "Soft edge size as a part of the picture height (0 gives a hard edge)."
         },
         "x0": {
           "type": "number",
           "default": 0.25,
-          "description": "Left edge of the region as a frame fraction."
+          "description": "Left edge of the area, as a part of the picture width from 0 to 1."
         },
         "y0": {
           "type": "number",
           "default": 0.25,
-          "description": "Top edge of the region as a frame fraction."
+          "description": "Top edge of the area, as a part of the picture height from 0 to 1."
         },
         "x1": {
           "type": "number",
           "default": 0.75,
-          "description": "Right edge of the region as a frame fraction."
+          "description": "Right edge of the area, as a part of the picture width from 0 to 1."
         },
         "y1": {
           "type": "number",
           "default": 0.75,
-          "description": "Bottom edge of the region as a frame fraction."
+          "description": "Bottom edge of the area, as a part of the picture height from 0 to 1."
         }
       },
       "stages": [

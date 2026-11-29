@@ -27,11 +27,9 @@ interface Request { key: string; atMs: number; url: string; startedAt: number }
 
 const keyOf = (atMs: number, op: string | undefined) => `${atMs}|${op ?? ''}`
 
-/** What the person reads when the exact picture could not be shown: one plain sentence and what to do. The engine's own
- * words (`detail`: a status, an ffmpeg line) stay in the monitor's state for the agent (`ui.state`) and in the log. */
+/** Show the same bounded, human-formatted reason retained for the monitor. */
 export function frameFailureSentence(detail: string): string {
-  if (detail.startsWith('the frame loaded on a second try')) return 'The exact picture was slow to load. Move the playhead to show it.'
-  return 'The exact picture for this frame could not be loaded. Showing the playback preview instead; move the playhead to try again.'
+  return detail.trim() || 'The exact picture could not be loaded.'
 }
 
 /** The exact composed frame, drawn ON TOP of the still-mounted live preview
@@ -150,7 +148,7 @@ export function ComposedFrameOverlay({
       )}
       {busy && state === 'pending' && <div className="pv-spinner" data-cut-spinner />}
       {failedHere && (
-        <div className="pv-chip pv-chip--warn pv-composed-frame-error" role="status" data-cut-composed-frame-failure>
+        <div className="pv-chip pv-chip--warn pv-composed-frame-error" role="status" tabIndex={0} data-cut-composed-frame-failure>
           {frameFailureSentence(failedHere)}
         </div>
       )}

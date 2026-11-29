@@ -17,10 +17,10 @@ const FOCUSABLE = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',')
 
-const overlayStack: symbol[] = []
+const overlayStack: { token: symbol; root: HTMLElement }[] = []
 
 function isTopOverlay(token: symbol): boolean {
-  return overlayStack[overlayStack.length - 1] === token
+  return overlayStack[overlayStack.length - 1]?.token === token
 }
 
 function syncOverlayState() {
@@ -108,7 +108,7 @@ export function useBlockingOverlay<T extends HTMLElement>(
     if (active instanceof HTMLElement && active !== document.body && !dialog.contains(active)) {
       openerRef.current = active
     }
-    overlayStack.push(token)
+    overlayStack.push({ token, root: dialog })
     syncOverlayState()
 
     const background = backgroundRegions(dialog).map((element) => ({
@@ -126,7 +126,7 @@ export function useBlockingOverlay<T extends HTMLElement>(
     initialFocus.focus({ preventScroll: true })
 
     return () => {
-      const at = overlayStack.lastIndexOf(token)
+      const at = overlayStack.findIndex((entry) => entry.token === token)
       if (at >= 0) overlayStack.splice(at, 1)
       syncOverlayState()
 
@@ -137,9 +137,10 @@ export function useBlockingOverlay<T extends HTMLElement>(
       }
 
       const opener = openerRef.current
+      const remaining = overlayStack[overlayStack.length - 1]
       if (opener?.isConnected) {
         requestAnimationFrame(() => {
-          if (overlayStack.length === 0 && !dialog.isConnected && opener.isConnected) {
+          if (overlayStack[overlayStack.length - 1] === remaining && (!remaining || remaining.root.contains(opener)) && !dialog.isConnected && opener.isConnected && document.activeElement === document.body) {
             opener.focus({ preventScroll: true })
           }
         })

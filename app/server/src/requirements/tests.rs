@@ -359,3 +359,47 @@ async fn system_doctor_carries_the_section_and_answers_for_one_verb() {
         cut_core::error_codes::INVALID_ARGS
     );
 }
+
+#[test]
+fn installed_download_is_not_the_remedy_for_a_different_selected_build() {
+    let machine = report(vec![card(
+        "ffmpeg",
+        CardStatus::Degraded,
+        json!({
+            "download_would_not_change_selection": true, "can_export_av1": false
+        }),
+    )]);
+    let section = doctor_section(&machine, &facts(true));
+    let tool = section["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "ffmpeg")
+        .unwrap();
+    assert_eq!(tool["get"]["button"], "Choose ffmpeg");
+    assert_eq!(tool["get"]["verb"], "system.set_ffmpeg");
+}
+
+#[test]
+fn environment_pin_requires_removing_the_pin_before_choosing() {
+    let machine = report(vec![card(
+        "ffmpeg",
+        CardStatus::Degraded,
+        json!({
+            "download_would_not_change_selection": true,
+            "selection": { "reason": "environment" }
+        }),
+    )]);
+    let section = doctor_section(&machine, &facts(true));
+    let tool = section["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "ffmpeg")
+        .unwrap();
+    assert!(tool["get"]["verb"].is_null());
+    assert!(tool["get"]["person"]
+        .as_str()
+        .unwrap()
+        .contains("SHELLX_CUT_FFMPEG"));
+}

@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { callVerb, exportUrl, type Comment, type Project } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { createCommentChatTimelineTarget } from '../../lib/chatTimelineTarget'
 import { resolveCommentTime, type ResolvedCommentTime } from '../../lib/commentAnchors'
 import { pickReviewFeedback } from '../../lib/tauri'
@@ -19,6 +20,8 @@ import { Icon } from '../../icons'
 import { TemporalRange } from '../../components/TemporalNavigation'
 import './comments.css'
 import { Hint } from '../../components/Hint'
+
+const requestFailed = () => ({ ok: false as const, error: { message: 'Could not complete the request.' } })
 
 const FILTERS = ['all', 'open', 'addressed', 'dismissed'] as const
 type Filter = (typeof FILTERS)[number]
@@ -77,14 +80,14 @@ export default function Comments({
       at_ms: Math.max(0, Math.round(playheadMs)),
       text: value,
       author: 'me',
-    })
+    }).catch(requestFailed)
     if (response.ok) setText('')
-    else flash('The note could not be added. Try again.')
+    else flash(messageWithNextStep(response.error, 'The note could not be added.'))
   }, [playheadMs, project, text])
 
   const resolve = useCallback(async (id: string, status: Comment['status']) => {
-    const response = await callVerb('comment.resolve', { comment_id: id, status })
-    if (!response.ok) flash('The change could not be saved. Try again.')
+    const response = await callVerb('comment.resolve', { comment_id: id, status }).catch(requestFailed)
+    if (!response.ok) flash(messageWithNextStep(response.error, 'The change could not be saved.'))
   }, [])
 
   const exportReview = useCallback(async () => {

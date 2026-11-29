@@ -75,8 +75,8 @@ Example: "FFmpeg is missing. It is free software under the GNU GPL version 3
 (https://www.gnu.org/licenses/gpl-3.0.html). May I download it and accept that
 license?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 
-<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
-> **Engine v0.6.200 published.** v0.6.200 is the latest published release.
+<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
+> **Engine v0.6.201 published.** v0.6.201 is the latest published release.
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **336 verbs across 34 domains** under the public verb contract.
@@ -1349,7 +1349,7 @@ automatic_no_hardware | only_one_found | automatic_off | not_found;
 `automatic`: on | on_by_environment | off_by_environment | off_source_build;
 `found`; `text`, a sentence to relay). The engine picks a hardware-capable
 build by itself, the same when you start `cutd serve` as when the app does. A
-person's choice (`system.set_ffmpeg`) or `SHELLX_CUT_FFMPEG` wins.
+person's choice (`system.set_ffmpeg`) or `SHELLX_CUT_FFMPEG` wins. Equal hardware capability favors more listed caption, stabilization, color, HEVC, VP9 and AV1 features, then the earlier search result; 10-bit support does not affect this choice. If `details.download_would_not_change_selection` is true, the pinned download is already installed at `details.installed_download`: choose a suitable build instead of downloading again; an environment pin must be removed first.
 The ffmpeg card's `details.version_advice` is null, or
 `{in_use, tested_versions, message, upgrade}` for a readable major version below
 7: relay it as optional upgrade advice, keep the person's choice, and do not
@@ -1868,7 +1868,7 @@ post-render instrumentation unmeasured. Inspect `result.verification_status`,
 `result.verification_error`, and the actual receipt before judging the media.
 For a terminal `state:"failed"`, `outcome` and `outcome_reason` tell a
 cancellation, a project switch, a restart interruption and supersession apart
-from `true_failure`.
+and `wait_ended` apart from `true_failure`. `wait_ended` (`job_wait_ended`) means Auto-fix stopped waiting; the named export may still run, so check it before retrying.
 A missing/unmeasured check is **not a pass and not a content failure**; affected
 rows carry `details.status:"unmeasured"` and `details.measured:false`, preserve
 the runtime cause, and never produce `fix_actions`. Verify independently or
@@ -2212,7 +2212,7 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 
 | Tool or condition | Needed for | Get it |
 |---|---|---|
-| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download, license and question as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Stabilization in FFmpeg (vid.stab) `ffmpeg_vidstab` | Stabilize | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed (on a Mac: Homebrew's ffmpeg-full); the steps are in system.doctor's ffmpeg card, details.setup |
 | Caption burn-in in FFmpeg (libass) `ffmpeg_libass` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
@@ -2251,3 +2251,5 @@ For `assets.generate`, a known missing or signed-out provider is refused before 
 When every delivery in `render.queue` fails, the queue job keeps the first refusal code, cause, and suggested action; inspect its delivery results for the others.
 
 When scene markers or capture markers cannot be added, inspect their `errors` for the cause and suggested action. If system audio import fails during `screen_record.polish`, the refusal keeps the import error details.
+
+`edit.insert` refuses an audio-track insert with `invalid_args` when the source probe explicitly says `has_audio:false`; choose a source with audio or a video track. Unknown audio facts are not treated as soundless. Existing projects with such clips can still open.

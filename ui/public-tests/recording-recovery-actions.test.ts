@@ -46,7 +46,7 @@ function scriptedEngine(replies: Record<string, VerbResult>) {
   const calls: Call[] = []
   const call = (async (verb: string, args: unknown) => {
     calls.push({ verb, args })
-    return replies[verb] ?? { ok: false, error: { code: 'not_found', message: `no reply for ${verb}` } }
+    return replies[verb] ?? (verb === 'jobs.list' ? { ok: true, result: { jobs: [] } } : undefined) ?? { ok: false, error: { code: 'not_found', message: `no reply for ${verb}` } }
   }) as never
   const patches: Outcome[] = []
   return { calls, patches, effects: { call, update: (_row: Row, patch: Outcome) => { patches.push(patch) } } }
@@ -72,11 +72,11 @@ assert.equal(findAction(notRecoverable, 'recording-recover'), null)
 assert.ok(findAction(notRecoverable, 'recording-recovery-dismiss'))
 assert.match(renderToStaticMarkup(notRecoverable), /The files stay in \/rec\/cap-001/)
 
-// While a recovery runs Dismiss is greyed with its reason (the other button is gone); afterwards only "OK" remains.
+// While a recovery runs Dismiss is greyed and Add is busy; afterwards only "OK" remains when recovery succeeded.
 const busy = renderToStaticMarkup(createElement(RecoveryRowView, { row: { ...interrupted, busy: true, result: 'Recovering…' }, onRecover: () => {}, onDismiss: () => {} }))
 assert.match(busy, /data-cut-action="recording-recovery-dismiss"[^>]*aria-disabled="true"/)
 assert.match(busy, /data-cut-availability-rule="record\.recovery-running"/)
-assert.doesNotMatch(busy, /data-cut-action="recording-recover"/)
+assert.match(busy, /data-cut-action="recording-recover"[^>]*aria-busy="true"/)
 const done = renderToStaticMarkup(createElement(RecoveryRowView, { row: { ...interrupted, result: 'The recording was added to the end of the timeline.' }, onRecover: () => {}, onDismiss: () => {} }))
 assert.match(done, /data-cut-recording-session="done"/)
 assert.match(done, />(?:<[^>]*>)*OK</)
@@ -85,7 +85,7 @@ assert.match(done, />(?:<[^>]*>)*OK</)
 {
   const engine = scriptedEngine({ 'screen_record.recover': { ok: true, result: { message: 'Added 2 segments to the end of the timeline.' } } as VerbResult })
   await recoverRecording(interrupted, engine.effects)
-  assert.deepEqual(engine.calls, [{ verb: 'screen_record.recover', args: { capture_id: 'cap-001' } }])
+  assert.deepEqual(engine.calls, [{ verb: 'jobs.list', args: {} }, { verb: 'screen_record.recover', args: { capture_id: 'cap-001' } }])
   assert.deepEqual(engine.patches[0], { busy: true, result: 'Recovering…' })
   assert.deepEqual(engine.patches.at(-1), { busy: false, canRecover: false, result: 'Added 2 segments to the end of the timeline.' })
 }
@@ -101,6 +101,7 @@ assert.match(done, />(?:<[^>]*>)*OK</)
   await recoverRecording(other, engine.effects)
   assert.deepEqual(engine.calls.map((c) => c.verb), ['project.open', 'project.state', 'screen_record.recover'])
   assert.deepEqual(engine.calls[0].args, { path: '/projects/demo' })
+  assert.deepEqual(engine.calls[2].args, { capture_id: 'cap-001' }, 'the opened project receives the requested capture exactly once')
   assert.equal(engine.patches[0].result, 'Opening “Demo”…')
   assert.equal(engine.patches.at(-2)?.ownerKey, 'origin-demo', 'the opened project identity owns the outcome')
   assert.equal(engine.patches.at(-1)?.result, 'The recording was added to the end of the timeline.')

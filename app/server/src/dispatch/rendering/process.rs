@@ -13,7 +13,7 @@ const FOREGROUND_FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn autopilot_wait_timeout(render_job: &str) -> CutError {
     CutError::new(
-        cut_core::error_codes::JOB_FAILED,
+        "job_wait_ended",
         format!("Auto-fix stopped waiting; export {render_job} may still be running"),
         format!("Auto-fix stopped waiting after 180 seconds without canceling export job {render_job}."),
     ).with_suggested_action(format!("Check jobs.status for {render_job}; wait for it to finish or call jobs.cancel with job_id {render_job} before starting Auto-fix again."))

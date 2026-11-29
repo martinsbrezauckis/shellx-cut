@@ -160,3 +160,76 @@ pub(crate) fn apply_missing_chosen_report(report: &mut DoctorReport, chosen: &st
     report.essential_ok = essential_ok_for(&report.cards);
     report.scanned_at = chrono::Utc::now().to_rfc3339();
 }
+
+/// Mark a download that cannot alter the current selection. The candidate is
+/// checked in the existing scan pool, so a file alone is never called runnable.
+pub(super) fn mark_installed_download(card: &mut Card, pool: &super::fast_scan::FfmpegScanPool) {
+    if !matches!(card.status, CardStatus::Ok | CardStatus::Degraded) {
+        return;
+    }
+    let Some(pinned) = cut_media::tool_setup::pinned_release(
+        "ffmpeg",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ) else {
+        return;
+    };
+    let Some(tools) = cut_media::toolpath::appdata_tools_dir() else {
+        return;
+    };
+    let root = tools.join("ffmpeg");
+    let selected = card
+        .details
+        .get("resolved")
+        .and_then(Value::as_str)
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    let Some(selected) = selected else { return };
+    let installed = pool.candidates().iter().find(|p| {
+        let direct =
+            p.parent() == Some(root.as_path()) || p.parent() == Some(root.join("bin").as_path());
+        direct
+            && std::fs::canonicalize(p).ok().is_some_and(|p| p != selected)
+            && pool
+                .probe_one(p)
+                .caps
+                .version
+                .as_deref()
+                .is_some_and(|v| v.starts_with(pinned.build))
+    });
+    if let Some(path) = installed {
+        suppress_redundant_download(card, &path.display().to_string());
+    }
+}
+
+pub(super) fn suppress_redundant_download(card: &mut Card, installed: &str) {
+    card.details["download_would_not_change_selection"] = json!(true);
+    card.details["installed_download"] = json!(installed);
+    let remedy = if card
+        .details
+        .pointer("/selection/reason")
+        .and_then(Value::as_str)
+        == Some("environment")
+    {
+        "Remove the SHELLX_CUT_FFMPEG setting to allow another choice."
+    } else {
+        "Choose ffmpeg in Video & performance to select a suitable build. If a custom tool is selected, first use automatic, then choose the tool."
+    };
+    if card.details["version_advice"].is_object() {
+        card.details["version_advice"]["upgrade"] =
+            json!(format!("Cut's download is already installed. {remedy}"));
+    }
+    let existing = card.hint.take().unwrap_or_default();
+    let summary = existing
+        .split(". ")
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    let prefix = if summary.is_empty() {
+        String::new()
+    } else {
+        format!("{summary}. ")
+    };
+    card.hint = Some(format!(
+        "{prefix}Cut's downloaded FFmpeg is already installed. {remedy}"
+    ));
+}

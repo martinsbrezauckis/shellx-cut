@@ -28,6 +28,9 @@ use crate::dispatch::{dispatch, parse_args, snapshot};
 use crate::state::AppState;
 use cut_core::store::{plain_file_state, PlainFileState};
 
+#[path = "recover_landing.rs"]
+mod landing;
+
 pub(crate) const TAKE_FILE: &str = "recovered-take.mp4";
 /// Written after a recovered take reached the timeline, so the capture is no
 /// longer offered for recovery.
@@ -198,13 +201,12 @@ fn collect(capture_dir: &Path) -> Result<Media, CutError> {
 }
 
 async fn import_and_wait(state: &AppState, actor: &Actor, path: &Path) -> Result<String, CutError> {
-    let imported = Box::pin(dispatch(
+    let imported = crate::dispatch::media_import(
         state,
-        "media.import",
-        json!({"path": path.display().to_string(), "rationale": "auto: screen_record.recover"}),
+        json!({"path": path.display().to_string(), "rationale": "auto: screen_record.recover", "auto_place": false}),
         actor.clone(),
-    ))
-    .await;
+    )
+    .await?;
     if let Some(error) = imported.error.clone() {
         return Err(error);
     }
@@ -224,111 +226,30 @@ async fn import_and_wait(state: &AppState, actor: &Actor, path: &Path) -> Result
                 .as_ref()
                 .and_then(|value| value["state"].as_str())
                 .unwrap_or("");
-            if job_state == "done" || job_state == "failed" {
+            if job_state == "failed" {
+                return Err(status
+                    .result
+                    .as_ref()
+                    .and_then(|value| value.get("error"))
+                    .and_then(|error| serde_json::from_value::<CutError>(error.clone()).ok())
+                    .unwrap_or_else(|| {
+                        CutError::new(
+                            error_codes::JOB_FAILED,
+                            "the recovered recording could not be imported",
+                            "the import job failed without a reason",
+                        )
+                        .with_suggested_action(
+                            "Check that the recording files are readable, then recover again.",
+                        )
+                    }));
+            }
+            if job_state == "done" {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
     }
     Ok(asset_id)
-}
-
-/// Where the timeline ends now: recovered media starts here, so nothing
-/// already on the timeline moves.
-async fn timeline_end(state: &AppState) -> u64 {
-    let guard = state.project.read().await;
-    guard
-        .as_ref()
-        .map(|store| store.project.duration_ms())
-        .unwrap_or(0)
-}
-
-/// Place `asset_id` at `at_ms` on `track` (or adopt the clip the import placed
-/// on an empty timeline, which starts at the same moment). Returns the clip id.
-/// Every file of one recovered take is placed at the same `at_ms`, each on its
-/// own track, so sounds recorded together play together.
-async fn place_at(
-    state: &AppState,
-    actor: &Actor,
-    asset_id: &str,
-    track: &str,
-    kind: &str,
-    at_ms: u64,
-    src_range_ms: Option<[u64; 2]>,
-    explicit_markers: Option<Vec<super::clip_markers::MarkerSeed>>,
-) -> Result<Option<String>, CutError> {
-    let (placed, track_exists) = {
-        let guard = state.project.read().await;
-        let Some(store) = guard.as_ref() else {
-            return Err(CutError::new(
-                error_codes::NO_PROJECT,
-                "no project is open",
-                "the project closed while the recording was being recovered",
-            )
-            .with_suggested_action(
-                "Reopen the project containing the recording, then try recovery again.",
-            ));
-        };
-        let placed = store
-            .project
-            .tracks
-            .iter()
-            .flat_map(|track| track.clips.iter())
-            .find_map(|clip| match clip {
-                cut_core::Clip::Media(media) if media.asset == asset_id => Some(media.id.clone()),
-                _ => None,
-            });
-        (
-            placed,
-            store
-                .project
-                .tracks
-                .iter()
-                .any(|existing| existing.id == track),
-        )
-    };
-    if placed.is_some() {
-        return Ok(placed);
-    }
-    if !track_exists {
-        let added = Box::pin(dispatch(
-            state,
-            "edit.add_track",
-            json!({"kind": kind, "id": track, "rationale": "auto: screen_record.recover track"}),
-            actor.clone(),
-        ))
-        .await;
-        if let Some(error) = added.error {
-            return Err(error);
-        }
-    }
-    // Imports enrich probes outside the journal. Persist the known source
-    // window so this recovery can replay before those caches are restored.
-    let src_range_ms = src_range_ms.or(asset_duration_ms(state, asset_id).await.map(|d| [0, d]));
-    let mut insert = json!({
-        "asset": asset_id,
-        "track": track,
-        "at_ms": at_ms,
-        "ripple": false,
-        "rationale": "auto: screen_record.recover",
-    });
-    if let Some(range) = src_range_ms {
-        insert["src_range_ms"] = json!(range);
-    }
-    let inserted = if explicit_markers.is_some() {
-        super::clip_markers::commit_insert_dispatch(state, insert, actor.clone(), explicit_markers)
-            .await?
-    } else {
-        Box::pin(dispatch(state, "edit.insert", insert, actor.clone())).await
-    };
-    if let Some(error) = inserted.error {
-        return Err(error);
-    }
-    Ok(inserted
-        .result
-        .as_ref()
-        .and_then(|value| value["clip_id"].as_str())
-        .map(String::from))
 }
 
 /// The probed length of an imported asset.
@@ -501,18 +422,7 @@ pub(crate) async fn recover_handler(
         }
     }
 
-    let checkpoint = Box::pin(dispatch(
-        state,
-        "project.checkpoint",
-        json!({"name": "before-screen-record-recover", "rationale": "auto: before screen_record.recover"}),
-        actor.clone(),
-    ))
-    .await;
-    if let Some(error) = checkpoint.error {
-        return Err(error);
-    }
-    let mut clips = Vec::new();
-    let start_ms = timeline_end(state).await;
+    let mut placements = Vec::new();
     let mut sound_placed = false;
     let all_markers = super::clip_markers::read_capture_markers(&capture_dir);
     let mut attached_markers = 0usize;
@@ -535,19 +445,14 @@ pub(crate) async fn recover_handler(
             ));
         }
         let asset = import_and_wait(state, &actor, &take).await?;
-        clips.push(
-            place_at(
-                state,
-                &actor,
-                &asset,
-                "v1",
-                "video",
-                start_ms,
-                None,
-                Some(video_markers),
-            )
-            .await?,
-        );
+        placements.push(landing::Placement::new(
+            asset.clone(),
+            "v1",
+            "video",
+            0,
+            None,
+            video_markers,
+        ));
         remaining_markers = after_video;
         if let Some(picture) = asset_duration_ms(state, &asset).await {
             let system_offset = super::system_audio::read_timing(&capture_dir)
@@ -577,19 +482,14 @@ pub(crate) async fn recover_handler(
                 remaining_markers = next_remaining;
                 attached_markers += for_tail.len();
                 let sound = import_and_wait(state, &actor, &path).await?;
-                clips.push(
-                    place_at(
-                        state,
-                        &actor,
-                        &sound,
-                        track,
-                        "audio",
-                        start_ms + at,
-                        Some(range),
-                        Some(for_tail),
-                    )
-                    .await?,
-                );
+                placements.push(landing::Placement::new(
+                    sound,
+                    track,
+                    "audio",
+                    at,
+                    Some(range),
+                    for_tail,
+                ));
                 sound_placed = true;
             }
         }
@@ -630,21 +530,12 @@ pub(crate) async fn recover_handler(
                 ));
             }
             let asset = import_and_wait(state, &actor, path).await?;
-            clips.push(
-                place_at(
-                    state,
-                    &actor,
-                    &asset,
-                    track,
-                    "audio",
-                    start_ms,
-                    None,
-                    Some(for_audio),
-                )
-                .await?,
-            );
+            placements.push(landing::Placement::new(
+                asset, track, "audio", 0, None, for_audio,
+            ));
         }
     }
+    let (clips, format, format_warning) = landing::commit(state, &actor, &dir, placements).await?;
     super::pending_recordings::remove(&args.capture_id);
     mark_added(&capture_dir);
     let video_recovered = media.video.is_some();
@@ -670,6 +561,10 @@ pub(crate) async fn recover_handler(
     .replace("  ", " ")
     .trim()
     .to_string();
+    if let Some(warning) = format_warning {
+        message.push(' ');
+        message.push_str(&warning);
+    }
     if system_sound_requested(&capture_dir) && media.system.is_none() {
         // Row 185: say it instead of letting a silent track look complete.
         message.push_str(
@@ -689,7 +584,8 @@ pub(crate) async fn recover_handler(
     }
     Ok(VerbResult::ok(json!({
         "capture_id": args.capture_id,
-        "clip_ids": clips.into_iter().flatten().collect::<Vec<_>>(),
+        "format": format,
+        "clip_ids": clips,
         "take_path": take.display().to_string(),
         "video_recovered": video_recovered,
         "microphone_recovered": media.mic.is_some(),

@@ -13,6 +13,7 @@ import { Icon } from '../icons'
 import { Button, IconButton } from '../ds/controls/index'
 import { toast } from '../ds/feedback/index'
 import { callVerb, type Project, type RenderReceipt } from '../lib/client'
+import { messageWithNextStep } from '../lib/jobFailureText'
 import { envHealthLevel, optionalExtrasNote, type DoctorReport } from '../lib/doctor'
 import { events, type ConnectionState } from '../lib/events'
 import { folderName } from '../lib/exportDestination'
@@ -93,7 +94,7 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
     try {
       const r = await callVerb('jobs.cancel', { job_id: jobId })
       if (!r.ok) {
-        const reason = r.error?.message ?? 'The program did not say why.'
+        const reason = messageWithNextStep(r.error, 'The program did not say why.')
         setJobCancelErrors((previous) => ({ ...previous, [jobId]: reason }))
         toast.show({ tone: 'error', title: 'This task could not be stopped.', text: reason, action: { label: 'Try again', onClick: () => void cancelJob(jobId) }, key: `job-cancel-${jobId}` })
         return

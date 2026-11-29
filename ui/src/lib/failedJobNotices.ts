@@ -146,7 +146,7 @@ export function failedJobNotices(
       : {
         job_id: job.job_id,
         kind: job.kind,
-        title: `${task(job)} failed`,
+        title: job.outcome_reason === 'wait_ended' ? 'Auto-fix stopped waiting; export may still be running' : `${task(job)} failed`,
         text: jobFailureText(job, `${task(job)} did not finish.`),
       }
   ))

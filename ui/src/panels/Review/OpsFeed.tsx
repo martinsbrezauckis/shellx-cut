@@ -142,7 +142,7 @@ export default function OpsFeed({
                 {(first.actor?.kind ?? 'system').toUpperCase()}
               </Badge>
               <span className="rr-op-group__heading">{operationGroupHeading(group)}</span>
-              <span className="rr-op-group__count">{group.entries.length} ops</span>
+              <span className="rr-op-group__count">{group.entries.length} edits</span>
               <span className="rr-op-group__age">{timeAgo(last.ts)}</span>
             </summary>
             <div className="rr-op-group__rows">{group.entries.map(renderRow)}</div>

@@ -12,6 +12,7 @@ import { Button, Checkbox } from '../../ds/controls'
 import { Dialog } from '../../ds/overlays'
 import { Notice } from '../../ds/feedback'
 import { callVerb } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { useControl } from '../../lib/availability/Greying'
 import { conditionsOf } from './clipMenuFacts'
 
@@ -58,10 +59,10 @@ export default function PasteAttributesDialog({ fromClip, toClips, onClose }: Pa
       to_clips: toClips,
       which: [...which],
       rationale: `user paste attributes (${[...which].join('+')}) onto ${toClips.length} clip(s)`,
-    })
+    }).catch(() => ({ ok: false as const, error: { message: 'Could not reach the program. Check the connection and try again.' } }))
     setBusy(false)
     if (!r.ok) {
-      setNote({ tone: 'warning', text: PASTE_FAILED })
+      setNote({ tone: 'warning', text: messageWithNextStep(r.error, PASTE_FAILED) })
       return
     }
     const res = r.result as { status?: string; skipped?: string[] }

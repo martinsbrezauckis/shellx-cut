@@ -63,7 +63,9 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
       void callVerb('jobs.status', { job_id: job }).then((response) => {
         if (!live) return
         if (!response.ok || response.result?.state === 'failed') {
-          setNote(failureText(response, 'The video could not be updated. Try again.'))
+          setNote(response.ok && response.result?.outcome === 'cancelled'
+            ? data?.missing_video ? 'Update canceled. The video is still missing.' : 'Update canceled. The earlier video stays.'
+            : failureText(response, 'The video could not be updated. Try again.'))
           setJob(null)
           setUpdating(false)
           setBusy(false)
@@ -80,7 +82,7 @@ export default function RecordingZoomSection({ clip, revision, timelineAtPlayhea
       })
     }, 600)
     return () => { live = false; clearInterval(timer) }
-  }, [job])
+  }, [job, data?.missing_video])
 
   const perform = async (action: () => Promise<unknown>) => {
     if (busy) return

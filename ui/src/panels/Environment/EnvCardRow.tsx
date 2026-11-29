@@ -5,7 +5,7 @@ import { displayMediaPath } from '../../lib/mediaPath'
 import { callVerb } from '../../lib/client'
 import {
   cardLabel,
-  ffmpegDownloadOffer,
+  ffmpegDownloadOffer, ffmpegInstalledDownloadHint,
   ffmpegSetupGuide,
   ffmpegVersionAdvice,
   fetchTool,
@@ -118,6 +118,7 @@ function compactHint(card: DoctorCard): string | null {
     return softwareExportHint(card.details)
   }
   if (status === 'ok' || status === 'unknown') return null
+  if (card.id === 'ffmpeg' && card.details?.download_would_not_change_selection === true) return ffmpegInstalledDownloadHint(card)
   if (card.id === 'ffmpeg' && status === 'degraded' && unavailableFeatures(card).length > 0) {
     return `Works for editing and export. Not available with this build: ${unavailableFeatures(card).join(', ')}.`
   }
@@ -153,7 +154,6 @@ function advancedRows(card: DoctorCard): Array<[string, string]> {
     if (card.details?.python != null) rows.push(['Runtime', displayMediaPath(String(card.details.python))])
     if (card.details?.stt_model != null) rows.push(['Model', String(card.details.stt_model)])
   }
-  // Why this build is the one in use (details.selection, set by the engine).
   const why = card.id === 'ffmpeg' ? (card.details?.selection as { text?: unknown } | undefined)?.text : undefined
   if (typeof why === 'string') rows.push(['Why this ffmpeg', why])
   if (card.id === 'vc-runtime') {

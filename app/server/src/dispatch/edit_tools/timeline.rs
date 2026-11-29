@@ -1279,6 +1279,22 @@ pub(in crate::dispatch) async fn edit_insert_at(
             .and_then(|p| p.get("kind"))
             .and_then(|k| k.as_str())
             .unwrap_or("");
+        if kind != "image"
+            && store.project.track(&a.track).map(|t| t.kind) == Some(cut_core::TrackKind::Audio)
+            && probe
+                .and_then(|p| p.get("has_audio"))
+                .and_then(Value::as_bool)
+                == Some(false)
+        {
+            return Err(CutError::new(
+                error_codes::INVALID_ARGS,
+                format!("asset '{}' has no audio stream", a.asset),
+                "the selected source has no audio stream",
+            )
+            .with_suggested_action(
+                "Choose a source with audio, or insert this source on a video track.",
+            ));
+        }
         if kind == "image" {
             // Stills have no intrinsic duration — the EDIT supplies it
             // duration_ms maps to src_range [0, d): the clip

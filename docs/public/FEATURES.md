@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: published; version=0.6.200; published=0.6.200 -->
+<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,9 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.200 published
+## v0.6.201 published
 
-v0.6.200 remains the latest published release.
+v0.6.201 remains the latest published release.
 
 - One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
 - Duplicate a clip: in the clip menu or with Ctrl+D.

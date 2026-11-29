@@ -1,0 +1,7 @@
+/* A long refusal remains readable without covering the whole preview. */
+.pv-composed-frame-error {
+  max-height: 50%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}

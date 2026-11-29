@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { callVerb, type ClipEffect } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { Icon } from '../../icons'
 import { Chip, IconButton } from '../../ds/controls'
 import { useControl, type ControlAnswer } from '../../lib/availability'
@@ -123,7 +124,7 @@ export default function EffectChainControls({
           projectedRef.current = confirmedRef.current
           setDisplayEffects(confirmedRef.current)
           setPending(0)
-          setError('The effects could not be changed. Try again.')
+          setError(messageWithNextStep(result.error, 'The effects could not be changed.'))
           break
         }
 
