@@ -8,6 +8,9 @@
 // A native select was driven with page.selectOption(selector, value). The list is not native: it opens in the layer root
 // (outside the app root), so the option is looked up on the page by its value.
 
+// Escape a value for a double-quoted CSS string.
+export const cssString = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r\n|[\n\r\f]/g, '\\a ')
+
 /** The value the Select shows (what `select.value` was). */
 export const selectValue = (page, trigger) => page.locator(trigger).getAttribute('data-cut-select-value')
 
@@ -15,7 +18,7 @@ export const selectValue = (page, trigger) => page.locator(trigger).getAttribute
 export async function chooseOption(page, trigger, value) {
   const button = page.locator(trigger)
   if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click()
-  await page.locator(`[data-cut-select-list] [data-cut-select-option="${String(value).replace(/"/g, '\\"')}"]`).click()
+  await page.locator(`[data-cut-select-list] [data-cut-select-option="${cssString(value)}"]`).click()
   await page.locator('[data-cut-select-list]').waitFor({ state: 'detached' })
 }
 

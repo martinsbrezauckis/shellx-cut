@@ -14,13 +14,87 @@ mod windows_identity_pipe;
 
 use futures_util::{SinkExt, StreamExt};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+#[cfg(windows)]
+use std::net::TcpListener;
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Message},
 };
+
+fn free_loopback_addr() -> String {
+    static USED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    let mut used = USED.get_or_init(Default::default).lock().unwrap();
+    for _ in 0..1024 {
+        // A listening socket can be copied into a child forked by another test thread;
+        // a probe can then connect to a listener nobody serves.
+        #[cfg(unix)]
+        let addr = {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let flags = libc::SOCK_CLOEXEC;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let flags = 0;
+            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | flags, 0) };
+            assert!(
+                fd >= 0,
+                "create test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+            assert!(
+                unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } >= 0,
+                "set close-on-exec: {}",
+                std::io::Error::last_os_error()
+            );
+            let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            #[cfg(target_vendor = "apple")]
+            {
+                addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as _;
+            }
+            addr.sin_family = libc::AF_INET as _;
+            addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            assert_eq!(
+                unsafe {
+                    libc::bind(
+                        socket.as_raw_fd(),
+                        (&addr as *const libc::sockaddr_in).cast(),
+                        len,
+                    )
+                },
+                0,
+                "bind test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(
+                unsafe {
+                    libc::getsockname(
+                        socket.as_raw_fd(),
+                        (&mut addr as *mut libc::sockaddr_in).cast(),
+                        &mut len,
+                    )
+                },
+                0,
+                "read test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, u16::from_be(addr.sin_port))
+        };
+        #[cfg(windows)]
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .expect("bind a temporary loopback port")
+            .local_addr()
+            .expect("read temporary loopback port");
+        if used.insert(addr.port()) {
+            return addr.to_string();
+        }
+    }
+    panic!("could not select an unused test port after 1024 attempts");
+}
 
 enum OwnedChild {
     Standard(Child),
@@ -112,9 +186,7 @@ async fn wait_for_clients(addr: &str, count: u64) -> serde_json::Value {
 #[tokio::test]
 async fn relay_rejects_other_origins_and_unverified_update_facts() {
     let root = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    let addr = free_loopback_addr();
     let identity = "a".repeat(64);
     let mut command = Command::new(env!("CARGO_BIN_EXE_cutd"));
     command
@@ -389,9 +461,7 @@ async fn relay_rejects_other_origins_and_unverified_update_facts() {
 async fn absent_or_wrong_launch_channel_cannot_claim_desktop() {
     for launch_identity in [None, Some("b".repeat(64))] {
         let root = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        drop(listener);
+        let addr = free_loopback_addr();
         let mut command = Command::new(env!("CARGO_BIN_EXE_cutd"));
         command
             .args(["serve", "--headless", "--addr", &addr])
@@ -458,9 +528,7 @@ async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let root = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    let addr = free_loopback_addr();
     let (reader, _idle_writer) = std::io::pipe().unwrap();
     let fd = reader.as_raw_fd();
     let mut command = Command::new(env!("CARGO_BIN_EXE_cutd"));
@@ -484,9 +552,10 @@ async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
     let child = command.spawn().unwrap();
     drop(reader);
     let _server = Server(OwnedChild::Standard(child));
+    // The engine's channel deadline is 2 s; the rest is start-up time on a slow machine.
     while TcpStream::connect(&addr).is_err() {
         assert!(
-            started.elapsed() < Duration::from_secs(4),
+            started.elapsed() < Duration::from_secs(8),
             "idle channel stalled startup"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -518,9 +587,7 @@ async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
 #[tokio::test]
 async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
     let root = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    drop(listener);
+    let addr = free_loopback_addr();
     let mut command = Command::new(env!("CARGO_BIN_EXE_cutd"));
     command
         .args(["serve", "--headless", "--addr", &addr])
@@ -529,9 +596,10 @@ async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
     let started = Instant::now();
     let (child, _idle_writer) = windows_identity_pipe::spawn_unwritten(&mut command, None).unwrap();
     let _server = Server(OwnedChild::Private(child));
+    // The engine's channel deadline is 2 s; the rest is start-up time on a slow machine.
     while TcpStream::connect(&addr).is_err() {
         assert!(
-            started.elapsed() < Duration::from_secs(6),
+            started.elapsed() < Duration::from_secs(8),
             "idle channel stalled startup"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;

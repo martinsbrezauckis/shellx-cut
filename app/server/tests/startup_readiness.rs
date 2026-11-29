@@ -13,7 +13,7 @@ mod spawn_gate;
 use futures_util::{SinkExt, StreamExt};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -23,11 +23,75 @@ use tokio_tungstenite::{
 };
 
 fn free_loopback_addr() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a temporary loopback port");
-    listener
-        .local_addr()
-        .expect("read temporary loopback port")
-        .to_string()
+    static USED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    let mut used = USED.get_or_init(Default::default).lock().unwrap();
+    for _ in 0..1024 {
+        // A listening socket can be copied into a child forked by another test thread;
+        // a probe can then connect to a listener nobody serves.
+        #[cfg(unix)]
+        let addr = {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let flags = libc::SOCK_CLOEXEC;
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let flags = 0;
+            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | flags, 0) };
+            assert!(
+                fd >= 0,
+                "create test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+            assert!(
+                unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } >= 0,
+                "set close-on-exec: {}",
+                std::io::Error::last_os_error()
+            );
+            let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            #[cfg(target_vendor = "apple")]
+            {
+                addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as _;
+            }
+            addr.sin_family = libc::AF_INET as _;
+            addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            assert_eq!(
+                unsafe {
+                    libc::bind(
+                        socket.as_raw_fd(),
+                        (&addr as *const libc::sockaddr_in).cast(),
+                        len,
+                    )
+                },
+                0,
+                "bind test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(
+                unsafe {
+                    libc::getsockname(
+                        socket.as_raw_fd(),
+                        (&mut addr as *mut libc::sockaddr_in).cast(),
+                        &mut len,
+                    )
+                },
+                0,
+                "read test socket: {}",
+                std::io::Error::last_os_error()
+            );
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, u16::from_be(addr.sin_port))
+        };
+        #[cfg(windows)]
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .expect("bind a temporary loopback port")
+            .local_addr()
+            .expect("read temporary loopback port");
+        if used.insert(addr.port()) {
+            return addr.to_string();
+        }
+    }
+    panic!("could not select an unused test port after 1024 attempts");
 }
 
 fn listener_ready(addr: &str) -> bool {

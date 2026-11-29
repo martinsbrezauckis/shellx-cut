@@ -149,11 +149,17 @@ fn root() -> tempfile::TempDir {
     tempfile::tempdir().expect("temporary state")
 }
 fn free_addr() -> String {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string()
+    static USED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u16>>> =
+        std::sync::OnceLock::new();
+    let mut used = USED.get_or_init(Default::default).lock().unwrap();
+    for _ in 0..1024 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a temporary loopback port");
+        let addr = listener.local_addr().expect("read temporary loopback port");
+        if used.insert(addr.port()) {
+            return addr.to_string();
+        }
+    }
+    panic!("could not select an unused test port after 1024 attempts");
 }
 fn listening(addr: &str) -> bool {
     TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(100)).is_ok()

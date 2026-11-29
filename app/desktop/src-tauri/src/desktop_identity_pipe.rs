@@ -59,34 +59,88 @@ pub fn spawn(command: &mut Command, identity: &str) -> io::Result<Child> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     const RACE_CHILD: &str = "CUT_PIPE_RACE_CHILD";
+    const BASELINE: &str = "CUT_PIPE_BASELINE";
+    static PIPE_TEST: Mutex<()> = Mutex::new(());
+
+    fn pipe_identity(fd: i32) -> Option<String> {
+        let mut info = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::fstat(fd, info.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        (info.st_mode & libc::S_IFMT == libc::S_IFIFO)
+            .then(|| format!("{}:{}", info.st_dev, info.st_ino))
+    }
+
+    fn descriptors() -> impl Iterator<Item = i32> {
+        let dir = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        std::fs::read_dir(dir)
+            .expect("descriptor directory")
+            .filter_map(|entry| {
+                entry
+                    .expect("descriptor entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .parse::<i32>()
+                    .ok()
+            })
+            .filter(|fd| *fd > 2)
+    }
+
+    // Keep each baseline pipe alive so its inode cannot be reused during the test.
+    fn baseline() -> (String, Vec<OwnedFd>) {
+        let mut held = Vec::new();
+        let mut identities = Vec::new();
+        for fd in descriptors() {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if flags < 0 || flags & libc::FD_CLOEXEC != 0 || pipe_identity(fd).is_none() {
+                continue;
+            }
+            let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+            if copy < 0 {
+                continue;
+            }
+            let copy = unsafe { OwnedFd::from_raw_fd(copy) };
+            if let Some(identity) = pipe_identity(copy.as_raw_fd()) {
+                identities.push(identity);
+                held.push(copy);
+            }
+        }
+        (identities.join(","), held)
+    }
+
+    fn child(baseline: &str) -> std::process::Output {
+        crate::spawn_gate::output(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "desktop_identity_pipe::tests::ordinary_child_has_no_extra_pipe_end",
+                ])
+                .env(RACE_CHILD, "1")
+                .env(BASELINE, baseline),
+        )
+        .expect("ordinary child")
+    }
 
     #[test]
     fn ordinary_child_has_no_extra_pipe_end() {
         if std::env::var_os(RACE_CHILD).is_none() {
             return;
         }
-        let fd_dir = if cfg!(target_os = "linux") {
-            "/proc/self/fd"
-        } else {
-            "/dev/fd"
-        };
-        for entry in std::fs::read_dir(fd_dir).expect("descriptor directory") {
-            let entry = entry.expect("descriptor entry");
-            let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
-                continue;
-            };
-            if fd <= 2 {
-                continue;
-            }
-            let mut info = std::mem::MaybeUninit::<libc::stat>::uninit();
-            if unsafe { libc::fstat(fd, info.as_mut_ptr()) } == 0 {
-                let info = unsafe { info.assume_init() };
-                assert_ne!(
-                    info.st_mode & libc::S_IFMT,
-                    libc::S_IFIFO,
+        let baseline = std::env::var(BASELINE).expect("pipe baseline");
+        for fd in descriptors() {
+            if let Some(identity) = pipe_identity(fd) {
+                assert!(
+                    baseline.split(',').any(|known| known == identity),
                     "extra pipe fd {fd}"
                 );
             }
@@ -94,7 +148,26 @@ mod tests {
     }
 
     #[test]
+    fn unlisted_pipe_is_detected() {
+        let _lock = PIPE_TEST.lock().unwrap();
+        let (baseline, _held) = baseline();
+        let mut fds = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let reader = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        let _writer = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        let output = child(&baseline);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "unlisted pipe was accepted");
+        assert!(
+            stdout.contains(&format!("extra pipe fd {}", reader.as_raw_fd())),
+            "{stdout}"
+        );
+    }
+
+    #[test]
     fn concurrent_pipe_creation_does_not_leak_to_ordinary_children() {
+        let _lock = PIPE_TEST.lock().unwrap();
+        let (baseline, _held) = baseline();
         let running = AtomicBool::new(true);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -106,15 +179,7 @@ mod tests {
             });
             let mut failure = None;
             for _ in 0..300 {
-                let output = crate::spawn_gate::output(
-                    Command::new(std::env::current_exe().unwrap())
-                        .args([
-                            "--exact",
-                            "desktop_identity_pipe::tests::ordinary_child_has_no_extra_pipe_end",
-                        ])
-                        .env(RACE_CHILD, "1"),
-                )
-                .expect("ordinary child");
+                let output = child(&baseline);
                 if !output.status.success() {
                     failure = Some(String::from_utf8_lossy(&output.stdout).into_owned());
                     break;
