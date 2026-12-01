@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+fn shown_path(path: &Path) -> PathBuf {
+    super::super::strip_verbatim_prefix(&path.canonicalize().unwrap())
+}
+
 #[test]
 fn stitch_limit_refusal_names_the_reason_and_a_recovery_step() {
     let error = recovery_refusal(ManifestError::StitchLimit("the join list is too large"));
@@ -879,7 +883,10 @@ async fn unreadable_unsealed_camera_is_not_placed_and_names_file_and_place() {
     assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1);
     let msg = result["message"].as_str().unwrap();
     assert!(msg.contains("camera_broken.mp4"), "{msg}");
-    assert!(msg.contains(&bad_path.display().to_string()), "{msg}");
+    assert!(
+        msg.contains(&shown_path(&bad_path).display().to_string()),
+        "{msg}"
+    );
     assert!(state
         .project
         .read()
@@ -905,7 +912,8 @@ async fn unreadable_camera_only_refuses_and_names_file_and_place() {
     assert_eq!(err.code, "nothing_recoverable");
     assert!(err.cause.contains("camera_only_bad.mp4"), "{}", err.cause);
     assert!(
-        err.cause.contains(&bad_path.display().to_string()),
+        err.cause
+            .contains(&shown_path(&bad_path).display().to_string()),
         "{}",
         err.cause
     );
@@ -977,7 +985,8 @@ async fn corrupt_mp4_payload_with_valid_boxes_is_not_placed_and_cached_unreadabl
         err.cause
     );
     assert!(
-        err.cause.contains(&cam_path.display().to_string()),
+        err.cause
+            .contains(&shown_path(&cam_path).display().to_string()),
         "{}",
         err.cause
     );

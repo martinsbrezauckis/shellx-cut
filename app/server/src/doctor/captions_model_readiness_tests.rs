@@ -9,7 +9,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+async fn wait_for_marker(ready: impl Fn() -> bool) -> Duration {
+    let started = Instant::now();
+    while !ready() && started.elapsed() < Duration::from_secs(60) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    started.elapsed()
+}
 
 fn run_in_clean_subprocess(exact_test: &str, env_var: &str) -> bool {
     if std::env::var_os(env_var).is_some() {
@@ -499,7 +507,8 @@ async fn run_setup_job_as(state: &AppState, warm_model: bool, actor: Actor) -> V
         resp.error
     );
     let job_id = resp.result.unwrap()["job_id"].as_str().unwrap().to_string();
-    for _ in 0..200 {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
         let status = crate::dispatch::dispatch(
             state,
             "jobs.status",
@@ -514,7 +523,10 @@ async fn run_setup_job_as(state: &AppState, warm_model: bool, actor: Actor) -> V
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("setup_perception job {job_id} timed out");
+    panic!(
+        "setup_perception job {job_id} timed out after {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -939,13 +951,11 @@ async fn changed_selection_race(new_model_ready: bool, missing_runtime: bool) {
     let state = AppState::new();
     let job_state = state.clone();
     let job = tokio::spawn(async move { run_setup_job(&job_state).await });
-    for _ in 0..300 {
-        if tmp.path().join("model_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(tmp.path().join("model_started").is_file());
+    let elapsed = wait_for_marker(|| tmp.path().join("model_started").is_file()).await;
+    assert!(
+        tmp.path().join("model_started").is_file(),
+        "model_started not found after {elapsed:?}"
+    );
     cut_perception::write_stt_setting(Some("nemo-canary-1b-v2"), None).unwrap();
     if missing_runtime {
         fs::write(env.fail_full_flag.with_extension("torch"), b"1").unwrap();
@@ -989,13 +999,11 @@ async fn changed_selection_to_online_whisper_needs_no_download() {
     let state = AppState::new();
     let job_state = state.clone();
     let job = tokio::spawn(async move { run_setup_job(&job_state).await });
-    for _ in 0..300 {
-        if tmp.path().join("model_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(tmp.path().join("model_started").is_file());
+    let elapsed = wait_for_marker(|| tmp.path().join("model_started").is_file()).await;
+    assert!(
+        tmp.path().join("model_started").is_file(),
+        "model_started not found after {elapsed:?}"
+    );
     cut_perception::write_stt_setting(Some("whisperx-large-v3"), None).unwrap();
     fs::write(tmp.path().join("release_model"), b"1").unwrap();
     let job = job.await.unwrap();
@@ -1301,13 +1309,11 @@ async fn cancel_after_swap_rename_failure_reports_previous_location() {
         .as_str()
         .unwrap()
         .to_string();
-    for _ in 0..500 {
-        if tmp.path().join("after_worker_started").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(tmp.path().join("after_worker_started").exists());
+    let elapsed = wait_for_marker(|| tmp.path().join("after_worker_started").exists()).await;
+    assert!(
+        tmp.path().join("after_worker_started").exists(),
+        "after_worker_started not found after {elapsed:?}"
+    );
     let cancel = crate::dispatch::dispatch(
         &state,
         "jobs.cancel",
@@ -1377,13 +1383,11 @@ async fn project_switch_rollback_failure_is_persisted_as_failure() {
         .as_str()
         .unwrap()
         .to_string();
-    for _ in 0..500 {
-        if tmp.path().join("after_worker_started").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(tmp.path().join("after_worker_started").exists());
+    let elapsed = wait_for_marker(|| tmp.path().join("after_worker_started").exists()).await;
+    assert!(
+        tmp.path().join("after_worker_started").exists(),
+        "after_worker_started not found after {elapsed:?}"
+    );
     state.jobs.detach_project().await.unwrap();
     let job: Value = serde_json::from_slice(
         &fs::read(project.join("jobs").join(format!("{job_id}.json"))).unwrap(),
@@ -1493,6 +1497,34 @@ async fn parakeet_retry_ignores_bad_whisper_detector() {
     assert_eq!(fs::read(venv.join("old-marker")).unwrap(), b"old");
     assert!(!tmp.path().join("venv_created").exists());
     assert!(env.sidecar_data_dir.join("models").exists());
+}
+
+#[tokio::test]
+async fn slow_owned_runtime_rebuild_finishes_after_five_seconds() {
+    if run_in_clean_subprocess(
+        "doctor::captions_installation_tests::model_readiness::slow_owned_runtime_rebuild_finishes_after_five_seconds",
+        "SHELLX_CUT_TEST_SLOW_RUNTIME_REBUILD",
+    ) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let env = FakePerceptionEnv::setup(tmp.path());
+    let venv = env.sidecar_data_dir.join(".venv");
+    fs::create_dir_all(venv.join("bin")).unwrap();
+    fs::copy(tmp.path().join("managed-python"), venv.join("bin/python")).unwrap();
+    fs::set_permissions(venv.join("bin/python"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(venv.join("old-marker"), b"old").unwrap();
+    fs::write(tmp.path().join("bad_vad_integrity"), b"1").unwrap();
+    cut_perception::write_stt_setting(Some("whisperx-large-v3"), Some("en")).unwrap();
+    let uv = tmp.path().join("bin/uv");
+    let script = fs::read_to_string(&uv).unwrap();
+    assert!(script.contains("  venv)\n"));
+    fs::write(&uv, script.replace("  venv)\n", "  venv)\n    sleep 7\n")).unwrap();
+
+    let job = run_setup_job(&AppState::new()).await;
+    assert_eq!(job["state"], "done", "{job}");
+    assert!(tmp.path().join("venv_created").is_file(), "{job}");
+    assert!(!venv.join("old-marker").exists(), "{job}");
 }
 
 #[tokio::test]
@@ -2002,15 +2034,10 @@ async fn cancel_after_worker_before_job_completion_restores_old_runtime() {
     .await;
     assert!(resp.ok, "{:?}", resp.error);
     let job_id = resp.result.unwrap()["job_id"].as_str().unwrap().to_string();
-    for _ in 0..500 {
-        if tmp.path().join("after_worker_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let elapsed = wait_for_marker(|| tmp.path().join("after_worker_started").is_file()).await;
     assert!(
         tmp.path().join("after_worker_started").is_file(),
-        "worker never reached the handoff"
+        "worker never reached the handoff after {elapsed:?}"
     );
     let cancelled = crate::dispatch::dispatch(
         &state,
@@ -2048,15 +2075,10 @@ async fn cancel_after_doctor_scan_invalidates_ready_cache_after_rollback() {
     .await;
     assert!(resp.ok, "{:?}", resp.error);
     let job_id = resp.result.unwrap()["job_id"].as_str().unwrap().to_string();
-    for _ in 0..500 {
-        if tmp.path().join("after_scan_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let elapsed = wait_for_marker(|| tmp.path().join("after_scan_started").is_file()).await;
     assert!(
         tmp.path().join("after_scan_started").is_file(),
-        "the replacement was not scanned"
+        "the replacement was not scanned after {elapsed:?}"
     );
     let report = state.doctor_cached().await;
     let card = report.cards.iter().find(|c| c.id == "perception").unwrap();
@@ -2103,19 +2125,15 @@ async fn failed_final_doctor_scan_restores_old_runtime_and_says_so() {
     .await;
     assert!(resp.ok, "{:?}", resp.error);
     let job_id = resp.result.unwrap()["job_id"].as_str().unwrap().to_string();
-    for _ in 0..500 {
-        if tmp.path().join("after_worker_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let elapsed = wait_for_marker(|| tmp.path().join("after_worker_started").is_file()).await;
     assert!(
         tmp.path().join("after_worker_started").is_file(),
-        "worker never reached the handoff"
+        "worker never reached the handoff after {elapsed:?}"
     );
     fs::remove_file(venv.join("bin/python")).unwrap();
     fs::write(tmp.path().join("after_worker_release"), b"1").unwrap();
-    for _ in 0..500 {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
         let job = state.jobs.get(&job_id).unwrap();
         if job.state == crate::jobs::JobState::Failed {
             let job = serde_json::to_value(job).unwrap();
@@ -2129,9 +2147,12 @@ async fn failed_final_doctor_scan_restores_old_runtime_and_says_so() {
             assert_eq!(fs::read(venv.join("old-marker")).unwrap(), b"old");
             return;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("final doctor failure did not finish");
+    panic!(
+        "final doctor failure did not finish after {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -2158,15 +2179,10 @@ async fn cancel_runtime_repair_preserves_the_old_folder() {
     .await;
     assert!(resp.ok, "{:?}", resp.error);
     let job_id = resp.result.unwrap()["job_id"].as_str().unwrap().to_string();
-    for _ in 0..400 {
-        if tmp.path().join("venv_started").is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let elapsed = wait_for_marker(|| tmp.path().join("venv_started").is_file()).await;
     assert!(
         tmp.path().join("venv_started").is_file(),
-        "repair never reached staging"
+        "repair never reached staging after {elapsed:?}"
     );
     let cancel = crate::dispatch::dispatch(
         &state,

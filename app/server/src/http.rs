@@ -414,6 +414,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn csp_route_enforces_origin_and_body_limit() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
         let server = spawn_test_server(build_router(AppState::new(), None)).await;
         let url = format!("{}/api/internal/csp-violation", server.base_url);
         let statuses = tokio::task::spawn_blocking(move || {
@@ -423,9 +425,31 @@ mod tests {
                     .header("origin", origin).header("content-type", "application/json")
                     .send(payload).unwrap().status().as_u16()
             };
-            [post("https://evil.example", body), post("http://localhost", body), post("http://localhost", &"x".repeat(8193))]
+            let at_limit = format!("{body}{}", " ".repeat(8192 - body.len()));
+            [post("https://evil.example", body), post("http://localhost", body), post("http://localhost", &at_limit)]
         }).await.unwrap();
-        assert_eq!(statuses, [403, 204, 413]);
+        assert_eq!(statuses, [403, 204, 204]);
+
+        // Send headers and body together while reading the response. A write
+        // interrupted by the server closing is acceptable only with a real 413.
+        let address = server.base_url.strip_prefix("http://").unwrap();
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let request = format!("POST /api/internal/csp-violation HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nContent-Type: application/json\r\nContent-Length: 8193\r\nConnection: close\r\n\r\n{}", "x".repeat(8193));
+        let mut status = String::new();
+        let (written, received) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                write.write_all(request.as_bytes()),
+                reader.read_line(&mut status)
+            )
+        })
+        .await
+        .expect("server must respond to the oversized body");
+        assert!(
+            received.is_ok() && status.starts_with("HTTP/1.1 413 "),
+            "status={status:?}, write={written:?}, read={received:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
