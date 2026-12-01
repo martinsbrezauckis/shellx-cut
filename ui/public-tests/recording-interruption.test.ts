@@ -98,8 +98,49 @@ assert.equal(
   recoverOutcome({ ok: false, error: { message: 'nothing can be recovered from this recording', suggested_action: 'dismiss the notice with screen_record.pending_dismiss' } }),
   'Nothing can be recovered from this recording. Dismiss the notice with screen_record.pending_dismiss.',
 )
+assert.equal(
+  recoverOutcome({
+    ok: false,
+    error: {
+      message: 'nothing can be recovered from this recording',
+      cause: 'it stopped before the first part of the video was saved; unreadable camera file camera_bad.mp4 was kept at \\\\?\\C:\\rec\\camera\\camera_bad.mp4',
+      suggested_action: 'dismiss the notice with screen_record.pending_dismiss; the leftover files stay in files_folder',
+    },
+  }),
+  'Nothing can be recovered from this recording. It stopped before the first part of the video was saved; unreadable camera file camera_bad.mp4 was kept at C:\\rec\\camera\\camera_bad.mp4. Dismiss the notice with screen_record.pending_dismiss; the leftover files stay in files_folder.',
+)
 assert.match(recoverOutcome({ ok: true, result: { message: 'The recovered recording was added to the end of the timeline.', skipped_files: ['mic.wav is a link or not an ordinary file; it was not used'] } }),
   /added to the end of the timeline\. Some files were not used: mic\.wav/)
+assert.match(
+  recoverOutcome({
+    ok: true,
+    result: {
+      message: 'The recovered recording was added to the end of the timeline. Includes camera (not finalized): camera_refused.mp4.',
+      camera_files: [{ name: 'camera_refused.mp4', kind: 'camera (not finalized)', recovered: true, path: 'C:\\rec\\cap_1\\camera.recovered.mp4' }],
+    },
+  }),
+  /Includes camera \(not finalized\): camera_refused\.mp4\. Camera file kept at C:\\rec\\cap_1\\camera\.recovered\.mp4\./,
+)
+const camPending = pendingNotices({
+  recordings: [{
+    capture_id: 'cap_cam',
+    situation: 'failed',
+    can_recover: true,
+    files_folder: 'C:\\rec\\cap_cam',
+    message: 'A recording stopped with an error. Includes camera (not finalized): cam.mp4.',
+    camera_files: [{ name: 'cam.mp4', kind: 'camera (not finalized)', readable: true }],
+  }],
+})
+assert.match(camPending[0].message, /Includes camera \(not finalized\): cam\.mp4\. Camera files are kept in C:\\rec\\cap_cam\./)
+const camLocal = projectCaptureNotices({
+  captures: [{
+    capture_id: 'cap_local_cam',
+    state: 'interrupted',
+    recoverable: true,
+    camera_files: [{ name: 'cam_local.mp4', kind: 'camera (not finalized)', readable: true }],
+  }],
+}, new Set())
+assert.match(camLocal[0].message, /Includes camera \(not finalized\): cam_local\.mp4\./)
 
 function inventory(rows: Array<{ state: 'owner_ambiguous' | 'interrupted' | 'corrupt'; recoverable?: boolean; checkpoints?: number }>): CaptureRecoveryInventory {
   return {

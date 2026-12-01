@@ -65,6 +65,7 @@ pub(crate) mod polish_job;
 mod raw_copy_job;
 mod record_tool_alignment;
 mod recording_failure;
+mod recover_camera;
 pub(crate) mod recover_take;
 pub(crate) mod recovered_extent;
 pub(crate) mod render_cleanup;

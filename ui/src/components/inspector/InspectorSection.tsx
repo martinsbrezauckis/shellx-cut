@@ -25,7 +25,15 @@
 // Deps: ds/containers (Disclosure), ds/controls (IconButton), lib/availability.
 // Callers: panels/Inspector.
 
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
+
+/** Optional external store keeping Inspector section open states across per-clip remounts. */
+export interface InspectorSectionOpenStore {
+  getOpen: (sectionKey: string, defaultOpen: boolean) => boolean
+  setOpen: (sectionKey: string, open: boolean) => void
+}
+
+export const InspectorSectionOpenContext = createContext<InspectorSectionOpenStore | null>(null)
 import { Icon } from '../../icons'
 import { Disclosure } from '../../ds/containers'
 import { IconButton } from '../../ds/controls'
@@ -73,7 +81,13 @@ export default function InspectorSection({
   resetAvailability,
   children,
 }: InspectorSectionProps) {
-  const [open, setOpen] = useState(!defaultCollapsed)
+  const openStore = useContext(InspectorSectionOpenContext)
+  const [localOpen, setLocalOpen] = useState(!defaultCollapsed)
+  const open = openStore ? openStore.getOpen(sectionKey, !defaultCollapsed) : localOpen
+  const setOpen = (next: boolean) => {
+    if (openStore) openStore.setOpen(sectionKey, next)
+    else setLocalOpen(next)
+  }
   const resetAnswer = useControl('inspector-section-reset', { 'inspector.nothing-to-reset': atDefault })
 
   return (

@@ -9,6 +9,7 @@ import { handleUpdateCommand } from './updateCommand'
 import { handleKeymapCommand } from './keymapCommand'
 import { handleThemeCommand } from './themeCommand'
 import { handlePreviewModeCommand } from './previewModeCommand'
+import { handleFocusWindowCommand } from './focusWindowCommand'
 import { handleVoiceoverPlaybackCommand } from './voiceoverPlaybackCommand'
 import { alreadyApplied, pageRefusal, pageRefusals, uiCommandGateRefusal, type PageRefusal } from './uiCommandGate'
 
@@ -108,7 +109,7 @@ export function useUiCommandController({
       applied: boolean,
       requested: Record<string, unknown>,
       state: UiObservableState,
-      extra: Pick<UiCommandResult, 'surface' | 'selector' | 'error' | 'voiceover_playback' | 'changed' | 'keymap' | 'update'> = {},
+      extra: Omit<UiCommandResult, 'request_id' | 'verb' | 'applied' | 'requested' | 'state'> = {},
     ) => {
       events.answerUiCommand({
         request_id: command.request_id,
@@ -123,7 +124,7 @@ export function useUiCommandController({
       command: UiCommand,
       requested: Record<string, unknown>,
       error: PageRefusal,
-      extra: Pick<UiCommandResult, 'surface' | 'selector'> = {},
+      extra: Omit<UiCommandResult, 'request_id' | 'verb' | 'applied' | 'requested' | 'state' | 'error'> = {},
     ) => answer(command, false, requested, stateRef.current, { ...extra, error })
 
     const handle = async (command: UiCommand) => {
@@ -241,6 +242,10 @@ export function useUiCommandController({
         }
         case 'ui.preview': {
           await handlePreviewModeCommand({ command, before, stateRef, answer: (requested, state) => answer(command, true, requested, state), reject: (requested, error) => reject(command, requested, error) })
+          return
+        }
+        case 'ui.focus_window': {
+          await handleFocusWindowCommand({ args: command.args, stateRef, answer: (requested, state, extra) => answer(command, true, requested, state, extra), reject: (requested, error, extra) => reject(command, requested, error, extra) })
           return
         }
         case 'ui.open': {

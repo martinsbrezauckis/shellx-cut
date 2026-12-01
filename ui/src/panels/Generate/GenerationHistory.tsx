@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { sourceUrl, type GeneratedAssetRecord, type Project } from '../../lib/client'
-import { greyAnswer, ReasonLine, useControl } from '../../lib/availability'
+import { AvailabilityGroup, greyAnswer, ReasonLine, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
 import { Button, Checkbox } from '../../ds/controls'
 import { Disclosure } from '../../ds/containers'
+import { nextRowIndex } from '../../ds/containers/List'
 import { Dialog } from '../../ds/overlays'
 import { Loading } from '../../ds/feedback'
 import { releaseMediaElement } from '../../lib/mediaElementRelease'
-import GenerationTake, { type TakeFlags } from './GenerationTake'
+import GenerationTake from './GenerationTake'
 import { Hint } from '../../components/Hint'
 
 const releaseVideoRef = (node: HTMLVideoElement | null) => {
@@ -109,25 +110,97 @@ function CompareButton({ chosen, onOpen }: { chosen: number; onOpen: () => void 
   )
 }
 
+/** List-level Insert and Replace controls acting on the currently selected take. */
+function TakeSelectionActions({
+  selectedItem,
+  placing,
+  insertBlocked,
+  replaceNoVideo,
+  replaceLocked,
+  onInsert,
+  onReplace,
+}: {
+  selectedItem: GeneratedAssetRecord | null
+  placing: boolean
+  insertBlocked: boolean
+  replaceNoVideo: boolean
+  replaceLocked: boolean
+  onInsert: (record: GeneratedAssetRecord) => void
+  onReplace: (record: GeneratedAssetRecord) => void
+}) {
+  const unverified = !!selectedItem && selectedItem.integrity !== 'verified'
+  const insert = useControl('generated-insert', {
+    'generate.take-none': !selectedItem,
+    'generate.take-unverified': unverified,
+    'generate.take-busy': placing,
+    'generate.insert-needs-track': insertBlocked,
+  })
+  const replace = useControl('generated-replace', {
+    'generate.take-none': !selectedItem,
+    'generate.take-unverified': unverified,
+    'generate.take-busy': placing,
+    'selection.no-video-clip': replaceNoVideo,
+    'track.locked': replaceLocked,
+  })
+  return (
+    <AvailabilityGroup
+      id="generated-take-actions"
+      conditions={{
+        'generate.take-none': !selectedItem,
+        'generate.take-busy': placing,
+      }}
+      blocked="grey"
+      linePlace="end"
+    >
+      <div className="gen-history__bar" data-cut-generated-actions>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-cut-action="generated-insert"
+          data-cut-generated-insert={selectedItem?.asset_id ?? ''}
+          availability={insert}
+          tooltip="Insert the selected take at the playhead"
+          icon={<Icon name="plus" size={14} />}
+          onClick={() => { if (selectedItem && selectedItem.integrity === 'verified') onInsert(selectedItem) }}
+        >
+          Insert
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-cut-action="generated-replace"
+          data-cut-generated-replace={selectedItem?.asset_id ?? ''}
+          availability={replace}
+          tooltip="Replace the selected video clip with the selected take"
+          icon={<Icon name="reset" size={14} />}
+          onClick={() => { if (selectedItem && selectedItem.integrity === 'verified') onReplace(selectedItem) }}
+        >
+          Replace
+        </Button>
+      </div>
+    </AvailabilityGroup>
+  )
+}
+
 export default function GenerationHistory({
   items,
   loading,
   selectedReferences,
-  chosenAssetId,
+  selectedAssetId,
   placing,
   insertBlocked,
   replaceNoVideo,
   replaceLocked,
   onToggleReference,
   onPrepareVariation,
-  onChoose,
+  onSelectTake,
   onInsert,
   onReplace,
 }: {
   items: GeneratedAssetRecord[]
   loading: boolean
   selectedReferences: string[]
-  chosenAssetId: string | null
+  selectedAssetId: string | null
   /** A take is being placed on the timeline. */
   placing: boolean
   insertBlocked: boolean
@@ -135,22 +208,53 @@ export default function GenerationHistory({
   replaceLocked: boolean
   onToggleReference: (assetId: string) => void
   onPrepareVariation: (record: GeneratedAssetRecord) => void
-  onChoose: (record: GeneratedAssetRecord) => void
+  onSelectTake: (record: GeneratedAssetRecord | null) => void
   onInsert: (record: GeneratedAssetRecord) => void
   onReplace: (record: GeneratedAssetRecord) => void
 }) {
   const [compareIds, setCompareIds] = useState<string[]>([])
   const [compareOpen, setCompareOpen] = useState(false)
+  const [activeId, setActiveId] = useState<string | null>(selectedAssetId ?? items[0]?.asset_id ?? null)
+  const listRef = useRef<HTMLDivElement | null>(null)
   const compareItems = useMemo(
     () => compareIds.flatMap((id) => items.find((item) => item.asset_id === id) ?? []),
     [compareIds, items],
   )
   const compareFamily = compareItems[0]?.family_id ?? null
+  const selectedItem = useMemo(
+    () => (selectedAssetId ? items.find((item) => item.asset_id === selectedAssetId) ?? null : null),
+    [items, selectedAssetId],
+  )
 
   useEffect(() => {
     const available = new Set(items.filter((item) => item.integrity === 'verified').map((item) => item.asset_id))
     setCompareIds((current) => current.filter((id) => available.has(id)))
   }, [items])
+
+  useEffect(() => {
+    if (selectedAssetId && items.some((item) => item.asset_id === selectedAssetId)) {
+      setActiveId(selectedAssetId)
+      return
+    }
+    setActiveId((current) => (current && items.some((item) => item.asset_id === current) ? current : items[0]?.asset_id ?? null))
+  }, [items, selectedAssetId])
+
+  const effectiveActiveId = (activeId && items.some((item) => item.asset_id === activeId))
+    ? activeId
+    : (selectedItem?.asset_id ?? items[0]?.asset_id ?? null)
+
+  const handleRowKeyDown = (itemId: string, event: KeyboardEvent<HTMLElement>) => {
+    const current = items.findIndex((candidate) => candidate.asset_id === itemId)
+    if (current < 0) return
+    const nextIndex = nextRowIndex(items.length, current, event.key)
+    if (nextIndex < 0) return
+    event.preventDefault()
+    if (nextIndex === current) return
+    const nextItem = items[nextIndex]
+    setActiveId(nextItem.asset_id)
+    const rows = listRef.current ? Array.from(listRef.current.querySelectorAll<HTMLElement>('[data-cut-generated-asset]')) : []
+    rows[nextIndex]?.focus()
+  }
 
   const toggleCompare = (item: GeneratedAssetRecord) => {
     setCompareIds((current) => {
@@ -160,13 +264,7 @@ export default function GenerationHistory({
     })
   }
 
-  const flags: TakeFlags = {
-    placing,
-    insertBlocked,
-    replaceNoVideo,
-    replaceLocked,
-    referencesFull: selectedReferences.length >= MAX_REFERENCES,
-  }
+  const referencesFull = selectedReferences.length >= MAX_REFERENCES
 
   return (
     <section className="gen-history" data-cut-generate-history>
@@ -182,23 +280,38 @@ export default function GenerationHistory({
         <p className="gt-note" data-cut-generate-history-empty>No generated media in this project yet.</p>
       ) : (
         <>
-          <div className="gen-history__list">
+          {items.length > 0 && (
+            <TakeSelectionActions
+              selectedItem={selectedItem}
+              placing={placing}
+              insertBlocked={insertBlocked}
+              replaceNoVideo={replaceNoVideo}
+              replaceLocked={replaceLocked}
+              onInsert={onInsert}
+              onReplace={onReplace}
+            />
+          )}
+          <div ref={listRef} className="gen-history__list" role="listbox" aria-label="Generated takes">
             {items.map((item) => {
+              const isSelected = selectedAssetId === item.asset_id
               const isCompared = compareIds.includes(item.asset_id)
               const compareBlocked = !isCompared && (compareIds.length >= 2 || (!!compareFamily && compareFamily !== item.family_id))
               return (
                 <GenerationTake
                   key={item.asset_id}
                   item={item}
-                  isChosen={chosenAssetId === item.asset_id}
+                  isSelected={isSelected}
                   isReference={selectedReferences.includes(item.asset_id)}
                   isCompared={isCompared}
                   compareBlocked={compareBlocked}
-                  flags={flags}
+                  referencesFull={referencesFull}
+                  tabIndex={item.asset_id === effectiveActiveId ? 0 : -1}
+                  onSelect={({ toggle }) => {
+                    onSelectTake(toggle && isSelected ? null : item)
+                  }}
+                  onFocus={() => setActiveId(item.asset_id)}
+                  onKeyDown={(event) => handleRowKeyDown(item.asset_id, event)}
                   onToggleCompare={() => toggleCompare(item)}
-                  onChoose={() => onChoose(item)}
-                  onInsert={() => onInsert(item)}
-                  onReplace={() => onReplace(item)}
                   onToggleReference={() => onToggleReference(item.asset_id)}
                   onPrepareVariation={() => onPrepareVariation(item)}
                 />
@@ -237,9 +350,9 @@ export default function GenerationHistory({
                   size="sm"
                   data-cut-generated-choose={item.asset_id}
                   icon={<Icon name="check" size={14} />}
-                  onClick={() => { onChoose(item); setCompareOpen(false) }}
+                  onClick={() => { onSelectTake(item); setCompareOpen(false) }}
                 >
-                  Choose this take
+                  Select this take
                 </Button>
               </div>
             </article>

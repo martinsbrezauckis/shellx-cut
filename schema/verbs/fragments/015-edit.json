@@ -166,7 +166,7 @@
     {
       "name": "edit.matte",
       "domain": "edit",
-      "description": "AI BACKGROUND REMOVAL/REPLACE on a media clip — a straight-alpha subject cutout WITHOUT a green screen for talking-head workflows. Stores a per-clip MATTE intent; the alpha is baked by the matting sidecar (RVM by default — portable, automatic, license-clean as a user-side runtime) and cached content-addressed by the source. mode 'remove' (default) DROPS the background to reveal the track BELOW — OVERLAY clips ONLY (refused on the base track: nothing under the canvas to reveal; put the subject on a video track ABOVE the background). mode 'replace' fills behind the subject with bg (a solid color or an asset) and is allowed on any video clip. model 'rvm' (default) | 'matanyone' (opt-in, NVIDIA + non-commercial, user-fetched). quality 'good' (default, native edges) | 'fast' (coarser, quicker). enabled:false CLEARS the matte. Matte routes the timeline to the SOFTWARE renderer (baked-alpha alphamerge composite). Media clips on video tracks only (audio/captions have no pixels).",
+      "description": "AI BACKGROUND REMOVAL/REPLACE on a media clip — a straight-alpha subject cutout WITHOUT a green screen for talking-head workflows. Stores a per-clip MATTE intent; the alpha is baked by the matting sidecar (RVM by default — portable and automatic, with upstream code under GPL-3.0) and cached content-addressed by the source. mode 'remove' (default) DROPS the background to reveal the track BELOW — OVERLAY clips ONLY (refused on the base track: nothing under the canvas to reveal; put the subject on a video track ABOVE the background). mode 'replace' fills behind the subject with bg (a solid color or an asset) and is allowed on any video clip. model 'rvm' (default) | 'matanyone' (opt-in, NVIDIA + non-commercial, user-fetched). quality 'good' (default, native edges) | 'fast' (coarser, quicker). enabled:false CLEARS the matte. Matte routes the timeline to the SOFTWARE renderer (baked-alpha alphamerge composite). Media clips on video tracks only (audio/captions have no pixels).",
       "args": {
         "type": "object",
         "required": [
@@ -192,7 +192,7 @@
               "rvm",
               "matanyone"
             ],
-            "description": "Matting model. Default rvm (portable, automatic, license-clean). matanyone = opt-in NVIDIA + non-commercial upgrade."
+            "description": "Matting model. Default rvm (portable, automatic; upstream code under GPL-3.0). matanyone = opt-in NVIDIA + non-commercial upgrade."
           },
           "quality": {
             "type": "string",

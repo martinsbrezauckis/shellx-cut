@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-focus-main-window"
+description = "Allows the selected main window to ask the system to bring it to the front."
+commands.allow = ["focus_main_window"]

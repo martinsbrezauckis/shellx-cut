@@ -8,6 +8,7 @@ import { Select, TextField } from '../../ds/inputs'
 import { useControl } from '../../lib/availability'
 import { humanFailureMessage, humanFailureReason } from '../../lib/userActionFeedback'
 import type { RecipeDryRun, RecipeGate, RecipeManifest, RecipeParam, RecipeReport } from '../../lib/client'
+import type { TimelineClipOption } from './model'
 
 /** A gate as a compact line ("lufs · cut_on_word"); null when there is none. Only shown inside Details. */
 export function gateLabel(gate: RecipeGate | null | undefined): string | null {
@@ -91,15 +92,23 @@ export function stageTitle(stage: { id?: string; verb?: string; rationale?: stri
 export interface AssetOption { id: string; name: string; transcribed: boolean }
 
 /** One parameter input, rendered from its manifest summary: a list for an enum, the project's clips for `asset`
- * (with [Import media] when there are none), else text. A required empty field is marked. */
-export function RecipeParamField({ param, value, running, onChange, assetOptions }: {
+ * (with [Import media] when there are none), timeline clips for `clip` (greyed when empty), else text. */
+export function RecipeParamField({ param, value, running, onChange, assetOptions, clipOptions = [], hasProject = true }: {
   param: RecipeParam
   value: string
   running: boolean
   onChange: (v: string) => void
   assetOptions: AssetOption[]
+  clipOptions?: TimelineClipOption[]
+  hasProject?: boolean
 }) {
-  const answer = useControl('recipe-param', { 'operation.running': running })
+  const isClip = param.name === 'clip' && !(param.enum && param.enum.length > 0)
+  const answer = useControl(
+    isClip ? 'recipe-param-clip' : 'recipe-param',
+    isClip
+      ? { 'project.none': !hasProject, 'drawers.timeline-empty': clipOptions.length === 0, 'operation.running': running }
+      : { 'operation.running': running },
+  )
   const label = paramLabel(param.name)
   const empty = param.required && !value.trim()
   const hint = param.description ? <span className="rc-param-hint">{param.description}</span> : null
@@ -138,6 +147,26 @@ export function RecipeParamField({ param, value, running, onChange, assetOptions
         <Select
           aria-label={label} data-cut-recipe-param-input={param.name} value={value} availability={answer}
           options={assetOptions.map((o) => ({ value: o.id, label: `${o.name}${o.transcribed ? '' : ' — not transcribed yet'}` }))}
+          onChange={(v) => onChange(v)}
+        />
+        {hint}
+      </div>
+    )
+  }
+  if (isClip) {
+    const allowsFreeText = param.type === 'string'
+    return (
+      <div className="dr-field" data-cut-recipe-param={param.name}>
+        {title}
+        <Select
+          aria-label={label}
+          data-cut-recipe-param-input={param.name}
+          value={value}
+          valueLabel={allowsFreeText && value ? value : undefined}
+          placeholder="Choose a clip"
+          availability={answer}
+          reasonPlace="inline"
+          options={clipOptions.map((o) => ({ value: o.id, label: o.label }))}
           onChange={(v) => onChange(v)}
         />
         {hint}

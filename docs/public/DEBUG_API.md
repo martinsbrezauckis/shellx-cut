@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
+<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.201 source; v0.6.201 is the latest published release.
+This reference describes the Debug API in v0.6.202 source; v0.6.202 is the latest published release.
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -131,7 +131,7 @@ All verbs go through one route; the rest are read-side support surfaces.
 | `/api/verb/{name}` | POST | dispatch any of the schema's verbs; body = args JSON; returns the envelope `{ok, result?, op_ids?, project_revision?, warnings?[], error?{code,message,cause,…}}` |
 | `/api/state` | GET | current project/timeline state snapshot |
 | `/api/verbs` | GET | the live verb registry (generated from `schema/verbs.json`) |
-| `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or canceled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
+| `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` may carry a human-facing `display_name`; `kind` remains the stable job filter. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or canceled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
 | `/api/frame?at_ms=[&h=][&compose=1]` | GET | bounded composited/scrub JPEG at a timeline position — `h` defaults to 540 and may not exceed 2160; derived width and pixels are capped at 4K UHD. Use `export.frame` for an explicit full-resolution still. |
 | `/api/agent` | GET | `shellx-cut/agent-docs/2`: machine-readable API/docs discovery, exact running executable, MCP proxy/standalone metadata, copyable client config, and self-test contract |
 | `/api/agent-doc/*path` | GET | serves the agent docs (e.g. `skill/shellx-cut/SKILL.md`) over HTTP for installed-app onboarding |
@@ -412,7 +412,7 @@ have not stopped after the wait, the change is refused with `job_cancel_pending`
 the jobs were already canceled and are stopping, the project stays open, and a
 retry completes the change once they have stopped. File-writing
 verbs are fenced to the project/export directories (schema the output-fencing contract).
-`JobRecord.state` remains compatible (`queued`, `running`, `done`, `failed`).
+`JobRecord.state` remains compatible (`queued`, `running`, `done`, `failed`). An optional `display_name` is a human label; `kind` remains the stable filter.
 Active records also retain the latest optional human-readable `message` reported
 by the worker, so `jobs.status`/`jobs.list` can restore a current phase after a
 reload without waiting for another event. Older queued or persisted records may
@@ -535,7 +535,7 @@ leaves all other plugins disabled until separately approved.
 
 ## Confirmed UI control
 
-With the app window open, `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` requires the app window.
+With the app window open, `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` and `ui.focus_window` require the app window.
 
 `ui.open`, `ui.playhead`, `ui.select`, `ui.highlight`, and `ui.preview` are correlated
 request/response operations, not fire-and-forget notifications. Success means
@@ -593,6 +593,15 @@ refusals of `ui.keymap` and `ui.update` carry `cause` and `suggested_action`:
   installs an update: changing Settings > Storage & privacy > Check for app
   updates automatically and pressing Install & restart in About stay the
   person's actions.
+- `ui.focus_window {}` asks the ShellX Cut desktop app window to come to the
+  front (un-minimize, show, focus) and reads back whether it became visible and
+  focused (`window:"desktop"`). It never moves, resizes, or closes anything, and
+  refuses headless or in a browser tab. When focused in front it returns
+  `ok:true` with `in_front:true`; when the system keeps another window in focus
+  it requests user attention and returns `ok:false` with `in_front:false`,
+  whether attention was requested, and a plain `reason`. When window state
+  cannot be read, `focused`, `visible`, and `minimized` are `null`. Success also
+  requires fresh visibility confirming it is visible and not known to be covered.
 
 The `ui.open.panel` enum from `GET /api/verbs` is generated from one typed UI
 surface registry. It covers editor panels, workspaces, left/right/Review tabs,
@@ -1126,8 +1135,10 @@ curl -sS http://127.0.0.1:6161/api/verb/screen_record.recovery_status \
 `owner_ambiguous` in that read means only that the capture has no sealed result yet;
 the read does not check the recording process. Opening the project seals a capture
 whose recording process is gone (and a capture left behind by a failed Stop in the
-same process). Each row also reports `recoverable`: whether a clip can be made from
-its files that was not already added to the timeline.
+same process). Each row also reports `recoverable` (whether a clip can be made from
+its files that was not already added to the timeline) and optional `camera_files`
+(basenames of unsealed camera files kept beside the take. A camera file is listed as a recovery candidate when its saved check or a bounded container scan passes; Recover verifies playable video before placing it. Such a file is marked
+`"camera (not finalized)"` with `readable:true`, a preliminary candidate flag until recovery succeeds; any other file is `"unreadable"`).
 
 A recording is never lost silently:
 
@@ -1163,8 +1174,13 @@ A recording is never lost silently:
   (their difference) and `recorded_longer_unknown`; its `message` says the same
   ("Recovered 15 s of about 20 s. The last 5 s were not saved before the recording
   stopped."). Sound recorded after the saved picture is placed right after it, from
-  the same files, and `sound_after_picture` is true.
+  the same files, and `sound_after_picture` is true. Unsealed camera files kept
+  after a refused camera finalization or failed Stop are listed in `camera_files`
+  (`camera_recovered` is true when a `"camera (not finalized)"` file was placed on
+  its own track. Recover uses the last complete fragment of a fragmented camera file, or a complete unfragmented file, and fully verifies the result before placing it. Unreadable
+  camera files are never placed on the timeline and are named with their path).
 - `screen_record.pending` rows with saved checkpoints awaiting preparation report `recovered_extent_state:"not_measured"`, a message saying the saved amount is not measured yet, and no duration fields. Once measured they report `recovered_extent_state:"measured"` and say, in `message`, how much can be recovered of what was recorded, with `recovered_ms`, `recorded_ms_at_least` and `recorded_longer_unknown` (the numbers `screen_record.recover` reports; `ui.state.notices` carries the state and numbers too).
+- `screen_record.recover` returns `nothing_recoverable` when no playable recording media exists; dismiss the notice. `not_found` means the capture is not in the open project; open its project and retry.
 - `screen_record.pending_dismiss{capture_id}` forgets a notice and keeps the files.
 - Opening a project with an interrupted recording (or starting a recording)
   launches a visible `recording_recovery` job ("Preparing interrupted

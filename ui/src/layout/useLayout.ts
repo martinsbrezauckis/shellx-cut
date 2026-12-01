@@ -3,7 +3,7 @@
 // localStorage persistence ("Persist sizes to localStorage"):
 //   txFrac        left-sidebar share of the upper split  (default 0.40)
 //   tlH           timeline height in px                  (default 280, min 160)
-//   railW         review-rail width in px                (340 default, 280–480)
+//   railW         review-rail width in px                (345 default, 345–480)
 //   railCollapsed right review rail hidden (`\` or its collapse button)
 //   railPinned    right rail consumes layout width instead of floating as a
 //                 contextual overlay
@@ -73,7 +73,7 @@ export interface LayoutState {
 // we keep the same key (defensive merge below tolerates either shape).
 const KEY = 'cut.layout.v1'
 
-/** defaults: 40/60 split · timeline 280px · rail 340px · left sidebar on the
+/** defaults: 40/60 split · timeline 280px · rail 345px · left sidebar on the
  *  Projects tab. A fresh user should see where work is created/reopened before
  *  encountering project-local Assets or Transcript surfaces.
  *
@@ -87,7 +87,7 @@ const KEY = 'cut.layout.v1'
 export const LAYOUT_DEFAULTS: LayoutState = {
   txFrac: 0.4,
   tlH: 280,
-  railW: 340,
+  railW: 345,
   railCollapsed: true,
   railPinned: false,
   leftCollapsed: false,
@@ -101,7 +101,7 @@ export const LAYOUT_DEFAULTS: LayoutState = {
 export const LAYOUT_BOUNDS = {
   txFrac: [0.15, 0.85],
   tlH: [160, 4000], // upper bound is the 60%-of-column clamp at drag time
-  railW: [280, 480],
+  railW: [345, 480],
 } as const
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))

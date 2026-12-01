@@ -147,10 +147,12 @@ fn the_card_is_one_named_tool_with_its_source_and_its_users() {
         card.details["fetch_action"]["args"],
         serde_json::json!({"tool": "vc-runtime"})
     );
-    assert!(card.details["about"]
-        .as_str()
-        .unwrap()
-        .contains(LICENSE_URL));
+    let about = card.details["about"].as_str().unwrap();
+    assert!(about.contains("Windows asks for administrator permission"));
+    assert!(!about.contains(LICENSE_NAME));
+    assert!(!about.contains(LICENSE_URL));
+    assert_eq!(card.details["license_name"], LICENSE_NAME);
+    assert_eq!(card.details["license_url"], LICENSE_URL);
     assert!(card.hint.unwrap().contains(OFFICIAL_PAGE));
 
     let installed = Status {

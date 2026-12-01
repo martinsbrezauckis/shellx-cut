@@ -159,7 +159,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   const jobsChipTitle = jobList.length === 0
     ? 'no running jobs'
     : [
-        ...jobList.slice(0, 4).map((j) => `${activeJobLabel(j.kind)} · ${activeJobProgress(j)} (${j.job_id})`),
+        ...jobList.slice(0, 4).map((j) => `${j.display_name || activeJobLabel(j.kind)} · ${activeJobProgress(j)} (${j.job_id})`),
         ...(jobList.length > 4 ? [`+${jobList.length - 4} more running jobs`] : []),
       ].join('\n')
   const projectKey = project
@@ -741,7 +741,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
           {jobList.length === 0
             ? 'idle'
             : jobList.length === 1
-              ? `${activeJobLabel(jobList[0].kind)} · ${activeJobProgress(jobList[0])}`
+              ? `${jobList[0].display_name || activeJobLabel(jobList[0].kind)} · ${activeJobProgress(jobList[0])}`
               : `${jobList.length} jobs ${Math.round((jobList.reduce((s, j) => s + j.progress, 0) / jobList.length) * 100)}%`}
         </span>
       </Hint>

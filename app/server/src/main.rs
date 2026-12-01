@@ -149,6 +149,7 @@ fn main() {
 }
 fn run_main() -> anyhow::Result<()> {
     ui_bridge::initialize_desktop_identity();
+    desktop_port::initialize();
     // Prevent Python sidecars from writing `__pycache__` into signed bundles.
     // Keep this synchronous guard ahead of command parsing, child-environment
     // admission, and construction of the Tokio worker runtime.
@@ -279,15 +280,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 anyhow::bail!(reason);
             }
             let router = http::build_router(state.clone(), dist);
-            let listener = desktop_port::bind(&addr).await?;
-            // Publish the actual bound address (resolves :0 or a fallback port).
-            // Discovery is cleared on shutdown and checked for liveness after a crash.
-            let bound = listener
-                .local_addr()
-                .map(|a| a.to_string())
-                .unwrap_or_else(|_| addr.clone());
+            let (listener, bound) = desktop_port::bind(&addr).await?;
+            state.set_addr(&bound).await;
             let shutdown = server_shutdown::wait_for_server_shutdown(state.clone());
             httpc::write_discovery(&bound);
+            desktop_port::report_bound(&bound, httpc::instance_id());
             tracing::info!("cutd listening on http://{bound}/ (POST /api/verb/{{name}})");
             let startup_doctor = startup_tasks::spawn_post_ui_doctor(state.clone());
             drop(output_paths::spawn_folder_watch(state.events.clone()));

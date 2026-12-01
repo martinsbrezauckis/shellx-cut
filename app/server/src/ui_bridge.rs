@@ -194,13 +194,11 @@ impl UiBridge {
                 .then(|| msg.get("verb").and_then(Value::as_str))
                 .flatten();
             let client_id = g
-                .selected_client(command == Some("ui.update"))
-                .ok_or_else(|| {
-                    if command == Some("ui.update") {
-                        no_desktop_client()
-                    } else {
-                        no_ui_client()
-                    }
+                .selected_client(matches!(command, Some("ui.update" | "ui.focus_window")))
+                .ok_or_else(|| match command {
+                    Some("ui.update") => no_desktop_client(),
+                    Some("ui.focus_window") => routing::no_desktop_for_focus(g.clients.is_empty()),
+                    _ => no_ui_client(),
                 })?;
             let sender = g.clients.get(&client_id).ok_or_else(no_ui_client)?.clone();
             let request_type = msg.get("type").and_then(Value::as_str).unwrap_or_default();

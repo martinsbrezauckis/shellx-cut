@@ -107,18 +107,20 @@ const render = (c: DoctorCard, os: string, arch: string) =>
   }
 }
 
-// A Mac without ffmpeg: Download first, with the full consent beside it, the
-// one-sentence limitation, then the other ways (Homebrew, Choose ffmpeg).
+// A Mac without ffmpeg: Download first, with the separate-licence note beside it,
+// the one-sentence limitation, then the other ways (Homebrew, Choose ffmpeg).
 const missing = card('missing', siliconGuide)
 assert.equal(hasFetchAction(missing, 'macos', 'aarch64'), true)
 assert.equal(ffmpegDownloadOffer(missing)?.publisher, 'Martin Riedl')
 assert.equal(needsManualFfmpegSetup(missing), true, 'Homebrew stays available beside the download')
 const mac = render(missing, 'macos', 'aarch64')
 assert.match(mac, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download</)
-assert.match(mac, /data-cut-ffmpeg-consent-text/)
-for (const needle of ['Martin Riedl', 'ffmpeg.martin-riedl.de', '9.0.2', '57 MB', 'GNU GPL version 3', 'https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz']) {
-  assert.ok(mac.includes(needle), `consent shows ${needle}`)
-}
+assert.match(mac, /data-cut-ffmpeg-licence-text/)
+assert.match(
+  mac,
+  /FFmpeg has a separate licence: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*data-cut-ffmpeg-licence-link[^>]*>GNU GPL version 3<\/a>\./,
+)
+assert.doesNotMatch(mac, />[^<]*(agreement|consent)[^<]*</i)
 assert.match(mac, /data-cut-ffmpeg-consent-limitation[^>]*>This build cannot stabilize video/)
 assert.match(mac, /data-cut-ffmpeg-setup-other[^>]*>Other ways</)
 assert.match(mac, /\/opt\/homebrew\/bin\/brew install ffmpeg-full/)
@@ -131,7 +133,7 @@ const degraded = card('degraded', siliconGuide)
 assert.equal(hasFetchAction(degraded, 'macos', 'aarch64'), false)
 assert.doesNotMatch(render(degraded, 'macos', 'aarch64'), /data-cut-env-download/)
 
-// Windows and Linux: the same standard — publisher and licence beside Download.
+// Windows and Linux: the same standard — separate-licence link beside Download.
 for (const [os, system, size] of [['windows', 'Windows', '205'], ['linux', 'Linux', '160']] as const) {
   const offer: FfmpegDownloadOffer = {
     ...riedl,
@@ -146,8 +148,12 @@ for (const [os, system, size] of [['windows', 'Windows', '205'], ['linux', 'Linu
   const guide: FfmpegSetupGuide = { ...siliconGuide, steps: [], commands: [], download: offer }
   const html = render(card('missing', guide), os, 'x86_64')
   assert.match(html, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download</, os)
-  assert.ok(html.includes('FFmpeg-Builds'), `${os} names the publisher`)
-  assert.ok(html.includes('GNU GPL version 3'), `${os} names the licence`)
+  assert.match(
+    html,
+    /FFmpeg has a separate licence: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*>GNU GPL version 3<\/a>\./,
+    `${os} names the licence as a link`,
+  )
+  assert.doesNotMatch(html, />[^<]*(agreement|consent)[^<]*</i, `${os} has no consent wording`)
   assert.doesNotMatch(html, /data-cut-ffmpeg-setup=/, `${os} has no other-ways block`)
   // A complete build may be downloaded again over a degraded one.
   assert.equal(hasFetchAction(card('degraded', guide), os, 'x86_64'), true)

@@ -142,7 +142,7 @@ console.log('PASS active jobs use human labels and truthful queued/running progr
   for (const file of rustFiles) {
     if (/(^|[\\/])tests?([\\/]|\.rs$)|_tests?\.rs$/.test(file.slice(serverRoot.length))) continue
     const text = withoutTestModules(readFileSync(file, 'utf8'))
-    for (const call of text.matchAll(/\.create(?:_durable|_with_retry)?\(\s*(?:"([^"]+)"|([A-Z][A-Z_]*))/g)) {
+    for (const call of text.matchAll(/\.create(?:_durable|_with_retry|_with_display_name)?\(\s*(?:"([^"]+)"|([A-Z][A-Z_]*))/g)) {
       const kind = call[1] ?? text.match(new RegExp(`const ${call[2]}: &str = "([^"]+)"`))?.[1]
       assert.ok(kind, `the job kind constant ${call[2]} in ${file} resolves to a literal`)
       engineKinds.add(kind)

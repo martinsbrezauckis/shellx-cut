@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Button, Segmented } from '../../ds/controls'
 import { Disclosure } from '../../ds/containers'
 import { EmptyState, Notice } from '../../ds/feedback'
-import { Select, TextField } from '../../ds/inputs'
+import { Select, TextField, KeybindingField } from '../../ds/inputs'
 import { greyAnswer, useControl } from '../../lib/availability'
 import {
   KEY_ACTIONS,
@@ -58,7 +58,6 @@ const shortcutViewMemory: {
 
 export default function KeymapEditor() {
   const rootRef = useRef<HTMLElement>(null)
-  const [capturing, setCapturing] = useState<string | null>(null)
   const [notice, setNotice] = useState<KeymapNotice | null>(null)
   const [expanded, setExpanded] = useState(shortcutViewMemory.expanded)
   const [query, setQuery] = useState(shortcutViewMemory.query)
@@ -76,75 +75,15 @@ export default function KeymapEditor() {
     Object.assign(shortcutViewMemory, { expanded, query, group, filter })
   }, [expanded, filter, group, query])
 
-  useEffect(() => {
-    if (!capturing) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return
-      const button = event.target instanceof Element ? event.target.closest('button') : null
-      const row = button?.closest('[data-cut-keymap-row]')
-      if (row && rootRef.current?.contains(row) && row.getAttribute('data-cut-keymap-row') === capturing) return
-      setCapturing(null)
-      setNotice(null)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Tab') {
-        setCapturing(null)
-        setNotice(null)
-        return
-      }
-      event.preventDefault()
-      event.stopPropagation()
-      if (event.key === 'Escape') {
-        setCapturing(null)
-        setNotice({ tone: 'info', text: 'Shortcut change canceled.' })
-        return
-      }
-      const binding = bindingFromEvent(event)
-      if (!binding) {
-        if (event.key === 'Enter') setNotice({ tone: 'warning', text: 'Enter is reserved. Choose another key.' })
-        return
-      }
-      const conflicts = conflictsFor(binding, capturing)
-      if (conflicts.length > 0) {
-        setNotice({
-          tone: 'warning',
-          text: `${displayBinding(binding)} is already used by ${conflicts[0].label}. Choose another key or reset that command first.`,
-        })
-        return
-      }
-      const action = KEY_ACTIONS.find((candidate) => candidate.id === capturing)
-      if (!setBinding(capturing, binding)) {
-        setNotice({ tone: 'warning', text: 'That shortcut could not be saved. Choose another key.' })
-        return
-      }
-      setNotice({
-        tone: 'info',
-        text: `${action?.label ?? 'Shortcut'} changed to ${displayBinding(binding)}.`,
-      })
-      setCapturing(null)
-      if (filter === 'conflicts') setFilter('all')
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKey, true)
-    }
-  }, [capturing, filter])
   const rows = buildShortcutSettingsRows(getBinding, isRemapped)
   const counts = shortcutSettingsCounts(rows)
   const visibleRows = filterShortcutSettingsRows(rows, query, group, filter)
   const resetAllControl = useControl('keymap-reset-all', { 'settings.keymap-unchanged': counts.changed === 0 })
   const showAll = () => {
-    cancelCapture()
+    setNotice(null)
     setQuery('')
     setGroup('all')
     setFilter('all')
-  }
-  const cancelCapture = () => {
-    if (!capturing) return
-    setCapturing(null)
-    setNotice(null)
   }
   const resetOne = (event: MouseEvent<HTMLButtonElement>, id: string) => {
     const bindingButton = event.currentTarget.parentElement?.querySelector<HTMLElement>('[data-cut-keymap-bind]')
@@ -163,7 +102,6 @@ export default function KeymapEditor() {
       setNotice({ tone: 'warning', text: 'Shortcuts could not be saved. Check storage and try again.' })
       return
     }
-    setCapturing(null)
     setFilter('all')
     setNotice({ tone: 'info', text: 'All custom shortcuts restored to their defaults.' })
     requestAnimationFrame(() => {
@@ -212,7 +150,7 @@ export default function KeymapEditor() {
           <KeymapProfileTransfer
             onInfo={(text) => setNotice({ tone: 'info', text })}
             onWarning={(text) => setNotice({ tone: 'warning', text })}
-            onBegin={cancelCapture}
+            onBegin={() => setNotice(null)}
           />
 
           <div className="env-keymap-toolbar">
@@ -222,7 +160,6 @@ export default function KeymapEditor() {
               value={query}
               placeholder="Name or shortcut"
               data-cut-keymap-search
-              onFocus={cancelCapture}
               onChange={(event) => setQuery(event.currentTarget.value)}
               onClear={() => setQuery('')}
             />
@@ -231,7 +168,6 @@ export default function KeymapEditor() {
               value={group}
               options={SHORTCUT_GROUPS.map((option) => ({ value: option.value, label: option.label }))}
               data-cut-keymap-group
-              onFocus={cancelCapture}
               onChange={(value) => setGroup(value)}
             />
           </div>
@@ -243,7 +179,7 @@ export default function KeymapEditor() {
             className="env-keymap-filters"
             value={filter}
             onChange={(value) => {
-              cancelCapture()
+              setNotice(null)
               setFilter(value as ShortcutFilter)
             }}
             options={FILTERS.map((option) => {
@@ -285,30 +221,52 @@ export default function KeymapEditor() {
                 </span>
                 {row.editable ? (
                   <>
-                    <Button
-                      size="sm"
+                    <KeybindingField
                       className={`env-keymap-key${row.changed ? ' env-keymap-key--remapped' : ''}`}
-                      pressed={capturing === row.id}
+                      value={row.binding}
+                      fromEvent={bindingFromEvent}
+                      format={displayBinding}
+                      emptyLabel="Unassigned"
+                      capturePrompt="Press a key…"
+                      conflictMode="refuse"
+                      findConflicts={(binding) => conflictsFor(binding, row.id)}
+                      onClick={() => setNotice(null)}
+                      onChange={(binding) => {
+                        if (!setBinding(row.id, binding)) {
+                          setNotice({ tone: 'warning', text: 'That shortcut could not be saved. Choose another key.' })
+                          return
+                        }
+                        setNotice({
+                          tone: 'info',
+                          text: `${row.label} changed to ${displayBinding(binding)}.`,
+                        })
+                        if (filter === 'conflicts') setFilter('all')
+                      }}
+                      onReject={(key) => {
+                        if (key === 'Enter') setNotice({ tone: 'warning', text: 'Enter is reserved. Choose another key.' })
+                      }}
+                      onConflict={(binding, conflicts) => {
+                        setNotice({
+                          tone: 'warning',
+                          text: `${displayBinding(binding)} is already used by ${conflicts[0].label}. Choose another key or reset that command first.`,
+                        })
+                      }}
+                      onCancel={(reason) => {
+                        setNotice(reason === 'escape' ? { tone: 'info', text: 'Shortcut change canceled.' } : null)
+                      }}
                       data-cut-keymap-bind={row.id}
                       aria-describedby="cut-keymap-help"
-                      aria-label={`${row.label}: ${capturing === row.id ? 'press a replacement shortcut' : row.displayBinding}`}
-                      onClick={() => {
-                        setNotice(null)
-                        setCapturing(capturing === row.id ? null : row.id)
-                      }}
-                    >
-                      {capturing === row.id ? 'Press a key…' : row.displayBinding}
-                    </Button>
+                      aria-label={`${row.label}: ${row.displayBinding}`}
+                    />
                     {/* Clear and Reset are drawn only when they can act; their columns stay reserved. */}
-                    {row.binding && capturing !== row.id ? (
+                    {row.binding ? (
                       <Button size="sm" variant="quiet" className="env-keymap-clear" data-cut-keymap-unbind={row.id}
                         tooltip="Remove this shortcut." aria-label={`Clear ${row.label}`} onClick={() => {
-                          setCapturing(null)
                           if (setBinding(row.id, '')) setNotice({ tone: 'info', text: `${row.label} shortcut cleared.` })
                           else setNotice({ tone: 'warning', text: 'That shortcut could not be saved.' })
                         }}>Clear</Button>
                     ) : <span className="env-keymap-slot" aria-hidden="true" />}
-                    {row.changed && capturing !== row.id ? (
+                    {row.changed ? (
                       <Button
                         size="sm"
                         variant="quiet"

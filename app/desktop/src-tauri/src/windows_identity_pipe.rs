@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const PIPE_ENV: &str = "SHELLX_CUT_DESKTOP_RELAY_PIPE";
+const PORT_PIPE_ENV: &str = "SHELLX_CUT_DESKTOP_PORT_PIPE";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(test)]
 static TEST_READER_DURING_SPAWN: std::sync::atomic::AtomicUsize =
@@ -136,7 +137,7 @@ fn command_line(command: &Command) -> io::Result<Vec<u16>> {
     Ok(line)
 }
 
-fn environment(command: &Command, pipe: HANDLE) -> io::Result<Vec<u16>> {
+fn environment(command: &Command, pipe: HANDLE, port_pipe: Option<HANDLE>) -> io::Result<Vec<u16>> {
     let mut values = BTreeMap::<String, (OsString, OsString)>::new();
     for (key, value) in std::env::vars_os() {
         values.insert(key.to_string_lossy().to_uppercase(), (key, value));
@@ -154,6 +155,17 @@ fn environment(command: &Command, pipe: HANDLE) -> io::Result<Vec<u16>> {
         PIPE_ENV.into(),
         (PIPE_ENV.into(), (pipe as usize).to_string().into()),
     );
+    if let Some(port_handle) = port_pipe {
+        values.insert(
+            PORT_PIPE_ENV.into(),
+            (
+                PORT_PIPE_ENV.into(),
+                (port_handle as usize).to_string().into(),
+            ),
+        );
+    } else {
+        values.remove(PORT_PIPE_ENV);
+    }
     let mut block = Vec::new();
     for (_, (key, value)) in values {
         let mut entry: Vec<u16> = key.encode_wide().collect();
@@ -267,8 +279,9 @@ impl Drop for InheritedHandles {
 }
 
 /// The child receives only the pipe read end and its three explicit standard handles.
+#[allow(dead_code)]
 pub fn spawn(command: &mut Command, identity: &str, stderr: Option<&File>) -> io::Result<Child> {
-    let (mut child, mut writer) = spawn_with_writer(command, stderr)?;
+    let (mut child, mut writer, _) = spawn_with_writer(command, stderr, false)?;
     if let Err(error) = writer.write_all(identity.as_bytes()) {
         let _ = child.kill();
         let _ = child.wait();
@@ -278,6 +291,24 @@ pub fn spawn(command: &mut Command, identity: &str, stderr: Option<&File>) -> io
     Ok(child)
 }
 
+pub(crate) fn spawn_with_port_pipe(
+    command: &mut Command,
+    identity: &str,
+    stderr: Option<&File>,
+) -> io::Result<(Child, io::PipeReader)> {
+    let (mut child, mut writer, port_reader) = spawn_with_writer(command, stderr, true)?;
+    if let Err(error) = writer.write_all(identity.as_bytes()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    drop(writer);
+    Ok((
+        child,
+        port_reader.expect("port pipe requested must return reader"),
+    ))
+}
+
 // Test-only callers may retain an idle writer to prove the engine deadline.
 #[cfg(test)]
 #[allow(dead_code)]
@@ -285,26 +316,37 @@ pub(crate) fn spawn_unwritten(
     command: &mut Command,
     stderr: Option<&File>,
 ) -> io::Result<(Child, io::PipeWriter)> {
-    spawn_with_writer(command, stderr)
+    let (child, writer, _) = spawn_with_writer(command, stderr, false)?;
+    Ok((child, writer))
 }
 
 fn spawn_with_writer(
     command: &mut Command,
     stderr: Option<&File>,
-) -> io::Result<(Child, io::PipeWriter)> {
+    with_port_pipe: bool,
+) -> io::Result<(Child, io::PipeWriter, Option<io::PipeReader>)> {
     let (reader, writer) = io::pipe()?;
+    let port_pipe = if with_port_pipe {
+        Some(io::pipe()?)
+    } else {
+        None
+    };
     let null = OpenOptions::new().read(true).write(true).open("NUL")?;
     let log = stderr.map(File::try_clone).transpose()?;
     let read_handle = reader.as_raw_handle();
+    let port_write_handle = port_pipe.as_ref().map(|(_, w)| w.as_raw_handle());
     let null_handle = null.as_raw_handle();
     let error_handle = log.as_ref().map_or(null_handle, AsRawHandle::as_raw_handle);
     let mut handles = vec![read_handle, null_handle];
     if error_handle != null_handle {
         handles.push(error_handle);
     }
+    if let Some(port_handle) = port_write_handle {
+        handles.push(port_handle);
+    }
     let mut attributes = Attributes::new(&handles)?;
     let mut line = command_line(command)?;
-    let environment = environment(command, read_handle)?;
+    let environment = environment(command, read_handle, port_write_handle)?;
     let directory = command
         .get_current_dir()
         .map(|path| wide(path.as_os_str()))
@@ -351,6 +393,10 @@ fn spawn_with_writer(
     // Close every parent-side inheritable candidate even if clearing a flag
     // unexpectedly failed. The child already owns its listed copies.
     drop(reader);
+    let port_reader = port_pipe.map(|(port_reader, port_writer)| {
+        drop(port_writer);
+        port_reader
+    });
     drop(null);
     drop(log);
     drop(attributes);
@@ -362,7 +408,7 @@ fn spawn_with_writer(
         id: process.dwProcessId,
         exit: None,
     };
-    Ok((child, writer))
+    Ok((child, writer, port_reader))
 }
 
 #[cfg(test)]

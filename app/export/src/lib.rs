@@ -18,6 +18,7 @@
 //! representation); they ship via [`export_srt`]. Callers should
 //! surface [`CAPTIONS_NOT_IN_XML_NOTE`] as a verb warning.
 
+pub mod caption_text;
 pub mod captions_in;
 pub mod edl;
 pub mod error;

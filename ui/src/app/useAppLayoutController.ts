@@ -110,7 +110,7 @@ export function useAppLayoutController(projectSession: number) {
     (clientX: number) => {
       const r = middleRef.current?.getBoundingClientRect()
       if (!r) return
-      const w = clamp(r.right - clientX, 280, 480)
+      const w = clamp(r.right - clientX, MIN_RAIL_PX, MAX_RAIL_PX)
       setLayout((l) => ({ ...l, railW: Math.round(w) }))
     },
     [setLayout],

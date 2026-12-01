@@ -202,7 +202,7 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
       </Button>
 
       {jobList.map((j) => {
-        const label = activeJobLabel(j.kind)
+        const label = j.display_name || activeJobLabel(j.kind)
         const cancelPending = Boolean(jobCancelPending[j.job_id])
         const progress = cancelPending ? 'stopping safely…' : activeJobProgress(j)
         return (

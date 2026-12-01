@@ -61,26 +61,26 @@ When `readable` is absent, the picture is not checked yet; ask again later.
 | Quick prompt / Director brief / Existing media | `generate.storyboard` mode values `quick_prompt` / `director_brief` / `existing_media` |
 | Slide up / Slide down / Slide left / Slide right | `shape.update` animation values `slide_up` / `slide_down` / `slide_left` / `slide_right` |
 
-**Downloading or installing a tool.** Before you download or install a tool,
-tell the person what it is and under which license, and ask whether you may
-download it and accept the license; if the person asked for the download
-themselves ("download FFmpeg", "set up captions"), that is the go-ahead: do it,
-and say in your reply which license applied. Four entries of `system.doctor`'s
+**Downloading or installing a tool.** When a tool has a separate licence, tell
+the person what it is and give the licence name and link (no licence acceptance
+step is required by the app). Four entries of `system.doctor`'s
 `requirements.tools` name a license (`license`): FFmpeg and ffprobe (GNU GPL
-version 3, with a link), Microsoft's Visual C++ runtime on Windows (Microsoft's
-own license terms, linked on its card; its installer runs with progress only and
-Windows asks for administrator permission), and premium background removal
-(non-commercial use only; `accept_noncommercial:true` states the person's yes).
-Example: "FFmpeg is missing. It is free software under the GNU GPL version 3
-(https://www.gnu.org/licenses/gpl-3.0.html). May I download it and accept that
-license?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
+version 3, https://www.gnu.org/licenses/gpl-3.0.html), Microsoft's Visual C++
+runtime on Windows (Microsoft's own license terms, linked on its card; its
+installer runs with progress only and Windows asks for administrator
+permission), and premium background removal (separate licence: S-Lab License 1.0,
+non-commercial use,
+https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt — tell the person;
+no licence acceptance flag is needed). Example: "FFmpeg is missing. It has a
+separate licence: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
+call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
-> **Engine v0.6.201 published.** v0.6.201 is the latest published release.
+<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
+> **Engine v0.6.202 published.** v0.6.202 is the latest published release.
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
-> the file): **336 verbs across 34 domains** under the public verb contract.
-> **`reference.md` is the full 336-verb table —
+> the file): **337 verbs across 34 domains** under the public verb contract.
+> **`reference.md` is the full 337-verb table —
 > consult it for any verb not detailed below.** A
 > capability-grouped public-safe feature inventory lives in
 > `docs/public/FEATURES.md`.
@@ -645,8 +645,8 @@ license?"; on yes, `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`.
 > - **AI matte (no green screen)** — `edit.matte` (+ `system.setup_matte`):
 >   background removal/replace, RVM auto default or premium target-assigned
 >   MatAnyone2 (SAM2 click-to-pick subject).
->   Premium UI readiness requires confirmed NVIDIA/CUDA hardware and consent
->   to its non-commercial model license. Setup uses platform-selected PyTorch;
+>   Premium UI readiness requires confirmed NVIDIA/CUDA hardware; its weights
+>   carry a separate non-commercial model license (S-Lab License 1.0). Setup uses platform-selected PyTorch;
 >   installation or a slow CPU API attempt does not qualify usable Mac Premium.
 >   Use Standard RVM on Mac.
 >   Subject seeds use integer source pixels and source time in milliseconds.
@@ -809,7 +809,7 @@ Register that same proxy with the exact packaged executable reported by
   `--dangerously-skip-permissions` just to test Cut.
 
 For every client, call `system.mcp_test {}` through the configured MCP server as
-the final proof of protocol negotiation, ping, all 336 tools, and same-engine
+the final proof of protocol negotiation, ping, all 337 tools, and same-engine
 resolution. Client-specific configuration commands never change Cut's verb or
 argument contract.
 
@@ -1323,14 +1323,12 @@ When ffmpeg or ffprobe is missing, every media verb that needs them (58 verbs: i
 probes, waveforms, previews, frames, renders, exports, transcription and
 analysis) refuses before it changes anything: `ok:false`, code
 `tool_missing`, message `ffmpeg is not installed` (or ffprobe), and a
-`suggested_action` with this platform's way to get them. Relay it to the person
-and wait for their consent (a person's own request to download it is that
-consent); do not retry in a loop. Where a built-in download
-exists (Windows/Linux x86_64 and Apple silicon Macs) show the person the
-consent text (`details.setup.download.consent` on the ffmpeg card: publisher,
-version, size, GNU GPL version 3, source link) and only when they agree call
-`system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; without
-`accept_license` the verb refuses and returns that text in `error.cause`. On an
+`suggested_action` with this platform's way to get them. Relay it to the person;
+do not retry in a loop. Where a built-in download
+exists (Windows/Linux x86_64 and Apple silicon Macs), tell the person FFmpeg
+has a separate licence (GNU GPL version 3,
+https://www.gnu.org/licenses/gpl-3.0.html) and call
+`system.fetch_tool {"tool":"ffmpeg"}`. On an
 Apple silicon Mac the download is Martin Riedl's notarized build, which has no
 vid.stab: Stabilize then needs Homebrew's complete build. On Windows and Linux
 x86_64 it is a pinned FFmpeg-Builds 9.0.2 build; if its publisher has removed
@@ -2023,16 +2021,26 @@ marked ruler span or selected clips and plays it back with full audio — the
   receipt; the render receipt still comes only from `render.final`. Window mode
   remains available as `render.preview {at_ms, duration_ms?}` for a fast low-res clip.
 
-With the app window open, these `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` requires the app window.
+With the app window open, these `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` and `ui.focus_window` require the app window.
 
 - `ui.screenshot {}` — the connected UI client returns a PNG of the app. On
   Windows and Linux the desktop app can capture its painted view; otherwise the page
   makes the picture. Read `notes` for the route and any fallback or missing
-  content. If the Mac window is covered, hidden, or minimized, run `open -b lv.shellx.cut` in a
-  terminal to bring it forward, then retry `ui.screenshot`, `ui.highlight`, or
-  `ui.preview`. Errors `no_ui_client` if no UI is connected
+  content. If the desktop window is covered, hidden, or minimized, call
+  `ui.focus_window {}` first to restore or bring it forward (or on a Mac, run
+  `open -b lv.shellx.cut` in a terminal), then retry `ui.screenshot`,
+  `ui.highlight`, or `ui.preview`. Errors `no_ui_client` if no UI is connected
   (headless is fine — call `system.doctor {}` for the live loopback address and
   open that URL when you need the UI).
+- `ui.focus_window {}` — asks the ShellX Cut desktop app window to come to the
+  front (un-minimize, show, focus) without moving, resizing, or closing anything,
+  and reads back whether it became visible and focused. Refuses headless or in a
+  browser tab. When in front it returns `ok:true` with `in_front:true`; if the
+  system keeps another window in focus, it requests user attention and returns
+  `ok:false` with `in_front:false`, whether attention was requested, and a plain
+  `reason`. If the state cannot be read, `focused`, `visible`, and `minimized`
+  are `null` rather than guessed. Success also requires a fresh visibility
+  report: the window must be visible and not known to be covered.
 - `ui.state {}`, `ui.open {panel}`, `ui.playhead {at_ms}`, `ui.select {clip_ids}`
   let you drive the human's view — e.g. park the playhead on the cut you want
   them to review. `ui.open` includes the editor grid, Record and Library
@@ -2212,8 +2220,8 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 
 | Tool or condition | Needed for | Get it |
 |---|---|---|
-| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
-| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg","accept_license":true}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download, license and question as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); FFmpeg has a separate licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which licence applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download and separate licence as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Stabilization in FFmpeg (vid.stab) `ffmpeg_vidstab` | Stabilize | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed (on a Mac: Homebrew's ffmpeg-full); the steps are in system.doctor's ffmpeg card, details.setup |
 | Caption burn-in in FFmpeg (libass) `ffmpeg_libass` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
 | Color management in FFmpeg (zimg) `ffmpeg_zimg` | Project color management (optional); Preview frames, comparisons, timeline contact sheets and scopes (optional); Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
@@ -2222,8 +2230,8 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | Captions and transcription `captions_runtime` | Transcription; Silences, scenes, beats and loudness; Translation of captions and transcripts; Speaker labels; Dubbing; Motion tracking and the visual search index; Smart reframe and directed cuts; Output checks; Import and relink media (optional); Redaction (blur or cover a region, faces, text) (optional); Visual search (optional); Export and render (optional) | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); a download of several hundred MB that needs no Python of the person's own. On macOS and Linux it needs no administrator permission; on Windows Microsoft's Visual C++ runtime must be installed first (its own Install in the same Settings page), and Windows asks for administrator permission for that step. Tools that were already set up but could not run need repair; read the original reason in the tools report instead of treating them as a missing optional install |
 | Speech-to-text model `speech_model` | Transcription | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); comes with Install captions; system.set_stt_model chooses the model |
 | Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and the visual search index; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; license: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
-| Background removal `matte_runtime` | Remove background | `system.setup_matte`; Install (`ui.open {panel:"settings-ai-transcription"}`) |
-| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone","accept_noncommercial":true}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); the premium model is licensed for non-commercial use only (NTU S-Lab License 1.0): tell the person and ask before installing; accept_noncommercial:true states their yes. It needs an NVIDIA GPU; license: NTU S-Lab License 1.0 (non-commercial) |
+| Background removal `matte_runtime` | Remove background | `system.setup_matte`; Install (`ui.open {panel:"settings-ai-transcription"}`); license: GPL-3.0 (RobustVideoMatting upstream code) (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone"}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); Premium has a separate licence: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU; license: S-Lab License 1.0 (non-commercial) (https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt) |
 | Render review (a signed-in agent CLI) `review_judge` | Render review | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Agent CLI for chat and translation `chat_cli` | Translation of captions and transcripts; Agent Chat | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Media generation provider `generation_provider` | Generated media; Generate templates, previews and plans (optional) | the person installs the provider's CLI and signs in themselves; Cut never signs in for anyone |

@@ -314,6 +314,7 @@
   {"verb": "transcript.timeline", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "transcript.translate", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "transitions.list", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
+  {"verb": "ui.focus_window", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.highlight", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.keymap", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.open", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},

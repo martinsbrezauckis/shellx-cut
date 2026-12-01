@@ -243,20 +243,31 @@ pub fn ffmpeg_setup_action_for(guide: &FfmpegSetupGuide) -> String {
         "or call system.set_ffmpeg {\"path\":\"<ffmpeg>\"} with a build that has ffprobe beside it";
     match guide.route {
         SetupRoute::BuiltinDownload => {
-            let consent = guide
+            let details = guide
                 .download
                 .as_ref()
-                .map(|d| d.consent.as_str())
-                .unwrap_or("Download FFmpeg, a separate GPL program.");
+                .map(|d| {
+                    format!(
+                        " ({}, {} MB, separate license: {}, {})",
+                        d.publisher,
+                        (d.size_bytes + 500_000) / 1_000_000,
+                        d.license,
+                        d.license_url
+                    )
+                })
+                .unwrap_or_else(|| {
+                    " (separate license: GNU GPL version 3, https://www.gnu.org/licenses/gpl-3.0.html)"
+                        .to_string()
+                });
             let other = if guide.commands.is_empty() {
                 String::new()
             } else {
                 " (Settings > Video processing also shows the Homebrew steps)".to_string()
             };
             format!(
-                "Show the person this and ask for their agreement: \"{consent}\" When they \
-                 agree, call system.fetch_tool {{\"tool\":\"ffmpeg\",\"accept_license\":true}} \
-                 and wait for its job{other}; {choose}. Then retry."
+                "Call system.fetch_tool {{\"tool\":\"ffmpeg\"}} and wait for its job{details}{other}; \
+                 tell the person FFmpeg has a separate license (GNU GPL version 3, \
+                 https://www.gnu.org/licenses/gpl-3.0.html); {choose}. Then retry."
             )
         }
         SetupRoute::Homebrew => {
@@ -418,11 +429,14 @@ mod tests {
         assert!(guide.steps.iter().any(|s| s.contains("password")));
         assert!(guide.steps.last().unwrap().contains("Check again"));
         let action = ffmpeg_setup_action_for(&guide);
-        assert!(action.contains("\"accept_license\":true"), "{action}");
         assert!(
-            action.contains(&offer.consent),
-            "the agent relays the same consent"
+            action.contains("system.fetch_tool {\"tool\":\"ffmpeg\"}"),
+            "{action}"
         );
+        assert!(!action.contains("accept_license"), "{action}");
+        assert!(!action.contains("agreement"), "{action}");
+        assert!(action.contains("Martin Riedl"), "{action}");
+        assert!(action.contains("GNU GPL version 3"), "{action}");
         assert!(action.contains("Homebrew"));
         assert!(action.contains("system.set_ffmpeg"));
     }

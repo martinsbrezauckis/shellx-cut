@@ -4,6 +4,9 @@ use super::*;
 
 impl NativeCameraRun {
     pub(in super::super) fn stop(mut self) -> Result<StoppedCameraRun> {
+        if let Some(stage) = self.stage.as_mut() {
+            stage.retain_unfinalized();
+        }
         let stop_result = self
             .engine
             .as_ref()

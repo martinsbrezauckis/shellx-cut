@@ -4137,7 +4137,9 @@ pub fn restore(
 /// Apply the internal timeline snapshot verb. Shared by restore() (live path)
 /// and store::apply_record (replay path). Project-level timeline state fields
 /// are optional so snapshots written before each extension still apply unchanged.
-pub(crate) use timeline_snapshot::apply_set_timeline;
+pub(crate) use timeline_snapshot::{
+    apply_set_timeline, validate_project_timeline, validate_sequence_snapshot,
+};
 
 // ---------------------------------------------------------------------------
 // shared error constructors

@@ -20,19 +20,22 @@ import {
   unavailableFeatures,
   type DoctorCard,
 } from '../../lib/doctor'
-import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
+import { Availability, availabilitySentence, useAvailability, useControl, type ControlAnswer } from '../../lib/availability'
 import { pickFfmpeg } from '../../lib/tauri'
 import { Badge, Button } from '../../ds/controls'
 import { Card, Disclosure, FactList } from '../../ds/containers'
 import { Notice, Progress } from '../../ds/feedback'
 import { personSafeHint } from './settingsModel'
 import { encoderSizeRows, softwareExportHint } from './gpuHint'
-import FfmpegSetupGuide, { FfmpegDownloadConsent } from './FfmpegSetupGuide'
+import FfmpegSetupGuide, { FfmpegLicenceNote } from './FfmpegSetupGuide'
 import NeededFor from './NeededFor'
 import type { RequirementTool } from '../../lib/doctor'
 import { ServiceRuntimeActions, ServiceRuntimeDetail } from './ServiceRuntime'
 import { SttModelControl } from './SttModelControl'
+import { isModelAwaitingDownload, perceptionCardHint, perceptionSetupTooltip } from './perceptionCardCopy'
 import { useEnvironmentSetupJob } from './useEnvironmentSetupJob'
+import { PREMIUM_LICENCE_NAME, PremiumLicencePointer } from '../../components/PremiumLicencePointer'
+import { ToolLicenceNotes } from './ToolLicenceNotes'
 export function ffmpegFailureText(error: { message?: string | null; suggested_action?: string | null } | null | undefined): string {
   return messageWithNextStep(error, 'Could not change the video tool.')
 }
@@ -83,7 +86,7 @@ function compactFact(card: DoctorCard): string | null {
   return null
 }
 
-function compactHint(card: DoctorCard): string | null {
+export function compactHint(card: DoctorCard): string | null {
   const status = environmentCardStatus(card)
   const advice = ffmpegVersionAdvice(card)
   if (advice) {
@@ -93,9 +96,9 @@ function compactHint(card: DoctorCard): string | null {
   if (card.id === 'matte_premium') {
     const availability = premiumMatteAvailability(card)
     if (availability === 'ready') return null
-    if (availability === 'missing') return 'Install Premium only for cleaner edges and subject picking on supported NVIDIA machines.'
-    if (availability === 'hardware-unavailable') return `${card.hint || 'Premium is installed, but no NVIDIA CUDA GPU is available.'} Use Standard (RVM) or a supported NVIDIA machine.`
-    if (availability === 'unverified') return card.hint || 'Premium hardware could not be verified. Re-scan before using this tier.'
+    if (availability === 'missing') return 'Install Premium for cleaner edges and picking the subject with a click.'
+    if (availability === 'hardware-unavailable') return card.hint || (card.details?.installed === true ? 'Premium is installed, but this computer cannot run it. Use Standard background removal instead.' : 'This computer cannot run Premium background removal. Standard background removal works instead.')
+    if (availability === 'unverified') return card.hint || 'Premium could not be checked on this computer. Re-scan before using it.'
     return card.hint || 'Premium could not be prepared. Review the diagnostic hint and re-scan.'
   }
   if (card.kind === 'judge') {
@@ -132,7 +135,7 @@ function compactHint(card: DoctorCard): string | null {
   }
   if (card.id === 'ffmpeg') return 'Install video processing so imports, previews, and exports work.'
   if (card.id === 'ffprobe') return 'Comes with video processing. Set that up and this follows.'
-  if (card.id === 'perception') return 'Install captions when you need transcripts, word edits, silence cleanup, or search.'
+  if (card.id === 'perception') return perceptionCardHint(card)
   if (card.id === 'vc-runtime') return 'Captions on Windows need it first. Install gets it from Microsoft; Windows asks for administrator permission.'
   if (card.id === 'matte') return 'Install the standard cutout model for on-device background removal.'
   if (status === 'degraded') return 'Re-scan or set this up again if the feature does not work.'
@@ -222,7 +225,8 @@ export default function EnvCardRow({
   const [ffBusy, setFfBusy] = useState(false)
   const [ffNote, setFfNote] = useState<string | null>(null)
   const [serviceSetupOpen, setServiceSetupOpen] = useState(false)
-  const offer = hasFetchAction(card, os, arch) ? ffmpegDownloadOffer(card) : null
+  const fetchAvailable = hasFetchAction(card, os, arch)
+  const offer = fetchAvailable ? ffmpegDownloadOffer(card) : null
   const fact = compactFact(card)
   const hint = compactHint(card)
   const details = advancedRows(card)
@@ -250,19 +254,21 @@ export default function EnvCardRow({
   const onSetupPerception = () =>
     void runJob(() => setupPerception(), 'could not start captions install')
   const onSetupMatte = () =>
-    void runJob(
-      () => setupMatte(card.id === 'matte_premium' ? 'matanyone' : 'rvm'),
-      'could not start background-removal setup',
-    )
+    void runJob(() => setupMatte(card.id === 'matte_premium' ? 'matanyone' : 'rvm'), 'could not start background-removal setup')
   const openServiceSetup = () => setServiceSetupOpen(true)
-  const cardStatus = ({ ok: 'ok', degraded: 'review', missing: 'error' } as Record<string, 'ok' | 'review' | 'error'>)[presentationStatus]
+  const premiumUnsupported = card.id === 'matte_premium' && premiumMatteAvailability(card) === 'hardware-unavailable'
+  const cardAvailability: ControlAnswer | undefined = premiumUnsupported
+    ? { state: 'not-now', rule: 'drawers.matte-premium-unsupported', reason: hint ?? 'This computer cannot run Premium background removal.' }
+    : undefined
+  const cardStatus = premiumUnsupported ? undefined : ({ ok: 'ok', degraded: 'review', missing: 'error' } as Record<string, 'ok' | 'review' | 'error'>)[presentationStatus]
   return (
     <Card
       ref={rowRef}
       tabIndex={-1}
       variant={cardStatus ? 'status' : 'standard'}
       status={cardStatus}
-      className={`env-row env-row--${gpuSoftwareOnly ? 'unknown' : presentationStatus}`}
+      availability={cardAvailability}
+      className={`env-row env-row--${gpuSoftwareOnly || premiumUnsupported ? 'unknown' : presentationStatus}`}
       data-cut-env-card={card.id}
       data-cut-env-status={presentationStatus}
       title={<span className="env-row-title" data-cut-env-title={card.id}>{title}</span>}
@@ -274,7 +280,7 @@ export default function EnvCardRow({
           busy={job.busy}
           onOpenSetup={openServiceSetup}
         />
-        {hasFetchAction(card, os, arch) && (
+        {fetchAvailable && (
           <Button
             size="sm"
             data-cut-action={setupAction}
@@ -296,10 +302,10 @@ export default function EnvCardRow({
             data-cut-action={setupAction}
             data-cut-env-setup-perception={card.id}
             availability={setupAvailability}
-            tooltip="Install captions and transcription tools (takes a few minutes)"
+            tooltip={perceptionSetupTooltip(card)}
             onClick={onSetupPerception}
           >
-            Install captions
+            {isModelAwaitingDownload(card) ? 'Download model' : 'Install captions'}
           </Button>
         )}
         {hasMatteSetupAction(card) && (
@@ -310,7 +316,7 @@ export default function EnvCardRow({
             availability={setupAvailability}
             onClick={onSetupMatte}
             tooltip={card.id === 'matte_premium'
-              ? 'Install premium background removal (NVIDIA GPU; models: 141 MB + 323 MB + 323 MB, plus several GB for tools; non-commercial license)'
+              ? `Install cleaner background removal (separate licence: ${PREMIUM_LICENCE_NAME})`
               : 'Install standard background removal (~14 MB, runs on your device)'}
           >
             {card.id === 'matte_premium' ? 'Install premium' : 'Install (~14 MB)'}
@@ -360,12 +366,8 @@ export default function EnvCardRow({
         </div>
       ) : null}
 
-      {offer && !job.busy && <FfmpegDownloadConsent offer={offer} />}
-      {card.id === 'vc-runtime' && hasFetchAction(card, os, arch) && !job.busy && typeof card.details?.about === 'string' && (
-        <div className="env-row-detail env-ff" data-cut-env-vc-runtime-about>
-          <div className="env-ff-note">{card.details.about}</div>
-        </div>
-      )}
+      {fetchAvailable && (card.id === 'ffmpeg' || card.id === 'ffprobe') && <FfmpegLicenceNote offer={offer} />}
+      <ToolLicenceNotes card={card} os={os} arch={arch} busy={job.busy} />
       {needsManualFfmpegSetup(card) && (() => {
         const guide = ffmpegSetupGuide(card)
         return guide ? <FfmpegSetupGuide guide={guide} onChanged={onChanged} otherWays={!!offer} /> : null
@@ -398,13 +400,9 @@ export default function EnvCardRow({
         </div>
       )}
 
-      {card.id === 'matte_premium' &&
-        (card.status === 'missing' || card.status === 'degraded') && (
+      {card.id === 'matte_premium' && premiumMatteAvailability(card) === 'missing' && (
         <div className="env-row-detail env-ff" data-cut-env-matte-consent>
-          <div className="env-ff-note">
-            Cleaner edges + temporal stability + click-to-pick which subject. NVIDIA GPU. Models: 141 MB + 323 MB + 323 MB (about 790 MB), plus several GB for tools —
-            <strong> non-commercial license (NTU S-Lab 1.0)</strong>; installing accepts it.
-          </div>
+          <PremiumLicencePointer className="env-ff-note" />
         </div>
       )}
     </Card>

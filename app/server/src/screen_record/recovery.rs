@@ -293,6 +293,8 @@ mod status;
 #[cfg(test)]
 use status::status_page;
 #[cfg(test)]
+mod camera_tests;
+#[cfg(test)]
 mod render_status_tests;
 #[cfg(test)]
 mod tests;

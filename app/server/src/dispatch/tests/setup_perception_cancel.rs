@@ -100,10 +100,13 @@ fn cancel_mid_install(install: Install) {
         let started = Instant::now();
         let progress = |_: f32, _: &str| {};
         let failed_to_install = match install {
-            Install::Captions => {
-                crate::perception_setup::setup_perception(false, &progress, &cancellation)
-                    .map(|_| ())
-            }
+            Install::Captions => crate::perception_setup::setup_perception_for(
+                false,
+                &progress,
+                &cancellation,
+                cut_perception::effective_stt_selection(),
+            )
+            .map(|_| ()),
             Install::PremiumMatte => {
                 crate::perception_setup::setup_matanyone(&progress, &cancellation).map(|_| ())
             }
@@ -118,10 +121,29 @@ fn cancel_mid_install(install: Install) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        venv.join("bin").join("python").exists(),
-        "the half-built venv exists mid-install"
-    );
+    match install {
+        Install::Captions => {
+            assert!(
+                !venv.exists(),
+                "the unfinished replacement must not be published"
+            );
+            let parent = venv.parent().unwrap();
+            assert!(
+                std::fs::read_dir(parent).unwrap().flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".captions-repair-")
+                        && entry.path().join("new-venv/bin/python").is_file()
+                }),
+                "the half-built replacement exists only in staging"
+            );
+        }
+        Install::PremiumMatte => assert!(
+            venv.join("bin").join("python").exists(),
+            "the half-built venv exists mid-install"
+        ),
+    }
     let cancelled_at = Instant::now();
     canceller.request_cancel();
     let (result, _) = worker.join().unwrap();

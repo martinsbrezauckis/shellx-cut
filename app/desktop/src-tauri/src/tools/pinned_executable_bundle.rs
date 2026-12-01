@@ -215,11 +215,12 @@ mod tests {
         );
 
         for (exit_code, expected) in [(0, true), (7, false)] {
-            let mut child = crate::spawn_gate::spawn(Command::new("sh")
-                .arg("-c")
-                .arg(format!("exit {exit_code}"))
-                )
-                .unwrap();
+            let mut child = crate::spawn_gate::spawn(
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("exit {exit_code}")),
+            )
+            .unwrap();
             assert_eq!(
                 probe_exits_successfully(&mut child, Duration::from_secs(2)),
                 expected

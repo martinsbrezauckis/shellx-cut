@@ -23,6 +23,7 @@ fn owned_leaf_read_only_transition_updates_expected_identity() {
         artifact_id: String::new(),
         video: String::new(),
         finalized: true,
+        keep_unfinalized: false,
     };
     stage.verify_anchored_handles().unwrap();
     stage.make_read_only().unwrap();
@@ -112,6 +113,29 @@ fn unfinalized_stage_drop_deletes_reserved_leaf() {
     assert!(
         !leaf_path.exists(),
         "dropping unfinalized camera stage must delete {}",
+        leaf_path.display()
+    );
+    temp.close().unwrap();
+}
+
+#[test]
+fn retained_unfinalized_stage_drop_keeps_reserved_leaf() {
+    let temp = tempfile::tempdir().unwrap();
+    let capture_id = "cap_test_retained_drop";
+    let video = "camera/retained.mp4".to_owned();
+    let (byte_stream, writer_stream, mut stage) =
+        reserve_windows_no_replace_output(temp.path(), capture_id.to_owned(), video.clone())
+            .unwrap();
+    let leaf_path = temp.path().join(&video);
+    assert!(leaf_path.is_file());
+    stage.retain_unfinalized();
+    let _ = unsafe { byte_stream.Close() };
+    drop(byte_stream);
+    drop(writer_stream);
+    drop(stage);
+    assert!(
+        leaf_path.is_file(),
+        "dropping retained unfinalized camera stage must keep {}",
         leaf_path.display()
     );
     temp.close().unwrap();

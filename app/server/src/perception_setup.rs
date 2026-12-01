@@ -36,6 +36,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod pe_imports;
+mod runtime_capabilities;
+mod runtime_repair;
+pub(crate) use runtime_repair::report_recovery_on_panic;
 mod source_archive;
 mod windows_runtime;
 
@@ -147,7 +150,7 @@ const FULL_PERCEPTION_IMPORT_PROBE: &str = "import onnx_asr, onnxruntime; import
 
 /// Result of a successful provisioning — becomes the job result + drives the
 /// doctor re-scan (the sidecar card flips missing → ready).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct SetupOutcome {
     /// Absolute path to the venv python that now runs the sidecar.
     pub venv_python: String,
@@ -161,6 +164,8 @@ pub struct SetupOutcome {
     pub uv_version: Option<String>,
     /// True when the model loaded successfully during setup.
     pub model_warmed: bool,
+    /// The selected model actually prepared by this job.
+    pub prepared_model: Option<String>,
     /// Optional model preparation failure, preserved separately from successful
     /// package installation. None when warming was skipped or succeeded.
     pub model_warm_error: Option<CutError>,
@@ -182,6 +187,58 @@ pub struct SetupOutcome {
     /// form. This records the actually resolved versions without treating a
     /// generated lock as a product contract.
     pub package_versions: Vec<String>,
+    #[serde(skip)]
+    record_dir: PathBuf,
+    #[serde(skip)]
+    pending_repair: Option<runtime_repair::RuntimeRepair>,
+}
+
+pub(crate) fn restoration_failure_result(error: &CutError) -> Option<serde_json::Value> {
+    if !runtime_repair::is_restore_failure(error) {
+        return None;
+    }
+    let name = if runtime_repair::recovery_is_live(error) {
+        ".venv"
+    } else {
+        ".venv.previous"
+    };
+    let path = cut_perception::appdata_sidecar_dir()?.join(name);
+    Some(serde_json::json!({
+        "recovery_path": path.display().to_string(),
+        "preservation_message": error.message,
+        "suggested_action": error.suggested_action,
+    }))
+}
+
+impl SetupOutcome {
+    /// Record only when the job is ready to publish its outcome. Until then,
+    /// dropping this value rolls any runtime replacement back.
+    pub(crate) fn write_record(&mut self, prepared_online: bool) {
+        if self.pending_repair.is_some() || self.model_warmed || prepared_online {
+            self.installation_record_error =
+                cut_perception::captions_installation::remember_captions_installation(
+                    &self.record_dir,
+                    &self.python_version,
+                )
+                .err();
+        }
+    }
+
+    /// Explicitly restore the old runtime when a completed worker cannot publish.
+    pub(crate) fn rollback_runtime(&mut self) -> Result<bool, CutError> {
+        match self.pending_repair.take() {
+            Some(mut repair) => repair.rollback(),
+            None => Ok(false),
+        }
+    }
+
+    /// Commit immediately before publishing the job outcome, without an await.
+    pub(crate) fn commit_runtime(&mut self) -> Result<(), CutError> {
+        if let Some(mut repair) = self.pending_repair.take() {
+            repair.commit()?;
+        }
+        Ok(())
+    }
 }
 
 /// Provision the perception venv. BLOCKING — call from a spawn_blocking task.
@@ -192,11 +249,22 @@ pub struct SetupOutcome {
 /// incomplete venv the doctor still reports as "deps missing").
 ///
 /// `cancellation` is the job's: a cancel stops the running helper's process tree
-/// at once, ends the setup as `job_cancelled` and removes the unfinished venv.
-pub fn setup_perception(
+/// and rolls back the unfinished venv. A restoration failure instead fails the
+/// job with the recovery location and action.
+pub(crate) fn setup_perception_for(
     warm_model: bool,
     progress: &ProgressFn,
     cancellation: &JobCancellation,
+    selection: cut_perception::EffectiveSttSelection,
+) -> Result<SetupOutcome, CutError> {
+    setup_perception_inner(warm_model, progress, cancellation, &selection)
+}
+
+fn setup_perception_inner(
+    warm_model: bool,
+    progress: &ProgressFn,
+    cancellation: &JobCancellation,
+    selection: &cut_perception::EffectiveSttSelection,
 ) -> Result<SetupOutcome, CutError> {
     let _scope = CancellationScope::enter(cancellation);
     // Windows: the packages need Microsoft's Visual C++ runtime; refuse before
@@ -235,7 +303,88 @@ pub fn setup_perception(
         )
     })?;
     std::fs::create_dir_all(&sidecar_dir).map_err(io_err("create perception dir"))?;
-    let venv_dir = sidecar_dir.join(".venv");
+    let default_venv_dir = sidecar_dir.join(".venv");
+    // A healthy interpreter selected by Doctor may be outside app-data. Reuse
+    // it without changing it, including when no installation receipt exists.
+    if warm_model {
+        let installation = cut_perception::captions_installation::inspect_captions_installation();
+        if installation.state == cut_perception::captions_installation::InstallationState::Ready {
+            if let Some(python) = installation.python.as_deref() {
+                if crate::doctor::perception_card::selected_runtime_ready(python, selection) {
+                    let target = runtime_repair::target_for(Some(python), &default_venv_dir).ok();
+                    let is_default = target.as_deref() == Some(default_venv_dir.as_path());
+                    // All setups share the app-data lock. A healthy external
+                    // runtime stays read-only unless a prior swap needs recovery.
+                    let _global_lock = if is_default {
+                        None
+                    } else {
+                        Some(runtime_repair::RuntimeRepair::lock_only(&default_venv_dir)?)
+                    };
+                    let _recovery = target
+                        .as_deref()
+                        .filter(|path| {
+                            is_default || runtime_repair::RuntimeRepair::needs_recovery(path)
+                        })
+                        .map(runtime_repair::RuntimeRepair::begin)
+                        .transpose()?;
+                    if let Some(outcome) = try_existing_venv_model_only(
+                        &sidecar_dir,
+                        python,
+                        &script,
+                        requirements_full.is_some(),
+                        progress,
+                        selection,
+                    )? {
+                        return Ok(outcome);
+                    }
+                }
+            }
+        }
+    }
+    // A Runner-provided runtime is an immutable, externally managed receipt.
+    // It is never replaced by the ordinary installer.
+    if cut_perception::native_runtime_context()?.is_some() {
+        return Err(CutError::new(
+            error_codes::SIDECAR,
+            "The prepared captions tools cannot run. Cut did not change them.",
+            "The prepared native runtime cannot be replaced by ordinary setup.",
+        )
+        .with_suggested_action(
+            "Reinstall ShellX Cut, or ask the provider of the prepared tools for a working copy, then try again.",
+        ));
+    }
+    let installation = cut_perception::captions_installation::inspect_captions_installation();
+    let live_venv_dir =
+        runtime_repair::target_for(installation.python.as_deref(), &default_venv_dir)?;
+    let global_lock = if live_venv_dir == default_venv_dir {
+        None
+    } else {
+        Some(runtime_repair::RuntimeRepair::lock_only(&default_venv_dir)?)
+    };
+    let mut repair = runtime_repair::RuntimeRepair::begin(&live_venv_dir)?;
+    repair.hold_global_lock(global_lock);
+    let old_python = venv_python_path(&live_venv_dir);
+    let old_capabilities = if old_python.is_file() {
+        runtime_capabilities::probe(&old_python)?
+    } else {
+        std::collections::BTreeSet::new()
+    };
+
+    // The runtime may have broken after the preflight's model-only probe.
+    // Recheck full-install floors before building a replacement in that case.
+    crate::doctor::setup_disk::require_destination_free_space(
+        "Captions and transcription",
+        Some(&live_venv_dir),
+        crate::doctor::setup_disk::PERCEPTION_MIN_FREE_BYTES,
+        None,
+    )?;
+    crate::doctor::setup_disk::require_destination_free_space(
+        "Captions and transcription",
+        cut_media::toolpath::appdata_tools_dir().as_deref(),
+        crate::doctor::setup_disk::UV_MIN_FREE_BYTES,
+        None,
+    )?;
+    let venv_dir = repair.stage();
     let venv_python = venv_python_path(&venv_dir);
 
     // ---- 1. uv: env override, else consented download (fetch.rs) ------------
@@ -253,8 +402,7 @@ pub fn setup_perception(
 
     // ---- 3. create the venv on that interpreter ------------------------------
     progress(0.42, "creating venv");
-    // A clean rebuild: remove any prior partial venv so pip starts fresh.
-    let _ = std::fs::remove_dir_all(&venv_dir);
+    // Build in a private sibling, leaving the existing runtime untouched.
     let mut partial_venv = PartialVenv {
         dir: &venv_dir,
         armed: true,
@@ -272,6 +420,7 @@ pub fn setup_perception(
         0.42,
         0.48,
     )?;
+    runtime_repair::mark_created(&venv_dir)?;
 
     let python_version = confirmed_python_version(&venv_python)?;
 
@@ -378,47 +527,91 @@ pub fn setup_perception(
         ),
     };
     let package_versions = installed_package_versions(&uv, vpy)?;
-
-    // ---- 6. optional model load against the final installed environment -----
-    let mut model_warmed = false;
-    let mut model_warm_error = None;
-    let selection = cut_perception::effective_stt_selection();
-    if let Some(model_id) = onnx_warm_model_id(selection.model.as_deref()).filter(|_| warm_model) {
-        progress(0.91, "preparing speech model");
-        // Setup and real transcription share the same ordinary local model
-        // layout; Runner's admitted immutable models remain a separate route.
-        let model_script = script.with_file_name("ordinary_speech_models.py");
-        let model_root = sidecar_dir.join("models");
-        let warm = run_streaming(
-            &venv_python,
-            &[
-                model_script.to_str().unwrap_or_default(),
-                "--prepare",
-                "--model",
-                model_id,
-                "--root",
-                model_root.to_str().unwrap_or_default(),
-            ],
-            "model download",
-            progress,
-            0.91,
-            0.99,
-        );
-        // A cancelled model download is a cancelled install, not a warning.
-        check_cancelled()?;
-        match warm {
-            Ok(()) => model_warmed = true,
-            Err(error) => model_warm_error = Some(error),
-        }
-    }
     check_cancelled()?;
-    partial_venv.armed = false;
-    let installation_record_error =
-        cut_perception::captions_installation::remember_captions_installation(
-            &sidecar_dir,
-            &python_version,
+    let selected = cut_perception::ordinary_stt::ordinary_model_for_selection(
+        selection.model.as_deref(),
+        selection.language.as_deref(),
+    );
+    let whisper_selected = matches!(
+        cut_perception::ordinary_stt::classify_stt_model(Some(selected)),
+        cut_perception::ordinary_stt::OrdinarySttFamily::Whisper { .. }
+    );
+    if whisper_selected {
+        verify_new_whisperx_vad(&venv_python)?;
+    }
+    if !crate::doctor::perception_card::selected_runtime_ready(&venv_python, selection) {
+        return Err(CutError::new(
+            error_codes::SIDECAR,
+            "The replacement captions tools could not run the selected model.",
+            "The staged runtime did not pass its selected-model import check.",
         )
-        .err();
+        .with_suggested_action("Check the setup details and try Install captions again."));
+    }
+    if !old_capabilities.is_empty() {
+        let new_capabilities = runtime_capabilities::probe(&venv_python)?;
+        runtime_capabilities::require_superset(&old_capabilities, &new_capabilities)?;
+    }
+    // Rename only after the new environment imports. Validate again at its live
+    // path: virtual environments may contain absolute paths to the staging dir.
+    repair.swap()?;
+    partial_venv.armed = false;
+    #[cfg(test)]
+    if std::env::var_os("SHELLX_CUT_TEST_PANIC_AFTER_SWAP").is_some() {
+        panic!("injected panic after captions swap");
+    }
+    let venv_python = venv_python_path(&live_venv_dir);
+    let final_setup = (|| -> Result<_, CutError> {
+        if !crate::doctor::perception_card::selected_runtime_ready(&venv_python, selection) {
+            return Err(CutError::new(
+                error_codes::SIDECAR,
+                "The replacement captions tools could not run after installation.",
+                "The selected-model import check failed after moving the staged runtime.",
+            )
+            .with_suggested_action("Try Install captions again or check the runtime details."));
+        }
+        if !old_capabilities.is_empty() {
+            let new_capabilities = runtime_capabilities::probe(&venv_python)?;
+            runtime_capabilities::require_superset(&old_capabilities, &new_capabilities)?;
+        }
+        if whisper_selected && !verify_packaged_whisperx_vad(&venv_python, &script, &sidecar_dir)? {
+            check_cancelled()?;
+            return Err(CutError::new(
+                error_codes::SIDECAR,
+                "The WhisperX voice detector failed verification.",
+                "The installed detector could not be verified at the final runtime path.",
+            )
+            .with_suggested_action("Try Install captions again."));
+        }
+        let result = if warm_model {
+            let (warmed, error, model) = prepare_selected_speech_model(
+                &venv_python,
+                &script,
+                &sidecar_dir,
+                progress,
+                0.91,
+                0.99,
+                selection,
+            )?;
+            (warmed, error, Some(model))
+        } else {
+            (false, None, None)
+        };
+        check_cancelled()?;
+        Ok(result)
+    })();
+    let (model_warmed, model_warm_error, prepared_model) = match final_setup {
+        Ok(result) => result,
+        Err(error) => {
+            return match repair.rollback() {
+                Ok(verified) => Err(runtime_repair::describe_rollback(error, verified)),
+                Err(restore) => Err(restore),
+            }
+        }
+    };
+    // Keep the rollback guard until the async job has actually completed; a
+    // cancellation between the worker and the final doctor scan must restore
+    // the previous runtime too.
+    let installation_record_error = None;
 
     progress(
         1.0,
@@ -434,17 +627,289 @@ pub fn setup_perception(
         python_version,
         uv_version,
         model_warmed,
+        prepared_model,
         model_warm_error,
         installation_record_error,
         onnx_asr_ready,
         full_perception_ready,
         extras_note,
         package_versions,
+        record_dir: sidecar_dir,
+        pending_repair: Some(repair),
     })
 }
 
-// Match the ordinary transcription selector's explicit model families. Whisper
-// uses its own runtime and prepares on first transcription, not through ONNX.
+// The voice detector is packaged by WhisperX rather than downloaded by the
+// model preparer. New installations are checked before runtime publication;
+// retries use the same verification-record rule as other pinned model files.
+fn whisperx_vad_probe(size: u64, sha256: Option<&str>) -> String {
+    let hash = sha256.map_or("None".to_string(), |value| format!("{value:?}"));
+    format!("import hashlib, pathlib, sys, whisperx.vads.pyannote as v\np = pathlib.Path(v.__file__).resolve().parent.parent / 'assets' / 'pytorch_model.bin'\nexpected = {hash}\nok = p.is_file() and p.stat().st_size == {size}\nif ok and expected is not None:\n    ok = hashlib.sha256(p.read_bytes()).hexdigest() == expected\nif not ok:\n    if expected is not None and p.is_file() and p.resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()):\n        p.unlink()\n    raise ValueError('WhisperX voice detector does not match the pinned model')\nprint('shellx-cut-whisperx-vad-ok')")
+}
+
+fn check_whisperx_vad(python: &Path, verify_hash: bool) -> bool {
+    let asset = &cut_perception::caption_model_manifest::manifest()
+        .whisperx_vad
+        .files[0];
+    let probe = whisperx_vad_probe(asset.size, verify_hash.then_some(asset.sha256.as_str()));
+    run_capture(python, &["-c", &probe]).is_ok_and(|output| {
+        output
+            .lines()
+            .any(|line| line.trim() == "shellx-cut-whisperx-vad-ok")
+    })
+}
+
+fn verify_new_whisperx_vad(python: &Path) -> Result<(), CutError> {
+    if check_whisperx_vad(python, true) {
+        Ok(())
+    } else {
+        Err(CutError::new(
+            error_codes::SIDECAR,
+            "WhisperX voice detection failed verification",
+            "The newly installed voice detector did not match the pinned model.",
+        ))
+    }
+}
+
+fn verify_packaged_whisperx_vad(
+    python: &Path,
+    script: &Path,
+    sidecar_dir: &Path,
+) -> Result<bool, CutError> {
+    let model_script = script.with_file_name("ordinary_speech_models.py");
+    let model_root = sidecar_dir.join("models");
+    let output = run_capture(
+        python,
+        &[
+            model_script.to_str().unwrap_or_default(),
+            "--verify-whisperx-vad",
+            "--root",
+            model_root.to_str().unwrap_or_default(),
+        ],
+    )?;
+    output
+        .lines()
+        .find_map(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("voice_detector_verified")
+                        .and_then(serde_json::Value::as_bool)
+                })
+        })
+        .ok_or_else(|| {
+            CutError::new(
+                error_codes::SIDECAR,
+                "The voice detector could not be checked.",
+                "The verification process did not return a valid result.",
+            )
+            .with_suggested_action("Check the captions setup details and try again.")
+        })
+}
+
+fn try_existing_venv_model_only(
+    sidecar_dir: &Path,
+    venv_python: &Path,
+    script: &Path,
+    has_full_requirements: bool,
+    progress: &ProgressFn,
+    selection: &cut_perception::EffectiveSttSelection,
+) -> Result<Option<SetupOutcome>, CutError> {
+    if !venv_python.is_file()
+        || !crate::doctor::perception_card::selected_runtime_ready(venv_python, selection)
+    {
+        return Ok(None);
+    }
+    let python_version = run_capture(venv_python, &["--version"])?
+        .trim()
+        .trim_start_matches("Python ")
+        .to_string();
+    let onnx_asr_ready = onnx_asr_import_ready(venv_python).is_ok();
+    let full_imports_ready =
+        has_full_requirements && verify_full_perception_imports(venv_python).is_ok();
+    let full_perception_ready = !has_full_requirements || full_imports_ready;
+    let selected = cut_perception::ordinary_stt::ordinary_model_for_selection(
+        selection.model.as_deref(),
+        selection.language.as_deref(),
+    );
+    let whisper_selected = matches!(
+        cut_perception::ordinary_stt::classify_stt_model(Some(selected)),
+        cut_perception::ordinary_stt::OrdinarySttFamily::Whisper { .. }
+    );
+    if whisper_selected && !verify_packaged_whisperx_vad(venv_python, script, sidecar_dir)? {
+        check_cancelled()?;
+        return Ok(None);
+    }
+    check_cancelled()?;
+    progress(0.15, "caption tools ready; preparing speech model");
+    let (model_warmed, model_warm_error, prepared_model) = prepare_selected_speech_model(
+        venv_python,
+        script,
+        sidecar_dir,
+        progress,
+        0.15,
+        0.98,
+        selection,
+    )?;
+    progress(
+        1.0,
+        if model_warm_error.is_some() {
+            "caption tools installed; speech model preparation failed"
+        } else {
+            "speech model ready"
+        },
+    );
+    let installation_record_error = None;
+    Ok(Some(SetupOutcome {
+        venv_python: venv_python.display().to_string(),
+        managed_python: venv_python.display().to_string(),
+        python_version,
+        uv_version: None,
+        model_warmed,
+        prepared_model: Some(prepared_model),
+        model_warm_error,
+        installation_record_error,
+        onnx_asr_ready,
+        full_perception_ready,
+        extras_note: (!full_perception_ready).then(|| {
+            "The optional perception tools are not installed; base transcription remains available."
+                .to_string()
+        }),
+        package_versions: Vec::new(),
+        record_dir: sidecar_dir.to_path_buf(),
+        pending_repair: None,
+    }))
+}
+
+fn prepare_selected_speech_model(
+    venv_python: &Path,
+    script: &Path,
+    sidecar_dir: &Path,
+    progress: &ProgressFn,
+    band_lo: f32,
+    band_hi: f32,
+    selection: &cut_perception::EffectiveSttSelection,
+) -> Result<(bool, Option<CutError>, String), CutError> {
+    use cut_perception::ordinary_stt::{
+        classify_stt_model, ordinary_model_for_selection, OrdinarySttFamily,
+    };
+    let model_script = script.with_file_name("ordinary_speech_models.py");
+    let model_root = sidecar_dir.join("models");
+    let script_arg = model_script.to_str().unwrap_or_default();
+    let root_arg = model_root.to_str().unwrap_or_default();
+    let selected =
+        ordinary_model_for_selection(selection.model.as_deref(), selection.language.as_deref());
+    let family = classify_stt_model(Some(selected));
+    progress(band_lo, "preparing speech model");
+    let outcome = match family {
+        OrdinarySttFamily::Parakeet { model_id } | OrdinarySttFamily::CustomOnnx { model_id } => {
+            run_streaming(
+                venv_python,
+                &[
+                    script_arg,
+                    "--prepare",
+                    "--model",
+                    &model_id,
+                    "--root",
+                    root_arg,
+                ],
+                "model download",
+                progress,
+                band_lo,
+                band_hi,
+            )
+        }
+        OrdinarySttFamily::Canary { model_id } => {
+            let mid = band_lo + (band_hi - band_lo) * 0.5;
+            let first = run_streaming(
+                venv_python,
+                &[
+                    script_arg,
+                    "--prepare",
+                    "--model",
+                    &model_id,
+                    "--root",
+                    root_arg,
+                ],
+                "model download",
+                progress,
+                band_lo,
+                mid,
+            );
+            check_cancelled()?;
+            match first {
+                Ok(()) => {
+                    progress(mid, "preparing word aligner (about 1.2 GB)");
+                    run_streaming(
+                        venv_python,
+                        &[script_arg, "--prepare-aligner", "--root", root_arg],
+                        "word aligner download",
+                        progress,
+                        mid,
+                        band_hi,
+                    )
+                }
+                Err(error) => Err(error),
+            }
+        }
+        OrdinarySttFamily::Whisper { model_name } => {
+            let language = cut_perception::whisper_aligner::selected_language(
+                &model_name,
+                selection.language.as_deref(),
+            );
+            let mid = band_lo + (band_hi - band_lo) * 0.5;
+            let model_id = format!("whisper-{model_name}");
+            let first = if cut_perception::ordinary_stt::inspect_ordinary_stt(Some(&model_id)).ready
+            {
+                Ok(())
+            } else {
+                run_streaming(
+                    venv_python,
+                    &[
+                        script_arg,
+                        "--prepare-whisper",
+                        "--model",
+                        &model_name,
+                        "--root",
+                        root_arg,
+                    ],
+                    "model download",
+                    progress,
+                    band_lo,
+                    mid,
+                )
+            };
+            check_cancelled()?;
+            match first {
+                Ok(()) => match language {
+                    Some(language) => run_streaming(
+                        venv_python,
+                        &[script_arg, "--prepare-whisper-aligner", "--language", &language, "--root", root_arg],
+                        "word aligner download",
+                        progress,
+                        mid,
+                        band_hi,
+                    ),
+                    None => Err(CutError::new(
+                        error_codes::SIDECAR,
+                        "The speech model is ready, but the word aligner depends on the detected language.",
+                        "Automatic language detection cannot choose a word aligner before transcription.",
+                    ).with_suggested_action("Transcribe while online to fetch the detected language's word aligner.")),
+                },
+                Err(error) => Err(error),
+            }
+        }
+    };
+    check_cancelled()?;
+    Ok(match outcome {
+        Ok(()) => (true, None, selected.to_string()),
+        Err(error) => (false, Some(error), selected.to_string()),
+    })
+}
+
+// Match the ordinary transcription selector's explicit model families.
+#[cfg(test)]
 fn onnx_warm_model_id(selected: Option<&str>) -> Option<&str> {
     let selected = selected.map(str::trim).filter(|value| !value.is_empty());
     let model = selected.unwrap_or("nemo-parakeet-tdt-0.6b-v3");
@@ -479,7 +944,7 @@ fn onnx_warm_model_id(selected: Option<&str>) -> Option<&str> {
 // perturb transcription/captions/reframe). Installs cu132 torch + the curated
 // INFERENCE-ONLY deps (no thinplate[train]/PySide6/gradio/tensorboard) + the
 // matanyone2 package (git, --no-deps), then fetches the 141 MB checkpoint. The
-// caller gates this behind explicit NON-COMMERCIAL consent (NTU S-Lab License 1.0).
+// Separate non-commercial licence (S-Lab License 1.0); no acceptance flag required.
 
 /// Stable torch 2.15.0 default CUDA family (PyPI's CUDA 13.2 runtime).
 /// Upstream retains sm_75/80/86/90/100/120 but dropped sm_70 (Volta).
@@ -561,10 +1026,10 @@ pub struct MatanyoneSetupOutcome {
 }
 
 /// Provision the premium MatAnyone2 venv + checkpoint. BLOCKING — call from a
-/// spawn_blocking task. NON-COMMERCIAL consent is enforced by the caller. Nothing
+/// spawn_blocking task. Nothing
 /// half-installed is trusted (the doctor re-scan reports the real state).
 ///
-/// `cancellation` is the job's, with the same rules as [`setup_perception`]: a cancel
+/// `cancellation` is the job's, with the same rules as [`setup_perception_for`]: a cancel
 /// stops the running helper's process tree at once, ends the setup as
 /// `job_cancelled` and removes the unfinished premium venv.
 pub fn setup_matanyone(
@@ -1384,6 +1849,49 @@ fn io_err(op: &'static str) -> impl Fn(std::io::Error) -> CutError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn whisper_voice_detector_hash_verification_only_removes_bad_venv_assets() {
+        use std::{fs, process::Command};
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("whisperx");
+        let vads = base.join("vads");
+        let assets = base.join("assets");
+        fs::create_dir_all(&vads).unwrap();
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(base.join("__init__.py"), b"").unwrap();
+        fs::write(vads.join("__init__.py"), b"").unwrap();
+        fs::write(vads.join("pyannote.py"), b"").unwrap();
+        let model = assets.join("pytorch_model.bin");
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let run = |code: &str| {
+            Command::new("python3")
+                .arg("-c")
+                .arg(code)
+                .env("PYTHONPATH", tmp.path())
+                .status()
+                .unwrap()
+                .success()
+        };
+        fs::write(&model, b"abc").unwrap();
+        assert!(run(&super::whisperx_vad_probe(3, Some(sha))));
+        assert!(model.is_file());
+        fs::write(&model, b"abd").unwrap();
+        assert!(run(&super::whisperx_vad_probe(3, None)));
+        assert!(!run(&super::whisperx_vad_probe(3, Some(sha))));
+        assert!(
+            model.is_file(),
+            "never delete a file outside the Python prefix"
+        );
+        let local_probe = format!(
+            "import sys; sys.prefix = {:?}\n{}",
+            tmp.path().to_str().unwrap(),
+            super::whisperx_vad_probe(3, Some(sha))
+        );
+        assert!(!run(&local_probe));
+        assert!(!model.exists(), "discard a newly installed bad venv asset");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn source_archive_pin_and_caps() {

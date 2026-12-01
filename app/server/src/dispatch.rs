@@ -630,6 +630,7 @@ fn route_verb<'a>(
         | DispatchTarget::UiKeymap
         | DispatchTarget::UiUpdate
         | DispatchTarget::UiHighlight => verb!(ui_forward(state, name, args)),
+        DispatchTarget::UiFocusWindow => verb!(ui_focus::ui_focus_window(state, args)),
 
         // ------------------------------------------------------------------
         // system.* — environment doctor + consented tool fetch
@@ -1334,6 +1335,7 @@ use screen_record_handlers::{screen_record_polish, screen_record_stop};
 
 mod screen_record_routes;
 
+mod ui_focus;
 mod ui_system;
 use ui_system::{
     debug_screenshot, system_doctor, system_fetch_tool, system_motion_status, system_setup_matte,

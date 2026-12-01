@@ -9,6 +9,7 @@ import { AvailabilityGroup } from '../../lib/availability'
 import CacheLifecycle from './CacheLifecycle'
 import { healthCheckState } from './settingsConditions'
 import JobRetryRecovery from './JobRetryRecovery'
+import StatusNotesList from './StatusNotesList'
 import {
   loadCaptureRecovery,
   type CaptureRecoveryInventory,
@@ -315,6 +316,7 @@ export default function HealthRecovery({
           })}
         </List>
       </div>
+      <StatusNotesList />
       <JobRetryRecovery jobs={jobs} projectSession={projectSession} onRefresh={refresh} />
       {hasProject && (
         <CacheLifecycle

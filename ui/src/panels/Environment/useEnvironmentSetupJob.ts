@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { callVerb, type JobRecord } from '../../lib/client'
 import { events } from '../../lib/events'
-import { jobFailureText, messageWithNextStep } from '../../lib/jobFailureText'
+import { dedupeSentences, jobFailureText, messageWithNextStep } from '../../lib/jobFailureText'
 import type { SetupStart } from '../../lib/doctor'
 
 const SETUP_JOB_POLL_MS = 750
@@ -10,6 +10,31 @@ export const SETUP_JOB_MAX_READ_FAILURES = 5
 
 export function setupStillRunningText(name: string, jobId: string): string {
   return `${name} is still running in the background (job ${jobId}). See it in the Jobs list; wait for it to finish before starting another.`
+}
+
+export function setupWarningText(result: unknown): string {
+  const warnings = result && typeof result === 'object' && 'warnings' in result ? result.warnings : null
+  if (Array.isArray(warnings)) {
+    const parts = warnings.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    if (result && typeof result === 'object') {
+      const record = result as Record<string, unknown>
+      for (const key of ['model_warm_error', 'installation_record_error'] as const) {
+        const error = record[key]
+        if (error && typeof error === 'object' && 'suggested_action' in error && typeof error.suggested_action === 'string') parts.push(error.suggested_action)
+      }
+    }
+    const text = dedupeSentences(parts)
+    if (text) return text
+  }
+  return 'Setup completed with warnings. Check the Jobs list for details.'
+}
+
+export function setupFailureText(record: JobRecord): string {
+  const failure = jobFailureText(record, 'Setup failed.')
+  const result = record.result
+  const preservation = result && typeof result === 'object' && 'preservation_message' in result
+    && typeof result.preservation_message === 'string' ? result.preservation_message : ''
+  return dedupeSentences([failure, preservation])
 }
 
 interface JobUi {
@@ -173,9 +198,7 @@ export function useEnvironmentSetupJob(onChanged: () => void, setupKind?: 'setup
         activeJobRef.current = null
         if (!mountedRef.current) return
         const warning = record.completion === 'done_with_warnings'
-          ? record.kind === 'setup_perception'
-            ? 'Caption tools installed, but the speech model could not be prepared.'
-            : 'Setup completed with warnings.'
+          ? setupWarningText(record.result)
           : null
         setJob({ busy: false, pct: 100, msg: 'done', err: warning })
         onChanged()
@@ -183,7 +206,10 @@ export function useEnvironmentSetupJob(onChanged: () => void, setupKind?: 'setup
       }
       if (record.state === 'failed') {
         // The engine's reason and its next step, as on every failed-job surface.
-        failStatusRead(jobFailureText(record, 'Setup failed.'))
+        failStatusRead(setupFailureText(record))
+        // A canceled or failed staged repair may have restored the previous
+        // tools after a scan of the replacement. Refresh the displayed card.
+        onChanged()
         return
       }
     }

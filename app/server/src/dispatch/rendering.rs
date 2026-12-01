@@ -3043,6 +3043,10 @@ fn fmt_ts(ms: u64, comma: bool) -> String {
     format!("{h:02}:{m:02}:{s:02}{sep}{milli:03}")
 }
 
+#[cfg(test)]
+#[path = "rendering/bundle_caption_tests.rs"]
+mod bundle_caption_tests;
+
 /// Build SRT + VTT for the caption cues overlapping the timeline window
 /// [t0, t1), each rebased to clip-zero and clamped to the window. Returns
 /// (srt, vtt, cue_count). A bundle clip carries ITS OWN captions, windowed —
@@ -3056,10 +3060,14 @@ fn bundle_caption_files(project: &cut_core::Project, t0: u64, t1: u64) -> (Strin
         .filter_map(|c| match c {
             cut_core::Clip::Caption(cc) => {
                 let [s, e] = cc.range_ms;
-                if e <= t0 || s >= t1 || cc.text.trim().is_empty() {
+                if e <= t0 || s >= t1 {
+                    return None;
+                }
+                let text = cut_export::caption_text::cue_text(cc.text.trim());
+                if text.is_empty() {
                     None
                 } else {
-                    Some((s.max(t0) - t0, e.min(t1) - t0, cc.text.clone()))
+                    Some((s.max(t0) - t0, e.min(t1) - t0, text))
                 }
             }
             _ => None,
@@ -3074,13 +3082,13 @@ fn bundle_caption_files(project: &cut_core::Project, t0: u64, t1: u64) -> (Strin
             i + 1,
             fmt_ts(*s, true),
             fmt_ts(*e, true),
-            text.trim()
+            text
         ));
         vtt.push_str(&format!(
             "{} --> {}\n{}\n\n",
             fmt_ts(*s, false),
             fmt_ts(*e, false),
-            text.trim()
+            text
         ));
     }
     (srt, vtt, cues.len())

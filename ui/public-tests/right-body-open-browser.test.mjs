@@ -72,7 +72,7 @@ test('mounted right rail reports a painted body and refuses blocked ui.open unti
   const { createServer } = requireFromUi('vite')
   const { chromium } = requireFromUi('playwright')
   const cacheDir = await mkdtemp(join(tmpdir(), 'cut-right-body-'))
-  const server = await createServer({ root: uiRoot, cacheDir, server: { host: '127.0.0.1', port: 0 }, plugins: [{
+  const server = await createServer({ root: uiRoot, cacheDir, server: { host: '127.0.0.1', port: Number(process.env.CUT_TEST_VITE_PORT || 0), strictPort: Boolean(process.env.CUT_TEST_VITE_PORT) }, plugins: [{
     name: 'right-body-regression-entry',
     resolveId(id) { if (id === entryPath) return join(uiRoot, entryPath) },
     // Vite hands `load` forward-slash ids on every system; join() gives backslashes on Windows.

@@ -37,6 +37,55 @@ fn srt_hour_rollover_and_skip_rules() {
 }
 
 #[test]
+fn srt_cue_text_cannot_inject_another_cue() {
+    let tl = serde_json::json!({
+        "settings": {}, "tracks": [{"kind":"caption", "clips":[
+            {"text":"line one\n\n2\n00:00:09,000 --> 00:00:10,000\nEVIL", "range_ms":[0,1000]}
+        ]}]
+    });
+    let srt = export_srt(&tl).unwrap();
+    assert_eq!(srt.matches("-->").count(), 1, "{srt:?}");
+    assert_eq!(cut_export::captions_in::parse(&srt).unwrap().len(), 1);
+    assert_eq!(
+        srt,
+        "1\n00:00:00,000 --> 00:00:01,000\nline one\n2\n00:00:09,000 -> 00:00:10,000\nEVIL\n\n"
+    );
+}
+
+#[test]
+fn srt_preserves_normal_multiline_caption() {
+    let tl = serde_json::json!({
+        "settings": {}, "tracks": [{"kind":"caption", "clips":[
+            {"text":"line one\nline two", "range_ms":[0,1000]}
+        ]}]
+    });
+    assert_eq!(
+        export_srt(&tl).unwrap(),
+        "1\n00:00:00,000 --> 00:00:01,000\nline one\nline two\n\n"
+    );
+}
+
+#[test]
+fn srt_skips_empty_cleaned_text_and_normalizes_cr() {
+    let tl = serde_json::json!({
+        "settings": {}, "tracks": [{"kind":"caption", "clips":[
+            {"text":"\u{0}\u{85} \t", "range_ms":[0,1000]},
+            {"text":"first\rsecond\r\n \t\r\nthird", "range_ms":[1000,2000]}
+        ]}]
+    });
+    assert_eq!(
+        export_srt(&tl).unwrap(),
+        "1\n00:00:01,000 --> 00:00:02,000\nfirst\nsecond\nthird\n\n"
+    );
+    let empty = serde_json::json!({
+        "settings": {}, "tracks": [{"kind":"caption", "clips":[
+            {"text":"\u{0}\u{85} \t", "range_ms":[0,1000]}
+        ]}]
+    });
+    assert!(matches!(export_srt(&empty), Err(ExportError::NoCaptions)));
+}
+
+#[test]
 fn srt_without_caption_track_is_actionable_error() {
     let tl = serde_json::json!({"settings": {"fps": 30}, "assets": {}, "tracks": []});
     let err = export_srt(&tl).unwrap_err();

@@ -61,6 +61,62 @@ pub fn is_isolated_path(path: &std::path::Path) -> bool {
     path.starts_with(std::env::temp_dir()) && path.to_string_lossy().contains("cut-test-process-")
 }
 
+/// Identity of a directory this process created: `(volume serial number, file
+/// index)` on Windows, `(device, inode)` on unix. `None` for a link, a junction
+/// or a non-directory, so a replaced path is never taken for the original.
+///
+/// The body between the `identity-copy` markers exists three times, because
+/// the two recorder crates do not depend on `cut-core` and so cannot share it:
+/// here, in `test_home` of `app/recorder/record-capture/src/lib.rs` and in
+/// `test_home` of `app/recorder/record-recovery/src/lib.rs`. Keep them equal.
+/// A source check keeps the three copies equal.
+pub fn directory_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    // identity-copy:begin (byte-equal in the three files named in the doc comment above)
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem as win;
+        // Open the folder itself (never what a junction points to) and ask the
+        // file system who it is: volume serial number and file index. The
+        // creation time is NOT an identity: NTFS tunnelling hands a folder that
+        // is deleted and created again under the same name the old time.
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        // SAFETY: the handle is owned by `handle` and stays open for the call;
+        // the out-struct is plain data we own.
+        let info = unsafe {
+            let mut info: win::BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if win::GetFileInformationByHandle(handle.as_raw_handle() as _, &mut info) == 0 {
+                return None;
+            }
+            info
+        };
+        if info.dwFileAttributes & win::FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || info.dwFileAttributes & win::FILE_ATTRIBUTE_DIRECTORY == 0
+        {
+            return None;
+        }
+        Some((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
+    // identity-copy:end
+}
+
 /// Register [`install_for_this_process`] to run when the test binary loads,
 /// before `main` and before any test thread. Use once per crate, in test cfg:
 /// `cut_core::isolate_test_process!();`
@@ -69,8 +125,51 @@ macro_rules! isolate_test_process {
     () => {
         #[cfg(test)]
         mod __isolate_test_process {
+            static OWNED_HOME: std::sync::OnceLock<(u32, std::path::PathBuf, (u64, u64))> =
+                std::sync::OnceLock::new();
+
+            extern "C" fn cleanup() {
+                let Some((pid, home, pinned)) = OWNED_HOME.get() else {
+                    return;
+                };
+                if *pid != std::process::id() {
+                    return;
+                }
+                // The path must still be the directory this process created: a
+                // test that replaced it (or swapped in a link) keeps its data.
+                if $crate::test_isolation::directory_identity(home) != Some(*pinned) {
+                    return;
+                }
+                match std::fs::remove_dir_all(home) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        use std::io::Write;
+                        let _ = writeln!(std::io::stderr(), "test home cleanup failed: {error}");
+                    }
+                    _ => {}
+                }
+            }
+
             extern "C" fn init() {
+                let home =
+                    std::env::temp_dir().join(format!("cut-test-process-{}", std::process::id()));
+                // Only remove a directory this process created itself. Inherited
+                // isolation belongs to the parent; an existing PID path may be stale.
+                let owned = std::env::var_os($crate::test_isolation::MARKER).is_none()
+                    && std::fs::create_dir(&home).is_ok();
                 $crate::test_isolation::install_for_this_process();
+                let pinned = if owned {
+                    $crate::test_isolation::directory_identity(&home)
+                } else {
+                    None
+                };
+                if let Some(pinned) = pinned {
+                    let _ = OWNED_HOME.set((std::process::id(), home, pinned));
+                    extern "C" {
+                        fn atexit(callback: extern "C" fn()) -> i32;
+                    }
+                    // SAFETY: cleanup has C ABI and remains valid for the process lifetime.
+                    assert_eq!(unsafe { atexit(cleanup) }, 0, "register test home cleanup");
+                }
             }
             #[cfg_attr(
                 any(target_os = "linux", target_os = "android", target_os = "freebsd"),

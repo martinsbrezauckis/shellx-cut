@@ -56,8 +56,12 @@ mod ffmpeg_version_advice;
 #[cfg(test)]
 mod ffmpeg_version_tests;
 mod judge_admission;
+pub(crate) mod perception_card;
 mod premium_matte;
 mod service_cards;
+pub(crate) mod setup_disk;
+#[cfg(test)]
+mod setup_disk_tests;
 
 /// Card schema version (bumped only on a breaking shape change).
 pub const DOCTOR_SCHEMA: &str = "shellx-cut/doctor/1";
@@ -443,7 +447,7 @@ fn ffmpeg_capability_hint(
          matching --enable flags (e.g. --enable-libass / --enable-libvidstab / \
          --enable-libzimg / --enable-libx265 / --enable-libvpx / --enable-libsvtav1; a \
          GPL-licensed configuration; the \
-         build and its license are your choice, never accepted through this app). \
+         build and its license are your choice). \
          NOTE: for caption burn-in, stabilize and color-managed renders specifically, \
          ShellX Cut now AUTO-USES another installed ffmpeg that has the needed filter \
          when one is present — so captions/stabilize/color-managed renders work as long \
@@ -799,7 +803,7 @@ fn ffmpeg_missing_hint_for(stem: &str, guide: &cut_media::tool_setup::FfmpegSetu
 
 const DEFAULT_STT_MODEL: &str = "nemo-parakeet-tdt-0.6b-v3";
 
-fn stt_preference(
+pub(super) fn stt_preference(
     stt_model: Option<String>,
     stt_language: Option<String>,
 ) -> (String, bool, Option<String>) {
@@ -811,7 +815,7 @@ fn stt_preference(
     )
 }
 
-fn doctor_stt_preference(
+pub(super) fn doctor_stt_preference(
     native_context: bool,
     persisted: (Option<String>, Option<String>),
     effective: cut_perception::EffectiveSttSelection,
@@ -824,7 +828,7 @@ fn doctor_stt_preference(
     stt_preference(model, language)
 }
 
-fn missing_perception_card(
+pub(super) fn missing_perception_card(
     python: Value,
     python_configured: Option<bool>,
     hint: &str,
@@ -869,131 +873,18 @@ fn missing_perception_card(
 /// - full-stt: onnx-asr or whisperX imports — the full AI tier (transcription,
 ///   filler/silence-by-words, captions) is available.
 fn perception_card_with_pool(py_pool: &fast_scan::PythonScanPool) -> Card {
-    let stt_setting = cut_perception::read_stt_setting();
-    let native_context = match cut_perception::native_runtime_context() {
-        Ok(context) => context,
-        Err(error) => {
-            let (stt_model, stt_model_default, stt_language) =
-                stt_preference(stt_setting.0, stt_setting.1);
-            let hint = format!("Prepared native runtime was rejected: {}", error.message);
-            let mut card = missing_perception_card(
-                json!(null),
-                Some(true),
-                &hint,
-                stt_model,
-                stt_model_default,
-                stt_language,
-            );
-            card.details["installation"] = json!({
-                "state": "damaged", "installation_id": "prepared-captions-runtime",
-                "python": null, "version": null, "error": error,
-            });
-            return card;
-        }
-    };
-    let (stt_model, stt_model_default, stt_language) = doctor_stt_preference(
-        native_context.is_some(),
-        stt_setting,
-        native_context
-            .is_some()
-            .then(cut_perception::effective_stt_selection)
-            .unwrap_or_default(),
-    );
-    let installation = cut_perception::captions_installation::inspect_captions_installation();
-    if installation.state != cut_perception::captions_installation::InstallationState::Ready {
-        let damaged =
-            installation.state == cut_perception::captions_installation::InstallationState::Damaged;
-        let hint = installation.error.as_ref().map(|error| {
-            format!("Captions tools could not run: {}. {} Repair the captions tools in Settings > AI & transcription.", error.message, error.cause)
-        }).unwrap_or_else(|| "Captions and transcription are not installed yet. Core editing and render still work. Choose Install captions when you need transcripts, captions, or word-based cleanup.".into());
-        let mut card = missing_perception_card(
-            json!(installation.python),
-            Some(damaged),
-            &hint,
-            stt_model,
-            stt_model_default,
-            stt_language,
-        );
-        card.details["installation"] = json!(installation);
-        return card;
-    }
-    let python = installation
-        .python
-        .clone()
-        .expect("ready installation has a Python");
-    let prepared_stt = native_context.as_ref().map(|context| {
-        cut_perception::prepared_stt_model(
-            context,
-            &stt_model,
-            stt_model_default,
-            stt_language.as_deref(),
-        )
-    });
-    let py_str = python.to_string_lossy().into_owned();
-    // Reuse the bounded version probe and retain its own error in installation.
-    let py_version = installation.version.clone();
-    // Python runs — probe the direct base STT closure. Parakeet-TDT is primary;
-    // whisperX is only the compatibility fallback. `instruments.py` imports
-    // soundfile before it can decode either Parakeet or Canary audio, and imports
-    // numpy for its base routes, so checking onnx-asr alone would falsely report
-    // a broken base venv as ready. Short import-only checks never load a model or
-    // run inference.
-    let mod_map = py_pool.probe_modules(
-        &python,
-        &["onnx_asr", "onnxruntime", "numpy", "soundfile"],
-        native_context.is_some(),
-        Duration::from_secs(15),
-    );
-    let onnx_ok = ["onnx_asr", "onnxruntime", "numpy", "soundfile"]
-        .iter()
-        .all(|m| mod_map.get(*m).copied().unwrap_or(false));
-    // Only probe the compatibility fallback when the base route is unavailable.
-    // `instrument_words` enters whisperX through `whisperx.load_audio` and does
-    // not directly import soundfile on that branch, so preserve its independent
-    // readiness rather than applying the primary route's decoder requirement.
-    let whisper_ok = if onnx_ok || native_context.is_some() {
-        false
-    } else {
-        import_check(&python, "whisperx", Duration::from_secs(15))
-    };
-    let readiness = perception_stt_readiness(prepared_stt.as_ref(), onnx_ok, whisper_ok);
-    Card {
-        id: "perception".into(),
-        kind: "perception".into(),
-        status: readiness.status,
-        source: None,
-        version: py_version.clone(),
-        hint: readiness.hint,
-        details: json!({
-            "tier": readiness.tier,
-            "installation": installation,
-            "python": py_str,
-            "stt_ready": readiness.ready,
-            "stt_engine": readiness.engine,
-            "onnx_asr_importable": onnx_ok,
-            "whisperx_importable": whisper_ok,
-            "stt_model": stt_model,
-            "stt_model_default": stt_model_default,
-            "stt_language": stt_language,
-            "prepared_stt": prepared_stt_details(prepared_stt.as_ref()),
-            "unlocks": {
-                "instruments-capable": "silence/scene/loudness instruments (ffmpeg-based)",
-                "full": "word-level transcription (Parakeet/Canary/Whisper), filler/silence-by-words, captions",
-                "prepared-stt-structurally-admitted": "selected Parakeet assets are structurally admitted; Doctor did not load the model or run inference"
-            }
-        }),
-    }
+    perception_card::perception_card_with_pool(py_pool)
 }
 
-struct PerceptionSttReadiness {
-    ready: bool,
-    engine: &'static str,
-    tier: &'static str,
-    status: CardStatus,
-    hint: Option<String>,
+pub(super) struct PerceptionSttReadiness {
+    pub(super) ready: bool,
+    pub(super) engine: &'static str,
+    pub(super) tier: &'static str,
+    pub(super) status: CardStatus,
+    pub(super) hint: Option<String>,
 }
 
-fn perception_stt_readiness(
+pub(super) fn perception_stt_readiness(
     prepared_stt: Option<&Result<cut_perception::PreparedSttModel, String>>,
     onnx_ok: bool,
     whisper_ok: bool,
@@ -1057,7 +948,7 @@ fn perception_stt_readiness(
     }
 }
 
-fn prepared_stt_details(
+pub(super) fn prepared_stt_details(
     prepared_stt: Option<&Result<cut_perception::PreparedSttModel, String>>,
 ) -> Value {
     match prepared_stt {
@@ -1079,7 +970,7 @@ fn prepared_stt_details(
 
 /// Cheap single-module import check. Kept for independent optional capability
 /// probes; the primary STT closure uses `imports_check` below.
-fn import_check(python: &Path, module: &str, timeout: Duration) -> bool {
+pub(super) fn import_check(python: &Path, module: &str, timeout: Duration) -> bool {
     imports_check(python, &[module], timeout)
 }
 
@@ -1772,7 +1663,6 @@ fn judge_cards_with_pool(py_pool: &fast_scan::PythonScanPool) -> Vec<Card> {
 // ---------------------------------------------------------------------------
 // Disk card — free space on the app-data tools volume (downloads need it)
 // ---------------------------------------------------------------------------
-
 /// Free-space card for the volume that holds the app-data tools dir (where
 /// fetch_tool downloads land). Degraded under 500 MB free (an ffmpeg build
 /// + its temp extraction needs headroom). Best-effort: a platform whose free
@@ -1781,8 +1671,6 @@ fn disk_card() -> Card {
     let dir = cut_media::toolpath::appdata_tools_dir();
     let (free, total, probe_path) = match &dir {
         Some(d) => {
-            // Probe the nearest existing ancestor (the tools dir may not exist
-            // yet on a fresh install).
             let probe = nearest_existing(d);
             let (f, t) = free_total_bytes(&probe);
             (f, t, Some(probe.display().to_string()))

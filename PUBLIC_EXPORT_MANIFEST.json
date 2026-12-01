@@ -1,9 +1,9 @@
 {
   "schemaVersion": "release-studio.public-export-identity.v2",
   "project": "shellx-cut",
-  "sourceCommit": "229edf36a0b29427a4284e62772730aa9e7005a0",
-  "sourceTree": "70e3f9b97fc45030121b3727f7722ca47f283e17",
-  "payloadSha256": "313fdf70ed0d9f6eafb5c43e10dc26b7cbedeac117e803a6df8bf78006eb0361",
-  "payloadFileCount": 3057,
-  "payloadBytes": 40406917
+  "sourceCommit": "bf5f55352a23a7e588f8226f9b44f4e124c6e081",
+  "sourceTree": "8549e7d589574e454917cbfa8dc9bf28b07ca6af",
+  "payloadSha256": "3d18a93f39442107a57c385404938110164d084d87133010e1d870a939642588",
+  "payloadFileCount": 3101,
+  "payloadBytes": 41137705
 }

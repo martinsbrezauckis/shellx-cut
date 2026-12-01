@@ -8,22 +8,59 @@
 import { Availability, availabilitySentence, useAvailability, useControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
 import { Notice } from '../../ds/feedback'
-import { useState } from 'react'
+import { useState, type MouseEvent } from 'react'
 import { callVerb } from '../../lib/client'
 import { writeClipboardText } from '../../lib/clipboard'
 import type { FfmpegDownloadOffer, FfmpegSetupGuide as Guide } from '../../lib/doctor'
-import { pickFfmpeg } from '../../lib/tauri'
+import { isTauri, openAboutLink, pickFfmpeg } from '../../lib/tauri'
 import { Hint } from '../../components/Hint'
 
-/** What the Download button fetches, shown before the person chooses it: the
- *  publisher, version, size, licence and source (the engine's consent text),
- *  plus what this build cannot do. Choosing Download is the agreement. */
-export function FfmpegDownloadConsent({ offer }: { offer: FfmpegDownloadOffer }) {
+/** Short separate-licence note beside the FFmpeg Download button, plus any
+ *  platform limitation (such as Apple silicon lacking vid.stab). */
+export function FfmpegLicenceNote({ offer }: { offer: FfmpegDownloadOffer | null }) {
+  const [linkError, setLinkError] = useState<string | null>(null)
+  const licenceName = 'GNU GPL version 3'
+  const licenceUrl = 'https://www.gnu.org/licenses/gpl-3.0.html'
+  const size = offer && Number.isFinite(offer.size_bytes) && offer.size_bytes > 0
+    ? ` (${offer.size_is_exact ? '' : 'about '}${Math.round(offer.size_bytes / 1_000_000)} MB)` : ''
+
+  const onOpen = async (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauri()) return
+    event.preventDefault()
+    setLinkError(null)
+    const result = await openAboutLink('ffmpeg_licence')
+    if (!result.ok) setLinkError(result.message)
+  }
+
   return (
-    <div className="env-row-detail env-ffsetup" data-cut-ffmpeg-consent>
-      <p className="env-ffsetup-consent" data-cut-ffmpeg-consent-text>{offer.consent}</p>
-      {offer.limitation && (
+    <div className="env-row-detail env-ffsetup" data-cut-ffmpeg-licence>
+      {offer && typeof offer.version === 'string' && typeof offer.publisher === 'string' && (
+        <p className="env-ffsetup-consent" data-cut-ffmpeg-download-details>
+          Download FFmpeg {offer.version}{size} from {offer.publisher}
+          {offer.publisher_url ? ` (${offer.publisher_url})` : ''}.
+          {offer.source_url ? ` Source code: ${offer.source_url}` : ''}
+        </p>
+      )}
+      <p className="env-ffsetup-consent" data-cut-ffmpeg-licence-text>
+        FFmpeg has a separate licence:{' '}
+        <a
+          href={licenceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="env-licence-link"
+          data-cut-ffmpeg-licence-link
+          onClick={(event) => void onOpen(event)}
+        >
+          {licenceName}
+        </a>.
+      </p>
+      {typeof offer?.limitation === 'string' && offer.limitation && (
         <p className="env-ffsetup-custom" data-cut-ffmpeg-consent-limitation>{offer.limitation}</p>
+      )}
+      {linkError && (
+        <Notice tone="error" form="inline" live="assertive" data-cut-ffmpeg-licence-error>
+          {linkError}
+        </Notice>
       )}
     </div>
   )

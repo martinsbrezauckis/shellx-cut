@@ -220,7 +220,11 @@ pub(crate) fn has_recoverable_media(capture_dir: &Path) -> bool {
         cut_core::store::plain_file_state(&capture_dir.join(name))
             == cut_core::store::PlainFileState::Plain
     };
+    let readable_camera = record_recovery::list_unsealed_camera_files(capture_dir)
+        .iter()
+        .any(|file| file.readable);
     video
+        || readable_camera
         || plain("mic.wav")
         || plain("system.wav")
         || audio_part_bytes(capture_dir) > MIN_AUDIO_BYTES
@@ -334,6 +338,21 @@ fn describe(note: &Note) -> Option<Value> {
     } else {
         format!("{message} {extent_sentence}")
     };
+    let camera_files = if files_exist
+        && !note.added_to_timeline
+        && cut_core::store::plain_file_state(&folder.join(NOTHING_RECORDED_MARKER))
+            != cut_core::store::PlainFileState::Plain
+    {
+        record_recovery::list_unsealed_camera_files(&folder)
+    } else {
+        Vec::new()
+    };
+    let camera_notice = super::recover_camera::pending_camera_notice(&folder, &camera_files);
+    let message = if camera_notice.is_empty() {
+        message
+    } else {
+        format!("{message} {camera_notice}")
+    };
     let mut row = json!({
         "capture_id": note.capture_id,
         "project_path": note.project_dir.display().to_string(),
@@ -359,6 +378,9 @@ fn describe(note: &Note) -> Option<Value> {
         row["recovered_ms"] = json!(extent.recovered_ms);
         row["recorded_ms_at_least"] = json!(extent.recorded_ms_at_least);
         row["recorded_longer_unknown"] = json!(extent.longer_unknown);
+    }
+    if !camera_files.is_empty() {
+        row["camera_files"] = json!(camera_files);
     }
     Some(row)
 }

@@ -12,6 +12,7 @@ export interface InterruptedJob {
   job_id: string
   kind: string
   project_name: string
+  started_unix_ms?: number
   leftover_files_removed: number
   /** Helpers of the dead run (its encoder) that were still running and were stopped. */
   helpers_stopped?: number
@@ -33,23 +34,38 @@ export function readInterruptedJobs(result: unknown): InterruptedJob[] {
   ))
 }
 
+function toInterruptedNotice(job: InterruptedJob): FailedJobNotice {
+  const task = jobTaskName(job.kind)
+  // What the engine did, in the order it did it: a writer still running is
+  // stopped first, so "removed" is never said while something refills it.
+  const stopped = (job.helpers_stopped ?? 0) > 0
+    ? ` Its ${task.toLowerCase()} was still running in the background and was stopped.`
+    : ''
+  const removed = job.leftover_files_removed > 0
+    ? ` Its ${job.leftover_files_removed} unfinished file${job.leftover_files_removed === 1 ? ' was' : 's were'} removed.`
+    : ''
+  const where = job.project_name ? ` in “${job.project_name}”` : ''
+  return {
+    job_id: `${INTERRUPTED_ROW_PREFIX}${job.key}`,
+    kind: job.kind,
+    title: `${task} was interrupted`,
+    text: `ShellX Cut stopped while this ${task.toLowerCase()} was running${where}, so it did not finish.${stopped}${removed} Start it again.`,
+  }
+}
+
 export function interruptedJobNotices(jobs: readonly InterruptedJob[]): FailedJobNotice[] {
-  return jobs.map((job) => {
-    const task = jobTaskName(job.kind)
-    // What the engine did, in the order it did it: a writer still running is
-    // stopped first, so "removed" is never said while something refills it.
-    const stopped = (job.helpers_stopped ?? 0) > 0
-      ? ` Its ${task.toLowerCase()} was still running in the background and was stopped.`
-      : ''
-    const removed = job.leftover_files_removed > 0
-      ? ` Its ${job.leftover_files_removed} unfinished file${job.leftover_files_removed === 1 ? ' was' : 's were'} removed.`
-      : ''
-    const where = job.project_name ? ` in “${job.project_name}”` : ''
-    return {
-      job_id: `${INTERRUPTED_ROW_PREFIX}${job.key}`,
-      kind: job.kind,
-      title: `${task} was interrupted`,
-      text: `ShellX Cut stopped while this ${task.toLowerCase()} was running${where}, so it did not finish.${stopped}${removed} Start it again.`,
-    }
-  })
+  return jobs.map(toInterruptedNotice)
+}
+
+/** Same interrupted-work notices ordered newest first (for Health and Recovery). */
+export function interruptedJobNoticesNewestFirst(jobs: readonly InterruptedJob[]): FailedJobNotice[] {
+  return jobs
+    .map((job, index) => ({ job, index }))
+    .sort((left, right) => {
+      const leftTs = typeof left.job.started_unix_ms === 'number' ? left.job.started_unix_ms : null
+      const rightTs = typeof right.job.started_unix_ms === 'number' ? right.job.started_unix_ms : null
+      if (leftTs !== null && rightTs !== null && leftTs !== rightTs) return rightTs - leftTs
+      return right.index - left.index
+    })
+    .map(({ job }) => toInterruptedNotice(job))
 }

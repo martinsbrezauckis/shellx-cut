@@ -12,7 +12,7 @@ feature exposes). The verb contract lives in `schema/verbs.json`.
 |---|---|---|
 | Rust (stable, via [rustup](https://rustup.rs)) | the engine (`cutd`) and all crates | edition 2021 workspace; CI and release builds use rustc 1.99.0 |
 | Node.js + npm | the UI bundle and the JS test harnesses | CI uses Node 22.16.0 |
-| ffmpeg + ffprobe | media probe, proxies, rendering | on `PATH`, or point at a dir with `SHELLX_CUT_FFMPEG_DIR`; a source-built `cutd` (and every test binary) in the cargo target folder uses the first FFmpeg in the search order (unless `SHELLX_CUT_FFMPEG` or a saved Choose ffmpeg setting names one), and `SHELLX_CUT_FFMPEG_AUTO=1` turns on the installed engine's automatic hardware pick; the consented `system.fetch_tool` downloader installs a separate GPL runtime from its publisher on Windows/Linux x86_64 and Apple silicon (the macOS build has no vid.stab); Intel Macs need a compatible local install; FFmpeg is not bundled in Cut installers |
+| ffmpeg + ffprobe | media probe, proxies, rendering | on `PATH`, or point at a dir with `SHELLX_CUT_FFMPEG_DIR`; a source-built `cutd` (and every test binary) in the cargo target folder uses the first FFmpeg in the search order (unless `SHELLX_CUT_FFMPEG` or a saved Choose ffmpeg setting names one), and `SHELLX_CUT_FFMPEG_AUTO=1` turns on the installed engine's automatic hardware pick; the `system.fetch_tool` downloader installs a separate GPL runtime from its publisher on Windows/Linux x86_64 and Apple silicon (the macOS build has no vid.stab); Intel Macs need a compatible local install; FFmpeg is not bundled in Cut installers |
 | `jq`, `curl` | schema checks, examples, and `verbargs-sync.sh` | standard on most systems |
 
 Linux builds also need the native development headers used by capture and

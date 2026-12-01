@@ -26,4 +26,6 @@
 .env-ffsetup-url { user-select: all; overflow-wrap: anywhere; }
 .env-ffsetup-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .env-ffsetup-consent { margin: 0; font-size: var(--fs-md); color: var(--ink-2); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.env-licence-link { color: var(--ink-2); text-decoration: underline; }
+.env-licence-link:hover { color: var(--ink); }
 .env-ffsetup-heading { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--ink-2); }

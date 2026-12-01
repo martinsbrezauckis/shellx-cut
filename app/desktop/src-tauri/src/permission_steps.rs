@@ -249,10 +249,7 @@ mod tests {
             );
             assert_eq!(result.status, "opened");
         }
-        assert_eq!(
-            &*events.borrow(),
-            &["check", "request", "open", "open"][..]
-        );
+        assert_eq!(&*events.borrow(), &["check", "request", "open", "open"][..]);
         assert!(requested.load(Ordering::Acquire));
 
         let granted = AtomicBool::new(false);

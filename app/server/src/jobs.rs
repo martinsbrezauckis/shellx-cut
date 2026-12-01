@@ -5,6 +5,7 @@
 
 mod consent;
 mod dependency;
+mod display_name;
 mod durable_admission;
 pub(crate) mod interrupted;
 mod locking;
@@ -102,6 +103,8 @@ pub struct JobRecord {
     /// Job kind: "probe" | "proxy" | "proxy_check" | "transcribe" | "perception"
     /// | "render" | "judge" | "import_chain" (and more; see ui jobPresentation).
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub state: JobState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<JobCompletion>,
@@ -254,6 +257,14 @@ impl JobManager {
             task.request_cancel(JobCancellationReason::ProjectSwitch);
         }
         for job_id in &active_ids {
+            // Captions must first restore its staged runtime and report any
+            // failure, rather than persisting cancellation before rollback.
+            if self
+                .get(job_id)
+                .is_some_and(|job| job.kind == "setup_perception")
+            {
+                continue;
+            }
             self.cancel_for_project_switch(job_id);
         }
 
@@ -291,6 +302,16 @@ impl JobManager {
             ));
         }
 
+        for job_id in &active_ids {
+            if self
+                .get(job_id)
+                .is_some_and(|job| job.kind == "setup_perception")
+            {
+                // A worker may already have recorded a restoration failure;
+                // terminal-state handling preserves that more specific result.
+                self.cancel_for_project_switch(job_id);
+            }
+        }
         let mut inner = self.lock_inner();
         let detached_ids = inner.jobs.keys().cloned().collect::<Vec<_>>();
         for job_id in detached_ids {
@@ -438,6 +459,7 @@ impl JobManager {
             self.events.publish(crate::events::Event::JobProgress {
                 job_id: job_id.to_string(),
                 kind,
+                display_name: self.get(job_id).and_then(|job| job.display_name),
                 progress,
                 message,
                 terminal: false,

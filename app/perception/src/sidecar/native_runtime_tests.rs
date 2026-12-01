@@ -164,7 +164,19 @@ fn invalid_native_runtime_never_falls_through_to_the_legacy_python() {
     let invalid = temp.path().join("native-runtime-context.json");
     std::fs::write(&invalid, b"not json").unwrap();
     std::env::set_var(cut_native_runtime_context::CONTEXT_ENV, &invalid);
-    assert!(sidecar_runtime().is_err());
+    let error = sidecar_runtime().expect_err("an invalid prepared runtime must not fall through");
+    assert!(
+        error.message.contains("prepared") && error.message.contains("did not change"),
+        "{error:?}"
+    );
+    let action = error.suggested_action.as_deref().unwrap_or_default();
+    assert!(
+        action.contains("Reinstall ShellX Cut")
+            && action.contains("provider")
+            && action.contains("try"),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"not json");
 }
 
 #[test]

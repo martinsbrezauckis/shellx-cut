@@ -110,7 +110,14 @@ fn one_card(requirement: &Requirement, card: &Card) -> State {
             .get("tier")
             .and_then(Value::as_str)
             .unwrap_or("none");
-        let have = TIERS.iter().position(|item| *item == tier).unwrap_or(0);
+        let normalized = match tier {
+            "full" | "prepared-stt-structurally-admitted" => "full-stt",
+            other => other,
+        };
+        let have = TIERS
+            .iter()
+            .position(|item| *item == normalized)
+            .unwrap_or(0);
         let want = TIERS
             .iter()
             .position(|item| item == level)

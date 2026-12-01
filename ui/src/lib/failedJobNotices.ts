@@ -126,29 +126,38 @@ const PROBLEM_WORDS: Record<string, (job: JobRecord) => string> = {
   },
 }
 
+export function allFailedJobNotices(
+  records: readonly JobRecord[],
+  sinceMs: number,
+  dismissed: ReadonlySet<string>,
+): FailedJobNotice[] {
+  return records
+    .filter((job) => !dismissed.has(job.job_id) && isNoticeableFailure(job, sinceMs))
+    .sort((left, right) => right.updated_ts.localeCompare(left.updated_ts) || right.job_id.localeCompare(left.job_id))
+    .map((job) => {
+      const task = job.display_name || jobTaskName(job.kind)
+      return finishedWithProblems(job)
+        ? {
+          job_id: job.job_id,
+          kind: job.kind,
+          title: `${task} finished with ${job.outcome_reason === 'items_failed' ? 'failures' : 'problems'}`,
+          text: problemsText(job),
+        }
+        : {
+          job_id: job.job_id,
+          kind: job.kind,
+          title: job.outcome_reason === 'wait_ended' ? 'Auto-fix stopped waiting; export may still be running' : `${task} failed`,
+          text: jobFailureText(job, `${task} did not finish.`),
+        }
+    })
+}
+
 export function failedJobNotices(
   records: readonly JobRecord[],
   sinceMs: number,
   dismissed: ReadonlySet<string>,
 ): FailedJobNotices {
-  const newestFirst = records
-    .filter((job) => !dismissed.has(job.job_id) && isNoticeableFailure(job, sinceMs))
-    .sort((left, right) => right.updated_ts.localeCompare(left.updated_ts) || right.job_id.localeCompare(left.job_id))
-  const task = (job: JobRecord) => jobTaskName(job.kind)
-  const shown = newestFirst.slice(0, FAILED_JOB_NOTICE_LIMIT).reverse().map((job) => (
-    finishedWithProblems(job)
-      ? {
-        job_id: job.job_id,
-        kind: job.kind,
-        title: `${task(job)} finished with ${job.outcome_reason === 'items_failed' ? 'failures' : 'problems'}`,
-        text: problemsText(job),
-      }
-      : {
-        job_id: job.job_id,
-        kind: job.kind,
-        title: job.outcome_reason === 'wait_ended' ? 'Auto-fix stopped waiting; export may still be running' : `${task(job)} failed`,
-        text: jobFailureText(job, `${task(job)} did not finish.`),
-      }
-  ))
+  const newestFirst = allFailedJobNotices(records, sinceMs, dismissed)
+  const shown = newestFirst.slice(0, FAILED_JOB_NOTICE_LIMIT).reverse()
   return { shown, hidden: Math.max(0, newestFirst.length - FAILED_JOB_NOTICE_LIMIT) }
 }

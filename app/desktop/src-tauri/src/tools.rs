@@ -367,13 +367,15 @@ fn runnable_on_path(stem: &str, version_flag: &str) -> bool {
     else {
         return false;
     };
-    crate::spawn_gate::status(std::process::Command::new(program)
-        .arg(version_flag)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null()))
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::spawn_gate::status(
+        std::process::Command::new(program)
+            .arg(version_flag)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 /// The per-OS "ffmpeg is missing, here's the one-command fix" message.
@@ -827,25 +829,27 @@ mod tests {
             std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = std::env::join_paths([PathBuf::from("."), safe_dir]).unwrap();
-        let output = crate::spawn_gate::output(std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tools::tests::ffmpeg_path_probe_ignores_relative_entry",
-                "--nocapture",
-            ])
-            .current_dir(&received)
-            .env("PATH", path)
-            .env(CHILD, "1")
-            .env("SHELLX_CUT_TEST_MARKER", &marker)
-            .env("SHELLX_CUT_TEST_SAFE_FFMPEG", &safe)
-            .env("SHELLX_CUT_TEST_EXE_DIR", &exe_dir)
-            .env("SHELLX_CUT_HOME", root.join("home"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .env("HOME", root.join("home"))
-            .env_remove(CONTEXT_ENV)
-            .env_remove(ENV_FFMPEG_EXE)
-            .env_remove(ENV_FFMPEG_DIR))
-            .unwrap();
+        let output = crate::spawn_gate::output(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::tests::ffmpeg_path_probe_ignores_relative_entry",
+                    "--nocapture",
+                ])
+                .current_dir(&received)
+                .env("PATH", path)
+                .env(CHILD, "1")
+                .env("SHELLX_CUT_TEST_MARKER", &marker)
+                .env("SHELLX_CUT_TEST_SAFE_FFMPEG", &safe)
+                .env("SHELLX_CUT_TEST_EXE_DIR", &exe_dir)
+                .env("SHELLX_CUT_HOME", root.join("home"))
+                .env("XDG_DATA_HOME", root.join("data"))
+                .env("HOME", root.join("home"))
+                .env_remove(CONTEXT_ENV)
+                .env_remove(ENV_FFMPEG_EXE)
+                .env_remove(ENV_FFMPEG_DIR),
+        )
+        .unwrap();
         let report = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

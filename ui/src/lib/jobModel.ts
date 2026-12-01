@@ -16,6 +16,7 @@ export interface JobRetryProjection {
 export interface JobRecord {
   job_id: string
   kind: string
+  display_name?: string
   state: 'queued' | 'running' | 'done' | 'failed'
   /** Terminal quality within state=done. Older persisted records may omit it. */
   completion?: 'success' | 'done_with_warnings'

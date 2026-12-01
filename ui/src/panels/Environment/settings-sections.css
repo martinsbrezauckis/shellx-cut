@@ -298,6 +298,21 @@
 .settings-job-retry-unavailable { color: var(--ink-3) !important; }
 .settings-job-retry-failure { color: var(--ink-2) !important; }
 .settings-job-retry-admitted { color: var(--green) !important; }
+.settings-status-note-item .ds-row__primary {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  font-weight: var(--fw-semibold);
+}
+.settings-status-note-item .ds-row__extra { grid-column: 1 / -1; }
+.settings-status-note-text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
 .settings-job-retry-error { color: var(--err) !important; }
 .settings-cache-lifecycle {
   display: grid;

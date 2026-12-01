@@ -190,11 +190,19 @@ class WhisperFallbackInputTests(unittest.TestCase):
         torch = types.ModuleType("torch")
         torch.cuda = types.SimpleNamespace(is_available=lambda: False)
         sample = Path(__file__).resolve().parents[2] / "server/assets/first-edit-sample.mp4"
-        env = {"SHELLX_CUT_STT_MODEL": "whisperx-tiny"}
-        with patch.dict(sys.modules, {"torch": torch, **fake_modules}), \
-                patch.dict(os.environ, env), \
-                patch.object(instruments, "context_requested", lambda: False):
-            return instruments.instrument_words(str(sample), "a1", "tiny")
+        env = {"SHELLX_CUT_STT_MODEL": "whisperx-tiny", "SHELLX_CUT_STT_LANG": ""}
+        with tempfile.TemporaryDirectory() as directory:
+            prepared = Path(directory) / "tiny"
+            prepared.mkdir()
+            with patch.dict(sys.modules, {"torch": torch, **fake_modules}), \
+                    patch.dict(os.environ, env), \
+                    patch.object(instruments, "context_requested", return_value=False), \
+                    patch.object(instruments, "find_prepared_whisper_dir", return_value=None) as find, \
+                    patch.object(instruments, "prepare_whisper_model", return_value=prepared) as prepare:
+                result = instruments.instrument_words(str(sample), "a1", "tiny")
+            find.assert_called_once_with("tiny")
+            prepare.assert_called_once_with("tiny")
+            return result
 
     def test_whisperx_gets_decoded_samples_not_the_path(self):
         import types

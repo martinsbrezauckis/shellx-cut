@@ -5,3 +5,5 @@
 .mt-pick { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 .mt-pick__fields { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .tp-grow { flex: 1 1 0; min-width: 0; }
+.cut-premium-licence-link { color: var(--ink-2); text-decoration: underline; }
+.cut-premium-licence-link:hover { color: var(--ink); }

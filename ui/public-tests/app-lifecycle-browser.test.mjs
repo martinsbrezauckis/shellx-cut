@@ -234,7 +234,7 @@ test(`mounted App settles failed reconnect work and fences older Doctor reads be
     console.log(`PASS live Settings ${missing}: Ready -> Needs setup + Download; footer Video setup needed; ui.state missing/install_offered without restart`)
   }
   await page.locator('[data-cut-env-download="ffprobe"]').click()
-  assert.deepEqual(await waitFor(downloadRequests, 1), { tool: 'ffmpeg', accept_license: true })
+  assert.deepEqual(await waitFor(downloadRequests, 1), { tool: 'ffmpeg' })
   await page.locator('[data-cut-environment-refresh]').click()
   const pendingDoctor = await waitFor(doctorRequests, 5 + doctorOffset)
   await page.evaluate(() => window.__cutWs.onclose())
@@ -456,11 +456,16 @@ test('project switch completion preserves later workspace and panel choices', { 
     ['Library source reveal', () => page.evaluate(() => document.dispatchEvent(new CustomEvent('cut:reveal-registered-source', {
       detail: { assetId: 'source', destination: 'library' },
     }))), 'library'],
-    ['keyboard Review', () => page.keyboard.press('r'), 'edit'],
+    ['keyboard Review', async () => {
+      await page.keyboard.press('r')
+      await page.locator('[data-cut-panel="review"]').waitFor()
+    }, 'edit'],
   ]
   for (const [name, navigate, expectedMode] of scenarios) {
     await page.evaluate(() => document.dispatchEvent(new CustomEvent('cut:open-ui-surface', { detail: { id: 'transcript' } })))
+    await page.waitForFunction(() => window.__cutUiState?.active_workspace === 'edit' && window.__cutUiState?.left?.active_tab === 'transcript' && !window.__cutUiState?.left?.collapsed)
     const reply = await switchProject()
+    await page.locator('[data-cut-project]').filter({ hasText: 'no project' }).waitFor()
     try {
       await navigate()
       await page.waitForFunction(expected => window.__cutUiState?.active_workspace === expected, expectedMode)

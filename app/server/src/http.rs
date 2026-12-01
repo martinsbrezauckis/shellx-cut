@@ -3145,6 +3145,7 @@ async fn get_agent_info(State(state): State<AppState>) -> Response {
         // reused the port) is not mistaken for this engine.
         "instance": crate::httpc::instance_id(),
         "process_id": std::process::id(),
+        "desktop_parent_pid": crate::desktop_parent::followed_shell(),
         "api": {
             "rest": "POST /api/verb/{name}",
             "verbs": "/api/verbs",

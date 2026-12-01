@@ -235,3 +235,94 @@ fn native_file_admission_keeps_saved_facts_and_returns_the_note() {
     .join()
     .unwrap();
 }
+
+#[test]
+fn refused_finalization_keeps_unsealed_camera_leaf_on_disk() {
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::Media::MediaFoundation::{
+            MFShutdown, MFStartup, MFSTARTUP_FULL, MF_VERSION,
+        };
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+        struct NativeScope;
+        impl Drop for NativeScope {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = MFShutdown();
+                    CoUninitialize();
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = temp.path().join("fixture.mp4");
+        let ffmpeg = std::env::var_os("SHELLX_RECORD_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+        let output = std::process::Command::new(ffmpeg)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=32x32:r=30:d=1",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-bf",
+                "0",
+                "-video_track_timescale",
+                "30000",
+            ])
+            .arg(&fixture)
+            .output()
+            .expect("ffmpeg must be available for native media tests");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected_bytes = std::fs::read(&fixture).unwrap();
+
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap() };
+        let _native = NativeScope;
+        std::fs::create_dir(temp.path().join("camera")).unwrap();
+        let (stream, writer, stage) = super::super::reserve_windows_no_replace_output(
+            temp.path(),
+            "camera_refused_test".into(),
+            "camera/refused.mp4".into(),
+        )
+        .unwrap();
+        unsafe { stream.Close().unwrap() };
+        drop(stream);
+        drop(writer);
+        {
+            let mut destination = stage.duplicate_file().unwrap();
+            destination.seek(SeekFrom::Start(0)).unwrap();
+            std::io::copy(
+                &mut std::fs::File::open(&fixture).unwrap(),
+                &mut destination,
+            )
+            .unwrap();
+            destination.sync_all().unwrap();
+        }
+
+        // Refuse finalization because preview delivered 100 frames vs 30 saved.
+        let err = finalize_windows_no_replace(stage, 10_000_000, 100).unwrap_err();
+        assert_eq!(err.message, "finalize Windows camera output");
+
+        let path = temp.path().join("camera/refused.mp4");
+        assert!(
+            path.is_file(),
+            "refused camera file {} must be kept for Recover",
+            path.display()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), expected_bytes);
+    })
+    .join()
+    .unwrap();
+}

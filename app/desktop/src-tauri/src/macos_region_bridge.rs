@@ -28,7 +28,7 @@ const BRIDGE_TIMEOUT: Duration = Duration::from_secs(5);
 /// It is deliberately absent from `engine_status` and every browser payload.
 #[derive(Clone)]
 pub(crate) struct ForegroundRegionBridge {
-    addr: String,
+    pub(crate) addr: String,
     secret: String,
     desktop_epoch: String,
     cutd_epoch: String,

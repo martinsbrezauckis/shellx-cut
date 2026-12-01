@@ -96,7 +96,7 @@ const missingToolchainReport = {
       kind: 'matte',
       status: 'missing' as const,
       summary: 'Premium matte not installed',
-      hint: 'Run system.setup_matte with {model:"matanyone", accept_noncommercial:true} (NVIDIA GPU + CUDA required)',
+      hint: 'Run system.setup_matte with {model:"matanyone"} (NVIDIA GPU + CUDA required)',
       required: false,
       required_for: ['matte'],
     },

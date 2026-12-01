@@ -419,7 +419,7 @@
 
 /* The empty places draw the shared EmptyState in the body's own box; a note or an error sits under it. */
 .tx__empty .ds-empty { width: 100%; max-width: 30rem; }
-.tx__setup .ds-empty { position: static; }
+.tx__setup .ds-empty { position: static; flex: 0 1 auto; height: auto; }
 .tx__pass-note-line { margin: var(--space-3) var(--space-4); color: var(--ink-3); font: var(--type-mono); }
 .tx__reel-empty-detail { display: block; margin-top: var(--space-0_5); font-style: normal; color: var(--ink-4); }
 .tx__tools-section { padding-top: var(--space-1); }

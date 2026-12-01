@@ -1,9 +1,9 @@
 {
   "schema": "shellx-cut/published-test-inventory@1",
-  "version": "0.6.201",
+  "version": "0.6.202",
   "contract": {
     "node_test_count": 19,
-    "python_test_count": 11,
+    "python_test_count": 12,
     "ui_library_test_count": 193
   },
   "python_tests": [
@@ -15,6 +15,7 @@
     "app/perception/py/judge/adapters/codex_judge_runtime_test.py",
     "app/perception/py/native_runtime_models_test.py",
     "app/perception/py/ordinary_speech_models_test.py",
+    "app/perception/py/ordinary_speech_recovery_test.py",
     "app/perception/py/provider_child_launch_test.py",
     "app/perception/py/translate_runner_test.py",
     "app/perception/py/translation_models_test.py"
@@ -68,7 +69,7 @@
     },
     {
       "path": "scripts/public-tests/judge-adapter.test.mjs",
-      "resources": ["scripts/public-tests/judge-adapter.test.mjs", "scripts/lib/source-test-python.mjs", "scripts/lib/judge-resource-map.mjs", "scripts/public-tests/judge-adapter-validation.py", "scripts/public-tests/restricted-claude-adapter-validation.py", "scripts/public-tests/restricted-claude-windows-validation.py", "scripts/public-tests/judge-project-files-validation.py", "scripts/public-tests/judge-ancestor-links-validation.py", "scripts/public-tests/perception-reparse-rule-validation.py", "scripts/public-tests/perception-current-folder-validation.py", "app/perception/py/instruments.py", "app/perception/py/siglip_index.py", "app/perception/py/dub_runner.py", "app/perception/py/sam2_runner.py", "app/perception/py/matte_runner.py", "app/perception/py/matanyone_runner.py", "app/perception/py/local_media_io.py", "app/perception/py/native_runtime_models.py", "app/perception/py/ordinary_speech_models.py", "app/perception/py/safe_numbers.py", "app/perception/py/judge/judge.py", "app/perception/py/judge/judge_files.py", "app/perception/py/judge/project_folders.py", "app/perception/py/judge/adapters/ladder_judge.py", "app/perception/py/judge/adapters/cli_judge.py", "app/perception/py/judge/adapters/restricted_claude.py", "app/perception/py/judge/adapters/restricted_claude_windows.py", "app/perception/py/judge/adapters/diagnostics.py", "app/perception/py/judge/adapters/codex_judge.py", "app/perception/py/judge/adapters/antigravity_judge.py", "app/perception/py/judge/adapters/grok_judge.py", "app/perception/py/judge/adapters/grok_tool_policy.py", "app/desktop/src-tauri/tauri.conf.json"],
+      "resources": ["scripts/public-tests/judge-adapter.test.mjs", "scripts/lib/source-test-python.mjs", "scripts/lib/judge-resource-map.mjs", "scripts/public-tests/judge-adapter-validation.py", "scripts/public-tests/restricted-claude-adapter-validation.py", "scripts/public-tests/restricted-claude-windows-validation.py", "scripts/public-tests/judge-project-files-validation.py", "scripts/public-tests/judge-ancestor-links-validation.py", "scripts/public-tests/perception-reparse-rule-validation.py", "scripts/public-tests/perception-current-folder-validation.py", "app/perception/py/instruments.py", "app/perception/py/siglip_index.py", "app/perception/py/dub_runner.py", "app/perception/py/sam2_runner.py", "app/perception/py/matte_runner.py", "app/perception/py/matanyone_runner.py", "app/perception/py/local_media_io.py", "app/perception/py/native_runtime_models.py", "app/perception/py/ordinary_speech_models.py", "app/perception/py/caption_model_manifest.json", "app/perception/py/safe_numbers.py", "app/perception/py/judge/judge.py", "app/perception/py/judge/judge_files.py", "app/perception/py/judge/project_folders.py", "app/perception/py/judge/adapters/ladder_judge.py", "app/perception/py/judge/adapters/cli_judge.py", "app/perception/py/judge/adapters/restricted_claude.py", "app/perception/py/judge/adapters/restricted_claude_windows.py", "app/perception/py/judge/adapters/diagnostics.py", "app/perception/py/judge/adapters/codex_judge.py", "app/perception/py/judge/adapters/antigravity_judge.py", "app/perception/py/judge/adapters/grok_judge.py", "app/perception/py/judge/adapters/grok_tool_policy.py", "app/desktop/src-tauri/tauri.conf.json"],
       "requires": ["python", "ffmpeg", "ffprobe"]
     },
     {

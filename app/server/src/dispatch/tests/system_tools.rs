@@ -3,6 +3,9 @@ use crate::dispatch::dispatch;
 use crate::state::AppState;
 use serde_json::json;
 
+#[path = "no_licence_accept.rs"]
+mod no_licence_accept;
+
 // -----------------------------------------------------------------------
 // system.doctor / system.fetch_tool
 // -----------------------------------------------------------------------
@@ -66,37 +69,65 @@ async fn system_fetch_tool_rejects_unknown_tool() {
     assert_eq!(r.error.unwrap().code, "invalid_args");
 }
 
-/// Nothing is downloaded without the person's agreement: without
-/// `accept_license` the verb refuses, returns the consent text to show, and
-/// starts no job.
+/// `system.fetch_tool {tool:"ffmpeg"}` starts without `accept_license`, and
+/// accepts + ignores the legacy `accept_license` flag (true or false).
 #[tokio::test]
-async fn system_fetch_tool_refuses_without_consent() {
+async fn system_fetch_tool_starts_without_accept_license_and_ignores_legacy_flag() {
     if !cut_media::tool_setup::builtin_ffmpeg_download_available() {
         return; // no download here: unsupported_platform answers first
     }
+    const CHILD: &str = "CUT_FETCH_NO_ACCEPT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dispatch::tests::system_tools::system_fetch_tool_starts_without_accept_license_and_ignores_legacy_flag",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::env::set_var("HOME", tmp.path().join("home"));
+    std::env::set_var("XDG_DATA_HOME", &data);
+    std::env::set_var("SHELLX_CUT_HOME", tmp.path().join("state"));
+    std::env::set_var(crate::fetch::ENV_FETCH_BASE_URL, "http://127.0.0.1:1");
+
     let state = AppState::new();
-    let r = dispatch(
-        &state,
-        "system.fetch_tool",
+    for args in [
         json!({"tool": "ffmpeg"}),
-        test_actor(),
-    )
-    .await;
-    assert!(!r.ok, "a download needs consent");
-    let error = r.error.unwrap();
-    assert_eq!(error.code, cut_core::error_codes::INVALID_ARGS);
-    assert!(error.message.contains("agreement"), "{}", error.message);
-    assert!(error.cause.contains("GNU GPL version 3"), "{}", error.cause);
-    assert!(error
-        .suggested_action
-        .unwrap()
-        .contains("\"accept_license\":true"));
-    let jobs = dispatch(&state, "jobs.list", json!({}), test_actor()).await;
-    let jobs = jobs.result.unwrap();
-    assert!(
-        jobs["jobs"].as_array().is_none_or(|j| j.is_empty()),
-        "no job: {jobs}"
-    );
+        json!({"tool": "ffmpeg", "accept_license": false}),
+        json!({"tool": "ffmpeg", "accept_license": true}),
+    ] {
+        let r = dispatch(&state, "system.fetch_tool", args.clone(), test_actor()).await;
+        assert!(
+            r.ok,
+            "system.fetch_tool({args}) must start job without acceptance: {:?}",
+            r.error
+        );
+        let job_id = r.result.unwrap()["job_id"].as_str().unwrap().to_string();
+        assert!(!job_id.is_empty());
+        for _ in 0..100 {
+            let j = state.jobs.get(&job_id).unwrap();
+            if matches!(
+                j.state,
+                crate::jobs::JobState::Done | crate::jobs::JobState::Failed
+            ) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
 
 /// FULL fetch path against a LOCAL fixture HTTP server (honest no-network
@@ -242,7 +273,7 @@ esac
     let r = dispatch(
         &state,
         "system.fetch_tool",
-        json!({"tool": "ffmpeg", "rationale": "fixture test", "accept_license": true}),
+        json!({"tool": "ffmpeg", "rationale": "fixture test"}),
         test_actor(),
     )
     .await;
@@ -319,7 +350,7 @@ esac
     let repair_req = dispatch(
         &state,
         "system.fetch_tool",
-        json!({"tool": "ffmpeg", "rationale": "repair missing chosen ffmpeg", "accept_license": true}),
+        json!({"tool": "ffmpeg", "rationale": "repair missing chosen ffmpeg"}),
         test_actor(),
     )
     .await;
@@ -372,7 +403,7 @@ esac
     let mismatch = dispatch(
         &state,
         "system.fetch_tool",
-        json!({"tool": "ffmpeg", "rationale": "tampered archive fixture", "accept_license": true}),
+        json!({"tool": "ffmpeg", "rationale": "tampered archive fixture"}),
         test_actor(),
     )
     .await;

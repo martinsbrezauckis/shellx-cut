@@ -4941,6 +4941,24 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "risk": "reversible",
     "facets": []
   },
+  "ui.focus_window": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": false,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "ui_focus_window",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "agent_only",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
   "system.mcp_test": {
     "mutation_class": "read",
     "side_effects": {

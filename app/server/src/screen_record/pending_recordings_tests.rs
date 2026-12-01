@@ -324,3 +324,52 @@ fn finished_checkpoints_without_a_receipt_do_not_claim_recovered_or_lost_time() 
         .unwrap()
         .contains("About 30 s of about 40 s can be recovered; the last 10 s were not saved"));
 }
+
+#[test]
+fn pending_lists_readable_and_unreadable_unsealed_camera_files() {
+    let id_ok = capture_id();
+    let (project_ok, capture_ok) = project_with_capture(&id_ok, 0);
+    std::fs::create_dir(capture_ok.join("camera")).unwrap();
+    let status = std::process::Command::new(cut_media::toolpath::ffmpeg())
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=64x64:rate=10",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(capture_ok.join("camera/camera_ok.mp4"))
+        .status()
+        .expect("ffmpeg runs");
+    assert!(status.success());
+    note_started(&id_ok, project_ok.path());
+    after_failure(&id_ok, false);
+    let item_ok = listed(&id_ok).expect("pending note with readable camera must be listed");
+    assert_eq!(item_ok["can_recover"], json!(true));
+    assert!(
+        item_ok["message"]
+            .as_str()
+            .unwrap()
+            .contains("camera (not finalized)"),
+        "{item_ok}"
+    );
+    remove(&id_ok);
+
+    let id_bad = capture_id();
+    let (project_bad, capture_bad) = project_with_capture(&id_bad, 0);
+    std::fs::create_dir(capture_bad.join("camera")).unwrap();
+    let bad_path = capture_bad.join("camera").join("camera_bad.mp4");
+    std::fs::write(&bad_path, b"corrupt").unwrap();
+    note_started(&id_bad, project_bad.path());
+    after_failure(&id_bad, false);
+    let item_bad = listed(&id_bad).expect("pending note with unreadable camera must be listed");
+    assert_eq!(item_bad["can_recover"], json!(false));
+    let msg = item_bad["message"].as_str().unwrap();
+    assert!(msg.contains("camera_bad.mp4"), "{msg}");
+    assert!(msg.contains(&bad_path.display().to_string()), "{msg}");
+    remove(&id_bad);
+}

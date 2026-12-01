@@ -79,7 +79,17 @@ from native_runtime_models import NativeRuntimeModelError, context_requested, pa
 # beside this file (adding judge/ itself to sys.path would hide that package
 # behind judge/judge.py for the rest of the process).
 from judge import judge_files  # noqa: E402
-from ordinary_speech_models import load_ordinary_model
+from ordinary_speech_models import (
+    existing_mms_fa_dir,
+    find_prepared_whisper_aligner,
+    find_prepared_whisper_dir,
+    load_ordinary_model,
+    prepare_mms_fa,
+    prepare_whisper_aligner,
+    prepare_whisper_model,
+    verify_mms_bundle,
+    whisper_aligner_load_args,
+)
 
 # on a cold install ffmpeg/ffprobe are NOT on
 # PATH — they live in the app's bundled/app-data tools dir. The Rust sidecar
@@ -553,7 +563,13 @@ def _mms_fa_bundle():
 
         bundle = torchaudio.pipelines.MMS_FA
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        model = bundle.get_model().to(device).eval()
+        dl_kwargs = None
+        if not context_requested():
+            verify_mms_bundle(bundle)
+            model_dir = existing_mms_fa_dir() or prepare_mms_fa()
+            model_dir.mkdir(parents=True, exist_ok=True)
+            dl_kwargs = {"model_dir": str(model_dir)}
+        model = bundle.get_model(dl_kwargs=dl_kwargs).to(device).eval()
         _MMS_FA_CACHE = {
             "bundle": bundle,
             "model": model,
@@ -853,10 +869,17 @@ def instrument_words(media_path: str, asset_id: str, model_name: str) -> dict:
         log(f"words: Whisper preferred ({selected or lang_hint}) -> model={model_name}, skipping parakeet")
 
     # --- fallback: whisperX → faster-whisper (GPU→CPU) --------------------
-    import torch  # imported first so torch's bundled cuDNN is loaded for ctranslate2
-
-    devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
     last_err = None
+    try:
+        import torch  # imported first so torch's bundled cuDNN is loaded for ctranslate2
+
+        prepared_whisper = find_prepared_whisper_dir(model_name) or prepare_whisper_model(model_name)
+        whisper_source = str(prepared_whisper)
+        devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
+    except Exception as e:  # noqa: BLE001 — prepare failures follow the same fallback ladder
+        last_err = e
+        devices = []
+        log(f"words: whisper preparation unavailable ({e!r})")
     for device in devices:
         compute = "float16" if device == "cuda" else "int8"
         # --- primary engine: whisperX ----------------------------------
@@ -866,9 +889,11 @@ def instrument_words(media_path: str, asset_id: str, model_name: str) -> dict:
 
                 # SHELLX_CUT_STT_LANG pins the language for the whisperX
                 # fallback; unset → whisperX auto-detects (its default).
-                lang_hint = (os.environ.get("SHELLX_CUT_STT_LANG") or "").strip() or None
+                lang_hint = (os.environ.get("SHELLX_CUT_STT_LANG") or "").strip().lower() or None
+                if lang_hint is None and model_name.endswith(".en"):
+                    lang_hint = "en"
                 log(f"words: whisperx model={model_name} device={device} lang={lang_hint or 'auto'}")
-                wmodel = whisperx.load_model(model_name, device, compute_type=compute)
+                wmodel = whisperx.load_model(whisper_source, device, compute_type=compute)
                 # Decoded by Cut's own local-only ffmpeg route: whisperX's loader
                 # would open the path with no protocol or format limits.
                 audio = _decode_audio_16k_float(media_path)
@@ -885,8 +910,11 @@ def instrument_words(media_path: str, asset_id: str, model_name: str) -> dict:
                         "language": result.get("language"),
                         "words": [],
                     }
+                aligner_dir = (find_prepared_whisper_aligner(result["language"])
+                               or prepare_whisper_aligner(result["language"]))
+                align_kwargs = whisper_aligner_load_args(result["language"], aligner_dir)
                 align_model, meta = whisperx.load_align_model(
-                    language_code=result["language"], device=device
+                    language_code=result["language"], device=device, **align_kwargs
                 )
                 aligned = whisperx.align(
                     result["segments"], align_model, meta, audio, device,
@@ -920,7 +948,7 @@ def instrument_words(media_path: str, asset_id: str, model_name: str) -> dict:
                 from faster_whisper import WhisperModel
 
                 log(f"words: faster-whisper model={model_name} device={device}")
-                fw = WhisperModel(model_name, device=device, compute_type=compute)
+                fw = WhisperModel(whisper_source, device=device, compute_type=compute)
                 # Same decoded samples: faster-whisper would otherwise open the
                 # path itself through PyAV with no protocol or format limits.
                 segments, info = fw.transcribe(_decode_audio_16k_float(media_path), word_timestamps=True)

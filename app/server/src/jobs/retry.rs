@@ -181,8 +181,23 @@ impl JobManager {
     /// Create a job with a retry projection owned by its job kind. The record
     /// is persisted before it becomes visible in the in-memory table.
     pub fn create_with_retry(&self, kind: &str, retry: Option<JobRetry>) -> JobRecord {
+        self.create_queued(kind, retry, None)
+    }
+
+    /// Admit a queued job record with its optional retry projection and
+    /// human-facing display name in one initial persistence write.
+    pub(super) fn create_queued(
+        &self,
+        kind: &str,
+        retry: Option<JobRetry>,
+        display_name: Option<&str>,
+    ) -> JobRecord {
         let mut inner = self.lock_inner();
         let mut rec = Self::next_queued_record(&mut inner, kind, retry);
+        rec.display_name = display_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         if let Some(dir) = inner.persist_dir.clone() {
             if let Err(error) = persist(&dir.join(format!("{}.json", rec.job_id)), &rec) {
                 tracing::error!(
@@ -228,6 +243,7 @@ impl JobManager {
         let child = JobRecord {
             job_id: child_id.clone(),
             kind: source.kind,
+            display_name: source.display_name,
             state: JobState::Queued,
             completion: None,
             outcome: None,

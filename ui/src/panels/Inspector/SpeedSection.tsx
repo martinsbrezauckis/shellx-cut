@@ -7,6 +7,7 @@ import PropertyRow from '../../components/inspector/PropertyRow'
 import { SPEED_FACTOR_MAX, SPEED_FACTOR_MIN, SPEED_FACTOR_STEP } from '../Timeline/speedFactor'
 import SpeedRampCurveEditor from './SpeedRampCurveEditor'
 import type { InspectorSpeedRamp } from './model'
+import type { MediaClipKind } from './inspectorMediaTarget'
 import { Select } from '../../ds/inputs'
 import { useHint } from '../../components/Hint'
 
@@ -36,14 +37,16 @@ const RAMP_MIN_DUR_MS = 400
 /** Run one retime verb from the Inspector: a refusal says so (nothing silent), a success shows the composed frame. */
 async function runTiming(
   run: () => ReturnType<typeof runUserVerb>,
+  showComposed = true,
 ): Promise<boolean> {
   const result = await run()
-  if (result?.ok) document.dispatchEvent(new CustomEvent('cut:show-composed'))
+  if (result?.ok && showComposed) document.dispatchEvent(new CustomEvent('cut:show-composed'))
   return result?.ok === true
 }
 
 export interface SpeedSectionProps {
   clipId: string
+  clipKind?: MediaClipKind
   speed: number
   reverse: boolean
   frozen: boolean
@@ -62,22 +65,19 @@ export interface RampBlockers {
   stabilization: boolean
 }
 
-const setSpeed = (clip: string, factor: number, rationale: string) =>
-  runTiming(() => runUserVerb('edit.speed', { clip, factor, rationale }, 'The speed could not be changed. Try again.'))
-const setReverse = (clip: string, enabled: boolean, rationale: string) =>
-  runTiming(() => runUserVerb('edit.reverse', { clip, enabled, rationale }, 'Reverse could not be changed. Try again.'))
+const setSpeed = (clip: string, factor: number, rationale: string, showComposed = true) =>
+  runTiming(() => runUserVerb('edit.speed', { clip, factor, rationale }, 'The speed could not be changed. Try again.'), showComposed)
+const setReverse = (clip: string, enabled: boolean, rationale: string, showComposed = true) =>
+  runTiming(() => runUserVerb('edit.reverse', { clip, enabled, rationale }, 'Reverse could not be changed. Try again.'), showComposed)
 const setFreeze = (clip: string, enabled: boolean, rationale: string) =>
-  runTiming(() => runUserVerb('edit.freeze', { clip, enabled, rationale }, 'Freeze could not be changed. Try again.'))
-const setRamp = (clip: string, args: { points: { at_ms: number; factor: number }[]; segments?: number }, rationale: string, fallback: string) =>
-  runTiming(() => runUserVerb('edit.speed_ramp', { clip, ...args, rationale }, fallback))
+  runTiming(() => runUserVerb('edit.freeze', { clip, enabled, rationale }, 'Freeze could not be changed. Try again.'), true)
+const setRamp = (clip: string, args: { points: { at_ms: number; factor: number }[]; segments?: number }, rationale: string, fallback: string, showComposed = true) =>
+  runTiming(() => runUserVerb('edit.speed_ramp', { clip, ...args, rationale }, fallback), showComposed)
 
-/** SPEED / RETIME section (video clips). A continuous Speed PropertyRow plus a
- *  Reverse toggle, Freeze toggle, and mutually exclusive speed-ramp controls.
- *  This is the single selected-clip Inspector home for edit.speed,
- *  edit.reverse, edit.freeze, and edit.speed_ramp. A ramp and a constant timing
- *  exclude each other: each side greys under ONE line that says what to do. */
+/** SPEED / RETIME section (video, audio, and still clips; stills greyed with reason, audio Freeze greyed). */
 export default function SpeedSection({
   clipId,
+  clipKind = 'video',
   speed,
   reverse,
   frozen,
@@ -85,14 +85,18 @@ export default function SpeedSection({
   srcDurMs,
   rampBlockers,
 }: SpeedSectionProps) {
+  const isAudio = clipKind === 'audio'
+  const isStill = clipKind === 'image'
+  const showComposed = !isAudio
   const speedRampApplied = Boolean(speedRamp)
   const plainTiming = speed === 1 && !reverse && !frozen
-  const clearRamp = () => setRamp(clipId, { points: [] }, 'inspector: clear speed ramp', 'The speed ramp could not be cleared. Try again.')
+  const clearRamp = () => setRamp(clipId, { points: [] }, 'inspector: clear speed ramp', 'The speed ramp could not be cleared. Try again.', showComposed)
   // A ramp has to go first: with a ramp set the engine refuses speed, reverse and freeze, even to switch them off.
   const resetTiming = async () => {
+    if (isStill) return
     if (speedRampApplied && !(await clearRamp())) return
-    if (speed !== 1 && !(await setSpeed(clipId, 1, 'inspector: reset speed'))) return
-    if (reverse && !(await setReverse(clipId, false, 'inspector: reset reverse'))) return
+    if (speed !== 1 && !(await setSpeed(clipId, 1, 'inspector: reset speed', showComposed))) return
+    if (reverse && !(await setReverse(clipId, false, 'inspector: reset reverse', showComposed))) return
     if (frozen) await setFreeze(clipId, false, 'inspector: reset freeze')
   }
   const activeTiming = [
@@ -101,47 +105,52 @@ export default function SpeedSection({
     reverse ? 'Reverse' : '',
     frozen ? 'Frozen' : '',
   ].filter(Boolean)
+  const resetAnswer = useControl('inspector-section-reset', {
+    'inspector.nothing-to-reset': plainTiming && !speedRampApplied,
+    'inspector.speed-still': isStill,
+  })
 
   return (
     <InspectorSection
       title="Speed & timing"
       sectionKey="speed"
       defaultCollapsed
-      summary={activeTiming.length > 0 ? activeTiming.join(' · ') : '1× · forward'}
-      summaryTone={activeTiming.length > 0 ? 'active' : 'neutral'}
-      atDefault={plainTiming && !speedRampApplied}
+      summary={isStill ? 'Not applicable' : activeTiming.length > 0 ? activeTiming.join(' · ') : '1× · forward'}
+      summaryTone={isStill || activeTiming.length === 0 ? 'neutral' : 'active'}
+      resetAvailability={resetAnswer}
       onReset={() => void resetTiming()}
     >
-      <AvailabilityGroup id="inspector-speed-constant" conditions={{ 'clip.speed-ramp': speedRampApplied }} blocked="grey" onNext={() => void clearRamp()}>
-        <ConstantTiming clipId={clipId} speed={speed} reverse={reverse} frozen={frozen} />
-      </AvailabilityGroup>
-      <div className="insp__group-title insp__group-title--sub">Speed ramp</div>
-      <AvailabilityGroup
-        id="inspector-speed-ramp"
-        conditions={{
-          'inspector.ramp-too-short': srcDurMs < RAMP_MIN_DUR_MS,
-          'inspector.ramp-needs-plain-timing': !plainTiming,
-        }}
-        blocked="grey"
-        onNext={() => void resetTiming()}
-      >
-        <RampTools clipId={clipId} srcDurMs={srcDurMs} speedRamp={speedRamp} rampBlockers={rampBlockers} onClear={() => void clearRamp()} />
+      <AvailabilityGroup id="inspector-speed-still" conditions={{ 'inspector.speed-still': isStill }} blocked="grey">
+        <AvailabilityGroup id="inspector-speed-constant" conditions={{ 'clip.speed-ramp': speedRampApplied }} blocked="grey" onNext={() => void clearRamp()}>
+          <ConstantTiming clipId={clipId} isAudio={isAudio && !speedRampApplied} showComposed={showComposed} speed={speed} reverse={reverse} frozen={frozen} />
+        </AvailabilityGroup>
+        <div className="insp__group-title insp__group-title--sub">Speed ramp</div>
+        <AvailabilityGroup
+          id="inspector-speed-ramp"
+          conditions={{
+            'inspector.ramp-too-short': srcDurMs < RAMP_MIN_DUR_MS,
+            'inspector.ramp-needs-plain-timing': !plainTiming,
+          }}
+          blocked="grey"
+          onNext={() => void resetTiming()}
+        >
+          <RampTools clipId={clipId} showComposed={showComposed} srcDurMs={srcDurMs} speedRamp={speedRamp} rampBlockers={rampBlockers} onClear={() => void clearRamp()} />
+        </AvailabilityGroup>
       </AvailabilityGroup>
     </InspectorSection>
   )
 }
 
 /** Speed, Reverse and Freeze: one block that a speed ramp blocks as a whole. */
-function ConstantTiming({ clipId, speed, reverse, frozen }: { clipId: string; speed: number; reverse: boolean; frozen: boolean }) {
+function ConstantTiming({ clipId, isAudio, showComposed, speed, reverse, frozen }: { clipId: string; isAudio: boolean; showComposed: boolean; speed: number; reverse: boolean; frozen: boolean }) {
   // Inside a greyed group these answers are the group's; outside they are ready.
   const reverseAnswer = useControl('speed-reverse', {})
-  const freezeAnswer = useControl('speed-freeze', {})
   return (
     <>
       <PropertyRow
         label="Speed" propKey="speed" unit="×"
         value={speed} min={SPEED_FACTOR_MIN} max={SPEED_FACTOR_MAX} step={SPEED_FACTOR_STEP} default={1}
-        onCommit={(v) => void setSpeed(clipId, v, `inspector: speed ${v}×`)}
+        onCommit={(v) => void setSpeed(clipId, v, `inspector: speed ${v}×`, showComposed)}
       />
       <div className="insp__row">
         <Button
@@ -150,28 +159,38 @@ function ConstantTiming({ clipId, speed, reverse, frozen }: { clipId: string; sp
           data-cut-speed-reverse-on={reverse ? 'true' : 'false'}
           availability={reverseAnswer}
           tooltip={reverse ? 'Play this clip forward again' : 'Play this clip backward'}
-          onClick={() => void setReverse(clipId, !reverse, 'inspector: reverse')}
+          onClick={() => void setReverse(clipId, !reverse, 'inspector: reverse', showComposed)}
         >
           Reverse
         </Button>
-        <Button
-          pressed={frozen}
-          data-cut-prop="speed-freeze"
-          data-cut-speed-freeze-on={frozen ? 'true' : 'false'}
-          availability={freezeAnswer}
-          tooltip={frozen ? 'Release the freeze-frame and play normally' : 'Hold the first frame for the whole clip slot'}
-          onClick={() => void setFreeze(clipId, !frozen, 'inspector: freeze frame')}
-        >
-          Freeze
-        </Button>
+        <AvailabilityGroup id="inspector-speed-freeze" conditions={{ 'inspector.freeze-audio': isAudio }} blocked="grey">
+          <FreezeButton clipId={clipId} frozen={frozen} />
+        </AvailabilityGroup>
       </div>
     </>
   )
 }
 
+function FreezeButton({ clipId, frozen }: { clipId: string; frozen: boolean }) {
+  const freezeAnswer = useControl('speed-freeze', {})
+  return (
+    <Button
+      pressed={frozen}
+      data-cut-prop="speed-freeze"
+      data-cut-speed-freeze-on={frozen ? 'true' : 'false'}
+      availability={freezeAnswer}
+      tooltip={frozen ? 'Release the freeze-frame and play normally' : 'Hold the first frame for the whole clip slot'}
+      onClick={() => void setFreeze(clipId, !frozen, 'inspector: freeze frame')}
+    >
+      Freeze
+    </Button>
+  )
+}
+
 /** The ramp presets, Apply, Clear and the custom curve. */
-function RampTools({ clipId, srcDurMs, speedRamp, rampBlockers, onClear }: {
+function RampTools({ clipId, showComposed, srcDurMs, speedRamp, rampBlockers, onClear }: {
   clipId: string
+  showComposed: boolean
   srcDurMs: number
   speedRamp: InspectorSpeedRamp | null | undefined
   rampBlockers: RampBlockers
@@ -194,7 +213,7 @@ function RampTools({ clipId, srcDurMs, speedRamp, rampBlockers, onClear }: {
     const d = Math.round(srcDurMs)
     const preset = RAMP_PRESETS.find((p) => p.key === rampPreset)
     if (!preset) return
-    void setRamp(clipId, { points: preset.points(d) }, `inspector: speed ramp ${rampPreset}`, 'The speed ramp could not be set. Try again.')
+    void setRamp(clipId, { points: preset.points(d) }, `inspector: speed ramp ${rampPreset}`, 'The speed ramp could not be set. Try again.', showComposed)
   }
   return (
     <div className="insp__group" data-cut-speed-ramp>
@@ -233,7 +252,7 @@ function RampTools({ clipId, srcDurMs, speedRamp, rampBlockers, onClear }: {
           srcDurMs={srcDurMs}
           stored={speedRamp}
           rampBlockers={rampBlockers}
-          onApply={(points, segments) => void setRamp(clipId, { points, segments }, 'inspector: custom speed ramp', 'The speed ramp could not be set. Try again.')}
+          onApply={(points, segments) => void setRamp(clipId, { points, segments }, 'inspector: custom speed ramp', 'The speed ramp could not be set. Try again.', showComposed)}
         />
       ) : null}
     </div>

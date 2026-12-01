@@ -8,6 +8,7 @@ use super::{JobCancellationReason, JobCompletion, JobManager, JobRecord, JobStat
 use cut_core::CutError;
 use serde::{Deserialize, Serialize};
 
+mod captions_cancel;
 mod terminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,10 +157,9 @@ impl JobManager {
         self.terminate(job_id, outcome, reason, error, message);
     }
 
-    /// Preserve a path-free accounting payload when a true failure happens
-    /// after a worker has already made a known change. The terminal state stays
-    /// Failed with its original error; callers must not treat the result as a
-    /// successful completion.
+    /// Preserve accounting or explicitly contracted recovery details when a
+    /// true failure happens after a worker has made a known change. The
+    /// terminal state stays Failed; this is not a successful completion.
     pub(crate) fn fail_with_result(
         &self,
         job_id: &str,
@@ -187,6 +187,9 @@ impl JobManager {
     }
 
     pub(crate) fn cancel_by_user(&self, job_id: &str) {
+        if self.cancel_captions_setup(job_id) {
+            return;
+        }
         self.terminate(
             job_id,
             JobOutcome::Cancelled,

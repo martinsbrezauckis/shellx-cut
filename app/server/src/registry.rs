@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(reg.schema(), "shellx-cut/verbs/1");
         assert_eq!(
             reg.verbs.len(),
-            336,
+            337,
             "verb count is a deliberate-contract tripwire: bump this AND README + \
              skill/shellx-cut/reference.md when verbs.json changes"
         );
@@ -366,6 +366,7 @@ mod tests {
             "comment.apply",
             "ui.screenshot",
             "ui.highlight",
+            "ui.focus_window",
             "debug.screenshot",
             "system.doctor",
             "system.motion_status",

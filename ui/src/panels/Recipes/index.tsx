@@ -50,7 +50,7 @@ import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { RecipeRestoreQuestion, returnFocus } from '../Review/restoreQuestions'
 import { askRestore, cancelRestore, confirmRestore, type PendingRestore } from '../Review/restoreConfirmModel'
 import { openSurface } from '../drawers/StartState'
-import { recipeNeedsPreview } from './model'
+import { recipeNeedsPreview, timelineClipOptions } from './model'
 import { BackButton, RecipePlan, RecipeParamField, RecipeReportView, RecipeStages, recipePlanErrorMessage } from './RecipeParts'
 import '../drawers/drawers.css'
 import './recipes.css'
@@ -90,7 +90,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
   }, [])
 
   const hasProject = !!project
-  // Assets in the open project — the picker source for an `asset` param.
+  // Assets and timeline clips in the open project — the picker sources for `asset` and `clip` params.
   const assetOptions = useMemo(() => {
     const a = project?.assets ?? {}
     return Object.entries(a).map(([id, asset]) => ({
@@ -99,6 +99,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
       transcribed: !!asset.transcript,
     }))
   }, [project])
+  const clipOptions = useMemo(() => timelineClipOptions(project), [project])
 
   // Esc closes; clear the run-poll ONLY on unmount (App passes a fresh onClose
   // every render — folding the poll cleanup into the keydown effect would kill
@@ -414,7 +415,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
             {manifest.params.length > 0 && (
               <div className="rc-params" data-cut-recipe-params>
                 {manifest.params.map((p) => (
-                  <RecipeParamField key={p.name} param={p} value={paramValues[p.name] ?? ''} running={running} onChange={(v) => setParam(p.name, v)} assetOptions={assetOptions} />
+                  <RecipeParamField key={p.name} param={p} value={paramValues[p.name] ?? ''} running={running} onChange={(v) => setParam(p.name, v)} assetOptions={assetOptions} clipOptions={clipOptions} hasProject={hasProject} />
                 ))}
               </div>
             )}

@@ -1111,8 +1111,9 @@ export interface VerbArgs {
   // ONE of selector|clip|panel; label/description show a chip; duration_ms=0 stays
   // until cleared by clear:true, the close button, or Escape.
   'ui.highlight': { selector?: string; clip?: string; panel?: string; label?: string; description?: string; duration_ms?: number; scroll?: boolean; clear?: boolean }
+  'ui.focus_window': Record<string, never>
 
-  // System domain — environment doctor + consented tool fetch.
+  // System domain — environment doctor + tool fetch.
   'system.mcp_test': Record<string, never>
   'system.doctor': { refresh?: boolean; feature?: string }
   'system.motion_status': Record<string, never>

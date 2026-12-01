@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 /// module keeps the canon in one place so agents can match on them.
 pub mod codes {
     pub const NOT_FOUND: &str = "not_found";
+    /// The recording has no playable video, sound or camera to recover.
+    pub const NOTHING_RECOVERABLE: &str = "nothing_recoverable";
     pub const INVALID_ARGS: &str = "invalid_args";
     pub const CONFLICT: &str = "conflict";
     pub const NO_PROJECT: &str = "no_project";

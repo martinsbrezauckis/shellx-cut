@@ -86,8 +86,8 @@ assert.match(done, />(?:<[^>]*>)*OK</)
   const engine = scriptedEngine({ 'screen_record.recover': { ok: true, result: { message: 'Added 2 segments to the end of the timeline.' } } as VerbResult })
   await recoverRecording(interrupted, engine.effects)
   assert.deepEqual(engine.calls, [{ verb: 'jobs.list', args: {} }, { verb: 'screen_record.recover', args: { capture_id: 'cap-001' } }])
-  assert.deepEqual(engine.patches[0], { busy: true, result: 'Recovering…' })
-  assert.deepEqual(engine.patches.at(-1), { busy: false, canRecover: false, result: 'Added 2 segments to the end of the timeline.' })
+  assert.deepEqual(engine.patches[0], { busy: true, failed: false, result: 'Recovering…' })
+  assert.deepEqual(engine.patches.at(-1), { busy: false, failed: false, canRecover: false, result: 'Added 2 segments to the end of the timeline.' })
 }
 
 // Add to timeline for a recording of another project: that project opens first, in order.
@@ -113,14 +113,14 @@ assert.match(done, />(?:<[^>]*>)*OK</)
   const engine = scriptedEngine({ 'project.open': { ok: false, error: { code: 'not_found', message: 'no such folder' } } as VerbResult })
   await recoverRecording(other, engine.effects)
   assert.deepEqual(engine.calls.map((c) => c.verb), ['project.open'], 'recover is never sent after a failed open')
-  assert.deepEqual(engine.patches.at(-1), { busy: false, result: 'The project could not be opened: no such folder.' })
+  assert.deepEqual(engine.patches.at(-1), { busy: false, failed: true, result: 'The project could not be opened: no such folder.' })
 }
 
 // A refused recovery keeps the button available for another try and shows the engine's reason.
 {
   const engine = scriptedEngine({ 'screen_record.recover': { ok: false, error: { code: 'busy', message: 'another recovery is running', suggested_action: 'wait a moment' } } as VerbResult })
   await recoverRecording(interrupted, engine.effects)
-  assert.deepEqual(engine.patches.at(-1), { busy: false, canRecover: true, result: 'Another recovery is running. Wait a moment.' })
+  assert.deepEqual(engine.patches.at(-1), { busy: false, failed: true, canRecover: true, result: 'Another recovery is running. Wait a moment.' })
 }
 
 // Dismiss on an app-wide note tells the engine, then forgets and hides the row.
@@ -148,7 +148,7 @@ for (const row of [{ ...interrupted, situation: 'project_capture' as const }, { 
   const hidden: string[] = []
   await dismissRecording(interrupted, { ...engine.effects, forget: () => {}, hide: (id) => hidden.push(id) })
   assert.deepEqual(hidden, [])
-  assert.deepEqual(engine.patches, [{ result: 'Could not dismiss: disk is read-only.' }])
+  assert.deepEqual(engine.patches, [{ failed: true, result: 'Could not dismiss: disk is read-only.' }])
   const gone = scriptedEngine({ 'screen_record.pending_dismiss': { ok: false, error: { code: 'not_found', message: 'gone' } } as VerbResult })
   await dismissRecording(interrupted, { ...gone.effects, forget: () => {}, hide: (id) => hidden.push(id) })
   assert.deepEqual(hidden, ['cap-001'])

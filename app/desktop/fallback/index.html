@@ -7,8 +7,7 @@
   cutd (the shell navigates there once the engine answers) — this page is never
   the product, only the airlock. It polls the `engine_status` IPC command
   (withGlobalTauri) and:
-    * wired + ui  → self-navigates to the engine origin (backup for the Rust
-                    `win.navigate`, e.g. if the user hits Back);
+    * wired + ui  → reports readiness while the Rust shell owns navigation;
     * wired, no ui → reports "engine up, UI bundle missing" + the API URL;
     * unwired      → shows the structured reason verbatim (never a spinner
                      forever — honesty over polish, the Canvas rule).
@@ -74,15 +73,26 @@
     async function tick() {
       try {
         const s = await window.__TAURI__.core.invoke('engine_status');
+        if (s.waiting_for_previous_recording) {
+          statusEl.classList.add('pulse');
+          statusEl.textContent = 'Finishing the previous recording...';
+          reasonEl.style.display = 'none';
+          setTimeout(tick, 700);
+          return;
+        }
         // Missing-tool bootstrap takes priority over auto-navigation.
         if (s.wired && s.tools_hint) {
           if (!bootstrapShown) showBootstrap(s.url, s.tools_hint);
           return; // stay on this airlock until the user acts
         }
         if (s.wired && s.ui) {
+          statusEl.classList.add('pulse');
           statusEl.textContent = 'engine ready — opening editor…';
-          location.replace(s.url);
-          return; // navigation takes over
+          reasonEl.style.display = 'none';
+          // The native shell owns navigation, including the document identity.
+          // A bare-origin request here would race its cache-busted navigation.
+          setTimeout(tick, 700);
+          return;
         }
         if (s.wired && !s.ui) {
           statusEl.classList.remove('pulse');
@@ -94,11 +104,20 @@
           statusEl.classList.remove('pulse');
           statusEl.textContent = 'the engine could not be started:';
           reasonEl.style.display = 'block';
-          reasonEl.textContent = s.reason;
+          reasonEl.textContent = s.reason
+            + '\n\nClose this window and open ShellX Cut again. If it still cannot start, reinstall ShellX Cut.';
+        } else {
+          statusEl.classList.add('pulse');
+          statusEl.textContent = 'starting engine\u2026';
+          reasonEl.style.display = 'none';
         }
       } catch (e) {
-        // IPC not ready yet (page loaded before the shell finished setup) —
-        // keep pulsing; the next tick retries.
+        statusEl.classList.remove('pulse');
+        statusEl.textContent = 'The desktop connection could not be read:';
+        reasonEl.style.display = 'block';
+        reasonEl.textContent = String(e)
+          + '\n\nClose this window and open ShellX Cut again. If it still cannot start, reinstall ShellX Cut.';
+        // Keep retrying an early connection failure, but never hide its cause.
       }
       setTimeout(tick, 700);
     }

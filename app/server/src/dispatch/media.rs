@@ -1724,7 +1724,13 @@ pub(super) fn spawn_import_chain_placing(
     who_places: ImportPlacement,
 ) -> String {
     let allow_auto_place = who_places == ImportPlacement::FirstImport;
-    let job = state.jobs.create("import_chain");
+    let display_name =
+        (who_places == ImportPlacement::ByRecording).then_some("Adding recording to the project");
+    let job = state
+        .jobs
+        .create_with_display_name("import_chain", display_name);
+    #[cfg(test)]
+    run_after_initial_import_job_admission(&src);
     let job_id = job.job_id.clone();
     if let Some(error) = job.persistence_error {
         state.jobs.fail(
@@ -3024,6 +3030,50 @@ async fn wait_for_media_import_admission_gate(source: &Path) {
     if let Some(gate) = gate {
         gate.admitted.notify_one();
         gate.resume_admitted.notified().await;
+    }
+}
+
+#[cfg(test)]
+type AfterInitialImportJobAdmissionHook = (PathBuf, Box<dyn FnOnce() + Send>);
+
+#[cfg(test)]
+fn after_initial_import_job_admission_hooks(
+) -> &'static std::sync::Mutex<Vec<AfterInitialImportJobAdmissionHook>> {
+    static HOOKS: std::sync::OnceLock<std::sync::Mutex<Vec<AfterInitialImportJobAdmissionHook>>> =
+        std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(test)]
+pub(super) fn install_after_initial_import_job_admission_hook(
+    source: PathBuf,
+    hook: Box<dyn FnOnce() + Send>,
+) {
+    after_initial_import_job_admission_hooks()
+        .lock()
+        .unwrap()
+        .push((source, hook));
+}
+
+#[cfg(test)]
+pub(super) fn clear_after_initial_import_job_admission_hook(source: &Path) {
+    after_initial_import_job_admission_hooks()
+        .lock()
+        .unwrap()
+        .retain(|(path, _)| path != source);
+}
+
+#[cfg(test)]
+fn run_after_initial_import_job_admission(source: &Path) {
+    let hook = {
+        let mut hooks = after_initial_import_job_admission_hooks().lock().unwrap();
+        hooks
+            .iter()
+            .position(|(path, _)| path == source)
+            .map(|idx| hooks.remove(idx).1)
+    };
+    if let Some(hook) = hook {
+        hook();
     }
 }
 

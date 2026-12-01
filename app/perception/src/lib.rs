@@ -15,14 +15,17 @@
 pub mod analysis_attempts;
 pub mod applicability;
 pub mod candidates;
+pub mod caption_model_manifest;
 cut_core::isolate_test_process!();
 pub mod checks;
 pub mod diarize;
 pub mod export_check_list;
+pub mod ordinary_stt;
 pub mod output_checks;
 pub mod prepared_stt;
 pub mod sidecar;
 pub mod types;
+pub mod whisper_aligner;
 
 pub use applicability::{
     apply_request, apply_scope, timeline_scope, MeasuredSources, Requested, SourceFacts,

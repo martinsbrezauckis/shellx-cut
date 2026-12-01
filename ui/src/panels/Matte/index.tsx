@@ -6,7 +6,7 @@
 //
 // UX LOCKED: an in-app sidebar/tab — NEVER a second window. When the
 // runtime is missing the drawer shows ONE sentence + the install step (Background
-// Removal ~14 MB, or the Premium tier with a non-commercial consent), gated off the
+// Removal ~14 MB, or the Premium tier with a separate-licence note), gated off the
 // doctor `matte` / `matte_premium` cards. When ready it shows the manual controls
 // (model · mode · quality · replace-bg · premium subject seed) — usable WITHOUT an agent.
 // The preview composite already works through the render pipeline, so applying a matte
@@ -37,6 +37,7 @@ import { matteDoctorFailureText, useMatteDoctor } from './useMatteDoctor'
 import { matteToolReady } from './matteState'
 import { premiumMatteAvailability } from '../../lib/doctor'
 import { PremiumTierPanel } from './PremiumTierPanel'
+import { ToolLicencePointer } from '../../components/ToolLicencePointer'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { findVideoClip, NO_ANSWER, unlockTrack } from '../toolpanel/toolText'
 import '../toolpanel/toolpanel.css'
@@ -190,7 +191,7 @@ export default function MatteDrawer({ project, clipId, playheadMs, onClose }: Ma
     setErr(null)
     try {
       const args = tier === 'matanyone'
-        ? { model: 'matanyone' as const, accept_noncommercial: true }
+        ? { model: 'matanyone' as const }
         : { model: 'rvm' as const }
       const r = await callVerb('system.setup_matte', args)
       if (!current()) return
@@ -313,6 +314,7 @@ function SetupCard({ docHint, premiumAvailability, premiumCard, installing, err,
       >
         {installing === 'rvm' ? 'Installing…' : 'Install Background Removal (~14 MB)'}
       </Button>
+      <ToolLicencePointer kind="rvm" className="tp-note" />
       <PremiumTierPanel
         availability={premiumAvailability}
         hint={premiumCard?.hint ?? null}

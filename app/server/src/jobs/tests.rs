@@ -21,6 +21,7 @@ fn attach_advances_seq_past_persisted_ids() {
     let rec = JobRecord {
         job_id: "job_005".into(),
         kind: "render".into(),
+        display_name: None,
         state: JobState::Done,
         completion: Some(JobCompletion::Success),
         outcome: Some(JobOutcome::Succeeded),
@@ -525,6 +526,7 @@ async fn terminal_transitions_publish_truthful_progress_and_the_terminal_flag() 
                 progress,
                 message,
                 terminal,
+                ..
             } = event
             else {
                 panic!("expected job progress");

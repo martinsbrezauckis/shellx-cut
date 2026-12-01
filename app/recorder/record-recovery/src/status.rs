@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::camera::{list_unsealed_camera_files, UnsealedCameraFile};
 use crate::{read_manifest, RecoveryReceipt, RecoveryState};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -38,11 +39,14 @@ pub struct CaptureRecoveryStatus {
     /// screen pixels. Absent when the journal cannot be read.
     pub held_last_frame_ms: Option<u64>,
     pub receipt: Option<ReceiptStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_files: Vec<UnsealedCameraFile>,
 }
 
 /// This reads only the local capture journal. It never probes, remuxes, renames,
 /// signals, or otherwise changes a capture; callers must run recovery separately.
 pub fn recovery_status(root: &Path) -> CaptureRecoveryStatus {
+    let camera_files = list_unsealed_camera_files(root);
     let manifest = match read_manifest(root) {
         Ok(manifest) => manifest,
         Err(_) => {
@@ -52,6 +56,7 @@ pub fn recovery_status(root: &Path) -> CaptureRecoveryStatus {
                 has_open_segment: false,
                 held_last_frame_ms: None,
                 receipt: None,
+                camera_files,
             }
         }
     };
@@ -83,6 +88,7 @@ pub fn recovery_status(root: &Path) -> CaptureRecoveryStatus {
                 .fold(0u64, u64::saturating_add),
         ),
         receipt,
+        camera_files,
     }
 }
 

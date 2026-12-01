@@ -15,8 +15,12 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime, UserAttentionType};
+
+const FOCUS_WAIT_LIMIT: Duration = Duration::from_millis(300);
+const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The project path the app was started with, until the window takes it.
 #[derive(Default)]
@@ -62,13 +66,214 @@ pub(crate) fn applies() -> bool {
     std::env::var_os("SHELLX_CUT_HOME").is_none_or(|home| home.is_empty())
 }
 
+/// The one shared path that asks the system to restore, show, and focus the
+/// main window without moving, resizing, or closing anything.
+pub(crate) fn ask_window_to_front<R: Runtime>(window: &tauri::WebviewWindow<R>) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowReadback {
+    pub focused: bool,
+    pub minimized: bool,
+    pub visible: bool,
+}
+
+impl WindowReadback {
+    fn is_in_front(self) -> bool {
+        self.visible && !self.minimized && self.focused
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct FocusWindowReply {
+    pub in_front: bool,
+    pub attention_requested: bool,
+    pub focused: Option<bool>,
+    pub visible: Option<bool>,
+    pub minimized: Option<bool>,
+    pub reason: String,
+}
+
+pub(crate) trait WindowFrontOps {
+    fn ask_to_front(&mut self);
+    fn read_state(&self) -> Result<WindowReadback, String>;
+    fn request_attention(&mut self) -> Result<(), String>;
+}
+
+struct TauriWindowFrontOps<'a> {
+    window: &'a tauri::WebviewWindow,
+}
+
+impl WindowFrontOps for TauriWindowFrontOps<'_> {
+    fn ask_to_front(&mut self) {
+        ask_window_to_front(self.window);
+    }
+
+    fn read_state(&self) -> Result<WindowReadback, String> {
+        let focused = self
+            .window
+            .is_focused()
+            .map_err(|_| "The app window focus state is unavailable.".to_string())?;
+        let minimized = self
+            .window
+            .is_minimized()
+            .map_err(|_| "The app window minimized state is unavailable.".to_string())?;
+        let visible = self
+            .window
+            .is_visible()
+            .map_err(|_| "The app window visibility is unavailable.".to_string())?;
+        Ok(WindowReadback {
+            focused,
+            minimized,
+            visible,
+        })
+    }
+
+    fn request_attention(&mut self) -> Result<(), String> {
+        self.window
+            .request_user_attention(Some(UserAttentionType::Informational))
+            .map_err(|_| "Could not request user attention for the app window.".to_string())
+    }
+}
+
+pub(crate) async fn focus_window_with_ops<W: WindowFrontOps>(
+    ops: &mut W,
+    max_wait: Duration,
+    poll_interval: Duration,
+) -> FocusWindowReply {
+    let before = ops.read_state();
+    let mut reask_after_restore = before
+        .as_ref()
+        .is_ok_and(|state| state.minimized || !state.visible);
+    ops.ask_to_front();
+
+    let deadline = Instant::now() + max_wait;
+    loop {
+        if let Ok(state) = ops.read_state() {
+            if state.is_in_front() {
+                return FocusWindowReply {
+                    in_front: true,
+                    attention_requested: false,
+                    focused: Some(true),
+                    visible: Some(true),
+                    minimized: Some(false),
+                    reason: "The ShellX Cut window is visible and focused in front.".to_string(),
+                };
+            }
+            if reask_after_restore && state.visible && !state.minimized {
+                reask_after_restore = false;
+                ops.ask_to_front();
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let step = if poll_interval.is_zero() {
+            remaining
+        } else {
+            remaining.min(poll_interval)
+        };
+        tokio::time::sleep(step).await;
+    }
+
+    let final_state = ops.read_state();
+    if let Ok(state) = final_state {
+        if state.is_in_front() {
+            return FocusWindowReply {
+                in_front: true,
+                attention_requested: false,
+                focused: Some(true),
+                visible: Some(true),
+                minimized: Some(false),
+                reason: "The ShellX Cut window is visible and focused in front.".to_string(),
+            };
+        }
+        let attention_requested = ops.request_attention().is_ok();
+        let attention_note = if attention_requested {
+            "; attention was requested on the window."
+        } else {
+            "; attention could not be requested."
+        };
+        let reason = if state.minimized {
+            format!("The ShellX Cut window remained minimized after asking the system to restore it{attention_note}")
+        } else if !state.visible {
+            format!("The ShellX Cut window remained hidden after asking the system to show it{attention_note}")
+        } else {
+            format!("The system kept another window in focus and did not bring the ShellX Cut window to the front{attention_note}")
+        };
+        FocusWindowReply {
+            in_front: false,
+            attention_requested,
+            focused: Some(state.focused),
+            visible: Some(state.visible),
+            minimized: Some(state.minimized),
+            reason,
+        }
+    } else {
+        let attention_requested = ops.request_attention().is_ok();
+        let attention_note = if attention_requested {
+            " Attention was requested on the window."
+        } else {
+            ""
+        };
+        FocusWindowReply {
+            in_front: false,
+            attention_requested,
+            focused: None,
+            visible: None,
+            minimized: None,
+            reason: format!(
+                "The ShellX Cut window state could not be read back after asking the system to focus it.{attention_note}"
+            ),
+        }
+    }
+}
+
+fn authorize_main_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the main app window can be brought to the front.".into());
+    }
+    let selected = {
+        let state = window
+            .try_state::<crate::EngineStatus>()
+            .ok_or("The app connection is unavailable.")?;
+        let state = state
+            .0
+            .lock()
+            .map_err(|_| "The app connection is unavailable.")?;
+        match &*state {
+            crate::EngineState::Wired { url, ui: true, .. } => crate::validated_engine_origin(url)
+                .map_err(|_| "The app connection is unavailable.")?,
+            _ => return Err("The app connection is unavailable.".into()),
+        }
+    };
+    let current = window.url().map_err(|_| "The app view is unavailable.")?;
+    if current.origin().ascii_serialization() != selected {
+        return Err("Only the connected app can bring the window to the front.".into());
+    }
+    Ok(())
+}
+
+/// Ask the desktop shell to bring the main window to the front and read back
+/// honestly whether it became visible and focused.
+#[tauri::command]
+pub(crate) async fn focus_main_window(
+    window: tauri::WebviewWindow,
+) -> Result<FocusWindowReply, String> {
+    authorize_main_window(&window)?;
+    let mut ops = TauriWindowFrontOps { window: &window };
+    Ok(focus_window_with_ops(&mut ops, FOCUS_WAIT_LIMIT, FOCUS_POLL_INTERVAL).await)
+}
+
 /// Bring the running window forward and hand it the project a second launch
 /// named. Runs in the first process, called by the single-instance plugin.
 pub(crate) fn on_second_launch<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, cwd: &str) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        ask_window_to_front(&window);
     }
     if let Some(path) = second_launch_project(&argv, cwd) {
         let _ = app.emit_to(
@@ -138,5 +343,147 @@ mod tests {
         let missing = vec!["shellx-cut".to_string(), "Gone.cutproj".to_string()];
         assert_eq!(second_launch_project(&missing, b.to_str().unwrap()), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct StubWindowOps {
+        states: std::collections::VecDeque<Result<WindowReadback, String>>,
+        last: Result<WindowReadback, String>,
+        asked: usize,
+        attention_calls: usize,
+        attention_result: Result<(), String>,
+    }
+
+    impl StubWindowOps {
+        fn sequence(states: Vec<Result<WindowReadback, String>>) -> Self {
+            let mut deque: std::collections::VecDeque<_> = states.into_iter().collect();
+            let first = deque.pop_front().unwrap_or(Ok(WindowReadback {
+                focused: false,
+                minimized: false,
+                visible: true,
+            }));
+            Self {
+                states: deque,
+                last: first,
+                asked: 0,
+                attention_calls: 0,
+                attention_result: Ok(()),
+            }
+        }
+    }
+
+    impl WindowFrontOps for StubWindowOps {
+        fn ask_to_front(&mut self) {
+            self.asked += 1;
+            if let Some(next) = self.states.pop_front() {
+                self.last = next;
+            }
+        }
+
+        fn read_state(&self) -> Result<WindowReadback, String> {
+            self.last.clone()
+        }
+
+        fn request_attention(&mut self) -> Result<(), String> {
+            self.attention_calls += 1;
+            self.attention_result.clone()
+        }
+    }
+
+    #[test]
+    fn focus_window_reports_in_front_only_after_readback_confirms_focus_and_visibility() {
+        tauri::async_runtime::block_on(async {
+            let mut ops = StubWindowOps::sequence(vec![
+                Ok(WindowReadback {
+                    focused: false,
+                    minimized: true,
+                    visible: false,
+                }),
+                Ok(WindowReadback {
+                    focused: true,
+                    minimized: false,
+                    visible: true,
+                }),
+            ]);
+            let reply = focus_window_with_ops(
+                &mut ops,
+                Duration::from_millis(20),
+                Duration::from_millis(5),
+            )
+            .await;
+            assert!(reply.in_front);
+            assert!(!reply.attention_requested);
+            assert_eq!(reply.focused, Some(true));
+            assert_eq!(reply.visible, Some(true));
+            assert_eq!(reply.minimized, Some(false));
+            assert_eq!(ops.asked, 1);
+            assert_eq!(ops.attention_calls, 0);
+        });
+    }
+
+    #[test]
+    fn focus_window_requests_attention_and_reports_not_in_front_when_system_refuses_focus() {
+        tauri::async_runtime::block_on(async {
+            let mut ops = StubWindowOps::sequence(vec![Ok(WindowReadback {
+                focused: false,
+                minimized: false,
+                visible: true,
+            })]);
+            let reply = focus_window_with_ops(
+                &mut ops,
+                Duration::from_millis(10),
+                Duration::from_millis(5),
+            )
+            .await;
+            assert!(!reply.in_front);
+            assert!(reply.attention_requested);
+            assert_eq!(reply.focused, Some(false));
+            assert_eq!(reply.visible, Some(true));
+            assert_eq!(reply.minimized, Some(false));
+            assert!(reply.reason.contains("attention was requested"));
+            assert_eq!(ops.attention_calls, 1);
+        });
+    }
+
+    #[test]
+    fn focus_window_reports_unknown_state_when_readback_fails() {
+        tauri::async_runtime::block_on(async {
+            let mut ops = StubWindowOps::sequence(vec![Err("unavailable".into())]);
+            let reply = focus_window_with_ops(
+                &mut ops,
+                Duration::from_millis(10),
+                Duration::from_millis(5),
+            )
+            .await;
+            let json = serde_json::to_value(&reply).unwrap();
+            assert!(!reply.in_front);
+            assert!(reply.attention_requested);
+            assert!(reply.reason.contains("could not be read back"));
+            assert!(json["focused"].is_null());
+            assert!(json["visible"].is_null());
+            assert!(json["minimized"].is_null());
+        });
+    }
+
+    #[test]
+    fn focus_window_reports_honestly_when_attention_request_fails_or_window_stays_minimized() {
+        tauri::async_runtime::block_on(async {
+            let mut ops = StubWindowOps::sequence(vec![Ok(WindowReadback {
+                focused: false,
+                minimized: true,
+                visible: false,
+            })]);
+            ops.attention_result = Err("unsupported".into());
+            let reply = focus_window_with_ops(
+                &mut ops,
+                Duration::from_millis(10),
+                Duration::from_millis(5),
+            )
+            .await;
+            assert!(!reply.in_front);
+            assert!(!reply.attention_requested);
+            assert_eq!(reply.minimized, Some(true));
+            assert!(reply.reason.contains("remained minimized"));
+            assert!(reply.reason.contains("attention could not be requested"));
+        });
     }
 }

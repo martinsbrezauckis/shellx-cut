@@ -68,7 +68,7 @@ export function failedJobRetryViews(records: JobRecord[]): JobRetryRecoveryView[
         eligible: engineEligible,
         rootJobId: job.retry?.root_job_id ?? job.job_id,
         attempt: job.retry?.attempt ?? 0,
-        label: jobTaskName(job.kind),
+        label: job.display_name || jobTaskName(job.kind),
         terminalLabel: terminal,
         canRetry,
         ...((terminal === 'Failed' || job.outcome_reason === 'wait_ended') && (job.error?.message || job.error?.suggested_action)

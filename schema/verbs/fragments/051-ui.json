@@ -174,7 +174,7 @@
     {
       "name": "ui.preview",
       "domain": "ui",
-      "description": "Set the preview monitor's COMPOSED mode, the same switch as the COMPOSED button. composed:true (the default) draws the exact composed frame (titles, effects, fades, grades) over the paused live preview; composed:false shows only the live preview. The choice is remembered on this machine like the person's own switch. Read what the monitor shows from ui.state.preview (mode, showing, hidden_elements, composed_frame). If a Mac window is covered, bring it to the front with open -b lv.shellx.cut in a terminal, then try again.",
+      "description": "Set the preview monitor's COMPOSED mode, the same switch as the COMPOSED button. composed:true (the default) draws the exact composed frame (titles, effects, fades, grades) over the paused live preview; composed:false shows only the live preview. The choice is remembered on this machine like the person's own switch. Read what the monitor shows from ui.state.preview (mode, showing, hidden_elements, composed_frame). If a desktop window is covered, call ui.focus_window to bring it to the front (or on a Mac, open -b lv.shellx.cut in a terminal), then try again.",
       "args": {
         "type": "object",
         "required": [
@@ -353,7 +353,7 @@
     {
       "name": "ui.highlight",
       "domain": "ui",
-      "description": "Visually HIGHLIGHT a UI element on the connected client — an animated outline over the target plus an optional label/description chip, so an agent can point at what it is doing. Resolve the target by exactly one of selector, clip, panel, or clear:true. label is a short title; description a longer line; duration_ms auto-clears after N ms (default 3500; 0 stays until cleared/replaced). A persistent highlight can be dismissed in-app with the close button or Escape. scroll defaults true. The call is confirmed only after the exact UI client renders or clears the overlay. If a Mac window is covered, bring it to the front with open -b lv.shellx.cut in a terminal, then try again.",
+      "description": "Visually HIGHLIGHT a UI element on the connected client — an animated outline over the target plus an optional label/description chip, so an agent can point at what it is doing. Resolve the target by exactly one of selector, clip, panel, or clear:true. label is a short title; description a longer line; duration_ms auto-clears after N ms (default 3500; 0 stays until cleared/replaced). A persistent highlight can be dismissed in-app with the close button or Escape. scroll defaults true. The call is confirmed only after the exact UI client renders or clears the overlay. If a desktop window is covered, call ui.focus_window to bring it to the front (or on a Mac, open -b lv.shellx.cut in a terminal), then try again.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -439,6 +439,35 @@
           "ui": true
         },
         "dispatch": "ui_highlight",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "agent_only",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.focus_window",
+      "domain": "ui",
+      "description": "Ask the ShellX Cut desktop app window to come to the front (un-minimize, show, focus) and read back whether it is focused and visible. Never moves, resizes, or closes anything. Requires a connected desktop app window (refuses headless or in a browser tab). If the system keeps another window in focus, requests user attention and reports in_front:false and whether attention was requested with the reason instead of guessing.",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "result": "window:'desktop'; {applied, verb:'ui.focus_window', request_id, requested:{}, window:'desktop', in_front:boolean, attention_requested:boolean, focused:boolean|null, visible:boolean|null, minimized:boolean|null, reason:string, state} — in_front is true only after shell readback confirms the desktop window is visible, not minimized, and focused, and fresh visibility confirms it is visible and not known to be covered. Null readback means the window state could not be measured. When the system refuses focus, attention_requested reports whether system attention was requested and ok is false with result.in_front:false and a plain reason.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_focus_window",
         "project_state": "none",
         "idempotency": "request_key",
         "replayability": "not_replayable",

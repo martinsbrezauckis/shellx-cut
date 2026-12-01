@@ -569,7 +569,10 @@ pub(super) async fn export_chapters(state: &AppState, args: Value) -> Result<Ver
     };
     let body: String = markers
         .iter()
-        .map(|m| format!("{} {}\n", fmt_ts(m.at_ms), m.label))
+        .map(|m| {
+            let label: String = m.label.chars().filter(|c| !c.is_control()).collect();
+            format!("{} {}\n", fmt_ts(m.at_ms), label)
+        })
         .collect();
     // Default goes through the same output-dir resolver as other exports. If
     // chapters.txt already exists, the resolver picks chapters-2.txt; explicit

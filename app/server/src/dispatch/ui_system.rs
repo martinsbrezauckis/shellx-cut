@@ -410,14 +410,15 @@ pub(super) async fn system_fetch_tool(
         tool: String,
         #[serde(default)]
         rationale: Option<String>,
-        /// The person agreed to the download offer (publisher, licence, size).
+        /// Legacy optional flag (ignored; no longer required to download `ffmpeg`).
+        #[allow(dead_code)]
         #[serde(default)]
-        accept_license: bool,
+        accept_license: Option<bool>,
     }
     let a: Args = parse_args(args)?;
     // Windows: Microsoft's Visual C++ runtime (vc_runtime.rs owns it).
     if a.tool == crate::vc_runtime::TOOL_ID {
-        return fetch_vc_runtime(state, a.rationale.as_deref());
+        return fetch_vc_runtime(state, a.rationale.as_deref()).await;
     }
     // Fail fast on an unknown tool id (the registry is the allow-list; the verb
     // schema also enum-restricts it, but we never trust only the schema).
@@ -438,12 +439,16 @@ pub(super) async fn system_fetch_tool(
             std::env::consts::ARCH,
         ));
     }
-    // Nothing is downloaded without agreement to the offer the person sees.
     let offer =
         cut_media::tool_setup::download_offer_for(std::env::consts::OS, std::env::consts::ARCH);
-    if !a.accept_license {
-        return Err(crate::fetch::consent_required(offer.as_ref()));
-    }
+    crate::doctor::setup_disk::check_destination_space(
+        "Video processing",
+        vec![(
+            cut_media::toolpath::appdata_tools_dir(),
+            crate::doctor::setup_disk::FFMPEG_MIN_FREE_BYTES,
+        )],
+    )
+    .await?;
 
     let job = state
         .jobs
@@ -549,7 +554,10 @@ pub(super) fn stale_ffmpeg_choice_warning(
 /// accepts it as Microsoft's, and waits while Windows asks the PERSON for
 /// administrator permission; the result says installed, declined, cannot be
 /// approved by this account, download failed, signature failed or restart needed.
-fn fetch_vc_runtime(state: &AppState, rationale: Option<&str>) -> Result<VerbResult, CutError> {
+async fn fetch_vc_runtime(
+    state: &AppState,
+    rationale: Option<&str>,
+) -> Result<VerbResult, CutError> {
     let current = crate::vc_runtime::status();
     if !current.applicable {
         return Err(CutError::new(
@@ -561,6 +569,14 @@ fn fetch_vc_runtime(state: &AppState, rationale: Option<&str>) -> Result<VerbRes
             "Continue without installing this Windows runtime on this computer.",
         ));
     }
+    crate::doctor::setup_disk::check_destination_space(
+        "Microsoft Visual C++ runtime",
+        vec![(
+            cut_media::toolpath::appdata_tools_dir(),
+            crate::doctor::setup_disk::VC_RUNTIME_MIN_FREE_BYTES,
+        )],
+    )
+    .await?;
     let job = state.jobs.create_with_rationale("fetch_tool", rationale);
     let job_id = job.job_id.clone();
     let st = state.clone();
@@ -634,6 +650,51 @@ pub(super) async fn system_setup_perception(
     // Windows: no doomed install without Microsoft's Visual C++ runtime; the
     // refusal points at its tools-list entry and its install verb.
     crate::vc_runtime::require_for("Captions and transcription")?;
+    // Bind the estimate, runtime check and download to one selection snapshot.
+    // A later change is reported as a warning after the job finishes.
+    let selection = cut_perception::effective_stt_selection();
+    let probe_selection = selection.clone();
+    let missing_bytes = if warm {
+        tokio::task::spawn_blocking(move || {
+            let installation =
+                cut_perception::captions_installation::inspect_captions_installation();
+            if installation.state != cut_perception::captions_installation::InstallationState::Ready
+            {
+                return None;
+            }
+            let python = installation.python?;
+            if !crate::doctor::perception_card::selected_runtime_ready(&python, &probe_selection) {
+                return None;
+            }
+            cut_perception::ordinary_stt::missing_download_bytes(
+                probe_selection.model.as_deref(),
+                probe_selection.language.as_deref(),
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let targets = match missing_bytes {
+        Some(bytes) => vec![(
+            cut_perception::appdata_sidecar_dir(),
+            bytes.saturating_add(256 * 1024 * 1024),
+        )],
+        None => vec![
+            (
+                cut_perception::appdata_sidecar_dir(),
+                crate::doctor::setup_disk::PERCEPTION_MIN_FREE_BYTES,
+            ),
+            (
+                cut_media::toolpath::appdata_tools_dir(),
+                crate::doctor::setup_disk::UV_MIN_FREE_BYTES,
+            ),
+        ],
+    };
+    crate::doctor::setup_disk::check_destination_space("Captions and transcription", targets)
+        .await?;
 
     let job = state
         .jobs
@@ -642,6 +703,8 @@ pub(super) async fn system_setup_perception(
     let st = state.clone();
     let jobs = state.jobs.clone();
     jobs.spawn(&job_id, async move {
+        // Keep this owner alive until an explicit rollback has been reported.
+        let _cooperative = crate::jobs::hold_cooperative_cancellation();
         let jid = job.job_id.clone();
         st.jobs
             .progress(&jid, 0.01, Some("perception setup: starting".into()));
@@ -658,42 +721,125 @@ pub(super) async fn system_setup_perception(
                     Some(format!("perception setup: {msg}")),
                 );
             };
-            crate::perception_setup::setup_perception(warm, &progress, &worker_cancellation)
+            crate::perception_setup::report_recovery_on_panic(|| {
+                crate::perception_setup::setup_perception_for(warm, &progress, &worker_cancellation, selection)
+            })
         })
         .await;
-        // A cancelled install ends as cancelled, whatever step it was in when
-        // its helper was stopped; the unfinished environment is already removed.
-        if outcome.is_err() {
+        // A restoration failure takes precedence over cancellation: the job
+        // must report where the old tools are and how to recover them.
+        if let Err(error) = &outcome {
+            st.doctor_cache.invalidate();
+            if let Some(result) = crate::perception_setup::restoration_failure_result(error) {
+                st.jobs.fail_with_result(&jid, error.clone(), result);
+                return;
+            }
             if let Some(reason) = cancellation.reason() {
-                return st.jobs.cancel_from_worker(&jid, reason);
+                let message = if error.message.contains("Existing captions tools were kept.") {
+                    "Existing captions tools were kept."
+                } else {
+                    "The previous captions tools were not confirmed to run."
+                };
+                return st.jobs.cancel_from_worker_with_result(&jid, reason, json!({"preservation_message": message}));
             }
         }
         match outcome {
-            Ok(o) => {
+            Ok(mut o) => {
+                #[cfg(test)]
+                if let Some(path) = std::env::var_os("SHELLX_CUT_TEST_PAUSE_CAPTIONS_AFTER_WORKER") {
+                    let dir = std::path::PathBuf::from(path);
+                    let _ = std::fs::write(dir.join("after_worker_started"), b"1");
+                    while !dir.join("after_worker_release").exists() && !cancellation.is_cancelled() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                }
+                if let Some(reason) = cancellation.reason() {
+                    return cancel_perception_with_rollback(&st, &jid, o, reason).await;
+                }
                 st.jobs.progress(
                     &jid,
                     0.99,
                     Some("perception setup: re-scanning environment".into()),
                 );
                 let report = st.doctor_rescan().await;
-                let sidecar_ok = report
-                    .cards
-                    .iter()
-                    .find(|c| c.id == "perception")
-                    .map(|c| matches!(c.status, crate::doctor::CardStatus::Ok))
-                    .unwrap_or(false);
+                #[cfg(test)]
+                if let Some(path) = std::env::var_os("SHELLX_CUT_TEST_PAUSE_CAPTIONS_AFTER_SCAN") {
+                    let dir = std::path::PathBuf::from(path);
+                    let _ = std::fs::write(dir.join("after_scan_started"), b"1");
+                    while !dir.join("after_scan_release").exists() && !cancellation.is_cancelled() {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                }
+                if let Some(reason) = cancellation.reason() {
+                    return cancel_perception_with_rollback(&st, &jid, o, reason).await;
+                }
+                let card = report.cards.iter().find(|c| c.id == "perception");
+                let sidecar_ok = card
+                    .is_some_and(|c| matches!(c.status, crate::doctor::CardStatus::Ok));
+                let online_ready = card.is_some_and(|c| c.details.get("stt_online_transcription_ready").and_then(Value::as_bool) == Some(true));
+                let runtime_ready = card.is_some_and(|c| c.details.get("stt_runtime_ready").and_then(Value::as_bool) == Some(true));
+                let current_model = card.and_then(|c| c.details.get("stt_model")).and_then(Value::as_str);
+                let selection_changed = o.prepared_model.as_deref().zip(current_model)
+                    .is_some_and(|(prepared, current)| prepared != current);
+                let runtime_ready_awaiting_model =
+                    o.onnx_asr_ready && perception_runtime_ready_awaiting_model(&report.cards);
+                if !selection_changed && !runtime_ready_awaiting_model && !online_ready {
+                    if let Some(mut error) = setup_readiness_error(&report.cards, "perception") {
+                        let restored = run_blocking("restore captions tools", move || o.rollback_runtime()).await;
+                        st.doctor_cache.invalidate();
+                        match restored {
+                            Ok(true) => error.message.push_str(" Existing captions tools were kept."),
+                            Ok(false) => {},
+                            Err(restore) => {
+                                if let Some(result) = crate::perception_setup::restoration_failure_result(&restore) {
+                                    st.jobs.fail_with_result(&jid, restore, result);
+                                } else {
+                                    st.jobs.fail(&jid, restore);
+                                }
+                                return;
+                            }
+                        }
+                        st.jobs.fail(&jid, error);
+                        return;
+                    }
+                }
+                o.write_record(online_ready && !selection_changed);
                 let model_preparation_failed = o.model_warm_error.is_some();
                 let installation_record_failed = o.installation_record_error.is_some();
                 // The full tools (beyond base transcription) failed to install or
                 // to import: a partial setup, said as such, never a plain "done".
                 let extras_missing = !o.full_perception_ready;
-                let warnings: Vec<String> = o
+                let mut warnings: Vec<String> = o
                     .extras_note
                     .iter()
                     .chain(o.model_warm_error.iter().map(|e| &e.message))
                     .chain(o.installation_record_error.iter().map(|e| &e.message))
                     .cloned()
                     .collect();
+                for error in o.model_warm_error.iter().chain(o.installation_record_error.iter()) {
+                    if let Some(action) = error.suggested_action.as_deref().filter(|action| !action.trim().is_empty()) {
+                        warnings.push(action.to_string());
+                    }
+                }
+                if selection_changed {
+                    let describe = |model: &str| {
+                        let name = crate::doctor::perception_card::display_model_name(model);
+                        if name == model { model.to_string() } else { format!("{name} ({model})") }
+                    };
+                    warnings.push(format!(
+                        "Prepared {}, but the current caption model is {}.",
+                        describe(o.prepared_model.as_deref().unwrap_or_default()),
+                        describe(current_model.unwrap_or_default())
+                    ));
+                }
+                let current_model_unready = warm && !sidecar_ok && !online_ready;
+                if current_model_unready && !model_preparation_failed {
+                    warnings.push(if runtime_ready {
+                        "The current caption model is not ready. Download it before transcribing.".to_string()
+                    } else {
+                        "The current caption model needs its captions tools. Choose Install captions to repair them.".to_string()
+                    });
+                }
                 let result = json!({
                     "venv_python": o.venv_python,
                     "managed_python": o.managed_python,
@@ -702,6 +848,8 @@ pub(super) async fn system_setup_perception(
                     "package_versions": o.package_versions,
                     "onnx_asr_ready": o.onnx_asr_ready,
                     "model_warmed": o.model_warmed,
+                    "prepared_model": o.prepared_model,
+                    "current_model": current_model,
                     "model_warm_error": o.model_warm_error,
                     "installation_record_error": o.installation_record_error,
                     // Extras and model readiness are distinct from successful
@@ -711,9 +859,27 @@ pub(super) async fn system_setup_perception(
                     "perception_ok_after": sidecar_ok,
                     "warnings": warnings,
                 });
-                if let Some(error) = setup_readiness_error(&report.cards, "perception") {
-                    st.jobs.fail(&jid, error);
-                } else if model_preparation_failed || extras_missing || installation_record_failed {
+                if let Some(reason) = cancellation.reason() {
+                    cancel_perception_with_rollback(&st, &jid, o, reason).await;
+                    return;
+                }
+                // This commit and terminal publication are synchronous. A
+                // cleanup error must be recorded before the job can report done.
+                if let Err(error) = o.commit_runtime() {
+                    st.doctor_cache.invalidate();
+                    if let Some(result) = crate::perception_setup::restoration_failure_result(&error) {
+                        st.jobs.fail_with_result(&jid, error, result);
+                    } else {
+                        st.jobs.fail(&jid, error);
+                    }
+                    return;
+                }
+                if model_preparation_failed
+                    || extras_missing
+                    || installation_record_failed
+                    || current_model_unready
+                    || selection_changed
+                {
                     st.jobs.finish_with_warnings(&jid, result);
                 } else {
                     st.jobs.finish(&jid, result);
@@ -723,6 +889,37 @@ pub(super) async fn system_setup_perception(
         }
     });
     Ok(VerbResult::ok(json!({"job_id": job_id})))
+}
+
+async fn cancel_perception_with_rollback(
+    state: &crate::state::AppState,
+    job_id: &str,
+    mut outcome: crate::perception_setup::SetupOutcome,
+    reason: crate::jobs::JobCancellationReason,
+) {
+    let restored = run_blocking("restore captions tools", move || outcome.rollback_runtime()).await;
+    state.doctor_cache.invalidate();
+    match restored {
+        Ok(verified) => {
+            let message = if verified {
+                "Existing captions tools were kept."
+            } else {
+                "The previous captions tools were not confirmed to run."
+            };
+            state.jobs.cancel_from_worker_with_result(
+                job_id,
+                reason,
+                json!({"preservation_message": message}),
+            );
+        }
+        Err(error) => {
+            if let Some(result) = crate::perception_setup::restoration_failure_result(&error) {
+                state.jobs.fail_with_result(job_id, error, result);
+            } else {
+                state.jobs.fail(job_id, error);
+            }
+        }
+    }
 }
 
 // Shared setup decisions, kept together so a completed download and the
@@ -743,6 +940,19 @@ fn matte_setup_prerequisites(cards: &[crate::doctor::Card]) -> Result<(), CutErr
         }
     }
     Ok(())
+}
+
+fn perception_runtime_ready_awaiting_model(cards: &[crate::doctor::Card]) -> bool {
+    cards.iter().any(|card| {
+        card.id == "perception"
+            && card.status == crate::doctor::CardStatus::Degraded
+            && card
+                .details
+                .get("stt_runtime_ready")
+                .and_then(Value::as_bool)
+                == Some(true)
+            && card.details.get("stt_model_ready").and_then(Value::as_bool) == Some(false)
+    })
 }
 
 fn setup_readiness_error(cards: &[crate::doctor::Card], card_id: &str) -> Option<CutError> {
@@ -815,15 +1025,15 @@ pub(super) async fn system_setup_matte(
     #[derive(serde::Deserialize, Default)]
     struct Args {
         /// `rvm` (default — automatic, license-clean, CPU-ok) or `matanyone` (the
-        /// PREMIUM opt-in — NVIDIA, non-commercial, target-assigned, cleaner edges).
+        /// PREMIUM opt-in — NVIDIA, separate non-commercial licence, target-assigned, cleaner edges).
         #[serde(default)]
         model: Option<cut_core::MatteModel>,
         /// Browse-to-existing: a model file already on disk (rvm `.onnx` /
         /// matanyone `.pth`). Omit to download.
         #[serde(default)]
         path: Option<String>,
-        /// REQUIRED to install `matanyone`: explicit acceptance that the MatAnyone2
-        /// weights are NON-COMMERCIAL (NTU S-Lab License 1.0). Download-on-consent.
+        /// Legacy optional flag (ignored; no longer required to install `matanyone`).
+        #[allow(dead_code)]
         #[serde(default)]
         accept_noncommercial: Option<bool>,
         #[serde(default)]
@@ -922,19 +1132,6 @@ pub(super) async fn system_setup_matte(
                     "doctor": doctor,
                 })));
             }
-            // CONSENT GATE: the weights are non-commercial — require explicit accept.
-            if a.accept_noncommercial != Some(true) {
-                return Err(CutError::new(
-                    error_codes::INVALID_ARGS,
-                    "MatAnyone2 (the premium background-removal model) is licensed NON-COMMERCIALLY \
-                     under the NTU S-Lab License 1.0. ShellX Cut ships only the integration; the \
-                     weights are downloaded to YOUR machine on YOUR consent and responsibility.",
-                    "the premium matte requires explicit consent to the non-commercial license",
-                )
-                .with_suggested_action(
-                    "re-run system.setup_matte{model:\"matanyone\", accept_noncommercial:true} to download it",
-                ));
-            }
             // Refuse only the measured dropped generation, before a job,
             // runtime prerequisite or any large download. Unknown is admitted.
             run_blocking("check premium graphics card", || {
@@ -945,7 +1142,21 @@ pub(super) async fn system_setup_matte(
             .await?;
             // Windows: torch needs Microsoft's Visual C++ runtime first.
             crate::vc_runtime::require_for("Cleaner background removal")?;
-            // Consented install: several GB of tools + 141 MB MatAnyone2 + 646 MB SAM2 weights.
+            crate::doctor::setup_disk::check_destination_space(
+                "Cleaner background removal",
+                vec![
+                    (
+                        crate::matte::matanyone_dir(),
+                        crate::doctor::setup_disk::MATANYONE_MIN_FREE_BYTES,
+                    ),
+                    (
+                        cut_media::toolpath::appdata_tools_dir(),
+                        crate::doctor::setup_disk::UV_MIN_FREE_BYTES,
+                    ),
+                ],
+            )
+            .await?;
+            // Install: several GB of tools + 141 MB MatAnyone2 + 646 MB SAM2 weights.
             let job = state
                 .jobs
                 .create_with_rationale("setup_matte", rationale.as_deref());
@@ -1073,6 +1284,14 @@ pub(super) async fn system_setup_matte(
                 .with_suggested_action("Install or repair captions in Settings > AI & transcription, then try background removal again."));
             }
             // One-click download: a progress job (the model is ~14 MB).
+            crate::doctor::setup_disk::check_destination_space(
+                "Background removal",
+                vec![(
+                    crate::matte::appdata_matte_dir(),
+                    crate::doctor::setup_disk::RVM_MIN_FREE_BYTES,
+                )],
+            )
+            .await?;
             let job = state
                 .jobs
                 .create_with_rationale("setup_matte", rationale.as_deref());

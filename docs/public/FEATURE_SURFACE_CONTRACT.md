@@ -32,9 +32,10 @@ workflow requests its plan through `screen_record.stop`.
   `ui.screenshot` for visual inspection when a screenshot is the relevant
   observable result. Its notes identify the picture route and any fallback:
   on Windows and Linux the desktop app can use its painted view, while other cases use the page.
-  If the window is minimized or hidden, restore it and call `ui.screenshot`
-  again, or use `render.frame` for the composed frame; `ui.state.window_visible`
-  reports the selected window’s visibility.
+  If the window is minimized, hidden, or covered, call `ui.focus_window` to
+  restore or bring the desktop window to the front (or use `render.frame` for
+  the composed frame); `ui.state.window_visible` and
+  `ui.state.window_covered` report the selected window’s visibility.
 - Optional capabilities and installables communicate the user outcome,
   readiness/degraded state, one primary next action, and concise requirements;
   implementation details belong in Advanced details.

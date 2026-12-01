@@ -70,6 +70,7 @@ mod name_policy;
 mod open_health;
 #[cfg(test)]
 mod open_health_tests;
+mod open_refusal;
 mod output_roots;
 #[cfg(test)]
 mod output_roots_tests;
@@ -211,7 +212,7 @@ fn asset_id_number(id: &str) -> Option<u64> {
         .and_then(|digits| digits.parse::<u64>().ok())
 }
 
-fn validate_asset_id(id: &str) -> Result<(), CutError> {
+pub(crate) fn validate_asset_id(id: &str) -> Result<(), CutError> {
     // Callers can supply descriptive IDs (for example `audio-background`),
     // while automatic allocation uses aN. Both must remain one safe filename
     // component when later used for derived receipt/cache paths.
@@ -566,7 +567,8 @@ impl ProjectStore {
         // deterministic sidecar files.
         let journal = log.replay_view()?;
         let ops = journal.records();
-        let (mut rebuilt, replay) = snapshots::rebuild(dir, &journal, ops.len())?;
+        let (mut rebuilt, replay) = snapshots::rebuild(dir, &journal, ops.len())
+            .map_err(|error| open_refusal::open_refused(dir, error))?;
         // A received journal, snapshot or cache can hold a format larger than
         // Cut makes; open keeps the project and reports the reduced format.
         let format_fits = crate::frame_size::fit_project_formats(&mut rebuilt);
@@ -2535,6 +2537,13 @@ impl ProjectStore {
         let (rebuilt, _) = snapshots::rebuild(&self.dir, &journal, idx + 1)?;
         let snap = timeline_snapshot(&rebuilt);
         let mut next = self.project.clone();
+        if let Some(restored) = extra.get("restored_assets") {
+            let assets: BTreeMap<String, Asset> = serde_json::from_value(restored.clone())?;
+            for (id, asset) in assets {
+                validate_asset_id(&id)?;
+                next.assets.insert(id, asset);
+            }
+        }
         edit::apply_set_timeline(&mut next, &snap.args)?;
         next.sync_active_sequence();
         if let Some(removed) = extra.get("removed_assets") {
@@ -2556,12 +2565,6 @@ impl ProjectStore {
             }
             for id in ids {
                 next.assets.remove(&id);
-            }
-        }
-        if let Some(restored) = extra.get("restored_assets") {
-            let assets: BTreeMap<String, Asset> = serde_json::from_value(restored.clone())?;
-            for (id, asset) in assets {
-                next.assets.insert(id, asset);
             }
         }
         if let Some(removed) = extra.get("removed_checkpoints") {
@@ -4143,7 +4146,9 @@ pub fn apply_record(
                 .find_map(|effect| effect.detail.get("sequence"))
                 .cloned()
                 .ok_or_else(|| replay_corrupt(op, "sequence_create effect missing sequence"))?;
-            project.insert_and_activate_sequence(serde_json::from_value::<Sequence>(sequence)?);
+            let sequence: Sequence = serde_json::from_value(sequence)?;
+            edit::validate_sequence_snapshot(&sequence, &project.assets)?;
+            project.insert_and_activate_sequence(sequence);
             Ok(())
         }
         "project.sequence_switch" => {
@@ -4443,21 +4448,23 @@ pub fn apply_record(
                 .get("assets")
                 .and_then(Value::as_object)
                 .ok_or_else(|| replay_corrupt(op, "OTIO import assets payload missing"))?;
+            let mut next = project.clone();
             for (id, value) in assets {
-                if project.assets.contains_key(id) {
+                if next.assets.contains_key(id) {
                     return Err(replay_corrupt(
                         op,
                         format!("OTIO import asset id '{id}' already exists"),
                     ));
                 }
-                project
-                    .assets
+                validate_asset_id(id).map_err(|_| replay_corrupt(op, "invalid asset id"))?;
+                next.assets
                     .insert(id.clone(), serde_json::from_value::<Asset>(value.clone())?);
             }
             let timeline = detail
                 .get("timeline")
                 .ok_or_else(|| replay_corrupt(op, "OTIO import timeline payload missing"))?;
-            edit::apply_set_timeline(project, timeline)?;
+            edit::apply_set_timeline(&mut next, timeline)?;
+            *project = next;
             Ok(())
         }
         "motion.apply_import" => {
@@ -4683,14 +4690,14 @@ pub fn apply_record(
                 .ok_or_else(|| {
                     replay_corrupt(op, "history nav op effect missing restored_timeline")
                 })?;
-            edit::apply_set_timeline(project, snap)?;
+            let mut next = project.clone();
             if let Some(ids) = op
                 .effects
                 .iter()
                 .find_map(|effect| effect.detail.get("removed_assets"))
             {
                 for id in serde_json::from_value::<Vec<String>>(ids.clone())? {
-                    project.assets.remove(&id);
+                    next.assets.remove(&id);
                 }
             }
             if let Some(assets) = op
@@ -4701,17 +4708,18 @@ pub fn apply_record(
                 for (id, asset) in
                     serde_json::from_value::<BTreeMap<String, Asset>>(assets.clone())?
                 {
-                    project.assets.insert(id, asset);
+                    validate_asset_id(&id)?;
+                    next.assets.insert(id, asset);
                 }
             }
+            edit::apply_set_timeline(&mut next, snap)?;
             if let Some(ids) = op
                 .effects
                 .iter()
                 .find_map(|effect| effect.detail.get("removed_checkpoints"))
             {
                 let ids: Vec<String> = serde_json::from_value(ids.clone())?;
-                project
-                    .checkpoints
+                next.checkpoints
                     .retain(|checkpoint| !ids.contains(&checkpoint.id));
             }
             if let Some(checkpoints) = op
@@ -4720,15 +4728,16 @@ pub fn apply_record(
                 .find_map(|effect| effect.detail.get("restored_checkpoints"))
             {
                 for checkpoint in serde_json::from_value::<Vec<Checkpoint>>(checkpoints.clone())? {
-                    if !project
+                    if !next
                         .checkpoints
                         .iter()
                         .any(|existing| existing.id == checkpoint.id)
                     {
-                        project.checkpoints.push(checkpoint);
+                        next.checkpoints.push(checkpoint);
                     }
                 }
             }
+            *project = next;
             Ok(())
         }
         // captions.set_range is a single direct timeline mutation

@@ -153,6 +153,7 @@ impl JobManager {
             self.events.publish(crate::events::Event::JobProgress {
                 job_id: job_id.to_string(),
                 kind,
+                display_name: self.get(job_id).and_then(|job| job.display_name),
                 progress,
                 message: Some(message.to_string()),
                 terminal: true,

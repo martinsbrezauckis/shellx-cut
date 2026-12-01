@@ -1,5 +1,24 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.202 - 2026-12-01
+**New**
+- Generate (AI): click a take to use it for Insert or Replace.
+- Inspector: Speed for audio clips and Volume for video clips with sound.
+- Recipes: pick a clip from your timeline instead of typing its ID.
+- Health and Recovery: all your status notes in one list.
+- Settings → Captions: shows when your speech model is ready, and downloads only what is missing. Whisper works with automatic language.
+
+**Easier**
+- Chat and the other tool tabs are always visible on Full HD screens.
+- Separately licensed tools with a built-in download install with one click; the licence is linked next to the button.
+- Installs check free disk space before downloading.
+
+**Recording**
+- Windows: Recover can add the playable part of an interrupted recording's camera file.
+- Where a recovery notice shows a kept file's location, you can select and copy the path.
+
+- Smaller fixes.
+
 ## 0.6.201 - 2026-11-29
 - When Cut chooses the FFmpeg build by itself and two builds are equally capable, it takes the first one it finds, and its download folder is checked before system PATH. When a working build in Cut's download folder reports the pinned version and a different working build is selected, Setup explains how to change the choice instead of offering Download again.
 - After an interrupted recording, Add to timeline waits for preparation jobs Cut can identify before trying to add the recording. If Cut cannot finish the checks before adding it within two minutes, it says so and the button can be pressed again.

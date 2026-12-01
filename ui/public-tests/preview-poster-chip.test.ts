@@ -99,3 +99,16 @@ const fallbackMarkup = badgesMarkup(failedComposed)
 assert.match(fallbackMarkup, /data-cut-preview-media-problem="live-failed"/, 'the missing live picture is visible to the UI state reader')
 assert.match(fallbackMarkup, /could not play live.*Pause on a frame/, 'the reason and next step are visible')
 assert.match(fallbackMarkup, /pv-live-notice/, 'the explanation wraps inside a narrow monitor')
+
+// A damaged still image (or any failed composed frame) yields to Frame unavailable.
+assert.equal(posterChip(input({ project: withImage, playheadMs: 0, composed: true }))?.label, 'COMPOSED FRAME')
+assert.equal(
+  posterChip(input({ project: withImage, playheadMs: 0, composed: true, frameFailed: true })),
+  null,
+  'composed still frame chip yields when the frame failed to load',
+)
+assert.equal(
+  posterChip(input({ composed: true, frameFailed: true })),
+  null,
+  'composed chip yields when the frame failed to load',
+)

@@ -23,6 +23,8 @@ pub enum Event {
     JobProgress {
         job_id: String,
         kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         progress: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,

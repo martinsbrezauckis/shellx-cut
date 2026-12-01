@@ -49,7 +49,7 @@ pub(crate) fn agent_reason(chosen: &str) -> String {
 
 pub(crate) fn agent_action_for(builtin_download: bool) -> &'static str {
     if builtin_download {
-        "Choose a runnable FFmpeg with system.set_ffmpeg {path}, reset to automatic with system.set_ffmpeg {path: null}, or download the app's own FFmpeg with system.fetch_tool {tool: \"ffmpeg\", accept_license: true}."
+        "Choose a runnable FFmpeg with system.set_ffmpeg {path}, reset to automatic with system.set_ffmpeg {path: null}, or download the app's own FFmpeg with system.fetch_tool {tool: \"ffmpeg\"}."
     } else {
         "Choose a runnable FFmpeg with system.set_ffmpeg {path}, reset to automatic with system.set_ffmpeg {path: null}, or follow details.setup for this platform."
     }

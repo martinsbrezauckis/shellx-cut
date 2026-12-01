@@ -24,6 +24,51 @@ const HANG_GUARD: Duration = Duration::from_secs(300);
 /// test leaves no waiting script behind.
 const HELD_BACK_STEPS: u32 = 12000;
 
+#[test]
+fn whisper_voice_detector_requires_its_exact_size() {
+    if run_in_clean_subprocess(
+        "doctor::fast_scan_tests::whisper_voice_detector_requires_its_exact_size",
+        "SHELLX_CUT_TEST_VAD_EXACT_SUBPROC",
+    ) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("whisperx");
+    let vads = base.join("vads");
+    let assets = base.join("assets");
+    fs::create_dir_all(&vads).unwrap();
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(base.join("__init__.py"), b"").unwrap();
+    fs::write(vads.join("__init__.py"), b"").unwrap();
+    fs::write(vads.join("pyannote.py"), b"").unwrap();
+    let model = assets.join("pytorch_model.bin");
+    fs::write(&model, b"x").unwrap();
+    std::env::set_var("PYTHONPATH", tmp.path());
+    let check = || {
+        super::fast_scan::run_python_module_probe(
+            Path::new("/usr/bin/python3"),
+            &["whisperx_vad_model"],
+            false,
+            Duration::from_secs(15),
+        )
+    };
+    assert_eq!(check().get("whisperx_vad_model"), Some(&false));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&model)
+        .unwrap()
+        .set_len(17_719_103)
+        .unwrap();
+    assert_eq!(check().get("whisperx_vad_model"), Some(&true));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&model)
+        .unwrap()
+        .set_len(17_719_102)
+        .unwrap();
+    assert_eq!(check().get("whisperx_vad_model"), Some(&false));
+}
+
 fn run_in_clean_subprocess(exact_test: &str, env_var: &str) -> bool {
     if std::env::var_os(env_var).is_some() {
         return false;
@@ -66,9 +111,23 @@ fn setup_fake_env(root: &Path, auto_ffmpeg: &str) -> FakeTooling {
         data.join("shellx-cut/perception")
     };
     let venv_bin = sidecar.join(".venv/bin");
+    let model_dir = sidecar
+        .join("models")
+        .join(cut_perception::ordinary_stt::model_key_sha256(
+            "nemo-parakeet-tdt-0.6b-v3",
+        ));
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&venv_bin).unwrap();
+    fs::create_dir_all(&model_dir).unwrap();
     fs::create_dir_all(&home).unwrap();
+    for file in
+        &cut_perception::caption_model_manifest::manifest().onnx["nemo-parakeet-tdt-0.6b-v3"].files
+    {
+        fs::File::create(model_dir.join(&file.path))
+            .unwrap()
+            .set_len(file.size)
+            .unwrap();
+    }
 
     let ffmpeg = bin.join("ffmpeg");
     let ffprobe = bin.join("ffprobe");

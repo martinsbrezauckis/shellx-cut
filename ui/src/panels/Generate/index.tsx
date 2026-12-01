@@ -121,7 +121,7 @@ export default function GenerateDrawer({
   const [insertTrack, setInsertTrack] = useState('')
   const [insertDurationMs, setInsertDurationMs] = useState(5000)
   const [retryPlacement, setRetryPlacement] = useState<RetryPlacement | null>(null)
-  const [chosenAssetId, setChosenAssetId] = useState<string | null>(null)
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null)
   const [historyBusy, setHistoryBusy] = useState(false)
   const [history, setHistory] = useState<GeneratedAssetRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -247,8 +247,13 @@ export default function GenerateDrawer({
 
   useEffect(() => {
     setHistoryBusy(false)
-    setChosenAssetId(null)
-  }, [projectScope])
+    setSelectedAssetId(null)
+  }, [projectScope, hasProject])
+
+  useEffect(() => {
+    if (!selectedAssetId) return
+    if (!history.some((item) => item.asset_id === selectedAssetId)) setSelectedAssetId(null)
+  }, [history, selectedAssetId])
 
   useEffect(() => {
     const available = new Set(Object.keys(project?.assets ?? {}))
@@ -502,7 +507,7 @@ export default function GenerateDrawer({
   const placeExisting = async (record: GeneratedAssetRecord, mode: 'insert' | 'replace') => {
     if (!project || record.integrity !== 'verified' || !generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) return
     const ownerScope = projectScope
-    setHistoryBusy(true); setErr(null); setNote(null); setChosenAssetId(record.asset_id)
+    setHistoryBusy(true); setErr(null); setNote(null); setSelectedAssetId(record.asset_id)
     try {
       const response = mode === 'insert'
         ? await callVerb('edit.insert', {
@@ -660,7 +665,7 @@ export default function GenerateDrawer({
           items={generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope) ? history : []}
           loading={historyLoading}
           selectedReferences={references}
-          chosenAssetId={chosenAssetId}
+          selectedAssetId={selectedAssetId}
           placing={historyBusy}
           insertBlocked={!insertTrackReady}
           replaceNoVideo={!selectedMedia}
@@ -669,10 +674,9 @@ export default function GenerateDrawer({
             if (generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) toggleReference(id)
           }}
           onPrepareVariation={prepareVariation}
-          onChoose={(record) => {
+          onSelectTake={(record) => {
             if (!generationHistoryMatchesScope(historyOwnerScopeRef.current, projectScope)) return
-            setChosenAssetId(record.asset_id)
-            setNote(`Marked ${record.generation_id} as your pick.`)
+            setSelectedAssetId(record ? record.asset_id : null)
             setErr(null)
           }}
           onInsert={(record) => void placeExisting(record, 'insert')}

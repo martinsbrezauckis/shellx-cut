@@ -1,25 +1,16 @@
+import type { KeyboardEvent } from 'react'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { sourceUrl, type GeneratedAssetRecord } from '../../lib/client'
 import { Icon } from '../../icons'
+import { cx } from '../../ds/base'
 import { Button, Checkbox } from '../../ds/controls'
+import { fromChildControl } from '../../ds/containers/childControl'
 import { releaseMediaElement } from '../../lib/mediaElementRelease'
 import { Hint } from '../../components/Hint'
 
 const releaseVideoRef = (node: HTMLVideoElement | null) => {
   if (!node) return
   return () => releaseMediaElement(node)
-}
-
-export interface TakeFlags {
-  /** A take is being placed on the timeline right now. */
-  placing: boolean
-  /** No unlocked video track to insert onto. */
-  insertBlocked: boolean
-  /** Replace needs a selected video clip on an unlocked track. */
-  replaceNoVideo: boolean
-  replaceLocked: boolean
-  /** Four visual references are already chosen. */
-  referencesFull: boolean
 }
 
 function generationTime(value: number | null): string | null {
@@ -49,66 +40,18 @@ function CompareTick({ item, checked, blocked, onToggle }: {
   )
 }
 
-/** The five buttons of a verified take. Rendered inside the take's group: a take that failed its
- *  file check shows one sentence instead (the group replaces this whole row). */
-function TakeActions({ item, isChosen, isReference, flags, onChoose, onInsert, onReplace, onToggleReference, onPrepareVariation }: {
+/** Secondary per-take actions for a verified take. Rendered inside the take's group: a take that
+ *  failed its file check shows one sentence instead (the group replaces this whole row). */
+function TakeActions({ item, isReference, referencesFull, onToggleReference, onPrepareVariation }: {
   item: GeneratedAssetRecord
-  isChosen: boolean
   isReference: boolean
-  flags: TakeFlags
-  onChoose: () => void
-  onInsert: () => void
-  onReplace: () => void
+  referencesFull: boolean
   onToggleReference: () => void
   onPrepareVariation: () => void
 }) {
-  const insert = useControl('generated-insert', {
-    'generate.take-busy': flags.placing,
-    'generate.insert-needs-track': flags.insertBlocked,
-  })
-  const replace = useControl('generated-replace', {
-    'generate.take-busy': flags.placing,
-    'selection.no-video-clip': flags.replaceNoVideo,
-    'track.locked': flags.replaceLocked,
-  })
-  const reference = useControl('generated-use-reference', { 'generate.reference-limit': !isReference && flags.referencesFull })
+  const reference = useControl('generated-use-reference', { 'generate.reference-limit': !isReference && referencesFull })
   return (
     <div className="gen-history__actions">
-      <Button
-        variant="secondary"
-        size="sm"
-        pressed={isChosen}
-        data-cut-generated-select={item.asset_id}
-        tooltip="Mark this take as your pick."
-        icon={<Icon name="check" size={14} />}
-        onClick={onChoose}
-      >
-        {isChosen ? 'Chosen' : 'Choose'}
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        data-cut-action="generated-insert"
-        data-cut-generated-insert={item.asset_id}
-        availability={insert}
-        tooltip="Insert this take at the playhead"
-        icon={<Icon name="plus" size={14} />}
-        onClick={onInsert}
-      >
-        Insert
-      </Button>
-      <Button
-        variant="secondary"
-        size="sm"
-        data-cut-action="generated-replace"
-        data-cut-generated-replace={item.asset_id}
-        availability={replace}
-        tooltip="Replace the selected video clip in place"
-        icon={<Icon name="reset" size={14} />}
-        onClick={onReplace}
-      >
-        Replace
-      </Button>
       <Button
         variant="secondary"
         size="sm"
@@ -138,19 +81,35 @@ function TakeActions({ item, isChosen, isReference, flags, onChoose, onInsert, o
   )
 }
 
-/** One generated take: its picture, its facts, its tick for comparing and its actions. */
-export default function GenerationTake({ item, isChosen, isReference, isCompared, compareBlocked, flags, onToggleCompare, onChoose, onInsert, onReplace, onToggleReference, onPrepareVariation }: {
+/** One generated take: its picture, its facts, its tick for comparing and its secondary actions.
+ *  Clicking the take selects it so the list-level Insert and Replace actions operate on it. */
+export default function GenerationTake({
+  item,
+  isSelected,
+  isReference,
+  isCompared,
+  compareBlocked,
+  referencesFull,
+  tabIndex = 0,
+  onSelect,
+  onFocus,
+  onKeyDown,
+  onToggleCompare,
+  onToggleReference,
+  onPrepareVariation,
+}: {
   item: GeneratedAssetRecord
-  isChosen: boolean
+  isSelected: boolean
   isReference: boolean
   isCompared: boolean
   /** Two takes are chosen already, or this one is from another request. */
   compareBlocked: boolean
-  flags: TakeFlags
+  referencesFull: boolean
+  tabIndex?: number
+  onSelect: (mods: { toggle: boolean }) => void
+  onFocus?: () => void
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void
   onToggleCompare: () => void
-  onChoose: () => void
-  onInsert: () => void
-  onReplace: () => void
   onToggleReference: () => void
   onPrepareVariation: () => void
 }) {
@@ -158,10 +117,35 @@ export default function GenerationTake({ item, isChosen, isReference, isCompared
   const when = generationTime(item.created_at_ms)
   return (
     <article
-      className={`gen-history__item ${isChosen ? 'gen-history__item--chosen' : ''}`}
+      className={cx(
+        'gen-history__item',
+        'ds-focusable',
+        'ds-focusable--inset',
+        isSelected && 'gen-history__item--selected',
+      )}
+      role="option"
+      aria-selected={isSelected}
+      tabIndex={tabIndex}
+      data-cut-action="generated-select"
+      data-cut-generated-select={item.asset_id}
       data-cut-generated-asset={item.asset_id}
       data-cut-generated-integrity={item.integrity}
-      data-cut-generated-chosen={isChosen || undefined}
+      data-cut-generated-chosen={isSelected || undefined}
+      onFocus={onFocus}
+      onClick={(event) => {
+        if (fromChildControl(event) || Boolean((event.target as Element | null)?.closest?.('label'))) return
+        onSelect({ toggle: event.ctrlKey || event.metaKey })
+      }}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || fromChildControl(event)) return
+        if (event.altKey || event.metaKey) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onSelect({ toggle: event.ctrlKey })
+          return
+        }
+        onKeyDown?.(event)
+      }}
     >
       <div className="gen-history__media">
         {verified && item.kind === 'image' ? (
@@ -176,7 +160,7 @@ export default function GenerationTake({ item, isChosen, isReference, isCompared
         <div className="gen-history__title">
           {verified ? <CompareTick item={item} checked={isCompared} blocked={compareBlocked} onToggle={onToggleCompare} /> : <span />}
           <Hint as="p" describe={false} tip={item.prompt}>{item.prompt || 'Generated media'}</Hint>
-          {isChosen && <span><Icon name="check" size={14} /> chosen</span>}
+          {isSelected && <span data-cut-generated-selected-badge><Icon name="check" size={14} /> selected</span>}
         </div>
         <div className="gen-history__facts">
           <span>{item.provider ?? 'unknown'} · {item.kind ?? 'media'}</span>
@@ -195,12 +179,8 @@ export default function GenerationTake({ item, isChosen, isReference, isCompared
         >
           <TakeActions
             item={item}
-            isChosen={isChosen}
             isReference={isReference}
-            flags={flags}
-            onChoose={onChoose}
-            onInsert={onInsert}
-            onReplace={onReplace}
+            referencesFull={referencesFull}
             onToggleReference={onToggleReference}
             onPrepareVariation={onPrepareVariation}
           />

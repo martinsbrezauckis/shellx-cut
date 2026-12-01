@@ -20,11 +20,11 @@ cut-media = { path = "../media" }
 cut-native-runtime-context = { path = "../native-runtime-context" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-sha2 = { workspace = true }
 
 [lints]
 workspace = true

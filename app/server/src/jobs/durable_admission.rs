@@ -51,6 +51,7 @@ impl JobManager {
         let mut rec = JobRecord {
             job_id: format!("job_{:03}", inner.next_seq),
             kind: kind.to_string(),
+            display_name: None,
             state: JobState::Queued,
             completion: None,
             outcome: None,

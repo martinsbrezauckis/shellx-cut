@@ -11,6 +11,7 @@ fn record(job_id: &str, state: JobState) -> JobRecord {
     JobRecord {
         job_id: job_id.into(),
         kind: "render".into(),
+        display_name: None,
         state,
         completion: None,
         outcome: None,

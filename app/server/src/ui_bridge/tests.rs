@@ -24,7 +24,8 @@ async fn registry_relay_verbs_choose_desktop_and_stamp_its_reply() {
             "ui.theme",
             "ui.keymap",
             "ui.update",
-            "ui.highlight"
+            "ui.highlight",
+            "ui.focus_window"
         ],
         "review each registry relay when a verb is added"
     );
@@ -938,4 +939,69 @@ async fn screenshot_retry_timeout_returns_first_truthful_picture() {
     assert!(!reply["notes"].to_string().contains("composited live"));
     assert!(reply["notes"].to_string().contains("render.frame"));
     task.abort();
+}
+
+#[tokio::test]
+async fn covered_desktop_refusal_names_ui_focus_window_first() {
+    let identity = "3".repeat(64);
+    let bridge = UiBridge::with_desktop_identity(Some(identity.clone()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let desktop = bridge.register_with_identity(tx, Some(&identity));
+    bridge
+        .record_state(
+            desktop,
+            json!({"window_visible": true, "window_covered": true}),
+        )
+        .unwrap();
+    let error = bridge
+        .request_visible(json!({"type": "screenshot_request"}))
+        .await
+        .unwrap_err();
+    let action = error.suggested_action.expect("covered suggested_action");
+    let focus_idx = action
+        .find("ui.focus_window")
+        .unwrap_or_else(|| panic!("expected ui.focus_window in suggested_action: {action}"));
+    if cfg!(target_os = "macos") {
+        let cmd_idx = action.find("open -b lv.shellx.cut").unwrap_or_else(|| {
+            panic!("expected Mac fallback command in suggested_action: {action}")
+        });
+        assert!(
+            focus_idx < cmd_idx,
+            "ui.focus_window must come before open -b lv.shellx.cut: {action}"
+        );
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn focus_window_requires_verified_desktop_and_refuses_browser_or_headless() {
+    let identity = "4".repeat(64);
+    let bridge = UiBridge::with_desktop_identity(Some(identity));
+
+    let headless = bridge
+        .request(json!({"type": "ui_command", "verb": "ui.focus_window", "args": {}}))
+        .await
+        .unwrap_err();
+    assert_eq!(headless.code, error_codes::NO_UI_CLIENT);
+    assert!(
+        headless.message.to_lowercase().contains("desktop"),
+        "{headless:?}"
+    );
+    assert!(headless.suggested_action.is_some(), "{headless:?}");
+
+    let (browser_tx, mut browser_rx) = mpsc::unbounded_channel();
+    bridge.register(browser_tx);
+    let browser_only = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        bridge.request(json!({"type": "ui_command", "verb": "ui.focus_window", "args": {}})),
+    )
+    .await
+    .expect("browser-only ui.focus_window must refuse immediately without sending")
+    .unwrap_err();
+    assert_eq!(browser_only.code, error_codes::NO_UI_CLIENT);
+    assert!(
+        browser_only.message.to_lowercase().contains("desktop"),
+        "{browser_only:?}"
+    );
+    assert!(browser_rx.try_recv().is_err());
 }

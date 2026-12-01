@@ -38,6 +38,8 @@ pub(crate) fn finalize_windows_no_replace(
     expected_duration_hns: i64,
     expected_frame_count: u64,
 ) -> Result<(CameraMediaSeal, Duration, Option<String>)> {
+    // Keep the unsealed camera leaf beside the take if finalization refuses.
+    stage.retain_unfinalized();
     if expected_duration_hns <= 0 {
         return Err(finalization_error(
             "finalize Windows camera output",

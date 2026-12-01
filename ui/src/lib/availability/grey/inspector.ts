@@ -50,4 +50,7 @@ export const inspectorGreyRules: readonly GreyRule[] = [
   { id: 'inspector.automation-ramp', state: 'not-now', sentence: 'Clear the speed ramp to edit volume automation.' },
   { id: 'inspector.automation-too-short', state: 'not-now', sentence: 'This clip is too short for volume automation.' },
   { id: 'inspector.no-points', state: 'not-now', sentence: 'There are no automation points yet.' },
+  { id: 'inspector.no-sound', state: 'not-now', sentence: 'This clip has no sound.' },
+  { id: 'inspector.speed-still', state: 'not-now', sentence: 'Still images have no playback speed.' },
+  { id: 'inspector.freeze-audio', state: 'not-now', sentence: 'Audio clips have no frame to freeze.' },
 ]

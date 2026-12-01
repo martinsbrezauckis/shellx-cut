@@ -39,4 +39,5 @@ export const drawersGreyRules: readonly GreyRule[] = [
   { id: 'drawers.shape-out-before-in', state: 'not-now', sentence: 'Set Out after In to give the shape a duration.' },
   { id: 'drawers.title-out-before-in', state: 'not-now', sentence: 'Set Out after In to give the title a duration.' },
   { id: 'drawers.title-no-text', state: 'not-now', sentence: 'Enter the title text first.' },
+  { id: 'drawers.timeline-empty', state: 'not-now', sentence: 'Add a clip to the timeline first.' },
 ]

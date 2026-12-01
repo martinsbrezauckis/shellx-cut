@@ -52,19 +52,32 @@
 
 .gen-history__head > div { display: flex; align-items: center; gap: var(--space-2); }
 .gen-history__head small { color: var(--ink-4); font: var(--type-mono); }
+.gen-history__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .gen-history__list { display: flex; flex-direction: column; gap: var(--space-2); }
 
 .gen-history__item {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
   gap: var(--space-3);
-  padding: var(--space-2) 0;
+  padding: var(--space-2);
   border-bottom: 1px solid var(--hairline);
+  cursor: pointer;
+  transition: var(--transition-control);
 }
 
-.gen-history__item--chosen {
-  box-shadow: inset 3px 0 0 var(--cut);
-  padding-left: var(--space-2);
+.gen-history__item:hover {
+  background: var(--surface-2);
+}
+
+.gen-history__item--selected,
+.gen-history__item[aria-selected="true"] {
+  background: var(--cut-dim);
+  box-shadow: inset 2px 0 0 var(--cut);
+}
+
+.gen-history__item--selected:hover,
+.gen-history__item[aria-selected="true"]:hover {
+  background: var(--cut-dim);
 }
 
 .gen-history__media {
@@ -83,7 +96,7 @@
 .gen-history__main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-1_5); }
 .gen-history__title { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .gen-history__title p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font: var(--type-control-strong); }
-.gen-history__title span { display: inline-flex; align-items: center; gap: var(--space-0_5); color: var(--green); font: var(--type-caption); }
+.gen-history__title span { display: inline-flex; align-items: center; gap: var(--space-0_5); color: var(--cut-ink); font: var(--type-caption-strong); }
 .gen-history__main > small { color: var(--ink-3); font: var(--type-caption); }
 .gen-history__facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); color: var(--ink-3); font: var(--type-caption); }
 .gen-history__facts > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

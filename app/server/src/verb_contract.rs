@@ -278,6 +278,7 @@ pub enum DispatchTarget {
     UiKeymap,
     UiUpdate,
     UiHighlight,
+    UiFocusWindow,
     SystemMcpTest,
     SystemDoctor,
     SystemMotionStatus,

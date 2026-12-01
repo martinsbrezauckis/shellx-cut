@@ -1,0 +1,5 @@
+# Only the bundled local startup page can read the shell's engine status.
+[[permission]]
+identifier = "allow-engine-status"
+description = "Allows the bundled startup page to show engine startup, saving progress and failures."
+commands.allow = ["engine_status"]

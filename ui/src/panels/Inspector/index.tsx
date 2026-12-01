@@ -5,6 +5,7 @@
 // rail). Deps: lib/client (verbs + Clip shape).
 
 import { useMemo } from 'react'
+import { InspectorSectionOpenContext } from '../../components/inspector/InspectorSection'
 import InspectorEmptyPlace from './InspectorEmptyPlace'
 import { hasSetupAction } from '../../lib/doctor'
 import { baseVideoTrackId, isTrackLocked } from '../../lib/layerStack'
@@ -19,6 +20,8 @@ import ProjectCaptionsSection from './ProjectCaptionsSection'
 import ShapeEditSection from './ShapeEditSection'
 import SpeedSection from './SpeedSection'
 import { inspectorScopeLabel, isRetimed, rampBlockersOf } from './inspectorFacts'
+import { mediaClipKindOf, resolveVolumeTarget } from './inspectorMediaTarget'
+import { useInspectorViewState } from './useInspectorViewState'
 import TitleEditSection from './TitleEditSection'
 import TrackLockGate from './TrackLockGate'
 import TransformSection from './TransformSection'
@@ -203,7 +206,10 @@ export default function Inspector({ project, projectSession, currentProjectSessi
   })
   const rampBlockers = rampBlockersOf(sel?.clip)
   const retimed = isRetimed(sel?.clip)
-  // The Short-form score needs the analysis that the captions tool makes: confirmed missing or half installed only.
+  const clipKind = sel ? mediaClipKindOf(project, sel.trackKind, sel.clip.asset) : 'video'
+  const volumeTarget = useMemo(() => (sel ? resolveVolumeTarget(project, sel.trackKind, sel.trackId, sel.clip) : null), [project, sel])
+  const viewScopeId = capSel ? `caption:${capSel.clip.id}` : titleSel ? `title:${titleSel.clip.id}` : shapeSel ? `shape:${shapeSel.clip.id}` : sel ? `media:${sel.clip.id}` : 'none'
+  const { sectionOpenStore, bodyRef, onBodyScroll } = useInspectorViewState(projectSession, viewScopeId)
   const analysisMissing = !!doctor?.cards?.some(hasSetupAction)
 
   return (
@@ -212,8 +218,8 @@ export default function Inspector({ project, projectSession, currentProjectSessi
         <h2 className="insp__title">Properties</h2>
         <span className="insp__scope" data-cut-inspector-scope>{scopeLabel}</span>
       </header>
-
-      <div className="insp__body">
+      <InspectorSectionOpenContext.Provider value={sectionOpenStore}>
+      <div ref={bodyRef} onScroll={onBodyScroll} className="insp__body">
         {capSel ? (
           // A caption clip is selected → edit its text in place (caption-editing regression fix).
           <TrackLockGate locked={selectedTrackLocked} trackId={lockedTrackId}>
@@ -249,6 +255,8 @@ export default function Inspector({ project, projectSession, currentProjectSessi
           // No selection → project / sequence properties.
           <>
             <div className="insp__group" data-cut-inspector-group="project">
+              {/* Place the empty-state prompt first so pinned 1366x768 panes never clip it below Project facts. */}
+              <InspectorEmptyPlace hasProject={!!project} hasClip={!!sel} />
               {project && <div className="insp__group-title">Project</div>}
               {project && (
                 <dl className="insp__props">
@@ -258,8 +266,6 @@ export default function Inspector({ project, projectSession, currentProjectSessi
                   <dt>Tracks</dt><dd>{project.tracks?.length ?? 0}</dd>
                 </dl>
               )}
-              {/* Clip tools' group answer (GREYING.md model 2): their thing is missing, so one sentence, no grey controls. */}
-              <InspectorEmptyPlace hasProject={!!project} hasClip={!!sel} />
             </div>
             {project && <ProjectCaptionsSection project={project} playheadMs={playheadMs} onSeek={onSeek} />}
           </>
@@ -325,47 +331,37 @@ export default function Inspector({ project, projectSession, currentProjectSessi
                   )}
                   <TransformSection clipId={sel.clip.id} stored={sel.clip.transform} isOverlay={isOverlayVideo}
                     hideShape={isTakeCamera(sel.clip, project?.recordings)} />
-                  {/* Cropping (source-px X/Y/W/H -> edit.crop) and speed/retime
-                      (factor → edit.speed, Reverse → edit.reverse, Freeze →
-                      edit.freeze). VIDEO clips only — same branch as Transform. */}
                   <CroppingSection clipId={sel.clip.id} stored={sel.clip.crop} dims={cropDims} />
                   <SpeedSection
-                    rampBlockers={rampBlockers}
-                    clipId={sel.clip.id}
+                    clipId={sel.clip.id} clipKind={clipKind} rampBlockers={rampBlockers}
                     speed={typeof sel.clip.speed === 'number' ? sel.clip.speed : 1}
-                    reverse={!!sel.clip.reverse}
-                    frozen={!!sel.clip.freeze}
-                    speedRamp={sel.clip.speed_ramp}
-                    srcDurMs={sel.clip.src_out_ms - sel.clip.src_in_ms}
+                    reverse={!!sel.clip.reverse} frozen={!!sel.clip.freeze}
+                    speedRamp={sel.clip.speed_ramp} srcDurMs={sel.clip.src_out_ms - sel.clip.src_in_ms}
                   />
+                  {volumeTarget && <VolumeSection clip={volumeTarget.clip} projectRevision={projectRevision} unavailable={volumeTarget.unavailable} />}
                   <VideoInspectorTools
-                    projectRevision={projectRevision}
-                    playheadMs={playheadMs}
-                    project={project}
-                    selection={sel}
-                    doctor={doctor}
-                    isOverlayVideo={isOverlayVideo}
-                    trackBlendMode={trackBlendMode}
-                    auto={autoVideoControls}
-                    color={colorControls}
-                    onOpenDrawer={openDrawer}
+                    projectRevision={projectRevision} playheadMs={playheadMs} project={project} selection={sel}
+                    doctor={doctor} isOverlayVideo={isOverlayVideo} trackBlendMode={trackBlendMode}
+                    auto={autoVideoControls} color={colorControls} onOpenDrawer={openDrawer}
                   />
                 </>
               ) : (
                 <>
-                  <VolumeSection clip={sel.clip} projectRevision={projectRevision} />
-                  <AudioInspectorTools
-                    selection={sel}
-                    trackLocked={selectedTrackLocked}
-                    speechTrackId={speechTrackId}
-                    onOpenDrawer={openDrawer}
+                  <SpeedSection
+                    clipId={sel.clip.id} clipKind="audio" rampBlockers={rampBlockers}
+                    speed={typeof sel.clip.speed === 'number' ? sel.clip.speed : 1}
+                    reverse={!!sel.clip.reverse} frozen={!!sel.clip.freeze}
+                    speedRamp={sel.clip.speed_ramp} srcDurMs={sel.clip.src_out_ms - sel.clip.src_in_ms}
                   />
+                  <VolumeSection clip={sel.clip} projectRevision={projectRevision} />
+                  <AudioInspectorTools selection={sel} trackLocked={selectedTrackLocked} speechTrackId={speechTrackId} onOpenDrawer={openDrawer} />
                 </>
               )}
             </TrackLockGate>
           </>
         )}
       </div>
+      </InspectorSectionOpenContext.Provider>
     </section>
   )
 }

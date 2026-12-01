@@ -201,7 +201,7 @@ async fn a_recording_with_nothing_saved_says_so_and_names_no_clip() {
     let error = recover_handler(&state, json!({"capture_id": id}), Actor::system())
         .await
         .unwrap_err();
-    assert_eq!(error.code, error_codes::NOT_FOUND);
+    assert_eq!(error.code, "nothing_recoverable");
     assert_eq!(
         error.message,
         "nothing can be recovered from this recording"
@@ -786,4 +786,221 @@ async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
     }
     reopened.redo(Actor::system()).unwrap();
     assert_eq!(reopened.project.tracks, before);
+}
+
+fn write_test_mp4(dest: &Path, fragmented: bool) {
+    let mut cmd = std::process::Command::new(cut_media::toolpath::ffmpeg());
+    cmd.args([
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=1:size=64x64:rate=10",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    if fragmented {
+        cmd.args(["-movflags", "frag_keyframe+empty_moov"]);
+    }
+    let status = cmd.arg(dest).status().expect("ffmpeg runs");
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn readable_unsealed_camera_is_recovered_onto_its_own_track() {
+    let (_temp, dir, state) = project("cam-readable").await;
+    let (id, capture) = finished_capture_with_video(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    write_test_mp4(&capture.join("camera/camera_refused.mp4"), false);
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_eq!(result["video_recovered"], json!(true));
+    assert_eq!(result["camera_recovered"], json!(true));
+    assert_eq!(result["clip_ids"].as_array().unwrap().len(), 2);
+    let msg = result["message"].as_str().unwrap();
+    assert!(msg.contains("camera (not finalized)"), "{msg}");
+    assert!(msg.contains("camera_refused.mp4"), "{msg}");
+    assert_eq!(
+        result["camera_files"][0]["kind"],
+        json!("camera (not finalized)")
+    );
+    assert_eq!(result["camera_files"][0]["recovered"], json!(true));
+    let guard = state.project.read().await;
+    let store = guard.as_ref().unwrap();
+    let cam_track = store
+        .project
+        .track("v_camera_recovered")
+        .expect("recovered camera track must exist");
+    assert_eq!(cam_track.clips.len(), 1);
+}
+
+#[tokio::test]
+async fn fragmented_unsealed_camera_recovers_to_end_of_last_whole_fragment() {
+    let (_temp, dir, state) = project("cam-frag").await;
+    let (id, capture) = finished_capture_with_video(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    let cam_path = capture.join("camera/camera_frag.mp4");
+    write_test_mp4(&cam_path, true);
+    let mut bytes = std::fs::read(&cam_path).unwrap();
+    // Append a torn trailing moof box header so the last fragment is incomplete.
+    bytes.extend_from_slice(&u32::to_be_bytes(4096));
+    bytes.extend_from_slice(b"moof");
+    bytes.extend_from_slice(&[0u8; 24]);
+    std::fs::write(&cam_path, &bytes).unwrap();
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_eq!(result["camera_recovered"], json!(true));
+    assert_eq!(result["clip_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(std::fs::read(&cam_path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn unreadable_unsealed_camera_is_not_placed_and_names_file_and_place() {
+    let (_temp, dir, state) = project("cam-unreadable").await;
+    let (id, capture) = finished_capture_with_video(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    let bad_path = capture.join("camera").join("camera_broken.mp4");
+    std::fs::write(&bad_path, b"corrupt unfinalized camera bytes").unwrap();
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_eq!(result["video_recovered"], json!(true));
+    assert_eq!(result["camera_recovered"], json!(false));
+    assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1);
+    let msg = result["message"].as_str().unwrap();
+    assert!(msg.contains("camera_broken.mp4"), "{msg}");
+    assert!(msg.contains(&bad_path.display().to_string()), "{msg}");
+    assert!(state
+        .project
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .project
+        .track("v_camera_recovered")
+        .is_none());
+}
+
+#[tokio::test]
+async fn unreadable_camera_only_refuses_and_names_file_and_place() {
+    let (_temp, dir, state) = project("cam-only-bad").await;
+    let (id, capture) = interrupted_capture(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    let bad_path = capture.join("camera").join("camera_only_bad.mp4");
+    std::fs::write(&bad_path, b"").unwrap();
+
+    let err = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "nothing_recoverable");
+    assert!(err.cause.contains("camera_only_bad.mp4"), "{}", err.cause);
+    assert!(
+        err.cause.contains(&bad_path.display().to_string()),
+        "{}",
+        err.cause
+    );
+}
+
+#[tokio::test]
+async fn readable_camera_only_take_recovers_without_screen_or_sound() {
+    let (_temp, dir, state) = project("cam-only-ok").await;
+    let (id, capture) = interrupted_capture(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    write_test_mp4(&capture.join("camera/camera_only.mp4"), false);
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_eq!(result["video_recovered"], json!(false));
+    assert_eq!(result["camera_recovered"], json!(true));
+    assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1);
+    assert!(state
+        .project
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .project
+        .track("v_camera_recovered")
+        .is_some());
+}
+
+#[tokio::test]
+async fn corrupt_mp4_payload_with_valid_boxes_is_not_placed_and_cached_unreadable() {
+    let (_temp, dir, state) = project("cam-corrupt-mdat").await;
+    let (id, capture) = interrupted_capture(&dir);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    let cam_path = capture.join("camera").join("camera_corrupt_payload.mp4");
+    write_test_mp4(&cam_path, true);
+    let mut bytes = std::fs::read(&cam_path).unwrap();
+    // Overwrite every `mdat` payload while preserving top-level box sizes/headers
+    // so box-level inspection accepts the container until full decode proves failure.
+    let mut at = 0usize;
+    let mut zeroed_mdat = false;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        assert!(size >= 8 && at + size <= bytes.len());
+        if &bytes[at + 4..at + 8] == b"mdat" {
+            for b in &mut bytes[at + 8..at + size] {
+                *b = 0xff;
+            }
+            zeroed_mdat = true;
+        }
+        at += size;
+    }
+    assert!(zeroed_mdat);
+    std::fs::write(&cam_path, &bytes).unwrap();
+
+    let _ = crate::screen_record::recovery::seal_after_failure(&capture);
+    let cache = std::fs::read_to_string(capture.join("camera-recovery.json")).unwrap();
+    let cache_json: serde_json::Value = serde_json::from_str(&cache).unwrap();
+    assert_eq!(cache_json["files"][0]["readable"], json!(false));
+
+    let err = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "nothing_recoverable");
+    assert!(
+        err.cause.contains("camera_corrupt_payload.mp4"),
+        "{}",
+        err.cause
+    );
+    assert!(
+        err.cause.contains(&cam_path.display().to_string()),
+        "{}",
+        err.cause
+    );
+}
+
+#[test]
+fn camera_notices_show_a_place_without_the_extended_windows_prefix() {
+    use crate::screen_record::recover_camera::{
+        recover_camera_notice, unreadable_camera_detail, CameraRecoveryReport,
+    };
+    let verbatim = PathBuf::from(r"\\?\C:\proj\cache\cap_1\camera\camera_bad.mp4");
+    let report = CameraRecoveryReport {
+        unreadable: vec![("camera_bad.mp4".to_string(), verbatim.clone())],
+        ..Default::default()
+    };
+    for text in [
+        recover_camera_notice(&report),
+        unreadable_camera_detail(&report.unreadable),
+    ] {
+        assert!(
+            text.contains(r"C:\proj\cache\cap_1\camera\camera_bad.mp4"),
+            "{text}"
+        );
+        assert!(!text.contains(r"\\?\"), "{text}");
+    }
 }

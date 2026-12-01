@@ -187,13 +187,10 @@ export async function fetchMotionManagementStatus(): Promise<MotionManagementSta
   return r.ok ? (r.result as MotionManagementStatus) : null
 }
 
-/** Kick a tool download. FFmpeg: only from the person's own Download choice
- *  next to its consent text, which passes their agreement. The Microsoft
- *  Visual C++ runtime has no consent argument: its Install button names
- *  Microsoft's licence beside it, and Windows asks for permission itself.
+/** Kick a tool download (`ffmpeg` or Windows `vc-runtime`).
  *  Returns the job id to poll, or null on a verb-level error. */
 export async function fetchTool(tool: 'ffmpeg' | 'vc-runtime'): Promise<SetupStart> {
-  return setupStart(await callVerb('system.fetch_tool', tool === 'ffmpeg' ? { tool, accept_license: true } : { tool }))
+  return setupStart(await callVerb('system.fetch_tool', { tool }))
 }
 
 /** A setup verb's answer: its job, or the engine's refusal in plain words
@@ -272,10 +269,10 @@ export function unavailableFeatures(card: DoctorCard): string[] {
   return out
 }
 
-/** The download offer to show beside the Download button, if any. */
+/** The built-in download offer to show beside the Download button, if any. */
 export function ffmpegDownloadOffer(card: DoctorCard): FfmpegDownloadOffer | null {
   const offer = ffmpegSetupGuide(card)?.download
-  return offer && typeof offer.consent === 'string' ? offer : null
+  return offer && (typeof offer.license === 'string' || typeof offer.consent === 'string') ? offer : null
 }
 
 /** Informational advice for the runnable FFmpeg in use; never a setup gate. */
@@ -308,16 +305,14 @@ export async function setupPerception(): Promise<SetupStart> {
  *  Two tiers, lifted 1:1 from panels/Matte (the clip-contextual drawer):
  *    • 'rvm'       — the default ~14 MB RVM model (free, on-device).
  *    • 'matanyone' — the MatAnyone2 PREMIUM tier (cleaner edges + pick the
- *      subject). It is NON-COMMERCIAL (NTU S-Lab License 1.0), so the verb
- *      REQUIRES `accept_noncommercial:true` — passing it here IS the consent,
- *      mirroring the drawer's "installing accepts it" affordance.
+ *      subject; separate non-commercial licence: S-Lab License 1.0).
  *  Both return a {job_id} (no path) per schema, so EnvCards polls them with the
  *  same runJob helper as ffmpeg/perception. Returns the job id, or null on a
  *  verb-level error. */
 export async function setupMatte(tier: 'rvm' | 'matanyone'): Promise<SetupStart> {
   const args =
     tier === 'matanyone'
-      ? { model: 'matanyone' as const, accept_noncommercial: true }
+      ? { model: 'matanyone' as const }
       : { model: 'rvm' as const }
   return setupStart(await callVerb('system.setup_matte', args))
 }
@@ -440,6 +435,7 @@ export function hasSetupAction(card: DoctorCard): boolean {
   return (
     card.kind === 'perception' &&
     card.id === 'perception' &&
+    card.details?.stt_online_transcription_ready !== true &&
     (card.status === 'missing' || card.status === 'degraded')
   )
 }

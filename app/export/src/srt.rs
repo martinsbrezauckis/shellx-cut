@@ -33,6 +33,10 @@ pub fn render(tl: &ExportTimeline) -> Result<String, ExportError> {
             (Some(t), Some(r)) if !t.is_empty() && r[1] > r[0] => (t, r),
             _ => continue,
         };
+        let text = crate::caption_text::cue_text(text);
+        if text.is_empty() {
+            continue;
+        }
         index += 1;
         out.push_str(&format!(
             "{index}\n{} --> {}\n{text}\n\n",

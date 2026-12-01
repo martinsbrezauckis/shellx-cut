@@ -146,7 +146,7 @@ export function mediaCapabilitiesFromDoctor(
       : 'ready'
   const speechState: MediaCapabilityState = !perception || perception.status === 'unknown'
     ? 'unknown'
-    : perception.details.stt_ready === true
+    : perception.details.stt_ready === true || perception.details.stt_online_transcription_ready === true
       ? 'ready'
       : 'unavailable'
 

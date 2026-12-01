@@ -69,29 +69,53 @@ export async function desktopSnapshot(): Promise<string> {
   })
 }
 
+type NativeVisibility = { visible: boolean; covered: boolean | null }
+let visibilityRefresh: (() => Promise<NativeVisibility | null>) | null = null
+
 /** Observe the native window as well as page visibility. */
 export function onDesktopVisibility(listener: (visible: boolean, covered: boolean | null) => void): () => void {
   const t = tauri()
   if (!t) return () => {}
-  let active = true, pending = false
+  let active = true
+  let inflight: Promise<NativeVisibility | null> | null = null
   let unlisten: (() => void) | undefined
-  const refresh = async () => {
-    if (!active || pending) return
-    pending = true
-    try {
-      const bytes = await t.core.invoke<ArrayBuffer>('main_view_snapshot', { size: pictureSize(), visibilityOnly: true })
-      if (active && bytes instanceof ArrayBuffer && (bytes.byteLength === 1 || bytes.byteLength === 2)) {
-        const state = new Uint8Array(bytes)
-        listener(state[0] === 1, state.length === 2 ? state[1] === 1 : null)
-      }
-    } catch { /* The page visibility report remains available if the shell cannot answer. */ }
-    finally { pending = false }
+  const refresh = () => {
+    if (!active) return Promise.resolve(null)
+    if (inflight) return inflight
+    inflight = Promise.resolve().then(async () => {
+      try {
+        const bytes = await t.core.invoke<ArrayBuffer>('main_view_snapshot', { size: pictureSize(), visibilityOnly: true })
+        if (active && bytes instanceof ArrayBuffer && (bytes.byteLength === 1 || bytes.byteLength === 2)) {
+          const state = new Uint8Array(bytes)
+          if (state[0] > 1 || (state.length === 2 && state[1] > 1)) return null
+          const visibility = { visible: state[0] === 1, covered: state.length === 2 ? state[1] === 1 : null }
+          listener(visibility.visible, visibility.covered)
+          return visibility
+        }
+      } catch { /* The page visibility report remains available if the shell cannot answer. */ }
+      return null
+    }).finally(() => { inflight = null })
+    return inflight
   }
+  // A snapshot already running may have measured the covered window before
+  // focus. Wait for it, then take (or join) a measurement started afterward.
+  const refreshAfterFocus = async () => {
+    const earlier = inflight
+    if (earlier) await earlier
+    return refresh()
+  }
+  visibilityRefresh = refreshAfterFocus
   if (t.event?.listen) void t.event.listen('tauri://resize', () => { void refresh() }).then(off => { if (active) unlisten = off; else off() }).catch(() => {})
   window.addEventListener('focus', refresh)
   const timer = window.setInterval(refresh, 250)
   void refresh()
-  return () => { active = false; clearInterval(timer); window.removeEventListener('focus', refresh); unlisten?.() }
+  return () => {
+    active = false
+    if (visibilityRefresh === refreshAfterFocus) visibilityRefresh = null
+    clearInterval(timer)
+    window.removeEventListener('focus', refresh)
+    unlisten?.()
+  }
 }
 
 /** The shell gives this only to its selected main window. */
@@ -123,7 +147,7 @@ export async function openPermissionSettings(kind: PermissionKind): Promise<Perm
   return { status: 'refused', cause: 'System settings could not be opened.', suggested_action: 'Open your system privacy settings and check the recording permission there.' }
 }
 
-export type AboutLinkDestination = 'site' | 'github' | 'release_notes'
+export type AboutLinkDestination = 'site' | 'github' | 'release_notes' | 'premium_licence' | 'ffmpeg_licence' | 'vc_runtime_licence' | 'rvm_licence' | 'mms_fa_licence'
 
 /** Ask the shell to open one fixed About destination in the OS default browser. */
 export async function openAboutLink(
@@ -958,4 +982,56 @@ export async function takeLaunchProject(): Promise<string | null> {
   const t = tauri()
   if (!t) return null
   try { return (await t.core.invoke<string | null>('take_launch_project')) ?? null } catch { return null }
+}
+
+export interface FocusWindowReply {
+  in_front: boolean
+  attention_requested: boolean
+  focused: boolean | null
+  visible: boolean | null
+  minimized: boolean | null
+  reason: string
+}
+
+function validFocusWindowReply(value: unknown): value is FocusWindowReply {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<FocusWindowReply>
+  return typeof candidate.in_front === 'boolean'
+    && typeof candidate.attention_requested === 'boolean'
+    && (candidate.focused === null || typeof candidate.focused === 'boolean')
+    && (candidate.visible === null || typeof candidate.visible === 'boolean')
+    && (candidate.minimized === null || typeof candidate.minimized === 'boolean')
+    && typeof candidate.reason === 'string'
+}
+
+/** Ask the desktop shell to bring the main window to the front and read back
+ * whether it became visible and focused. Returns null outside the desktop app. */
+export async function focusMainWindow(): Promise<
+  | { status: 'ok'; reply: FocusWindowReply }
+  | { status: 'no_desktop' }
+  | { status: 'error'; message: string }
+> {
+  const t = tauri()
+  if (!t) return { status: 'no_desktop' }
+  try {
+    const value = await t.core.invoke<unknown>('focus_main_window')
+    if (!validFocusWindowReply(value)) {
+      return { status: 'error', message: 'The desktop shell returned an invalid window focus reply.' }
+    }
+    if (value.in_front) {
+      const visibility = visibilityRefresh ? await visibilityRefresh() : null
+      if (!visibility) return { status: 'error', message: 'The app window visibility could not be refreshed after focus.' }
+      if (!visibility.visible || visibility.covered === true) {
+        return { status: 'error', message: 'The app window is still hidden or covered after focus.' }
+      }
+    }
+    return { status: 'ok', reply: value }
+  } catch (error) {
+    const message = typeof error === 'string' && error.trim()
+      ? error
+      : error instanceof Error && error.message
+        ? error.message
+        : 'The desktop shell could not bring the main window to the front.'
+    return { status: 'error', message }
+  }
 }

@@ -43,6 +43,7 @@ pub(crate) struct WindowsNoReplaceCameraStage {
     pub(super) artifact_id: String,
     pub(super) video: String,
     finalized: bool,
+    keep_unfinalized: bool,
 }
 
 pub(crate) fn reserve_windows_no_replace_output(
@@ -86,6 +87,7 @@ pub(crate) fn reserve_windows_no_replace_output(
         artifact_id,
         video,
         finalized: false,
+        keep_unfinalized: false,
     };
     let stream = handle_backed_stream(writer).map_err(|error| {
         finalization_error("create anchored Windows camera writer", &error.to_string())
@@ -159,6 +161,10 @@ impl WindowsNoReplaceCameraStage {
         Ok(())
     }
 
+    pub(crate) fn retain_unfinalized(&mut self) {
+        self.keep_unfinalized = true;
+    }
+
     pub(super) fn mark_finalized(&mut self) {
         self.finalized = true;
     }
@@ -180,7 +186,7 @@ impl WindowsNoReplaceCameraStage {
 
 impl Drop for WindowsNoReplaceCameraStage {
     fn drop(&mut self) {
-        if !self.finalized {
+        if !self.finalized && !self.keep_unfinalized {
             self.discard();
         }
     }

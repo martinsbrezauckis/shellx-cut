@@ -63,7 +63,7 @@ function fixture(t, { tests = ['scripts/public-tests/fixture.test.mjs'], resourc
 test('published test inventory names the exact public CI scope and every declared resource', () => {
   const inventory = loadPublishedTestInventory({ repoRoot: ROOT })
   assert.equal(inventory.version, JSON.parse(readFileSync(resolve(ROOT, 'ui/package.json'), 'utf8')).version)
-  assert.deepEqual(inventory.contract, { node_test_count: 19, python_test_count: 11, ui_library_test_count: inventory.uiLibraryTests.tests.length })
+  assert.deepEqual(inventory.contract, { node_test_count: 19, python_test_count: 12, ui_library_test_count: inventory.uiLibraryTests.tests.length })
   assert.deepEqual(inventory.tests.map((entry) => entry.path), [
     'scripts/public-tests/ci-watchdog.test.mjs',
     'scripts/public-tests/cross-host-media.test.mjs',
@@ -88,9 +88,10 @@ test('published test inventory names the exact public CI scope and every declare
   verifyPublishedTestResources(inventory)
 })
 
-test('published inventory lists eleven Python tests with available resources', () => {
+test('published inventory lists twelve Python tests with available resources', () => {
   const inventory = loadPublishedTestInventory({ repoRoot: ROOT })
-  assert.equal(inventory.pythonTests?.length, 11)
+  assert.equal(inventory.pythonTests?.length, 12)
+  assert.ok(inventory.pythonTests.includes('app/perception/py/ordinary_speech_recovery_test.py'))
   verifyPublishedTestResources(inventory)
 })
 

@@ -48,6 +48,10 @@ try {
   }, 'the bridge passes a destination and version, never a caller URL or executable')
   assert.deepEqual(await openAboutLink('github'), { ok: true })
   assert.deepEqual(calls[1].args, { destination: 'github', version: null })
+  assert.deepEqual(await openAboutLink('premium_licence'), { ok: true })
+  assert.deepEqual(calls[2].args, { destination: 'premium_licence', version: null })
+  assert.deepEqual(await openAboutLink('ffmpeg_licence'), { ok: true })
+  assert.deepEqual(calls[3].args, { destination: 'ffmpeg_licence', version: null })
 
   rejectWith = 'The default browser is unavailable'
   assert.deepEqual(await openAboutLink('site'), {

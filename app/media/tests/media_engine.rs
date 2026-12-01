@@ -5667,6 +5667,10 @@ fn render_two_clips_duration_and_determinism() {
     assert_eq!(edl.duration_ms, 2000); // model-side ground truth
 
     let fence = PathFence::new(dir.path()).unwrap();
+    let mut preset = RenderPreset::default();
+    // Pin libx264 threads so free-memory fluctuations cannot change the thread
+    // count (and therefore the bitstream) between the two renders.
+    preset.video_args.extend(["-threads".into(), "4".into()]);
     let progress: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(vec![]));
     let p2 = progress.clone();
     let out1 = render_final(
@@ -5674,7 +5678,7 @@ fn render_two_clips_duration_and_determinism() {
         &edl,
         &fence,
         Path::new("final.mp4"),
-        &RenderPreset::default(),
+        &preset,
         RenderOptions::default(),
         Some(Box::new(move |f| p2.lock().unwrap().push(f))),
     )
@@ -5700,7 +5704,7 @@ fn render_two_clips_duration_and_determinism() {
         &edl,
         &fence,
         Path::new("final2.mp4"),
-        &RenderPreset::default(),
+        &preset,
         RenderOptions::default(),
         None,
     )
@@ -6135,7 +6139,10 @@ fn gpu_overlay_pip_falls_back_to_software() {
     let base = gen_clip(dir.path(), "base.mp4");
     let over = gen_clip(dir.path(), "over.mp4"); // distinct FILE → passes shared-asset gate
     let fence = PathFence::new(dir.path()).unwrap();
-    let preset = RenderPreset::default();
+    let mut preset = RenderPreset::default();
+    // Pin libx264 threads so free-memory fluctuations cannot change the thread
+    // count (and therefore the bitstream) between the two renders.
+    preset.video_args.extend(["-threads".into(), "4".into()]);
 
     let mut p = Project::new(
         "gpu_overlay",

@@ -8,7 +8,7 @@
    APP SHELL LAYOUT.
    Grid rows 54px top bar / 1fr middle / 40px status bar. Middle row = flex:
    left column (transcript ~40% | preview ~60% split over timeline) + the
-   review rail FULL-HEIGHT right (340px default, 280–480 drag, `\` collapse).
+   review rail FULL-HEIGHT right (345px default, 345–480 drag, `\` collapse).
    Inline styles from App.tsx carry the user-dragged sizes (useLayout,
    persisted to localStorage); the min/max rules here are the floors so
    the spec holds even before JS clamping runs.
@@ -148,6 +148,8 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   min-width: 0;
   padding: 0 var(--space-2);
 }
+/* Keep the four labels whole with wider system fonts without squeezing the neighbouring panels. */
+.app__rtabs > .ds-tab { padding-inline: var(--space-2); }
 .app__rail-controls {
   flex: none;
   display: flex;
@@ -252,7 +254,7 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   .app[data-cut-recording-banner="true"] { grid-template-rows: auto auto minmax(0, 1fr) 40px; }
   .app__transcript { min-width: 260px; }
   .app__preview { min-width: 380px; }
-  .app__rail { max-width: 320px; }
+  .app__rail { max-width: 345px; }
 }
 
 /* ----- panel chrome (: --bg body, hairline separators, never shadows;

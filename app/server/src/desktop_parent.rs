@@ -127,7 +127,7 @@ fn actual_parent_pid() -> Option<u32> {
 /// (when the server's shutdown future is first polled) lost a shell that died
 /// in between: on a loaded machine the engine had already been reparented,
 /// its parent no longer matched the named one, and it then never stopped.
-fn followed_shell() -> Option<u32> {
+pub(crate) fn followed_shell() -> Option<u32> {
     static FOLLOWED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *FOLLOWED.get_or_init(|| {
         let env_value = std::env::var(ENV_PARENT_PID).ok();

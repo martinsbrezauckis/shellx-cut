@@ -7,9 +7,9 @@
     "schema": "shellx-cut/verbs/1",
     "release_truth": {
       "schema": "shellx-cut/release-truth@1",
-      "version": "0.6.201",
+      "version": "0.6.202",
       "status": "published",
-      "published_version": "0.6.201"
+      "published_version": "0.6.202"
     },
     "mutation_controls": {
       "request_id": {

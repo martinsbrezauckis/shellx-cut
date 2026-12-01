@@ -20,7 +20,7 @@ const REQUIRED_FILES: &[&str] = &[
 // Must match `instruments.py::PARAKEET_WEAK_LANGS`: an implicit Parakeet
 // selection on one of these routes is served by Canary/MMS_FA in a normal
 // install, but that product model has no prepared-runtime consumer yet.
-const PARAKEET_WEAK_LANGS: &[&str] = &[
+pub(crate) const PARAKEET_WEAK_LANGS: &[&str] = &[
     "lv", "lt", "et", "mt", "sl", "hr", "sk", "fi", "bg", "da", "el", "hu", "ro", "sv",
 ];
 

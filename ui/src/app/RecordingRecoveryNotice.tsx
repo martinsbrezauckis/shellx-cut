@@ -11,14 +11,22 @@ import { usePublishedUiNotices, type UiNotice } from '../lib/uiNotices'
 import { greyAnswer } from '../lib/availability/greyRules'
 import { Button } from '../ds/controls'
 import { projectChangeRefusal, publishProjectChangeRefusal, type ProjectChangeRefusal, type RetryChange } from '../lib/projectChangeRefusal'
-import { pendingNotices, projectCaptureNotices, recoverOutcome, type RecoveryNotice } from './recordingRecoveryModel'
+import {
+  pendingNotices,
+  projectCaptureNotices,
+  recoverOutcome,
+  recoveredClipIds,
+  timelineClipIds,
+  type RecoveryNotice,
+} from './recordingRecoveryModel'
 import { beforePreparationDeadline, checkPreparationDeadline, PreparationTimedOut, startPreparationWait, waitForLocalRecoveryPreparation, waitForRecoveryPreparation, type PreparationWaitOptions } from './recoveryPreparation'
+import { humanRecoveryRefusal } from './recoveryRefusal'
 
 export const OPEN_RECORDING_RECOVERY_EVENT = 'cut:open-recording-recovery'
 
 /** `ownerKey` identifies the project owning a capture offer or finished outcome; `startKey` tracks synchronization after an open. */
-export type Row = RecoveryNotice & { busy?: boolean; result?: string; ownerKey?: string | null; startKey?: string | null }
-export type Outcome = Partial<Pick<Row, 'busy' | 'result' | 'canRecover' | 'ownerKey' | 'startKey'>>
+export type Row = RecoveryNotice & { busy?: boolean; failed?: boolean; result?: string; clipIds?: string[]; ownerKey?: string | null; startKey?: string | null }
+export type Outcome = Partial<Pick<Row, 'busy' | 'failed' | 'result' | 'clipIds' | 'canRecover' | 'ownerKey' | 'startKey'>>
 
 /** What the two row actions need from the app, passed in so the actions can be
  *  tested without a mounted page. */
@@ -37,7 +45,7 @@ export interface RecoveryEffects {
 export async function recoverRecording(row: Row, effects: RecoveryEffects, announce = true): Promise<ProjectChangeRefusal | null> {
   const { call, update } = effects
   const wait = startPreparationWait(effects.preparation)
-  update(row, { busy: true, result: row.projectPath ? `Opening “${row.projectName ?? 'the project'}”…` : 'Recovering…' })
+  update(row, { busy: true, failed: false, result: row.projectPath ? `Opening “${row.projectName ?? 'the project'}”…` : 'Recovering…' })
   try {
     if (row.projectPath) {
       const opened = await beforePreparationDeadline(wait, (signal) => call('project.open', { path: row.projectPath! }, signal))
@@ -49,7 +57,7 @@ export async function recoverRecording(row: Row, effects: RecoveryEffects, annou
           if (announce) effects.refused(refusal, () => recoverRecording(row, effects, false))
           return refusal
         }
-        update(row, { busy: false, result: `The project could not be opened: ${opened.error?.message ?? 'unknown error'}.` })
+        update(row, { busy: false, failed: true, result: `The project could not be opened: ${opened.error?.message ?? 'unknown error'}.` })
         return null
       }
       // project.open returns a project without its origin identity; project.state
@@ -74,23 +82,30 @@ export async function recoverRecording(row: Row, effects: RecoveryEffects, annou
     }
     checkPreparationDeadline(wait)
     const reply = await call('screen_record.recover', { capture_id: row.captureId })
-    update(row, { busy: false, canRecover: !reply.ok && row.canRecover, result: recoverOutcome(reply) })
+    const clipIds = reply.ok ? recoveredClipIds(reply.result) : undefined
+    update(row, {
+      busy: false,
+      failed: !reply.ok,
+      canRecover: !reply.ok && reply.error?.code !== 'nothing_recoverable' && row.canRecover,
+      result: reply.ok ? recoverOutcome(reply) : humanRecoveryRefusal(reply.error, row.filesFolder),
+      ...(clipIds ? { clipIds } : {}),
+    })
   } catch (error) {
-    update(row, { busy: false, result: error instanceof PreparationTimedOut ? error.message : `Recovery failed: ${error instanceof Error ? error.message : 'server unavailable'}.` })
+    update(row, { busy: false, failed: true, result: error instanceof PreparationTimedOut ? error.message : `Recovery failed: ${error instanceof Error ? error.message : 'server unavailable'}.` })
   }
   return null
 }
 
-/** "Dismiss" / "Later" / "OK": tell the engine the note was seen (app-wide
- *  notes only, and only before an outcome is shown), then hide the row. */
+/** "Dismiss" / "Later" / "OK": acknowledge app-wide offers and refusals
+ *  with the engine, then hide the row. Successful outcomes have no pending note. */
 export async function dismissRecording(
   row: Row,
   { call, update, forget, hide }: RecoveryEffects & { forget: (captureId: string) => void; hide: (captureId: string) => void },
 ): Promise<void> {
-  if (row.situation !== 'project_capture' && !row.result) {
+  if (row.situation !== 'project_capture' && (!row.result || row.failed)) {
     const reply = await call('screen_record.pending_dismiss', { capture_id: row.captureId })
     if (!reply.ok && reply.error?.code !== 'not_found') {
-      update(row, { result: `Could not dismiss: ${reply.error?.message ?? 'unknown error'}.` })
+      update(row, { failed: true, result: `Could not dismiss: ${reply.error?.message ?? 'unknown error'}.` })
       return
     }
   }
@@ -109,7 +124,7 @@ export function RecoveryRowView({ row, onRecover, onDismiss }: {
   return (
     <div
       className="app__recording-session"
-      data-cut-recording-session={row.result && !row.busy ? 'done' : 'recovery'}
+      data-cut-recording-session={row.result && !row.busy ? (row.failed ? 'error' : 'done') : 'recovery'}
       data-cut-recording-recovery-capture={row.captureId}
       data-cut-recording-recovery-situation={row.situation}
       role="status"
@@ -124,7 +139,7 @@ export function RecoveryRowView({ row, onRecover, onDismiss }: {
         </Button>
       )}
       <Button size="sm" variant="quiet" data-cut-action="recording-recovery-dismiss" availability={dismissAnswer} onClick={onDismiss}>
-        {row.result ? 'OK' : row.situation === 'project_capture' ? 'Later' : 'Dismiss'}
+        {row.result && !row.failed ? 'OK' : row.situation === 'project_capture' && !row.failed ? 'Later' : 'Dismiss'}
       </Button>
     </div>
   )
@@ -160,6 +175,13 @@ function setOutcome(row: Row, outcome: Outcome): void {
 export function subscribeRecoveryPreparation(refresh: () => void, source: Pick<typeof events, 'subscribe'> = events): () => void {
   return source.subscribe((event) => {
     if (event.type === 'job_progress' && event.kind === 'recording_recovery' && event.terminal) refresh()
+  })
+}
+
+/** Close a completed recovery notice once an undo or restore removes its landed clips. */
+export function subscribeRecoveryLandingUndo(onUndo: () => void, source: Pick<typeof events, 'subscribe'> = events): () => void {
+  return source.subscribe((event) => {
+    if (event.type === 'op_applied' && (event.op.verb === 'project.undo' || event.op.verb === 'edit.restore')) onUndo()
   })
 }
 
@@ -219,6 +241,32 @@ export default function RecordingRecoveryNotice({ projectKey, onVisibleChange }:
   }, [projectKey])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => subscribeRecoveryPreparation(() => { void refresh() }), [refresh])
+  const pruneUndone = useCallback(async () => {
+    const tracked = [...outcomes.entries()].filter(([, row]) => (
+      !row.busy && row.result && row.clipIds && row.clipIds.length > 0
+      && (row.ownerKey === projectKey || (projectKey !== null && row.startKey === projectKey))
+    ))
+    if (tracked.length === 0) return
+    try {
+      const state = await callVerb('project.state', {})
+      if (!state.ok || !state.result || keyRef.current !== projectKey) return
+      if (projectKey !== null && projectIdentityKey(state.result) !== projectKey) return
+      const present = timelineClipIds(state.result)
+      if (!present) return
+      const removed = new Set<string>()
+      for (const [captureId, row] of tracked) {
+        if (!row.clipIds!.some((id) => present.has(id))) {
+          outcomes.delete(captureId)
+          removed.add(captureId)
+        }
+      }
+      if (removed.size > 0) {
+        setRows((current) => current.filter((row) => !removed.has(row.captureId)))
+        window.dispatchEvent?.(new Event(CHANGED_EVENT))
+      }
+    } catch { /* ignore transient state read failures */ }
+  }, [projectKey])
+  useEffect(() => subscribeRecoveryLandingUndo(() => { void pruneUndone() }), [pruneUndone])
   useEffect(() => {
     const open = () => { setHidden(new Set()); void refresh() }
     const changed = () => {

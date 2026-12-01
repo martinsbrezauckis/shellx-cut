@@ -38,7 +38,7 @@ export type CutEvent =
     from_revision?: string
     delta?: { kind: string; count: number }
   }
-  | { type: 'job_progress'; job_id: string; kind: string; progress: number; message?: string; terminal?: boolean }
+  | { type: 'job_progress'; job_id: string; kind: string; display_name?: string; progress: number; message?: string; terminal?: boolean }
   | { type: 'render_done'; job_id: string; render_id: string; ok: boolean; path?: string }
   | { type: 'receipt_ready'; receipt: RenderReceipt }
   | { type: 'ui_state'; state: unknown }
@@ -46,7 +46,7 @@ export type CutEvent =
   // The export destination changed (a person's choice or an agent's
   // project.set_output_dir); `status` is what project.get_output_dir returns.
   | { type: 'output_folder_changed'; status: OutputFolderStatus }
-  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.theme' | 'ui.keymap' | 'ui.update' | 'ui.highlight' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
+  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.theme' | 'ui.keymap' | 'ui.update' | 'ui.highlight' | 'ui.focus_window' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
   // The environment doctor's capabilities changed (startup scan, refresh,
   // or a completed system.fetch_tool) — the wizard + status-bar chip re-render.
   | { type: 'doctor_updated'; report: DoctorReport }
@@ -66,6 +66,12 @@ export interface UiCommandResult {
   changed?: boolean
   keymap?: unknown
   update?: unknown
+  in_front?: boolean
+  attention_requested?: boolean
+  focused?: boolean | null
+  visible?: boolean | null
+  minimized?: boolean | null
+  reason?: string
   /** Exact durable identity echoed only after Preview seeks and begins playback. */
   voiceover_playback?: { request_id: string; request_fingerprint: string; bridge_epoch: number }
   error?: {
@@ -424,11 +430,13 @@ export function cutEventFrom(v: unknown): CutEvent | null {
       const progress = numberField(obj, 'progress')
       if (!jobId || !kind || progress == null) return null
       const message = stringField(obj, 'message')
+      const displayName = stringField(obj, 'display_name')
       return {
         type: 'job_progress',
         job_id: jobId,
         kind,
         progress,
+        ...(displayName ? { display_name: displayName } : {}),
         ...(message ? { message } : {}),
         ...(obj.terminal === true ? { terminal: true } : {}),
       }
@@ -466,6 +474,7 @@ export function cutEventFrom(v: unknown): CutEvent | null {
         case 'ui.keymap':
         case 'ui.update':
         case 'ui.highlight':
+        case 'ui.focus_window':
         case 'preview.voiceover.playback':
           return { type: 'ui_command', verb, args, ...(requestId == null ? {} : { request_id: requestId }) }
         default:

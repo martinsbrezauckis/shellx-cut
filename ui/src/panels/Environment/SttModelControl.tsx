@@ -4,6 +4,7 @@ import { Disclosure } from '../../ds/containers'
 import { Select } from '../../ds/inputs'
 import { useControl } from '../../lib/availability'
 import { sttDefaultConditions } from './settingsConditions'
+import { ToolLicencePointer } from '../../components/ToolLicencePointer'
 import {
   setSttModel,
   STT_DEFAULT_MODEL,
@@ -82,11 +83,12 @@ function SttModelRow({ card, onChanged }: { card: DoctorCard; onChanged: () => v
       </div>
       <div className="env-ff-note" data-cut-env-stt-langs>
         {sttModel?.startsWith('nemo-canary')
-          ? 'Best for smaller European languages. First run downloads the speech model and word aligner.'
+          ? 'Best for smaller European languages. Downloads the speech model and word aligner for offline use.'
           : sttModel?.startsWith('whisper')
             ? 'Fallback for broad language coverage. Larger download and slower first run.'
             : 'Recommended for most caption and transcript edits. Switch when the transcript language needs it.'}
       </div>
+      <ToolLicencePointer kind="mms_fa" className="env-ff-note" />
       <Disclosure variant="details" keepMounted title="Model details" className="env-advanced env-advanced--nested" data-cut-env-stt-advanced-toggle containerProps={{ 'data-cut-env-stt-advanced': '' }}>
         <div className="env-advanced-note">
           {!sttIsRecommended && sttModel && <>Current custom model: <code>{sttModel}</code>. </>}

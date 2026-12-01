@@ -9,18 +9,17 @@
 
 #![cfg(unix)]
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-fn free_loopback_addr() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
-}
+static ENGINE_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn stand_in(dir: &Path, encodes_work: bool) {
     fs::create_dir_all(dir).unwrap();
@@ -39,15 +38,56 @@ fn stand_in(dir: &Path, encodes_work: bool) {
 }
 
 struct Engine {
-    child: Child,
+    child: RefCell<Child>,
     addr: String,
+    stderr_path: PathBuf,
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.borrow_mut();
+        let _ = child.kill();
+        let _ = child.wait();
     }
+}
+
+fn http_exchange(addr: &str, request: &str, timeout: Duration) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(addr)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+fn read_discovery(path: &Path) -> Option<(String, String)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let addr = lines.next()?.to_string();
+    let instance = lines
+        .find_map(|line| line.strip_prefix("instance="))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_string();
+    Some((addr, instance))
+}
+
+fn matches_child(addr: &str, expected_pid: u32, expected_instance: &str) -> bool {
+    let request = format!("GET /api/agent HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let Ok(response) = http_exchange(addr, &request, Duration::from_secs(2)) else {
+        return false;
+    };
+    let Some((_, body)) = response.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let Ok(info) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    if info["process_id"].as_u64() != Some(u64::from(expected_pid)) {
+        return false;
+    }
+    info["instance"].as_str() == Some(expected_instance)
 }
 
 fn start(
@@ -59,12 +99,17 @@ fn start(
     software_only: bool,
 ) -> Engine {
     let home = root.join(name);
-    fs::create_dir_all(&home).unwrap();
-    let addr = free_loopback_addr();
+    let state = home.join("state");
+    let discovery = state.join("engine.addr");
+    fs::create_dir_all(&state).unwrap();
+    let _ = fs::remove_file(&discovery);
+    let seq = ENGINE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stderr_path = home.join(format!("cutd-{seq}.stderr"));
+    let stderr_file = fs::File::create(&stderr_path).unwrap();
     let mut command = Command::new(exe);
     command
-        .args(["serve", "--headless", "--addr", &addr])
-        .env("SHELLX_CUT_HOME", home.join("state"))
+        .args(["serve", "--headless", "--addr", "127.0.0.1:0"])
+        .env("SHELLX_CUT_HOME", &state)
         .env("HOME", &home)
         .env("XDG_DATA_HOME", home.join("data"))
         .env("PATH", path)
@@ -73,7 +118,7 @@ fn start(
         .env_remove("SHELLX_CUT_FFMPEG_DIR")
         .env_remove("SHELLX_CUT_NO_HWENC")
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::from(stderr_file));
     if software_only {
         command.env("SHELLX_CUT_NO_HWENC", "1");
     }
@@ -96,12 +141,33 @@ fn start(
             Err(error) => panic!("start cutd: {error}"),
         }
     };
-    let engine = Engine { child, addr };
+    let pid = child.id();
+    // Own the child before waiting: unwinding on an early exit or timeout must
+    // not leave an engine running in the background.
+    let mut engine = Engine {
+        child: RefCell::new(child),
+        addr: String::new(),
+        stderr_path,
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(&engine.addr).is_err() {
+    engine.addr = loop {
+        if let Some(status) = engine
+            .child
+            .borrow_mut()
+            .try_wait()
+            .expect("poll cutd process")
+        {
+            let stderr = fs::read_to_string(&engine.stderr_path).unwrap_or_default();
+            panic!("{name}: cutd (pid={pid}) exited early with {status}: {stderr}");
+        }
+        if let Some((addr, instance)) = read_discovery(&discovery) {
+            if matches_child(&addr, pid, &instance) {
+                break addr;
+            }
+        }
         assert!(Instant::now() < deadline, "{name}: engine did not listen");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        std::thread::sleep(Duration::from_millis(25));
+    };
     engine
 }
 
@@ -121,7 +187,15 @@ fn doctor_reply(engine: &Engine) -> serde_json::Value {
     )
     .unwrap();
     let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
+    stream.read_to_string(&mut response).unwrap_or_else(|err| {
+        let pid = engine.child.borrow().id();
+        let status = engine.child.borrow_mut().try_wait();
+        let stderr = fs::read_to_string(&engine.stderr_path).unwrap_or_default();
+        panic!(
+            "system.doctor failed on {} (pid={pid}, try_wait={status:?}): {err}\n{stderr}",
+            engine.addr
+        );
+    });
     let json = response.split_once("\r\n\r\n").expect("http body").1;
     let doctor: serde_json::Value = serde_json::from_str(json).expect("doctor json");
     doctor["result"].clone()
@@ -392,4 +466,38 @@ exit 0
     });
     assert_eq!(engine_choice, paths[0].as_os_str());
     assert_eq!(doctor.program, engine_choice);
+}
+
+#[test]
+fn readiness_requires_the_expected_engine_identity() {
+    fn check(pid: u32, instance: &str, expected_pid: u32, expected_instance: &str) -> bool {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let instance = instance.to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request);
+            let body = serde_json::json!({"process_id": pid, "instance": instance}).to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        });
+        let result = matches_child(&addr, expected_pid, expected_instance);
+        server.join().unwrap();
+        result
+    }
+    assert!(
+        !check(123, "other", 456, "wanted"),
+        "another listener is not the child"
+    );
+    assert!(
+        !check(456, "old", 456, "wanted"),
+        "a stale instance is not the child"
+    );
+    assert!(check(456, "wanted", 456, "wanted"));
 }

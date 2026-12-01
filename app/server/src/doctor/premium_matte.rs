@@ -41,9 +41,9 @@ pub(super) fn finalize_matte_premium_card(mut card: Card, cuda_avail: Option<boo
 
 /// PREMIUM background-removal capability: MatAnyone2 (`edit.matte{model:"matanyone"}`)
 /// — target-assigned matting (pick WHICH subject) with cleaner edges + temporal
-/// stability than RVM. Opt-in, NVIDIA-realistic, NON-COMMERCIAL (NTU S-Lab License
+/// stability than RVM. Opt-in, NVIDIA-realistic, NON-COMMERCIAL (S-Lab License
 /// 1.0). Its OWN isolated torch venv + a 141 MB checkpoint + 646 MB SAM2 weights, installed by
-/// `system.setup_matte{model:"matanyone", accept_noncommercial:true}`. A supplied
+/// `system.setup_matte{model:"matanyone"}`. A supplied
 /// native runtime instead binds the sealed RVM, MatAnyone2, and SAM2 group. OPTIONAL —
 /// the default RVM tier + core editing work without it.
 pub(super) fn scan_matte_premium(defer_cuda: bool, candidate: Option<&Path>) -> MattePremiumScan {
@@ -88,7 +88,7 @@ pub(super) fn scan_matte_premium(defer_cuda: bool, candidate: Option<&Path>) -> 
                     "checkpoint_present": model_present,
                     "checkpoint_path": model.map(|p| p.display().to_string()),
                     "cuda_available": Value::Null,
-                    "license": "NTU S-Lab License 1.0 (non-commercial)",
+                    "license": "S-Lab License 1.0 (non-commercial)",
                     "unlocks": "premium target-assigned matte (edit.matte{model:matanyone}) — cleaner edges, pick the subject",
                 }),
             };
@@ -138,7 +138,7 @@ pub(super) fn scan_matte_premium(defer_cuda: bool, candidate: Option<&Path>) -> 
             // null when UNVERIFIED (the GPU probe timed out) — never a confident
             // false that would read as "definitely CPU-only".
             "cuda_available": cuda_avail,
-            "license": "NTU S-Lab License 1.0 (non-commercial)",
+            "license": "S-Lab License 1.0 (non-commercial)",
             "unlocks": "premium target-assigned matte (edit.matte{model:matanyone}) — cleaner edges, pick the subject",
         }),
     })
@@ -227,7 +227,7 @@ fn prepared_matte_premium_card_with_cuda(
                 "sam2_model_id": &runtime.binding.sam2_model_id,
                 "sam2_model_sha256": &runtime.binding.sam2_model_sha256,
             },
-            "license": "NTU S-Lab License 1.0 (non-commercial)",
+            "license": "S-Lab License 1.0 (non-commercial)",
             "unlocks": "premium target-assigned matte (edit.matte{model:matanyone}) — cleaner edges, pick the subject",
         }),
     }
@@ -250,7 +250,7 @@ fn prepared_matte_premium_card_failure(reason: &str) -> Card {
             "checkpoint_path": Value::Null,
             "cuda_available": Value::Null,
             "prepared_runtime": { "rejected": true, "reason": reason },
-            "license": "NTU S-Lab License 1.0 (non-commercial)",
+            "license": "S-Lab License 1.0 (non-commercial)",
             "unlocks": "premium target-assigned matte (edit.matte{model:matanyone}) — cleaner edges, pick the subject",
         }),
     }
@@ -291,8 +291,8 @@ fn matte_premium_status(installed: bool, cuda_avail: Option<bool>) -> (CardStatu
             CardStatus::Missing,
             Some(
                 "Premium background removal (MatAnyone2 — cleaner edges, pick which subject) is not \
-                 installed. Run system.setup_matte{model:\"matanyone\", accept_noncommercial:true} — it's \
-                 NVIDIA-realistic and NON-COMMERCIAL (NTU S-Lab License 1.0). Optional: the default RVM \
+                 installed. Run system.setup_matte{model:\"matanyone\"} — it needs an NVIDIA GPU \
+                 and has a separate non-commercial license (S-Lab License 1.0). Optional: the default RVM \
                  tier works without it."
                     .to_string(),
             ),

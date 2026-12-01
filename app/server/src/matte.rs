@@ -551,12 +551,12 @@ fn install_pinned_model(
 // real-world footage. PyTorch (NOT onnxruntime) → its OWN isolated torch venv,
 // kept SEPARATE from the perception venv so the premium tier can never perturb
 // transcription/captions/reframe. NVIDIA realistically (CPU = unusably slow) +
-// NON-COMMERCIAL (NTU S-Lab License 1.0) → opt-in, fetch-on-consent with a
-// notice. Pluggable through the SAME ClipMatte infra (`model: matanyone`): the
+// NON-COMMERCIAL (S-Lab License 1.0) → opt-in, separate-licence notice.
+// Pluggable through the SAME ClipMatte infra (`model: matanyone`): the
 // cache key already includes the model, the renderer is model-blind.
 
 /// The pinned MatAnyone2 checkpoint (pq-yang/MatAnyone2 release v1.0.0, ~141 MB).
-/// We ship integration; the USER fetches the weights on consent (non-commercial).
+/// We ship integration; the USER fetches the weights (separate non-commercial licence).
 const MATANYONE_URL: &str =
     "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth";
 const MATANYONE_SHA256: &str = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914";
@@ -736,9 +736,9 @@ fn sam2_seed_mask(
             return Err(CutError::new(
             error_codes::SIDECAR,
             "the SAM2 click-to-pick-subject runner is not installed",
-            "re-run system.setup_matte{model:\"matanyone\", accept_noncommercial:true} (it installs SAM2)",
+            "re-run system.setup_matte{model:\"matanyone\"} (it installs SAM2)",
         )
-        .with_suggested_action("ask the person to install Premium background removal again (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial license), then retry")
+        .with_suggested_action("ask the person to install Premium background removal again (system.setup_matte {model:\"matanyone\"}), then retry")
         .with_requirement("matte_premium"));
         }
         let mut cmd = std::process::Command::new(&rt.python);
@@ -849,7 +849,7 @@ fn bake_matanyone(
             "the premium MatAnyone2 background-removal runtime is not installed",
             "the premium background-removal model is not installed on this computer",
         )
-        .with_suggested_action("use the standard model (quality other than premium), or ask the person to install Premium background removal (system.setup_matte {model:\"matanyone\", accept_noncommercial:true} after they accept its non-commercial license)")
+        .with_suggested_action("use the standard model (quality other than premium), or install Premium background removal (system.setup_matte {model:\"matanyone\"}; separate licence: S-Lab License 1.0, non-commercial use)")
         .with_requirement("matte_premium")
     })?;
     let seed = resolve_seed_mask(cache_dir, in_path, asset_hash, m, &rt)?;
@@ -895,8 +895,8 @@ fn bake_matanyone(
 }
 
 /// Download the MatAnyone2 checkpoint (sha-pinned) into the matanyone appdata dir.
-/// The weights are NON-COMMERCIAL (NTU S-Lab License 1.0) — the caller
-/// (`system.setup_matte{model:matanyone}`) gates this behind EXPLICIT consent.
+/// The weights have a separate non-commercial licence (S-Lab License 1.0) —
+/// no acceptance flag is required by `system.setup_matte{model:matanyone}`.
 /// Idempotent (verifies a present file). Streaming read (ureq's read_to_vec caps
 /// at 10 MB; the checkpoint is ~141 MB).
 pub fn install_matanyone_model(progress: &dyn Fn(f32, &str)) -> Result<PathBuf, CutError> {

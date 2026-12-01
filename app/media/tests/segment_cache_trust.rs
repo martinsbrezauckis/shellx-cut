@@ -111,7 +111,10 @@ fn planted_segment_windows_are_not_reused() {
     project.track_mut("v1").unwrap().clips = vec![media_clip("c1")];
     let edl = edl_from_project(&project);
     let fence = PathFence::new(dir.path()).unwrap();
-    let preset = RenderPreset::default();
+    let mut preset = RenderPreset::default();
+    // Pin libx264 threads so free-memory fluctuations cannot change the thread
+    // count (and therefore the bitstream) between the two renders.
+    preset.video_args.extend(["-threads".into(), "4".into()]);
     std::env::set_var("SHELLX_CUT_RENDER_WINDOW_SEC", "2");
     let render = |name: &str| -> PathBuf {
         let out = dir.path().join(name);

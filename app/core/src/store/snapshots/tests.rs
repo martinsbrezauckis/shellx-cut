@@ -84,6 +84,41 @@ fn checksum_valid_snapshot_with_unsupported_ramp_counts_falls_back_to_journal() 
 }
 
 #[test]
+fn checksum_valid_snapshot_with_unsafe_asset_id_falls_back_to_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let ops = marker_log(1);
+    let expected = rebuild_from_log(&ops).unwrap();
+    let journal = journal(&ops);
+    let mut forged = expected.clone();
+    let clip = crate::edit::make_media_clip("c1", "../a_missing", 0, 1000);
+    forged.track_mut("v1").unwrap().clips = vec![crate::types::Clip::Media(clip)];
+    write(temp.path(), &journal, &forged).unwrap();
+    let (rebuilt, stats) = rebuild(temp.path(), &journal, ops.len()).unwrap();
+    assert_eq!(rebuilt, expected);
+    assert_eq!(stats.snapshot_prefix, 0);
+    assert!(stats.rejected_snapshot);
+}
+
+/// A person's own project can name media that was removed after the clip was
+/// made (see tests/own_project_shapes.rs): its checksum-valid snapshot is
+/// still the truth and is used, not dropped.
+#[test]
+fn checksum_valid_snapshot_naming_removed_media_is_used() {
+    let temp = tempfile::tempdir().unwrap();
+    let ops = marker_log(1);
+    let expected = rebuild_from_log(&ops).unwrap();
+    let journal = journal(&ops);
+    let mut own = expected.clone();
+    let clip = crate::edit::make_media_clip("c1", "a_removed", 0, 1000);
+    own.track_mut("v1").unwrap().clips = vec![crate::types::Clip::Media(clip)];
+    write(temp.path(), &journal, &own).unwrap();
+    let (rebuilt, stats) = rebuild(temp.path(), &journal, ops.len()).unwrap();
+    assert_eq!(rebuilt, own);
+    assert_eq!(stats.snapshot_prefix, ops.len());
+    assert!(!stats.rejected_snapshot);
+}
+
+#[test]
 fn nearest_verified_snapshot_replays_only_the_suffix_with_cold_parity() {
     let temp = tempfile::tempdir().unwrap();
     let ops = marker_log(6);

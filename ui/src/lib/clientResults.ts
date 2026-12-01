@@ -97,6 +97,21 @@ export interface UiUpdateResult {
   update: { current: string; checked: boolean; checked_at: number | null; next_check_after: number | null; checking: boolean; offered_version: string | null; check_on_launch: boolean; sentence: string; install: string }
 }
 
+export interface UiFocusWindowResult {
+  applied: boolean
+  verb: 'ui.focus_window'
+  request_id: number
+  window: 'desktop'
+  requested: Record<string, never>
+  in_front: boolean
+  attention_requested: boolean
+  focused: boolean | null
+  visible: boolean | null
+  minimized: boolean | null
+  reason: string
+  state: UiStateResult
+}
+
 /** Shortcut data returned by ui.keymap read and export. */
 export interface UiKeymapResult {
   applied: boolean
@@ -1411,12 +1426,19 @@ export interface CaptureRecoveryReceipt {
   source: string | null
 }
 
+export interface CaptureRecoveryCameraFile {
+  name: string
+  kind: 'camera (not finalized)' | 'unreadable'
+  readable: boolean
+}
+
 export interface CaptureRecoveryItem {
   capture_id: string
   state: CaptureRecoveryState
   checkpoints: number
   has_open_segment: boolean
   receipt?: CaptureRecoveryReceipt | null
+  camera_files?: CaptureRecoveryCameraFile[]
   /** Whether screen_record.recover can make a clip from the files (newer engines). */
   recoverable?: boolean
 }
@@ -1642,6 +1664,7 @@ export interface VerbResults {
   'ui.state': UiStateResult
   'ui.update': UiUpdateResult
   'ui.keymap': UiKeymapResult
+  'ui.focus_window': UiFocusWindowResult
   'render.compare': PreviewComparisonResult
   'project.brand': { brand: BrandKit | null; cleared: boolean }
   'verify.brand': BrandCheckResult

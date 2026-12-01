@@ -15,6 +15,7 @@ export const generateGreyRules: readonly GreyRule[] = [
   { id: 'generate.reference-limit', state: 'not-now', sentence: 'Remove a reference before adding another.' },
   { id: 'generate.insert-needs-track', state: 'not-now', sentence: 'Add or unlock a video track first.' },
   { id: 'generate.take-busy', state: 'busy', sentence: 'Wait for the take to be placed.' },
+  { id: 'generate.take-none', state: 'not-now', sentence: 'Select a take first.' },
   { id: 'generate.compare-needs-two', state: 'not-now', sentence: 'Select two takes from the same request.' },
   { id: 'generate.compare-limit', state: 'not-now', sentence: 'Only two takes from one request can be compared.' },
   { id: 'generate.take-unverified', state: 'not-now', sentence: 'Use another take: this file failed its check.' },

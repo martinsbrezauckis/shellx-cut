@@ -107,10 +107,41 @@ pub(super) async fn jobs_cancel(state: &AppState, args: Value) -> Result<VerbRes
         )
         .with_suggested_action("call jobs.status to inspect the current state"));
     }
+    if let Some(result) = state
+        .jobs
+        .get(&a.job_id)
+        .and_then(|job| cancellation_recovery_result(&job))
+    {
+        return Ok(VerbResult::ok(result));
+    }
     Ok(VerbResult::ok(json!({
         "job_id": a.job_id,
         "cancelled": true,
     })))
+}
+
+fn cancellation_recovery_result(job: &crate::jobs::JobRecord) -> Option<Value> {
+    if job.kind != "setup_perception"
+        || !job.error.as_ref().is_some_and(|error| {
+            matches!(
+                error.code.as_str(),
+                "captions_restore_failed" | "captions_save_failed"
+            )
+        })
+    {
+        return None;
+    }
+    let recovery_failed = job
+        .error
+        .as_ref()
+        .is_some_and(|error| error.code == "captions_restore_failed");
+    Some(json!({
+        "job_id": job.job_id,
+        "cancelled": false,
+        "job_failed": true,
+        "recovery_failed": recovery_failed,
+        "message": "Cancellation did not complete cleanly. Check the failed job for captions recovery details.",
+    }))
 }
 
 /// jobs.retry{job_id} — replay exactly one engine-owned safe descriptor.
@@ -142,6 +173,35 @@ mod tests {
     use crate::jobs::{
         JobManager, JobRetry, ScreenRecordExportRetryDescriptor, ScreenRecordExportRetryFormat,
     };
+
+    #[test]
+    fn failed_captions_recovery_is_not_a_clean_cancel_response() {
+        let jobs = JobManager::new(EventBus::new());
+        let job = jobs.create("setup_perception");
+        assert!(super::cancellation_recovery_result(&job).is_none());
+        jobs.fail_with_result(
+            &job.job_id,
+            cut_core::CutError::new("captions_restore_failed", "restore failed", "fixture"),
+            serde_json::json!({"recovery_path":"previous"}),
+        );
+        let reply = super::cancellation_recovery_result(&jobs.get(&job.job_id).unwrap()).unwrap();
+        assert_eq!(reply["job_id"], job.job_id);
+        assert_eq!(reply["cancelled"], false);
+        assert_eq!(reply["job_failed"], true);
+        assert_eq!(reply["recovery_failed"], true);
+        assert!(reply["message"].as_str().unwrap().contains("job"));
+        let save_job = jobs.create("setup_perception");
+        jobs.fail_with_result(
+            &save_job.job_id,
+            cut_core::CutError::new("captions_save_failed", "save failed", "fixture"),
+            serde_json::json!({"recovery_path":"live"}),
+        );
+        let save_reply =
+            super::cancellation_recovery_result(&jobs.get(&save_job.job_id).unwrap()).unwrap();
+        assert_eq!(save_reply["cancelled"], false);
+        assert_eq!(save_reply["job_failed"], true);
+        assert_eq!(save_reply["recovery_failed"], false);
+    }
 
     #[test]
     fn status_projection_keeps_retry_recipe_engine_private() {

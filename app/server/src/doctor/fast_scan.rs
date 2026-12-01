@@ -198,11 +198,7 @@ pub(super) fn run_python_module_probe(
     {
         return results;
     }
-    let quoted: Vec<String> = modules.iter().map(|m| format!("{m:?}")).collect();
-    let snippet = format!(
-        "import importlib, json\nres = {{}}\nfor m in [{}]:\n    try:\n        importlib.import_module(m); res[m] = True\n    except Exception:\n        res[m] = False\nprint('__cut_import_probe:' + json.dumps(res))",
-        quoted.join(", ")
-    );
+    let snippet = python_module_probe_script(modules);
     let mut command = Command::new(python);
     cut_perception::apply_python_command_policy(&mut command, native_context);
     command.args(["-c", &snippet]);
@@ -220,6 +216,15 @@ pub(super) fn run_python_module_probe(
         }
     }
     results
+}
+
+pub(super) fn python_module_probe_script(modules: &[&str]) -> String {
+    let quoted: Vec<String> = modules.iter().map(|m| format!("{m:?}")).collect();
+    format!(
+        "import importlib, json\nres = {{}}\nfor m in [{}]:\n    try:\n        if m == 'whisperx_vad_model':\n            import pathlib, whisperx.vads.pyannote as vad\n            path = pathlib.Path(vad.__file__).resolve().parent.parent / 'assets' / 'pytorch_model.bin'\n            res[m] = path.is_file() and path.stat().st_size == {vad_size}\n        else:\n            importlib.import_module(m); res[m] = True\n    except Exception:\n        res[m] = False\nprint('__cut_import_probe:' + json.dumps(res))",
+        quoted.join(", "),
+        vad_size = cut_perception::caption_model_manifest::manifest().whisperx_vad.files[0].size
+    )
 }
 
 fn parse_import_probe_output(stdout: &[u8]) -> Option<HashMap<String, bool>> {

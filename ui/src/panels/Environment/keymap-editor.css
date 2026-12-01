@@ -120,8 +120,10 @@
   text-transform: uppercase;
 }
 .env-keymap-badges > .env-keymap-badge--warning { color: var(--amber); }
-.env-keymap-key { min-width: 78px; font: var(--type-mono-strong); justify-content: center; }
-.env-keymap-key--remapped { border-color: var(--cut-ink); }
+.env-keymap-key { min-width: 78px; justify-content: center; }
+.env-keymap-key .ds-keybind { min-width: 78px; justify-content: center; font: var(--type-mono-strong); }
+.env-keymap-key--remapped,
+.env-keymap-key--remapped .ds-keybind { border-color: var(--cut-ink); }
 kbd.env-keymap-key {
   padding: var(--space-1_5) var(--space-2);
   border: 1px solid var(--hairline-2);
@@ -145,5 +147,6 @@ kbd.env-keymap-key {
   }
   .env-keymap-group { grid-column: 1 / -1; }
   .env-keymap-label { align-items: flex-start; flex-direction: column; }
-  .env-keymap-key { min-width: 70px; }
+  .env-keymap-key,
+  .env-keymap-key .ds-keybind { min-width: 70px; }
 }

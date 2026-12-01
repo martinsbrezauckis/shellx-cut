@@ -139,7 +139,8 @@ pub fn render(tl: &ExportTimeline, title: &str) -> Result<String, ExportError> {
                 reel = reel(&stem),
                 chan = chan,
             ));
-            out.push_str(&format!("* FROM CLIP NAME: {file}\n"));
+            let safe_file: String = file.chars().filter(|c| !c.is_control()).collect();
+            out.push_str(&format!("* FROM CLIP NAME: {safe_file}\n"));
             event += 1;
         }
     }
@@ -205,6 +206,79 @@ mod tests {
             edl.contains("* FROM CLIP NAME: Interview_Take1.mp4"),
             "{edl}"
         );
+    }
+
+    fn assert_clip_name_is_one_line(path: &str, expected: &str) {
+        let tl = parse_timeline(&json!({
+            "settings": {"fps": 30},
+            "assets": {"a": {"path": path}},
+            "tracks": [{"id": "v", "kind": "video", "clips": [
+                {"id": "c", "asset": "a", "src_in_ms": 0, "src_out_ms": 1000}
+            ]}]
+        }))
+        .unwrap();
+        let edl = render(&tl, "Test").unwrap();
+        let lines: Vec<_> = edl.split(['\r', '\n']).collect();
+        let comments: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with("* FROM CLIP NAME:"))
+            .collect();
+        assert_eq!(comments, vec![&expected], "{edl:?}");
+        let events: Vec<_> = lines
+            .iter()
+            .filter(|line| {
+                let bytes = line.as_bytes();
+                bytes.len() >= 5
+                    && bytes[..3].iter().all(u8::is_ascii_digit)
+                    && &bytes[3..5] == b"  "
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "{edl:?}");
+        assert!(
+            !lines.iter().any(|line| line.starts_with("999  EVIL")),
+            "{edl:?}"
+        );
+    }
+
+    #[test]
+    fn clip_name_drops_lf_injection() {
+        assert_clip_name_is_one_line(
+            "/media/clip.mp4\n999  EVIL V C 00:00:00:00",
+            "* FROM CLIP NAME: clip.mp4999  EVIL V C 00:00:00:00",
+        );
+    }
+
+    #[test]
+    fn clip_name_drops_cr_injection() {
+        assert_clip_name_is_one_line(
+            "C:\\media\\clip.mp4\r999  EVIL V C 00:00:00:00",
+            "* FROM CLIP NAME: clip.mp4999  EVIL V C 00:00:00:00",
+        );
+    }
+
+    #[test]
+    fn clip_name_drops_other_controls() {
+        assert_clip_name_is_one_line(
+            "/media/a\u{0}\u{1f}\u{7f}\u{85}\u{9f}é.mp4",
+            "* FROM CLIP NAME: aé.mp4",
+        );
+    }
+
+    #[test]
+    fn empty_name_and_independent_projects() {
+        assert_clip_name_is_one_line("", "* FROM CLIP NAME: ");
+        assert_clip_name_is_one_line("/media/second.mov", "* FROM CLIP NAME: second.mov");
+        assert_clip_name_is_one_line("/media/first.mov", "* FROM CLIP NAME: first.mov");
+    }
+
+    #[test]
+    fn missing_asset_is_rejected() {
+        let mut tl = sample();
+        tl.assets.clear();
+        assert!(matches!(
+            render(&tl, "x"),
+            Err(ExportError::MissingAsset { .. })
+        ));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //
 // The order in which the layout gives way when the room is short (read from the floors the shell already had, shell.css):
 //   1. the left panel shrinks, down to its floor (320 px; 260 px in a window of 1279 px or less);
-//   2. the rail narrows, down to its own minimum (280 px, the drag floor of useLayout);
+//   2. the rail narrows, down to its own minimum (345 px, the drag floor of useLayout);
 //   3. only if the center would still be under its floor (never at a window the app allows: 1100 px and wider) the rail floats
 //      over the center again (reserve 0), as it did before.
 // A persisted width that no longer fits (a left share saved in a big window, a 480 px rail) is clamped here, on every render.
@@ -16,9 +16,9 @@ export const LEFT_FLOOR = 320
 export const LEFT_FLOOR_COMPACT = 260
 export const CENTER_FLOOR = 480
 export const CENTER_FLOOR_COMPACT = 380
-export const RAIL_FLOOR = 280
+export const RAIL_FLOOR = 345
 export const RAIL_CEILING = 480
-export const RAIL_CEILING_COMPACT = 320
+export const RAIL_CEILING_COMPACT = 345
 /** The splitter between left panel and center, and between center and a pinned rail (ds .ds-resizer--x). */
 export const DIVIDER_PX = 1
 /** Window width at and under which the shell uses its compact floors (shell.css @media (max-width: 1279px)). */

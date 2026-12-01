@@ -245,10 +245,12 @@ pub(super) fn visibility_refusal(
     if state.get("window_visible").and_then(Value::as_bool) == Some(false)
         && !(verb == Some("ui.preview") && !desktop)
     {
-        let command = if cfg!(target_os = "macos") {
-            " (in a terminal on this Mac: open -b lv.shellx.cut)"
-        } else {
+        let how = if !desktop {
             ""
+        } else if cfg!(target_os = "macos") {
+            " with ui.focus_window (or in a terminal on this Mac: open -b lv.shellx.cut)"
+        } else {
+            " with ui.focus_window"
         };
         let suffix = if verb.is_none() {
             "; render.frame gives the composed frame without the window"
@@ -256,7 +258,7 @@ pub(super) fn visibility_refusal(
             ""
         };
         let action = format!(
-            "restore the ShellX Cut window{command}, then call {} again{suffix}",
+            "restore the ShellX Cut window{how}, then call {} again{suffix}",
             verb.unwrap_or("ui.screenshot")
         );
         return Some(
@@ -269,13 +271,13 @@ pub(super) fn visibility_refusal(
         );
     }
     if desktop && state.get("window_covered").and_then(Value::as_bool) == Some(true) {
-        let command = if cfg!(target_os = "macos") {
-            " (in a terminal on this Mac: open -b lv.shellx.cut)"
+        let how = if cfg!(target_os = "macos") {
+            " with ui.focus_window (or in a terminal on this Mac: open -b lv.shellx.cut)"
         } else {
-            ""
+            " with ui.focus_window"
         };
         let action = format!(
-            "bring the ShellX Cut window to the front{command}, then call {} again",
+            "bring the ShellX Cut window to the front{how}, then call {} again",
             verb.unwrap_or("ui.screenshot")
         );
         return Some(
@@ -288,6 +290,28 @@ pub(super) fn visibility_refusal(
         );
     }
     None
+}
+
+pub(super) fn no_desktop_for_focus(headless: bool) -> CutError {
+    if headless {
+        CutError::new(
+            error_codes::NO_UI_CLIENT,
+            "No ShellX Cut desktop window is connected",
+            "ui.focus_window requires a running ShellX Cut desktop app window; no interface is connected to the engine",
+        )
+        .with_suggested_action(
+            "Open the ShellX Cut desktop app and wait for its window to connect, then retry ui.focus_window.",
+        )
+    } else {
+        CutError::new(
+            error_codes::NO_UI_CLIENT,
+            "Only the ShellX Cut desktop app window can be brought to the front",
+            "The connected interface is a browser tab, not the ShellX Cut desktop window",
+        )
+        .with_suggested_action(
+            "Open the ShellX Cut desktop app to use ui.focus_window, or bring that browser window to the front manually.",
+        )
+    }
 }
 
 // Never relay a compositing claim from an answer that failed its own check.

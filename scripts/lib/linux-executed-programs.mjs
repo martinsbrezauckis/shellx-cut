@@ -64,6 +64,7 @@ export const EXECUTED_PROGRAMS = {
   cutd: { kind: 'declared', deb: [], rpm: [], shipped: true, why: 'the engine itself, shipped in the package' },
   // Not started on Linux.
   '/usr/bin/codesign': { kind: 'other-os' },
+  '/usr/bin/true': { kind: 'other-os', why: 'macOS-only test child of the recorder owner probe (record-recovery/macos_owner.rs); not started by the app' },
   caffeinate: { kind: 'other-os' },
   cmd: { kind: 'other-os' },
   'cmd.exe': { kind: 'other-os' },

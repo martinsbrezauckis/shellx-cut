@@ -294,6 +294,13 @@ export function VolumeAutomationProvider({ children }: { children: ReactNode }) 
   return <VolumeAutomationContext.Provider value={coordinatorRef.current}>{children}</VolumeAutomationContext.Provider>
 }
 
+/** Reuse an enclosing app-scoped provider when present; fall back locally for standalone Inspector mounts. */
+export function VolumeAutomationFallback({ children }: { children: ReactNode }) {
+  return useContext(VolumeAutomationContext)
+    ? <>{children}</>
+    : <VolumeAutomationProvider>{children}</VolumeAutomationProvider>
+}
+
 export function useVolumeAutomation(input: VolumeAutomationInput): VolumeAutomationView {
   const coordinator = useContext(VolumeAutomationContext)
   if (!coordinator) throw new Error('Volume automation must be mounted inside VolumeAutomationProvider.')

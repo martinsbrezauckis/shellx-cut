@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: published; version=0.6.201; published=0.6.201 -->
+<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,9 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.201 published
+## v0.6.202 published
 
-v0.6.201 remains the latest published release.
+v0.6.202 remains the latest published release.
 
 - One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
 - Duplicate a clip: in the clip menu or with Ctrl+D.
@@ -1207,7 +1207,13 @@ establish a tested editing workflow for the current release.
   segments. Restart recovery can salvage a playable `recovered.mp4` prefix with a
   receipt and explicit lost-tail bounds; it never promotes an open encoder MP4,
   and salvage reaches the timeline only through Add to timeline
-  (`screen_record.recover`). Normal `source.mp4` stitching
+  (`screen_record.recover`). Unsealed camera files refused at Stop are kept
+  beside the take instead of being deleted: A camera file
+  is listed as a recovery candidate (`camera (not finalized)`) when its saved check
+  or a bounded container scan passes; Recover verifies playable video before
+  placing it, using the last complete fragment of a fragmented file or a complete
+  unfragmented file, and names unreadable files with their location instead of placing them on the
+  timeline. Normal `source.mp4` stitching
   materializes measured encoder-restart gaps to preserve the event/mic/system-audio
   wall clock. `screen_record.recovery_status` is a read-only, project-scoped,
   paginated receipt view: it returns safe capture ids and loss state but never paths
@@ -1287,8 +1293,7 @@ establish a tested editing workflow for the current release.
   ShellX Cut" setup window, and the Preview monitor shows a direct setup
   notice that opens the Video processing card. On Windows/Linux x86_64 and on
   Apple silicon Macs that card offers Download, with the publisher, version,
-  size, license (GNU GPL version 3) and source link shown beside it; choosing
-  Download is the consent. Windows and Linux x86_64 get FFmpeg 9.0.2 from
+  size, license (GNU GPL version 3) and source link shown beside it. Windows and Linux x86_64 get FFmpeg 9.0.2 from
   FFmpeg-Builds (a GPL 9.0 monthly build), pinned by exact files, sizes and
   SHA-256; only its ffmpeg and ffprobe are unpacked and each is checked again.
   If the publisher has removed that build, nothing is installed and the card
@@ -1391,7 +1396,8 @@ establish a tested editing workflow for the current release.
 
 - UI/debug verbs: `ui.state`, `ui.open`, `ui.screenshot`, `ui.playhead`,
   `ui.select`, `ui.highlight` (dismissible close button/Escape), `ui.preview`
-  (COMPOSED on or off), and
+  (COMPOSED on or off), `ui.focus_window` (bring the desktop app window to the
+  front with honest readback), and
   `debug.screenshot`.
 - UI control is confirmed rather than optimistic: `ok:true` is returned only
   after the exact connected UI commits and exposes the requested state.

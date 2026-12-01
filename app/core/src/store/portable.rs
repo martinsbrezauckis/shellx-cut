@@ -106,6 +106,7 @@ fn validate_snapshot(snapshot: &Project, manifest_path: &str) -> Result<(), Stri
             ));
         }
     }
+    crate::edit::validate_project_timeline(snapshot).map_err(|error| error.cause)?;
     Ok(())
 }
 

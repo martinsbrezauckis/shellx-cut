@@ -155,9 +155,9 @@ pub const PYTHONDONTWRITEBYTECODE_ENV: &str = "PYTHONDONTWRITEBYTECODE";
 fn native_runtime_error(reason: String) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
-        format!("prepared native runtime rejected: {reason}"),
-        "the prepared Python runtime setting points to an unusable installation",
-    ).with_suggested_action("repair the selected prepared runtime or remove RELEASE_RUNNER_NATIVE_RUNTIME_CONTEXT, then retry captions")
+        "The prepared native runtime rejected by Cut cannot run. Cut did not change it.",
+        reason,
+    ).with_suggested_action("Reinstall ShellX Cut, or ask the provider of the prepared tools for a working copy, then try again.")
 }
 
 fn native_bundled_sidecar_script() -> Result<PathBuf, CutError> {

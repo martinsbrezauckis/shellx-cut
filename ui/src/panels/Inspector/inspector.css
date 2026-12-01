@@ -19,7 +19,7 @@
   color: var(--ink-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.insp__body { flex: 1; overflow: auto; padding: 12px 14px 24px; display: flex; flex-direction: column; gap: 16px; }
+.insp__body { flex: 1; overflow: auto; overflow-anchor: none; padding: 12px 14px 24px; display: flex; flex-direction: column; gap: 16px; }
 /* SCROLL-CONTAINER INVARIANT: .insp__body is a flex column AND a scroll container
    (overflow:auto). Its blocks must keep their NATURAL height and let the body
    SCROLL — they must never be shrunk by flexbox. Each `.is` section sets

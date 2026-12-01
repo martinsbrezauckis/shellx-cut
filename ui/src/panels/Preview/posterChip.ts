@@ -53,10 +53,10 @@ export function posterChip(input: PosterChipInput): PosterChip | null {
   if (input.proxyBuilding) {
     return { label: 'PROXY RENDERING…', title: 'Building a smooth preview of this clip.', note: false, kind: 'proxy' }
   }
+  if (input.frameFailed) return null
   const { project } = input
   const asset = project ? baseClipAsset(project, input.playheadMs) : null
   if (asset && !input.imageAssets.has(asset) && input.failedSources.has(asset)) {
-    if (input.frameFailed) return null
     return {
       label: 'STILL FRAME',
       title: 'This clip could not play live, so a still frame is shown. Pause on a frame to check the picture.',

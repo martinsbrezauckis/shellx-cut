@@ -90,7 +90,7 @@ pub(super) fn rebuild(
         None => (Project::new("", ProjectSettings::default()), 0),
     };
     for index in snapshot_prefix..prefix_len {
-        super::legacy_keyframes::apply_saved_record(&mut project, &ops[index], &ops[..index])?;
+        super::open_refusal::replay_step(&mut project, ops, index)?;
         project.sync_active_sequence();
     }
     validate_replayed_asset_ids(&project)?;
@@ -200,6 +200,7 @@ fn nearest_verified_snapshot(
         if snapshot.schema != SNAPSHOT_SCHEMA
             || snapshot.prefix_len == 0
             || snapshot.project_hash != actual_project_hash
+            || crate::edit::validate_project_timeline(&snapshot.project).is_err()
         {
             rejected = true;
             let _ = std::fs::remove_file(&path);

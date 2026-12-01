@@ -637,3 +637,7 @@
 .env-about-links a:hover { color: var(--ink); text-decoration: underline; }
 .env-about-dot { color: var(--ink-4); }
 .env-about-license { color: var(--ink-4); }
+.cut-premium-licence-link { color: var(--ink-2); text-decoration: underline; }
+.cut-premium-licence-link:hover { color: var(--ink); }
+.env-row[aria-disabled="true"] .env-row-title,
+.env-row[aria-disabled="true"] .env-row-role { color: var(--disabled-ink); }

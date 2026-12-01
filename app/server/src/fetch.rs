@@ -1,10 +1,10 @@
-//! fetch.rs — `system.fetch_tool` consented tool download + install.
+//! fetch.rs — `system.fetch_tool` tool download + install.
 //!
 //! ROLE
-//!   The packaging design downloads ffmpeg on first
-//!   run, user-consented" — it keeps our installer ~3 MB and our license open
-//!   (the GPL libx264 binary lands on the USER's disk by the user's action,
-//!   never in our distributed artifact). This module implements the download:
+//!   The packaging design downloads ffmpeg on request — it keeps our installer
+//!   ~3 MB and our license open (the GPL libx264 binary lands on the USER's disk
+//!   by the user's action, never in our distributed artifact). This module
+//!   implements the download:
 //!   a pinned, verified FFmpeg build fetched from its publisher into the
 //!   app-data tools dir — the exact rung-3 directory the cut-media toolpath
 //!   resolver checks, so a successful fetch flips the doctor's ffmpeg card
@@ -35,10 +35,9 @@
 //!   silicon, an FFmpeg-Builds monthly 9.0 build on Windows x64 and Linux
 //!   x86_64. Other platforms have no download (`unsupported_platform`).
 //!
-//! CONSENT
-//!   The verb refuses unless the caller passes `accept_license:true` after the
-//!   person agreed to the download offer (publisher, version, size, licence,
-//!   source) that the doctor's ffmpeg card carries.
+//! LICENCE NOTE
+//!   FFmpeg has a separate licence (GNU GPL version 3), shown beside the
+//!   download button in the interface; no acceptance flag is required by the verb.
 //!
 //! TESTABILITY
 //!   `SHELLX_CUT_FETCH_BASE_URL` overrides the registry BASE (the github.com
@@ -174,23 +173,6 @@ pub(crate) fn no_builtin_download(tool: &str, os: &str, arch: &str) -> CutError 
          (ffmpeg: Windows and Linux x86_64, macOS on Apple silicon; uv: Windows, Linux and macOS on x86_64 or aarch64)",
     )
     .with_suggested_action(action)
-}
-
-/// The refusal when `system.fetch_tool` is called without the person's
-/// agreement. The cause carries the exact consent text to show them.
-pub(crate) fn consent_required(offer: Option<&cut_media::tool_setup::DownloadOffer>) -> CutError {
-    let consent = offer
-        .map(|o| o.consent.clone())
-        .unwrap_or_else(|| "Download FFmpeg, a separate GPL program, from its publisher.".into());
-    CutError::new(
-        error_codes::INVALID_ARGS,
-        "downloading FFmpeg needs the person's agreement",
-        consent,
-    )
-    .with_suggested_action(
-        "Show the person the text in cause. Only when they agree, call system.fetch_tool \
-         {\"tool\":\"ffmpeg\",\"accept_license\":true}. Do not agree on their behalf.",
-    )
 }
 
 /// The base URL in effect for a tool: the test/operator override if set, else

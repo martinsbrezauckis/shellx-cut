@@ -19,10 +19,9 @@
         "button": "Download",
         "verb": "system.fetch_tool",
         "args": {
-          "tool": "ffmpeg",
-          "accept_license": true
+          "tool": "ffmpeg"
         },
-        "person": "before downloading, tell the person it is FFmpeg under the GNU General Public License version 3 (the consent text in system.doctor's ffmpeg card names publisher, version and size) and ask whether you may download it and accept that license; if the person asked for the download themselves, that is the go-ahead, and your reply says which license applied. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first."
+        "person": "FFmpeg has a separate licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which licence applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first."
       }
     },
     {
@@ -42,10 +41,9 @@
         "button": "Download",
         "verb": "system.fetch_tool",
         "args": {
-          "tool": "ffmpeg",
-          "accept_license": true
+          "tool": "ffmpeg"
         },
-        "person": "comes with FFmpeg: the same download, license and question as FFmpeg"
+        "person": "comes with FFmpeg: the same download and separate licence as FFmpeg"
       }
     },
     {
@@ -190,6 +188,10 @@
       "kind": "tool",
       "name": "Background removal",
       "what": "The local cutout model and runtime Remove background uses.",
+      "license": {
+        "name": "GPL-3.0 (RobustVideoMatting upstream code)",
+        "url": "https://www.gnu.org/licenses/gpl-3.0.html"
+      },
       "state": {
         "doctor_card": "matte"
       },
@@ -205,7 +207,8 @@
       "name": "Premium background removal",
       "what": "The higher-quality cutout install (NVIDIA GPU).",
       "license": {
-        "name": "NTU S-Lab License 1.0 (non-commercial)"
+        "name": "S-Lab License 1.0 (non-commercial)",
+        "url": "https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt"
       },
       "state": {
         "doctor_card": "matte_premium"
@@ -215,10 +218,9 @@
         "button": "Install premium",
         "verb": "system.setup_matte",
         "args": {
-          "model": "matanyone",
-          "accept_noncommercial": true
+          "model": "matanyone"
         },
-        "person": "the premium model is licensed for non-commercial use only (NTU S-Lab License 1.0): tell the person and ask before installing; accept_noncommercial:true states their yes. It needs an NVIDIA GPU"
+        "person": "Premium has a separate licence: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU"
       }
     },
     {
@@ -1320,7 +1322,8 @@
         "ui.theme",
         "ui.keymap",
         "ui.update",
-        "ui.highlight"
+        "ui.highlight",
+        "ui.focus_window"
       ],
       "requires": [
         "ui_client"

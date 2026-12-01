@@ -66,19 +66,34 @@ class SoundEvidence(unittest.TestCase):
         missing_torch = types.ModuleType("torch")
         missing_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
         whisperx_mod = types.ModuleType("whisperx")
-        whisperx_mod.load_model = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("whisperx model load failed"))
+        whisperx_mod.load_model = mock.Mock(side_effect=RuntimeError("whisperx model load failed"))
         class FakeSeg:
             words = [types.SimpleNamespace(word="hello", start=0.0, end=0.5, probability=0.9)]
+        loaded = []
         class FakeWhisperModel:
-            def __init__(self, *a, **kw): pass
+            def __init__(self, model_path, *a, **kw): loaded.append(model_path)
             def transcribe(self, *a, **kw): return ([FakeSeg()], types.SimpleNamespace(language="en"))
         fw_mod = types.ModuleType("faster_whisper")
         fw_mod.WhisperModel = FakeWhisperModel
-        missing_onnx = mock.patch.dict(sys.modules, {"onnx_asr": None, "torch": missing_torch, "whisperx": whisperx_mod, "faster_whisper": fw_mod})
-        with missing_onnx, mock.patch("instruments._decode_audio_16k_float", return_value=[0.0]), \
-             mock.patch("attempt_evidence.package_version", side_effect=lambda name: (None, "not installed") if name == "onnx-asr" else ("1.0.0", None)), \
-             contextlib.redirect_stderr(stderr):
-            res = instruments.instrument_words("dummy.wav", "a1", "small")
+        missing_onnx = mock.patch.dict(sys.modules, {"onnx_asr": None, "soundfile": types.ModuleType("soundfile"), "torch": missing_torch, "whisperx": whisperx_mod, "faster_whisper": fw_mod})
+        with tempfile.TemporaryDirectory() as directory:
+            prepared = Path(directory) / "small"
+            prepared.mkdir()
+            parakeet = Path(directory) / "parakeet"
+            parakeet.mkdir()
+            with missing_onnx, mock.patch("instruments._decode_audio_16k_float", return_value=[0.0]), \
+                 mock.patch("instruments.parakeet_directory", return_value=parakeet), \
+                 mock.patch("instruments.context_requested", return_value=False), \
+                 mock.patch.dict("os.environ", {"SHELLX_CUT_STT_MODEL": "", "SHELLX_CUT_STT_LANG": ""}), \
+                 mock.patch("instruments.find_prepared_whisper_dir", return_value=None) as find, \
+                 mock.patch("instruments.prepare_whisper_model", return_value=prepared) as prepare, \
+                 mock.patch("attempt_evidence.package_version", side_effect=lambda name: (None, "not installed") if name == "onnx-asr" else ("1.0.0", None)), \
+                 contextlib.redirect_stderr(stderr):
+                res = instruments.instrument_words("dummy.wav", "a1", "small")
+            find.assert_called_once_with("small")
+            prepare.assert_called_once_with("small")
+            whisperx_mod.load_model.assert_called_once_with(str(prepared), "cpu", compute_type="int8")
+            self.assertEqual(loaded, [str(prepared)])
         self.assertEqual(res["words"][0]["word"], "hello")
         events = [json.loads(line.removeprefix("CUT_ATTEMPT ")) for line in stderr.getvalue().splitlines() if line.startswith("CUT_ATTEMPT ")]
         self.assertTrue(any(e["instrument"] == "words" and e["provider"] == "parakeet" and e["state"] == "not_available" for e in events), events)

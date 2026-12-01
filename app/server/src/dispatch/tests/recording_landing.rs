@@ -250,6 +250,28 @@ fn row(camera: Camera, existing: bool, extras: bool) {
             );
         }
 
+        // Recording imports keep the stable kind and identify their purpose to people.
+        let recording_jobs: Vec<_> = state
+            .jobs
+            .list()
+            .into_iter()
+            .filter(|job| {
+                job.kind == "import_chain"
+                    && job.result.as_ref().is_some_and(|result| {
+                        result["placement"]["reason"]
+                            .as_str()
+                            .is_some_and(|reason| {
+                                reason.contains("the recording places it on the timeline itself")
+                            })
+                    })
+            })
+            .collect();
+        assert!(!recording_jobs.is_empty());
+        assert!(recording_jobs
+            .iter()
+            .all(|job| serde_json::to_value(job).unwrap()["display_name"]
+                == "Adding recording to the project"));
+
         // Every import job the landing started says the recording places
         // its file, never "never placed automatically".
         let reasons: Vec<String> = state
@@ -766,4 +788,79 @@ fn recording_raw_mp4_add_to_timeline_history_steps() {
             "a raw recording added to the timeline is one Undo step: {split:?}"
         );
     });
+}
+
+#[tokio::test]
+async fn recording_import_survives_failing_later_job_write() {
+    struct HookGuard(PathBuf);
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            crate::dispatch::media::clear_after_initial_import_job_admission_hook(&self.0);
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let project_dir = root.path().join("rec-admission.cutproj");
+    let source = root.path().join("recording.mp4");
+    ffmpeg(&["testsrc=size=320x240:rate=30:duration=1"], &source);
+    let canonical_source = source.canonicalize().unwrap();
+
+    let state = AppState::new();
+    call(
+        &state,
+        "project.create",
+        json!({"name": "rec-admission", "dir": project_dir}),
+    )
+    .await;
+
+    let jobs_path = project_dir.join("jobs");
+    crate::dispatch::media::install_after_initial_import_job_admission_hook(
+        canonical_source.clone(),
+        Box::new(move || {
+            std::fs::remove_dir_all(&jobs_path).unwrap();
+            std::fs::write(&jobs_path, b"not a directory").unwrap();
+        }),
+    );
+    let _guard = HookGuard(canonical_source);
+
+    let imported = crate::dispatch::media_import(
+        &state,
+        json!({"path": source, "proxy": false, "auto_place": false}),
+        test_actor(),
+    )
+    .await
+    .unwrap();
+    assert!(imported.ok, "media_import failed: {:?}", imported.error);
+    let job_id = imported.result.unwrap()["job_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let finished = loop {
+        let rec = state.jobs.get(&job_id).expect("job exists");
+        if matches!(
+            rec.state,
+            crate::jobs::JobState::Done | crate::jobs::JobState::Failed
+        ) {
+            break rec;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "import job {job_id} timed out"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+
+    assert_eq!(
+        finished.state,
+        crate::jobs::JobState::Done,
+        "failing post-admission write must not fail an admitted recording import: {:?}",
+        finished.error
+    );
+    assert_eq!(finished.kind, "import_chain");
+    assert_eq!(
+        finished.display_name.as_deref(),
+        Some("Adding recording to the project")
+    );
 }

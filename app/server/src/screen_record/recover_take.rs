@@ -349,6 +349,7 @@ pub(crate) async fn recover_handler(
     let folder = capture_dir.display().to_string();
     ensure_sealed(&capture_dir, &args.capture_id)?;
     let media = collect(&capture_dir)?;
+    let camera_report = super::recover_camera::prepare_for_recover(&capture_dir)?;
     let take: PathBuf;
     let mut sound_only: Vec<(PathBuf, &str)> = Vec::new();
     match &media.video {
@@ -410,15 +411,25 @@ pub(crate) async fn recover_handler(
                     .iter()
                     .map(|path| (path.clone(), RECOVERED_SYSTEM_TRACK)),
             );
-            let Some((first, _)) = sound_only.first().cloned() else {
+            if let Some((first, _)) = sound_only.first().cloned() {
+                take = first;
+            } else if let Some((_, cam_path)) = camera_report.recovered_takes.first() {
+                take = cam_path.clone();
+            } else {
+                let mut cause = "it stopped before the first part of the video was saved (parts are saved every 15 seconds) and no sound was kept".to_string();
+                if !camera_report.unreadable.is_empty() {
+                    cause.push_str("; ");
+                    cause.push_str(&super::recover_camera::unreadable_camera_detail(
+                        &camera_report.unreadable,
+                    ));
+                }
                 return Err(refusal(
-                    error_codes::NOT_FOUND,
+                    error_codes::NOTHING_RECOVERABLE,
                     "nothing can be recovered from this recording",
-                    "it stopped before the first part of the video was saved (parts are saved every 15 seconds) and no sound was kept".into(),
+                    cause,
                     "dismiss the notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
                 ));
-            };
-            take = first;
+            }
         }
     }
 
@@ -535,10 +546,22 @@ pub(crate) async fn recover_handler(
             ));
         }
     }
+    for (_name, cam_path) in &camera_report.recovered_takes {
+        let cam_asset = import_and_wait(state, &actor, cam_path).await?;
+        placements.push(landing::Placement::new(
+            cam_asset,
+            super::recover_camera::RECOVERED_CAMERA_TRACK,
+            "video",
+            0,
+            None,
+            Vec::new(),
+        ));
+    }
     let (clips, format, format_warning) = landing::commit(state, &actor, &dir, placements).await?;
     super::pending_recordings::remove(&args.capture_id);
     mark_added(&capture_dir);
     let video_recovered = media.video.is_some();
+    let camera_recovered = !camera_report.recovered_takes.is_empty();
     // What was kept against how long it was recorded, in the same words on
     // every system (see recovered_extent).
     let extent = super::recovered_extent::measure(
@@ -549,7 +572,7 @@ pub(crate) async fn recover_handler(
     let extent_sentence = extent.sentence_after_placing(sound_placed);
     let mut message = if video_recovered {
         format!("{extent_sentence} The recovered recording was added to the end of the timeline.")
-    } else {
+    } else if !sound_only.is_empty() {
         // Sound only: "all that was recorded" would read as if nothing was
         // lost, while none of the picture was saved.
         format!(
@@ -557,10 +580,17 @@ pub(crate) async fn recover_handler(
             super::recovered_extent::duration_words(extent.recovered_ms),
             super::recovered_extent::duration_words(super::recovery::CHECKPOINT_INTERVAL_MS),
         )
+    } else {
+        "The camera (not finalized) recording was added to the end of the timeline.".to_string()
     }
     .replace("  ", " ")
     .trim()
     .to_string();
+    let camera_notice = super::recover_camera::recover_camera_notice(&camera_report);
+    if !camera_notice.is_empty() {
+        message.push(' ');
+        message.push_str(&camera_notice);
+    }
     if let Some(warning) = format_warning {
         message.push(' ');
         message.push_str(&warning);
@@ -588,6 +618,8 @@ pub(crate) async fn recover_handler(
         "clip_ids": clips,
         "take_path": take.display().to_string(),
         "video_recovered": video_recovered,
+        "camera_recovered": camera_recovered,
+        "camera_files": camera_report.files,
         "microphone_recovered": media.mic.is_some(),
         "system_audio_recovered": media.system.is_some(),
         "recovered_ms": extent.recovered_ms,

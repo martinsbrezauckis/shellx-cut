@@ -196,7 +196,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
           dub: report.cards.find((c) => c.id === 'dub') ?? null,
         })
         // STT readiness comes from the capability detail, not card status.
-        setPerceptionReady(card ? card.details?.stt_ready === true : false)
+        setPerceptionReady(card ? card.details?.stt_ready === true || card.details?.stt_online_transcription_ready === true : false)
         setPerceptionHint(card?.hint ?? null)
         setVcRuntimeMissing(missingVcRuntime(report) !== null)
         setDoctorError(false)
@@ -216,7 +216,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
           diarize: ev.report.cards.find((c) => c.id === 'diarize') ?? null,
           dub: ev.report.cards.find((c) => c.id === 'dub') ?? null,
         })
-        const ready = card ? card.details?.stt_ready === true : false
+        const ready = card ? card.details?.stt_ready === true || card.details?.stt_online_transcription_ready === true : false
         setPerceptionReady(ready)
         setPerceptionHint(card?.hint ?? null)
         setVcRuntimeMissing(missingVcRuntime(ev.report) !== null)
@@ -1014,6 +1014,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
             transcribe={transcribeFacts}
           />
         )}
+        {perceptionReady && perceptionHint && /internet connection/i.test(perceptionHint) && <p className="tx__pass-note-line" role="status">{perceptionHint}</p>}
         {place !== 'words' && passNote && <p className="tx__pass-note-line" role="status">{passNote}</p>}
         {/* Timeline-mapped views (Clip / Program) are the default; the legacy raw per-source
             view is kept behind the Source toggle. */}

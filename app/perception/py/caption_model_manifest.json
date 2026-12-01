@@ -1,0 +1,1870 @@
+{
+  "mms_fa": {
+    "files": [
+      {
+        "path": "model.pt",
+        "sha256": "20ef12963ab4924bef49ac4fc7f58ad5da2ee43b2c11bc8c853c9b90ecdbc680",
+        "size": 1262047414
+      }
+    ],
+    "url": "https://dl.fbaipublicfiles.com/mms/torchaudio/ctc_alignment_mling_uroman/model.pt"
+  },
+  "onnx": {
+    "nemo-canary-1b-v2": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "f90ace8e35326dcd47c7330b230644fa0835083ed1e89e2f59aa08ba10d74f54",
+          "size": 68
+        },
+        {
+          "path": "vocab.txt",
+          "sha256": "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3",
+          "size": 208022
+        },
+        {
+          "path": "encoder-model.onnx",
+          "sha256": "c8352f7adf033ad4dfcdc42e665eaacb1ee93e1acf6b168e4f1dfc57c26b0195",
+          "size": 4762393
+        },
+        {
+          "path": "encoder-model.onnx.data",
+          "sha256": "a1711a0b88dc1bda0ff94178f2f8c66b1450990599856982ddc8cc6e155384ec",
+          "size": 3284660224
+        },
+        {
+          "path": "decoder-model.onnx",
+          "sha256": "962dc77709f31c1ed8a55a7518ff4bed7316a87c442e7c79aa3573c4bbc39a72",
+          "size": 676284211
+        }
+      ],
+      "repo": "istupakov/canary-1b-v2-onnx",
+      "revision": "5ebc1520cef7b6b318b3526ad17adbfe00bc1bfc"
+    },
+    "nemo-parakeet-tdt-0.6b-v2": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466",
+          "size": 97
+        },
+        {
+          "path": "vocab.txt",
+          "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+          "size": 9384
+        },
+        {
+          "path": "encoder-model.onnx",
+          "sha256": "3987bcd28175d829d12888a996a84e8f62a0e374d9ffd640662c1515adc679d3",
+          "size": 41770866
+        },
+        {
+          "path": "encoder-model.onnx.data",
+          "sha256": "4dab7362d4874d85965045b1e41b2d61dd2cc0fb25671a7f6b3dc47bf120cc41",
+          "size": 2435420160
+        },
+        {
+          "path": "decoder_joint-model.onnx",
+          "sha256": "cbb52a07bd70ab5b67f8439d4b3cd8704b18467b4430bcacb5adabe154b8d191",
+          "size": 35792059
+        }
+      ],
+      "repo": "istupakov/parakeet-tdt-0.6b-v2-onnx",
+      "revision": "0bbb45a3365852604aef28b538a8f066f4ccaa85"
+    },
+    "nemo-parakeet-tdt-0.6b-v3": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466",
+          "size": 97
+        },
+        {
+          "path": "vocab.txt",
+          "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+          "size": 93939
+        },
+        {
+          "path": "encoder-model.onnx",
+          "sha256": "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1",
+          "size": 41770866
+        },
+        {
+          "path": "encoder-model.onnx.data",
+          "sha256": "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36",
+          "size": 2435420160
+        },
+        {
+          "path": "decoder_joint-model.onnx",
+          "sha256": "e978ddf6688527182c10fde2eb4b83068421648985ef23f7a86be732be8706c1",
+          "size": 72520893
+        }
+      ],
+      "repo": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+      "revision": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+    }
+  },
+  "torch_aligner": {
+    "de": {
+      "bundle": "VOXPOPULI_ASR_BASE_10K_DE",
+      "files": [
+        {
+          "path": "wav2vec2_voxpopuli_base_10k_asr_de.pt",
+          "sha256": "5fcd937817d4cc358aa9730ccaa92cdae37af4b62959b67ba77ef1f5da7938cf",
+          "size": 377677593
+        }
+      ],
+      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_voxpopuli_base_10k_asr_de.pt"
+    },
+    "en": {
+      "bundle": "WAV2VEC2_ASR_BASE_960H",
+      "files": [
+        {
+          "path": "wav2vec2_fairseq_base_ls960_asr_ls960.pth",
+          "sha256": "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d",
+          "size": 377664473
+        }
+      ],
+      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_fairseq_base_ls960_asr_ls960.pth"
+    },
+    "es": {
+      "bundle": "VOXPOPULI_ASR_BASE_10K_ES",
+      "files": [
+        {
+          "path": "wav2vec2_voxpopuli_base_10k_asr_es.pt",
+          "sha256": "272a92b156b78e697e6c7cf7c64f274250a36d0047440e27a895a377d3af818f",
+          "size": 377686809
+        }
+      ],
+      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_voxpopuli_base_10k_asr_es.pt"
+    },
+    "fr": {
+      "bundle": "VOXPOPULI_ASR_BASE_10K_FR",
+      "files": [
+        {
+          "path": "wav2vec2_voxpopuli_base_10k_asr_fr.pt",
+          "sha256": "30eeb5e5000e011838a39328c21eadf5ddaedbef0ea3f7cf5a790fd8695b92b5",
+          "size": 377708313
+        }
+      ],
+      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_voxpopuli_base_10k_asr_fr.pt"
+    },
+    "it": {
+      "bundle": "VOXPOPULI_ASR_BASE_10K_IT",
+      "files": [
+        {
+          "path": "wav2vec2_voxpopuli_base_10k_asr_it.pt",
+          "sha256": "620bad579ee46ba1f67df2e7c858c111d14a09b349a62b1c672f0275a68484eb",
+          "size": 377689881
+        }
+      ],
+      "url": "https://download.pytorch.org/torchaudio/models/wav2vec2_voxpopuli_base_10k_asr_it.pt"
+    }
+  },
+  "version": 1,
+  "whisperx_vad": {
+    "url": "https://pypi.org/pypi/whisperx/3.4.5/json",
+    "files": [
+      {
+        "path": "pytorch_model.bin",
+        "sha256": "0b5b3216d60a2d32fc086b47ea8c67589aaeb26b7e07fcbe620d6d0b83e209ea",
+        "size": 17719103
+      }
+    ]
+  },
+  "whisper": {
+    "base": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a",
+          "size": 2309
+        },
+        {
+          "path": "model.bin",
+          "sha256": "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9",
+          "size": 145217532
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-base",
+      "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"
+    },
+    "base.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "f3bc3821e9fc76a27bae538e11ae5b677dcdd352b4600429ce7951d398569aeb",
+          "size": 2227
+        },
+        {
+          "path": "model.bin",
+          "sha256": "2a166925539a16005f14ff328359f9b9adb9dc4fb631bb3b227526862e93e2ef",
+          "size": 145216508
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+          "size": 2128466
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+          "size": 422309
+        }
+      ],
+      "repo": "Systran/faster-whisper-base.en",
+      "revision": "3d3d5dee26484f91867d81cb899cfcf72b96be6c"
+    },
+    "distil-large-v2": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "721df87877126490ba0060bbecac3e75d66ea49daceed46c376c59680cdd922f",
+          "size": 2657
+        },
+        {
+          "path": "model.bin",
+          "sha256": "b415593cd109c0418d42ecb106c40ae45c8229cb4090e67db12243901e071ab3",
+          "size": 1512556667
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "56633aee7338579d67d4ee85651f79f690c640d13a652465e5afbe79c437dfa8",
+          "size": 2481187
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+          "size": 339
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47",
+          "size": 1068103
+        }
+      ],
+      "repo": "Systran/faster-distil-whisper-large-v2",
+      "revision": "fe9b404fc56de3f7c38606ef9ba6fd83526d05e4"
+    },
+    "distil-large-v3": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "90c55f775cc4e0bb17293d0bf12f96557a486f20dea886fabd8e6075a3588b21",
+          "size": 2690
+        },
+        {
+          "path": "model.bin",
+          "sha256": "b79368e19b6623813609431a6e5ee309a71506701ebc49fd7820e692dec7c5f5",
+          "size": 1512927867
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+          "size": 2480617
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "size": 340
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "size": 1068114
+        }
+      ],
+      "repo": "Systran/faster-distil-whisper-large-v3",
+      "revision": "c3058b475261292e64a0412df1d2681c06260fab"
+    },
+    "distil-large-v3.5": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "90c55f775cc4e0bb17293d0bf12f96557a486f20dea886fabd8e6075a3588b21",
+          "size": 2690
+        },
+        {
+          "path": "model.bin",
+          "sha256": "c58b88b8585ffcd2135fddaaf421ce72cb223b32edea70d156aed1dea319a119",
+          "size": 1512927867
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "b3c8202bbf06d8ee4232c5984baa563784ac4737e2e7fdc42fa180200d3cfcdb",
+          "size": 2480645
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "size": 340
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "size": 1068114
+        }
+      ],
+      "repo": "distil-whisper/distil-large-v3.5-ct2",
+      "revision": "9793ccc07920e0f830e1dba0343efcdf0ef8c903"
+    },
+    "distil-medium.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "8fbd09f4b35e38db19b1cf43ed4d812b8da7c6b791aafbc93b37dc82f198ab70",
+          "size": 2574
+        },
+        {
+          "path": "model.bin",
+          "sha256": "d4cb75d823dcd2647191064da76f026774c06c036908f38456165368d0e2d66a",
+          "size": 788826555
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "79eb6cded9fd5d31cc83def0bc5fc9b3afa4973df1da4c7fbc89c44adfa8fe32",
+          "size": 2405678
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+          "size": 339
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "4dadfee7c4a871665f65c06037f5f5ec893fb2d7f5eb4cf11063618e31dbe11a",
+          "size": 825480
+        }
+      ],
+      "repo": "Systran/faster-distil-whisper-medium.en",
+      "revision": "80ddfce281f77766d8943d63109199fc8145dfa5"
+    },
+    "distil-small.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "b571ae8022a34c1df50876a65b5f813a5c22e5ee3b87bc0e4db5662dfc9c2c3d",
+          "size": 2812
+        },
+        {
+          "path": "model.bin",
+          "sha256": "1187de3982cdcf962a2fb8f797e429fb4651b875b18fe9ce50b58b52fc9072b7",
+          "size": 332308257
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "c9c77688528c0509abbd41873edab16384b8f041531b1d3092ab4d1d83a02a50",
+          "size": 2405466
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
+          "size": 339
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "4dadfee7c4a871665f65c06037f5f5ec893fb2d7f5eb4cf11063618e31dbe11a",
+          "size": 825480
+        }
+      ],
+      "repo": "Systran/faster-distil-whisper-small.en",
+      "revision": "ef77d90526ccd62cde3808ee70626a01e5cf83e4"
+    },
+    "large-v1": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "98eb866f6d98c38224aa2f13fc9854f75fa01280714e945f7e803aa8b16e2b4b",
+          "size": 2352
+        },
+        {
+          "path": "model.bin",
+          "sha256": "a3cce8081a5414206ab09a80aa410ebf9965feef52adafeead13f4a83398b1d1",
+          "size": 3086912962
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-large-v1",
+      "revision": "b07c8d4be0be90092aa01a29c975077acb8d15c9"
+    },
+    "large-v2": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "d86b7a7664a12559d644aa210a32ce9a7e03913e794b7ea4fb7182de69e273a7",
+          "size": 2796
+        },
+        {
+          "path": "model.bin",
+          "sha256": "bf2a9746382e1aa7ffff6b3a0d137ed9edbd9670c3b87e5d35f5e85e70d0333a",
+          "size": 3086912962
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-large-v2",
+      "revision": "f0fe81560cb8b68660e564f55dd99207059c092e"
+    },
+    "large-v3": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
+          "size": 2394
+        },
+        {
+          "path": "model.bin",
+          "sha256": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+          "size": 3087284237
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+          "size": 2480617
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "size": 340
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "size": 1068114
+        }
+      ],
+      "repo": "Systran/faster-whisper-large-v3",
+      "revision": "edaa852ec7e145841d8ffdb056a99866b5f0a478"
+    },
+    "large-v3-turbo": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+          "size": 2263
+        },
+        {
+          "path": "model.bin",
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+          "size": 1617884929
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+          "size": 2710337
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+          "size": 340
+        },
+        {
+          "path": "vocabulary.json",
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+          "size": 1068114
+        }
+      ],
+      "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
+    },
+    "medium": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
+          "size": 2257
+        },
+        {
+          "path": "model.bin",
+          "sha256": "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae",
+          "size": 1527906378
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-medium",
+      "revision": "08e178d48790749d25932bbc082711ddcfdfbc4f"
+    },
+    "medium.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "4a1848ebabe7938d9797c15a2e8e4ce1d36e6fd4a43d096ae5955257c67c7962",
+          "size": 2643
+        },
+        {
+          "path": "model.bin",
+          "sha256": "11b220779aea4c6f3ce9d2549c8a95ea869ed84066864b999531ef53e594fe5b",
+          "size": 1527904330
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+          "size": 2128466
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+          "size": 422309
+        }
+      ],
+      "repo": "Systran/faster-whisper-medium.en",
+      "revision": "a29b04bd15381511a9af671baec01072039215e3"
+    },
+    "small": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+          "size": 2370
+        },
+        {
+          "path": "model.bin",
+          "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+          "size": 483546902
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-small",
+      "revision": "536b0662742c02347bc0e980a01041f333bce120"
+    },
+    "small.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "666a9605530ac1f61fa8177f3702b4dacec9966749e42610839fcc32661d5fae",
+          "size": 2657
+        },
+        {
+          "path": "model.bin",
+          "sha256": "62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a",
+          "size": 483545366
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+          "size": 2128466
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+          "size": 422309
+        }
+      ],
+      "repo": "Systran/faster-whisper-small.en",
+      "revision": "d1d751a5f8271d482d14ca55d9e2deeebbae577f"
+    },
+    "tiny": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8",
+          "size": 2249
+        },
+        {
+          "path": "model.bin",
+          "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
+          "size": 75538270
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+          "size": 2203239
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+          "size": 459861
+        }
+      ],
+      "repo": "Systran/faster-whisper-tiny",
+      "revision": "d90ca5fe260221311c53c58e660288d3deb8d356"
+    },
+    "tiny.en": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "14b1b421a90349bc551b881461426b561a874049cb9e4c4864f2ca384f6a7cc5",
+          "size": 2317
+        },
+        {
+          "path": "model.bin",
+          "sha256": "1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a",
+          "size": 75537502
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+          "size": 2128466
+        },
+        {
+          "path": "vocabulary.txt",
+          "sha256": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+          "size": 422309
+        }
+      ],
+      "repo": "Systran/faster-whisper-tiny.en",
+      "revision": "0d3d19a32d3338f10357c0889762bd8d64bbdeba"
+    }
+  },
+  "whisper_aligner": {
+    "ar": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "9283014cd08d1fbcb13f7965c4dda8ef54a988e40945ff2616e15afcd0f1fac7",
+          "size": 1565
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "96a92ff9bd106f825c878f502fe341f9f0488ace92d3c76dc40a6b30296efedd",
+          "size": 507
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "a0b26f6d9d3edfde1784aef863c192a8cc1e438a23b45910ab648531ebe1857b",
+          "size": 1262142936
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-arabic",
+      "revision": "af46c2d8531b8dcbb5e23b952f739b372c2e5d2d"
+    },
+    "ca": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "cc7612edcb82027d7f335c7ef9ff8322f11e68e718cc56d8b377bf38f88afb45",
+          "size": 1563
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "55922b0b9b4c25c14091d212d9e3f117383add0d53a502a5ca6c7fd43f8092cf",
+          "size": 387
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "fa55a8433c1933d7f6f4a4aa2ef62a943a2dd39523f47d40d956301b28894b4d",
+          "size": 1262106007
+        }
+      ],
+      "repo": "softcatala/wav2vec2-large-xlsr-catala",
+      "revision": "4e8ceed125344298e04a2a5d9ce1645f7fc3d4b9"
+    },
+    "cs": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "462236017bb79296545ff6db99d980cd981258a0ec05dc225a6d1b1774df8aed",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "35d09d7133b26340c9e701e84aca947ed27a8256b9b2988dfcf18a5bdab3440f",
+          "size": 2061
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "2c594304e9d9832162bedd5345051df29e8daf458a845cbed58c6ede23ceeae3",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "fe9499f3f127cf340419ded12d4175b3a28a58c99c949bf3f8343a6f6b9fa872",
+          "size": 309
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "b0626ad58b7eeb65a115845531226942bd0ce17a091f72674ec3062a2ecb074c",
+          "size": 300
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "1d646d6bdb317d6ab037994ad52eddefe51ddade07727fa41b5a05ad76e0ffd2",
+          "size": 469
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "99376277738caade67bf57b7dfab362b3172323b4724c0db4c51a56254340099",
+          "size": 1261996032
+        }
+      ],
+      "repo": "comodoro/wav2vec2-xls-r-300m-cs-250",
+      "revision": "73e2b9004f35d3ca79316a624e7edc3cdaa45d40"
+    },
+    "da": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "bf640f5d4cc305caffd4e9100873625a9e712e9d3be859f69984aac36447555d",
+          "size": 2064
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "2c594304e9d9832162bedd5345051df29e8daf458a845cbed58c6ede23ceeae3",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "485dd42266c7ebe52d6e359bd87802a5b7db0eb5347fa4b37b0f7f43c64d4888",
+          "size": 344
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "51dbfcc3b17ed317b2c149019286fbc292c5fab37f7a410e3b56fe492d840cf6",
+          "size": 322
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "b2d42bb9c2db3a576d2a2c75c7b9080f1195f9acffe255317694e8c5b8143ca3",
+          "size": 1261950932
+        }
+      ],
+      "repo": "saattrupdan/wav2vec2-xls-r-300m-ftspeech",
+      "revision": "7a60985d596e7a9e26b01a0707fe59daac6ffe84"
+    },
+    "el": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "e7176181819df26877beeeba8b1abe9dd7ff5cea4b0562ae8031bd09e8939e12",
+          "size": 1811
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf",
+          "size": 214
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "6990910750304a4ce9af15462f2cbb3494ace69311f631eb5993d5bb3df89a79",
+          "size": 405
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "65f2b38c59498e261b55da3d81f1156c22531b798055174e62a4343bbc22951f",
+          "size": 1262101912
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-greek",
+      "revision": "489b34fb35fc5876af6193d419772cb9d6d1d531"
+    },
+    "eu": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "126189fd177e475ad6a6d60f8b03995d7c4f578f0d4d5b5f955cbcb3ad59a27f",
+          "size": 1562
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "bcdf7a4a7aa0ac4416ce5b77a5cd8f3eefac49c1e09256b69ed348bd027f840b",
+          "size": 279
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "65ee5653ca6f5643963a96ef02e6079d875f6031626d78aea52a0baa1c69423e",
+          "size": 1261934532
+        }
+      ],
+      "repo": "stefan-it/wav2vec2-large-xlsr-53-basque",
+      "revision": "ac4e27d2d376a5ed919b381ec99d7a86b37c0a6b"
+    },
+    "fa": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "a58a11ca6cd6387f97ba4f51ba5621ba5eec26b565c65dda080c573facae61c8",
+          "size": 1565
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "d1691d3d4a072da1ddc1703ca8ee142f8e0fc0f64fa50f4b76963008262c9f94",
+          "size": 656
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "3b859c7f562a2cc3c6002c2eb5178b66777406c4fccf53f196ead46a4f6c4796",
+          "size": 1262208535
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-persian",
+      "revision": "234714078a1398a9db88194c5a40fefe6f376dc1"
+    },
+    "fi": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "461be094840c2f2a895b192c77dd3fe55395f2fe960100d536a082edfb518b2d",
+          "size": 1565
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "59889ff20e5796585d715e75b5ddbffdbc4ee35490e50fefb83d4ea448f2e533",
+          "size": 311
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "b3293144121790976a21ddd565d25aef7024c94309d9638e12c4e77106eb5ac2",
+          "size": 1262073239
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-finnish",
+      "revision": "a497f86c265cffe9f5d6f0162bc7862dc3e11c00"
+    },
+    "gl": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "a77b190264e1e142c57ef45f63775e7dfaeb9ed8860c1c3f5bd7cc793fb904e5",
+          "size": 1906
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf",
+          "size": 214
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "981c86ec4dedea9836497381a1e58b2f8cfc2f49ab6a741eaeec23bba4629930",
+          "size": 181
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "3b98a4e4c773b5a3b174ba7ac4494912a0ce235130adbf98ae047491f7fe202d",
+          "size": 357
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "4c5ce268747b19fc3a1a7955756d9ae7e874ca487fc98d49c7d16ccbd8df2169",
+          "size": 1262071281
+        }
+      ],
+      "repo": "ifrz/wav2vec2-large-xlsr-galician",
+      "revision": "70b3bfad73c9cec3b2c638c655bc6dc7ceef2c9e"
+    },
+    "he": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "fab5e2d4f8deb5acbdb10f1e3af9a58961c74a532cd51905bf958cba0a404854",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "7f6fb18feda97b96c8c7a11dd4c613b27a195367ab4ba837a4ed43b25b133ada",
+          "size": 2042
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf",
+          "size": 214
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "33238ee53fdde916cdd7508a659dba61badd77ded8809a7aae99788eefa11aa2",
+          "size": 1274
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "268f84789f1032644f6ac76d43335a0fd85acd09d87de874158ac7b47df44ef9",
+          "size": 288
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "b8d588aed425f2be4aa84d18ec2ecc0d9dffc4b35577ab15c2d7737f30eb0efe",
+          "size": 295
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "75c4e535a62575ac57cf374dec17fb72fbab973dbd69d0391e47918880cf4e00",
+          "size": 1261938632
+        }
+      ],
+      "repo": "imvladikon/wav2vec2-xls-r-300m-hebrew",
+      "revision": "b2e683004903f1b11bee2c6092a7c323ed858d82"
+    },
+    "hi": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "fb5bc87f291c930687bab0d0cd35013beff2269892bc05a5ea4fd77dc0833865",
+          "size": 1563
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "0ece4033f4111e3d9e7cd9e068dd4922072628f41fd622a3e57ee46df77b2094",
+          "size": 696
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "c9469047fff51aa63e2ac40bdcef19ad5a5ab62fdfa04d14c05840e7398d1532",
+          "size": 1262069832
+        }
+      ],
+      "repo": "theainerd/Wav2Vec2-large-xlsr-hindi",
+      "revision": "3020b7d543a987afd986f1a5a241d47c588fe865"
+    },
+    "hr": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "d3afc8dc7e1391047efde9620e6643c5ece17ebd71f3fca5732233b82959e888",
+          "size": 2061
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf",
+          "size": 214
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "f6760560cea97d7a52930a031efd0e1f5053462aa31e13ad0257877cdb237a52",
+          "size": 120
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "3b115ebe97945d7bb610dd01b4fe08a1b6aac45d287cf11f48d63f831b4fadef",
+          "size": 463
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "97160711a4a768f822821c4dcc16a998c636337f379fb01d8642d1ad9a00183d",
+          "size": 1262012432
+        }
+      ],
+      "repo": "classla/wav2vec2-xls-r-parlaspeech-hr",
+      "revision": "a6075e0c9e0c49a533dc61876b1eafc6bc78de92"
+    },
+    "hu": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "4388dcd3842a6a64eafb76c83189675214eb21671ff4729a70d77e4fe7b56f7b",
+          "size": 1565
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "7643e88d614b21855951b295328866543dae9a030b4d44d9bce74c1d9d10f811",
+          "size": 381
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "9ab6510ff7c1c59ff751c63047eba527956df889284321f87a73cbf322012932",
+          "size": 1262101911
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-hungarian",
+      "revision": "2bd0786e71cad097c4e6ce9b3e45b40c74ad8f37"
+    },
+    "ja": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "552b8c8c85c54a761899eb94b5eb3d58166e769df8e26cf515ab9da695772cd7",
+          "size": 1567
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "9ffedf9c2da2617b01c4227a4db875d2dfd4e8c31fb9a13182d03c3280679ffe",
+          "size": 29298
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "4f6821dcd79770fcd4c11487c4ee5c040b3a7e1863425224014ba5ea8fbc1b67",
+          "size": 1271531927
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-japanese",
+      "revision": "cf031e020336460d15a417eba710bbc5bb43be9a"
+    },
+    "ka": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "5631a004a2a0bb288ad860d86e76b2e4e5843ca6ba0297ae5eb44b8de40b061c",
+          "size": 1563
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "1613b84bdc7fd8d3d47bf7be8c183fc7152044c1789057550f70427c42030056",
+          "size": 410
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "d0c8aa29ae2f27184e9ee0d569dac804e64e7d069f1bdcb646bef24f10fd5e7c",
+          "size": 1262089623
+        }
+      ],
+      "repo": "xsway/wav2vec2-large-xlsr-georgian",
+      "revision": "b29b81945f5fa2e35fbb05da5256815d8cc71e20"
+    },
+    "ko": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "51dc5f213d247606740afc690711e9880349d2e2ff29c922c657e2116b660ffa",
+          "size": 2313
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf",
+          "size": 214
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "739a1c535c79132847eba6488d1160638450012037d9114ea2f9b01bcd64cbb1",
+          "size": 161
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "4db1411162e9603b3b555a7dbc08807256b885ea0beb60ab110b283c338cfc85",
+          "size": 18163
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "29be111b9247cfc2c72f125c1b1f50021ecfded8f0d947bbfb7e31dc7f0ddd07",
+          "size": 1266747952
+        }
+      ],
+      "repo": "kresnik/wav2vec2-large-xlsr-korean",
+      "revision": "629c9a3501c10ba128bf3fa1eebb12af3be03f61"
+    },
+    "lv": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "e40028f6edf539fe866203d9017efe75d90fc7e1abf5d7a3910ad773797a030a",
+          "size": 1558
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "8f3efd390c41bd93669947ec500dd4da8ce53d3c02bd436f401800ffeb3b1c6c",
+          "size": 351
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "0bf9cdd31d8fbabc4486b88a64369b837f4ddba965cda45d3903acab78755e1c",
+          "size": 1261963232
+        }
+      ],
+      "repo": "jimregan/wav2vec2-large-xlsr-latvian-cv",
+      "revision": "ca99957784deb8ffadf4b782db3e96dde797d164"
+    },
+    "ml": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "687f585db409adf83cce596e990c4f316f397f462d3ddf96dd2e303dc259a324",
+          "size": 1569
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "87c6fee51ada83b24505f51ee25157c7985dfd0239b0a7cfb2876788be708b48",
+          "size": 828
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "b5c39014b08099f35aa8eab263323ff24c61f959eddd9d50dc9716ab0df8afee",
+          "size": 1262245399
+        }
+      ],
+      "repo": "gvs/wav2vec2-large-xlsr-malayalam",
+      "revision": "b073beb93616a83d26933e1aa98d9299a5f4af23"
+    },
+    "nl": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "9f02bcac826a79be1bc20cff20fb2ed830f3538ec282c65050f9195d61499deb",
+          "size": 1782
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ca5999a45e98bb76ea87a461ba28a23ad32a5bb9f733b8e0f6546ff38b6c612d",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "82f746bb960adcf0324ab04fdcc97b4e56f22b75559fbcaf04845fffbe4d46c9",
+          "size": 360
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "f307fd2a7a323dbc4dc6fda728e97d51c0be50fed198cb4d1a14d275acb255cd",
+          "size": 1262093720
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-dutch",
+      "revision": "46f221381d200f7bef268309b3f02023ccf11fcc"
+    },
+    "nn": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "a58d8a84e7348641d7c15233f9c114a991aa2a7f2598579e17f94faf5dd22643",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "ee41a09d449fc8875b6179db551e96f01732e76337bc291352e1b54d10ad5d0c",
+          "size": 2042
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "8f9f560daa144e525174a9ce159ac4d168e010006d6c3e46cad02cae72a6c5ad",
+          "size": 260
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "f5ec6860161cef6dfcba2ae449a2565a08367acc1df8c6339b4f2d55f8793087",
+          "size": 695
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "d9be53051db7cc8f8d4e939cf92cd24bb736dec503caa695ce869bc1b0dda0c9",
+          "size": 282
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "a7293e2f1c25d015aac1e491daaa13d1f03798df48afb2d9d72c290ea8d9a342",
+          "size": 289
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "55b79d680168317058eaa54710838e49501cba54bfc9403b6c9b83fa8c6c67cd",
+          "size": 3850265160
+        }
+      ],
+      "repo": "NbAiLab/nb-wav2vec2-1b-nynorsk",
+      "revision": "37107327f6af742c008042d8cfdba4276de18f82"
+    },
+    "no": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "88f73c913695cb5ef83a96ea2a5f08289e7c38979cf32f3d98026dcd08631c7d",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "5c1056914dfb0540fe7756f97d436987b28dd6f078defa9f406516ce87cd3b00",
+          "size": 2037
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "8f9f560daa144e525174a9ce159ac4d168e010006d6c3e46cad02cae72a6c5ad",
+          "size": 260
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "f5ec6860161cef6dfcba2ae449a2565a08367acc1df8c6339b4f2d55f8793087",
+          "size": 695
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "f7188aa61db5681fbbb1445440c1976ebd5c02d314a532f2f5fcc0a7c56c64d6",
+          "size": 318
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "2845960b07c17f6dae3acd31d4080499bf32e648fb9e1dd3efb9c48f781c9540",
+          "size": 352
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "6ab493ecc739df905d0decdc09ce1d9ee4453987bb1bdbcf2e8b06642b3c47b6",
+          "size": 3850301028
+        }
+      ],
+      "repo": "NbAiLab/nb-wav2vec2-1b-bokmaal-v2",
+      "revision": "58a6eb5d7927c378f5d2785bc865756c9ae273ae"
+    },
+    "pl": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "819dac7fa3ad7f4c11c15c2ede5f323effc5bcfaa311645a250392b65524c29c",
+          "size": 1782
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ca5999a45e98bb76ea87a461ba28a23ad32a5bb9f733b8e0f6546ff38b6c612d",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "bf4603ae2fc39fa1e10a633b533c7535d7d6ffeb21181b6200c403264569cd0e",
+          "size": 372
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "1bd2a29f3b6093cc7a0f9ad39d56b5b11ae00f588878035e117e379dd3c204a6",
+          "size": 1262097815
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-polish",
+      "revision": "6b1cea36bd8bc5f65ec8081667cd9c0207d51970"
+    },
+    "pt": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "ea1d581f043b854671b11d6b7db606e1ec5aafbfdd6b964c3f2f5975e335761c",
+          "size": 1777
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ca5999a45e98bb76ea87a461ba28a23ad32a5bb9f733b8e0f6546ff38b6c612d",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "66b0813833e1536fb028f675e10ceda8254e6ee400d8cfd48359f39982190696",
+          "size": 430
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "c244caf8395a0c333bdc877e7b62ce5efea12ad8cfec0851c0fe6efb844b834e",
+          "size": 1262122456
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-portuguese",
+      "revision": "634ac655299bcdc46c83bc01da9bab52d2987e4f"
+    },
+    "ro": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "713e9a68c4e99e21102fb4c629cde74cbb2b40a3896eac6dbc115ac1041536a1",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "73af70d212244b91c8158e78bc2630b2e71ebdb31f226647abf9a3a10bbd833d",
+          "size": 2032
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "8f9f560daa144e525174a9ce159ac4d168e010006d6c3e46cad02cae72a6c5ad",
+          "size": 260
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "a8d4108744f9b30c57365da221c760137c262a6ddfa4a71a9a68a561d7b842ee",
+          "size": 502
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "9cc720accf6e3b20534478844aca0b5ae525dbfc108fed4b0691c8f308d87282",
+          "size": 330
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "fbd02cb8a81424e1a3af006576333dd5668b7ef13ebc8c194e55f3b20bfa3adf",
+          "size": 309
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "a42ddf6318dfb62d1375887f03cf8d725d7c91e257f8b86487384d4e8d98a800",
+          "size": 1261955032
+        }
+      ],
+      "repo": "gigant/romanian-wav2vec2",
+      "revision": "79cf603aac59501d02bfeb37f615efc3ac4ce1b3"
+    },
+    "ru": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "9f02bcac826a79be1bc20cff20fb2ed830f3538ec282c65050f9195d61499deb",
+          "size": 1782
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ca5999a45e98bb76ea87a461ba28a23ad32a5bb9f733b8e0f6546ff38b6c612d",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "3def5e6b6c6fcbe9a674e58b8f7f9e608742414db0188ec50bb3ac565612f0d7",
+          "size": 387
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "d1cdb1a7921de7d363f967a9b0101a713602e109dba62b6f3f9ae2e0b2df0c1c",
+          "size": 1262093719
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-russian",
+      "revision": "2329100508896c6d9b157019803ab5601e6f3406"
+    },
+    "sk": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "6738224214b5e9394fea55903f7f2483cd175609039df889a2ae97299e35b702",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "fcbc6ec5f42c5f2687adf9b88b0cfeecb65a6c735842ca69105c68faa7a37892",
+          "size": 2067
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ffc72f475cd79680d5d659fbaefc691cdbcee5c9703a15faf708a5e91452a8d8",
+          "size": 256
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "fe9499f3f127cf340419ded12d4175b3a28a58c99c949bf3f8343a6f6b9fa872",
+          "size": 309
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "b0626ad58b7eeb65a115845531226942bd0ce17a091f72674ec3062a2ecb074c",
+          "size": 300
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "682087b788a6f3db7219ebf90f02564fe156e977f48841907c46356d70f3a0fb",
+          "size": 439
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "721ace680bba9be71df42335fd08f2b631aa72bdd168b1804d9eb98fd9e25c90",
+          "size": 1262124593
+        }
+      ],
+      "repo": "comodoro/wav2vec2-xls-r-300m-sk-cv8",
+      "revision": "caba6c9c8800778823ce75d96bed9ee2eb56ea3a"
+    },
+    "sl": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "a9a89071b178964502b43686474cbcdb6b323035797f5afb3c222ab1e5e7d243",
+          "size": 1570
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "0446ba5bf34fa6b447bed7ea2b5f4a8c749f732b54215ace7bfabf5dd017f97c",
+          "size": 280
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "671d8dfa6418930dd2d75e3a7c5281d682d9fa46fb9c060b3a2e0a282464341e",
+          "size": 1262060951
+        }
+      ],
+      "repo": "anton-l/wav2vec2-large-xlsr-53-slovenian",
+      "revision": "9801c0c603f87bd0f2ad0504ba16966f2984571e"
+    },
+    "te": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "471e9049c6b8bcd4adc871ecf487ddc3099b656752619f06925230f35526bb3a",
+          "size": 1563
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "3160c256a4d10e1fc5133a2d318e63406cc382b957563198931c8a90f9b9242d",
+          "size": 138
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "e2431a43c4ee005bc2c9d09ed22999bf664bf19657065d014fc5b8d548b80cba",
+          "size": 718
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "78dfdcf81d5d1cbb1430b0a283bacebe721b5f1b50b6fdfe58e635f31b4c2526",
+          "size": 1262204439
+        }
+      ],
+      "repo": "anuragshas/wav2vec2-large-xlsr-53-telugu",
+      "revision": "102b87629072c9e8562f43a1864fb3ede8df11fa"
+    },
+    "tl": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "a078eb364da8305a28070ed844edf5792449ef165d67ffdad3c128ec6a7fa422",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "0179a33df891ac756a5f7924e8d5085a4a35d5ef3e6c950e47a6edb907f58e1f",
+          "size": 1658
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "19200eba2d23408cf9b92a6f0b765cd78593ac276c7a49678921367d02a9019c",
+          "size": 240
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "fe9499f3f127cf340419ded12d4175b3a28a58c99c949bf3f8343a6f6b9fa872",
+          "size": 309
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "c327ab50fbefdaf6bdab7ed27270d27dc92e18f8e922e836a2a516b90a2d8078",
+          "size": 260
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "a935095e5968d3e329ff178c249515d06780ff76e2067a2434617106bd756330",
+          "size": 259
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "20d9bde03634fa29feec409abc66ba0df3e3b4450f5bbba202c49c65cabe030c",
+          "size": 1262050737
+        }
+      ],
+      "repo": "Khalsuu/filipino-wav2vec2-l-xls-r-300m-official",
+      "revision": "06e33a5630c543cffb68a011fef6eea64dcc09d8"
+    },
+    "tr": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "8c8c02e416aaca6f258fd270eec4d646e8ad60a7a2bc6516f37cef9f21589df5",
+          "size": 2035
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "94c00f2bccbdbf4891a1ed8be371e59debaedd03d64f5e8313cedfa4c60da22b",
+          "size": 260
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "50eb73d51191696209d30d42d6ede50e57e7a542ca1db12df714b2c0aa3da8e2",
+          "size": 85
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "573f3d46704a5482552885e2ca828fdcb2df1fbe90059a4d18ac2ee15820ca31",
+          "size": 181
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "6641ad4761f75bbba7ca2591b1eaef57d1ab444762bf6a51f2ddbd70bfe3ee2f",
+          "size": 351
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "008d69c82bf45c82ec5485e550abc86ddabefe75080f22e1ebfdc1699889d82e",
+          "size": 1262079473
+        }
+      ],
+      "repo": "mpoyraz/wav2vec2-xls-r-300m-cv7-turkish",
+      "revision": "708639f50559d7970f462e13ec64d3f059ca89f6"
+    },
+    "uk": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "0b6cfb85e4e0b3da8f3ab5940a02c7ff7aceb7c844ebc3ed64520d4655446aec",
+          "size": 30
+        },
+        {
+          "path": "config.json",
+          "sha256": "18cfcf1ecfeda0f499a3ef0866943d8e8f274219736bed4a51c57c2d0658d5b9",
+          "size": 2063
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "2c594304e9d9832162bedd5345051df29e8daf458a845cbed58c6ede23ceeae3",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "b51414c824f9a5aef78bebd44a22564f5e98c67ab06a6cdb25a07a247febf03f",
+          "size": 406
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "d57dc2850ae95c6cf4c274c411a7651f912b00e6b467d716b826e2ee03b64e56",
+          "size": 337
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "cbd3c988a282c33e41d2cdee5071733de78a0eba61d0314f23a0940a8618ad6c",
+          "size": 452
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "e8d3ea3825853c6016539d474878fc281cf0bbb2fa9209f34f403b91e2eb0fe9",
+          "size": 1261971432
+        }
+      ],
+      "repo": "Yehor/wav2vec2-xls-r-300m-uk-with-small-lm",
+      "revision": "e3ced4def0d70be3aab0f2db598a59961fe9ab3b"
+    },
+    "ur": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "d0b03b59c1165ace02a3d77a2d9123064b9f2b311d121327b71ae5b920c05aab",
+          "size": 23
+        },
+        {
+          "path": "config.json",
+          "sha256": "fa0fc7d0d227999b107bd94e6493cbf974e1162644c9bff5c0a187cb078b9a4f",
+          "size": 2063
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "2c594304e9d9832162bedd5345051df29e8daf458a845cbed58c6ede23ceeae3",
+          "size": 262
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "a8d4108744f9b30c57365da221c760137c262a6ddfa4a71a9a68a561d7b842ee",
+          "size": 502
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "483c7cc5f2c7af7d3e70fdc8b4f7a457c71d8dc10e0609d9b454a5261764e6ee",
+          "size": 345
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "499859ef03821002ac7c2ed73c8dd3705709a82cd2070b0426e1663c0c2f7350",
+          "size": 545
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "9281f8afcaaff6f9774595749c225cf30ab5a7377644eed35079e46c6d770cfd",
+          "size": 1262041132
+        }
+      ],
+      "repo": "kingabzpro/wav2vec2-large-xls-r-300m-Urdu",
+      "revision": "18a6595fc0cc4d9c63fc8d0407b5596f09c49edb"
+    },
+    "vi": {
+      "files": [
+        {
+          "path": "added_tokens.json",
+          "sha256": "2a414043a349f4e700923daad59bf62a4a760bce33863d8fe5057e25a4f0ad2d",
+          "size": 30
+        },
+        {
+          "path": "config.json",
+          "sha256": "6267b57571aaefa8cc77664319bd28c58fce538c0eefb19b40517aa3056fae7d",
+          "size": 2106
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "ffc72f475cd79680d5d659fbaefc691cdbcee5c9703a15faf708a5e91452a8d8",
+          "size": 256
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "3bc2262731c0b1e7daa3025ce4f2879c0932183d1d02e6ec196907989f29d1e7",
+          "size": 2590
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "f8f18253b79d859ee11ff186e42a9a5b487449e64a72a30db4263f331d6c7815",
+          "size": 397
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "4339e2cb5c97554f089fe317120e794efce3f7626ad205fb496d34bddd2c6ae7",
+          "size": 1169
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "b2db5daebfbee3d75953a4b26918dfadf35057e364305cf62cc1e75cec8722c8",
+          "size": 380248589
+        }
+      ],
+      "repo": "nguyenvulebinh/wav2vec2-base-vi",
+      "revision": "86bde51fa76dd7f2c4c1bb28d7475d622639f869"
+    },
+    "zh": {
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "9af98614e322a5300c75605227d93c98af0c8f78754aba1dfc279166688afddd",
+          "size": 1567
+        },
+        {
+          "path": "preprocessor_config.json",
+          "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+          "size": 158
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+          "size": 85
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "33fea3444869c2cd2433f59da079b04ce91515f946d21fe1b0ff3825398bcec7",
+          "size": 44357
+        },
+        {
+          "path": "pytorch_model.bin",
+          "sha256": "de031fd4b29e0c0667e5346450fadfe1326c89936b888b59c4ede608db763ee4",
+          "size": 1276296151
+        }
+      ],
+      "repo": "jonatasgrosman/wav2vec2-large-xlsr-53-chinese-zh-cn",
+      "revision": "99ccb2737be22b8bb50dcfcc39ad4d567fb90cfd"
+    }
+  }
+}

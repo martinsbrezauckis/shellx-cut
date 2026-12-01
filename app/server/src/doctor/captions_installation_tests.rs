@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(unix)]
+#[path = "captions_model_readiness_tests.rs"]
+mod model_readiness;
+
 #[test]
 fn configured_but_damaged_captions_are_not_a_missing_optional_install() {
     let card = missing_perception_card(

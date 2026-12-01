@@ -111,11 +111,10 @@ pub fn status() -> Status {
 
 /// What Install does, in plain words (shown beside the Install button).
 pub fn about_text() -> String {
-    format!(
-        "Downloads Microsoft's Visual C++ Redistributable (about 20 MB) from Microsoft and installs it for all \
-         of Windows. License: {LICENSE_NAME} ({LICENSE_URL}). Microsoft's installer shows its progress; Windows \
-         asks for administrator permission. ShellX Cut checks Microsoft's signature before running it."
-    )
+    "Downloads Microsoft's Visual C++ Redistributable (about 20 MB) from Microsoft and installs it for all \
+     of Windows. Microsoft's installer shows its progress; Windows \
+     asks for administrator permission. ShellX Cut checks Microsoft's signature before running it."
+        .to_owned()
 }
 
 /// The doctor card (Windows only).

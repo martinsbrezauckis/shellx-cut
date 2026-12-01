@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.201",
+  "appVersion": "0.6.202",
   "featureCount": 201,
   "features": [
     {
@@ -1529,9 +1529,9 @@
       "group": "inspector",
       "title": "Properties tab",
       "where": "Inspector",
-      "description": "Show selected clip details, engagement scoring, fades, clip actions, and transform controls.",
-      "requirement": "Requires a selected clip for clip-specific controls.",
-      "api": "ui.select, edit.fade, edit.transform"
+      "description": "Show selected clip details, engagement scoring, fades, clip actions, speed & timing, volume, and transform controls. Audio clips include Speed & timing (with Freeze unavailable); video clips with linked sound include Volume.",
+      "requirement": "Requires a selected clip for clip-specific controls. Silent clips, stills, and un-detached video clips explain why speed or volume is unavailable.",
+      "api": "ui.select, edit.fade, edit.speed, edit.gain, edit.transform"
     },
     {
       "id": "cut.inspector.color",

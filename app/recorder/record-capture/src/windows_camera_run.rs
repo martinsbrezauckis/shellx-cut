@@ -193,6 +193,8 @@ impl NativeCameraRun {
                 );
                 return Err(error);
             }
+            let mut stage = prepared.stage;
+            stage.retain_unfinalized();
             Ok(Self {
                 engine: Some(engine),
                 events: Some(event_callback),
@@ -200,7 +202,7 @@ impl NativeCameraRun {
                 output: Some(prepared.output),
                 writer_stream: Some(prepared.writer_stream),
                 signals,
-                stage: Some(prepared.stage),
+                stage: Some(stage),
                 _mf: mf,
                 _com: com,
             })

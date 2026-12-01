@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { callVerb, type JobRecord } from '../lib/client'
 import { events } from '../lib/events'
-import { failedJobNotices, type FailedJobNotices } from '../lib/failedJobNotices'
+import {
+  allFailedJobNotices,
+  failedJobNotices,
+  type FailedJobNotice,
+  type FailedJobNotices,
+} from '../lib/failedJobNotices'
 import {
   interruptedJobNotices,
+  interruptedJobNoticesNewestFirst,
   interruptedKey,
   readInterruptedJobs,
   type InterruptedJob,
@@ -14,6 +20,7 @@ const NO_FAILED_JOBS: FailedJobNotices = { shown: [], hidden: 0 }
 export interface JobView {
   job_id: string
   kind: string
+  display_name?: string
   state: 'queued' | 'running'
   progress: number
   message?: string
@@ -62,6 +69,7 @@ export function activeJobViews(records: JobRecord[]): JobView[] {
     return {
       job_id: job.job_id,
       kind: job.kind,
+      ...(job.display_name ? { display_name: job.display_name } : {}),
       state: job.state === 'queued' ? 'queued' : 'running',
       progress: job.progress,
       ...(job.message ? { message: job.message } : {}),
@@ -93,129 +101,216 @@ export function retryableJobViews(records: JobRecord[]): RetryableJobView[] {
     }))
 }
 
+interface JobsStoreSnapshot {
+  jobs: Record<string, JobView>
+  retryJobs: Record<string, RetryableJobView>
+  failedJobs: FailedJobNotices
+  statusNotes: FailedJobNotice[]
+}
+
+let jobsState: Record<string, JobView> = {}
+let retryJobsState: Record<string, RetryableJobView> = {}
+let failedState: FailedJobNotices = NO_FAILED_JOBS
+let interruptedState: InterruptedJob[] = []
+let statusNotesState: FailedJobNotice[] = []
+const seedRequest = { current: 0 }
+const lastRecords = { current: [] as JobRecord[] }
+const dismissed = { current: new Set<string>() }
+const watchSince = { current: Date.now() }
+const listeners = new Set<() => void>()
+let mountCount = 0
+let stopStore: (() => void) | null = null
+
+function buildSnapshot(): JobsStoreSnapshot {
+  const failedJobs: FailedJobNotices = interruptedState.length > 0
+    ? { shown: [...interruptedJobNotices(interruptedState), ...failedState.shown], hidden: failedState.hidden }
+    : failedState
+  return {
+    jobs: jobsState,
+    retryJobs: retryJobsState,
+    failedJobs,
+    statusNotes: statusNotesState,
+  }
+}
+
+let snapshot: JobsStoreSnapshot = buildSnapshot()
+
+function emit(): void {
+  snapshot = buildSnapshot()
+  for (const listener of listeners) listener()
+}
+
+function subscribeJobsStore(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function getJobsStoreSnapshot(): JobsStoreSnapshot {
+  return snapshot
+}
+
+function setJobs(updater: (prev: Record<string, JobView>) => Record<string, JobView>): void {
+  jobsState = updater(jobsState)
+  emit()
+}
+
+function setRetryJobs(updater: (prev: Record<string, RetryableJobView>) => Record<string, RetryableJobView>): void {
+  retryJobsState = updater(retryJobsState)
+  emit()
+}
+
+function refreshFailed(): void {
+  failedState = failedJobNotices(lastRecords.current, watchSince.current, dismissed.current)
+  statusNotesState = [
+    ...allFailedJobNotices(lastRecords.current, watchSince.current, dismissed.current),
+    ...interruptedJobNoticesNewestFirst(interruptedState),
+  ]
+  emit()
+}
+
+function forgetFailures(): void {
+  seedRequest.current += 1
+  lastRecords.current = []
+  dismissed.current = new Set()
+  watchSince.current = Date.now()
+  failedState = NO_FAILED_JOBS
+  statusNotesState = interruptedJobNoticesNewestFirst(interruptedState)
+  emit()
+}
+
+async function seed(): Promise<void> {
+  const request = ++seedRequest.current
+  try {
+    const r = await callVerb('jobs.list', {})
+    if (request !== seedRequest.current) return
+    const list = (r.ok && (r.result as { jobs?: JobRecord[] })?.jobs) || []
+    jobsState = Object.fromEntries(activeJobViews(list).map((job) => [job.job_id, job]))
+    retryJobsState = Object.fromEntries(retryableJobViews(list).map((job) => [job.job_id, job]))
+    lastRecords.current = list
+    refreshFailed()
+  } catch {
+    // Transport down: connection state is handled by the status bar.
+  }
+}
+
+// Work a kill, crash or power cut stopped: told at start, project or not.
+async function seedInterrupted(): Promise<void> {
+  try {
+    const r = await callVerb('jobs.interrupted', {})
+    if (r.ok) {
+      interruptedState = readInterruptedJobs(r.result)
+      refreshFailed()
+    }
+  } catch {
+    // Transport down: connection state is handled by the status bar.
+  }
+}
+
+function startJobsStore(): () => void {
+  const offStatus = events.onStatus((s) => {
+    if (s === 'open') {
+      void seed()
+      void seedInterrupted()
+    }
+  })
+  const offEvents = events.subscribe((ev) => {
+    if (ev.type === 'job_progress') {
+      // The job ENDED (done, failed or cancelled): learn it from the engine's
+      // job state. Progress alone says nothing about an ending, an ended job
+      // keeps the progress it reached.
+      if (ev.terminal) {
+        void seed()
+        return
+      }
+      seedRequest.current += 1
+      setJobs((prev) => {
+        const next = { ...prev }
+        next[ev.job_id] = {
+          job_id: ev.job_id,
+          kind: ev.kind,
+          ...(ev.display_name ? { display_name: ev.display_name } : {}),
+          state: 'running',
+          progress: ev.progress,
+          ...(ev.message ? { message: ev.message } : {}),
+        }
+        return next
+      })
+    } else if (ev.type === 'render_done') {
+      void seed()
+    } else if (ev.type === 'project_changed') {
+      forgetFailures()
+      void seed()
+    }
+  })
+  void seed()
+  void seedInterrupted()
+  const poll = window.setInterval(() => void seed(), 3_000)
+  return () => {
+    seedRequest.current += 1
+    window.clearInterval(poll)
+    offStatus()
+    offEvents()
+  }
+}
+
+function useMountJobsStore(): void {
+  useEffect(() => {
+    mountCount += 1
+    if (mountCount === 1) stopStore = startJobsStore()
+    return () => {
+      mountCount = Math.max(0, mountCount - 1)
+      if (mountCount === 0 && stopStore) {
+        stopStore()
+        stopStore = null
+      }
+    }
+  }, [])
+}
+
+function removeJob(jobId: string): void {
+  setJobs((previous) => {
+    const next = { ...previous }
+    delete next[jobId]
+    return next
+  })
+}
+
+function removeRetryJob(jobId: string): void {
+  setRetryJobs((previous) => {
+    const next = { ...previous }
+    delete next[jobId]
+    return next
+  })
+}
+
+function dismissFailedJob(jobId: string): void {
+  const key = interruptedKey(jobId)
+  if (key !== null) {
+    interruptedState = interruptedState.filter((job) => job.key !== key)
+    refreshFailed()
+    void callVerb('jobs.interrupted_dismiss', { key }).catch(() => {})
+    return
+  }
+  dismissed.current.add(jobId)
+  refreshFailed()
+}
+
 /** Tracks running jobs for the topbar chip and Render button disabled state,
  * plus failed jobs the person has not dismissed. A project change forgets the
  * dismissals and ignores failures from before it. */
 export function useTopbarJobs() {
-  const [jobs, setJobs] = useState<Record<string, JobView>>({})
-  const [retryJobs, setRetryJobs] = useState<Record<string, RetryableJobView>>({})
-  const [failed, setFailed] = useState<FailedJobNotices>(NO_FAILED_JOBS)
-  const seedRequest = useRef(0)
-  const lastRecords = useRef<JobRecord[]>([])
-  const dismissed = useRef(new Set<string>())
-  const watchSince = useRef(Date.now())
-  const [interrupted, setInterrupted] = useState<InterruptedJob[]>([])
-
-  const refreshFailed = useCallback(() => {
-    setFailed(failedJobNotices(lastRecords.current, watchSince.current, dismissed.current))
-  }, [])
-
-  const forgetFailures = useCallback(() => {
-    seedRequest.current += 1
-    lastRecords.current = []
-    dismissed.current = new Set()
-    watchSince.current = Date.now()
-    setFailed(NO_FAILED_JOBS)
-  }, [])
-
-  useEffect(() => {
-    const seed = async () => {
-      const request = ++seedRequest.current
-      try {
-        const r = await callVerb('jobs.list', {})
-        if (request !== seedRequest.current) return
-        const list = (r.ok && (r.result as { jobs?: JobRecord[] })?.jobs) || []
-        setJobs(Object.fromEntries(activeJobViews(list).map((job) => [job.job_id, job])))
-        setRetryJobs(Object.fromEntries(retryableJobViews(list).map((job) => [job.job_id, job])))
-        lastRecords.current = list
-        refreshFailed()
-      } catch {
-        // Transport down: connection state is handled by the status bar.
-      }
-    }
-    // Work a kill, crash or power cut stopped: told at start, project or not.
-    const seedInterrupted = async () => {
-      try {
-        const r = await callVerb('jobs.interrupted', {})
-        if (r.ok) setInterrupted(readInterruptedJobs(r.result))
-      } catch {
-        // Transport down: connection state is handled by the status bar.
-      }
-    }
-    const offStatus = events.onStatus((s) => {
-      if (s === 'open') {
-        void seed()
-        void seedInterrupted()
-      }
-    })
-    const offEvents = events.subscribe((ev) => {
-      if (ev.type === 'job_progress') {
-        // The job ENDED (done, failed or cancelled): learn it from the engine's
-        // job state. Progress alone says nothing about an ending, an ended job
-        // keeps the progress it reached.
-        if (ev.terminal) {
-          void seed()
-          return
-        }
-        seedRequest.current += 1
-        setJobs((prev) => {
-          const next = { ...prev }
-          next[ev.job_id] = {
-            job_id: ev.job_id,
-            kind: ev.kind,
-            state: 'running',
-            progress: ev.progress,
-            ...(ev.message ? { message: ev.message } : {}),
-          }
-          return next
-        })
-      } else if (ev.type === 'render_done') {
-        void seed()
-      } else if (ev.type === 'project_changed') {
-        forgetFailures()
-        void seed()
-      }
-    })
-    void seed()
-    void seedInterrupted()
-    const poll = window.setInterval(() => void seed(), 3_000)
-    return () => {
-      seedRequest.current += 1
-      window.clearInterval(poll)
-      offStatus()
-      offEvents()
-    }
-  }, [refreshFailed, forgetFailures])
-
-  const removeJob = useCallback((jobId: string) => {
-    setJobs((previous) => {
-      const next = { ...previous }
-      delete next[jobId]
-      return next
-    })
-  }, [])
-  const removeRetryJob = useCallback((jobId: string) => {
-    setRetryJobs((previous) => {
-      const next = { ...previous }
-      delete next[jobId]
-      return next
-    })
-  }, [])
-  const dismissFailedJob = useCallback((jobId: string) => {
-    const key = interruptedKey(jobId)
-    if (key !== null) {
-      setInterrupted((previous) => previous.filter((job) => job.key !== key))
-      void callVerb('jobs.interrupted_dismiss', { key }).catch(() => {})
-      return
-    }
-    dismissed.current.add(jobId)
-    refreshFailed()
-  }, [refreshFailed])
+  useMountJobsStore()
+  const { jobs, retryJobs, failedJobs } = useSyncExternalStore(subscribeJobsStore, getJobsStoreSnapshot)
   const jobList = Object.values(jobs)
   const retryJobList = Object.values(retryJobs)
   const renderRunning = jobList.some((j) => isRenderBlockingJobKind(j.kind))
-  const failedJobs: FailedJobNotices = interrupted.length > 0
-    ? { shown: [...interruptedJobNotices(interrupted), ...failed.shown], hidden: failed.hidden }
-    : failed
   return { jobList, retryJobList, failedJobs, renderRunning, removeJob, removeRetryJob, dismissFailedJob }
+}
+
+/** Every current status note (shown and unshown in the bar, including
+ * interrupted work), newest first, from the same store as the status bar. */
+export function useStatusNotes() {
+  useMountJobsStore()
+  const { statusNotes } = useSyncExternalStore(subscribeJobsStore, getJobsStoreSnapshot)
+  return { notes: statusNotes, dismiss: dismissFailedJob }
 }
