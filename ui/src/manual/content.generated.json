@@ -1,7 +1,7 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.202",
-  "featureCount": 201,
+  "appVersion": "0.6.203",
+  "featureCount": 206,
   "features": [
     {
       "id": "cut.setup.ffmpeg",
@@ -79,9 +79,9 @@
       "group": "top",
       "title": "Projects",
       "where": "Top bar",
-      "description": "Open, switch, create, or return to recent Cut projects. With a project open, Make a copy prepares a portable .cutproj with only the media it uses.",
-      "requirement": "Project files use .cutproj directories. A portable copy needs an open project and the desktop app to choose its destination folder. If Cut refuses an older project because ops.jsonl exceeds 128 MiB or one operation exceeds 8 MiB, keep the project folder unchanged. Restore a smaller known-good copy, or arrange repair or migration from a full copy; do not truncate ops.jsonl because it contains the editing history.",
-      "api": "project.list, project.open, project.create, project.package_plan, project.package_create"
+      "description": "Create a project, reopen one from the recent list, open a project folder, or restore a received project package.",
+      "requirement": "On the desktop, choose Open project folder for a .cutproj folder or Open project package for a .cutpackage file. In a browser, enter the path to a project folder on the computer running Cut. Save project package uses an open project and the desktop destination picker.",
+      "api": "project.list, project.open, project.create, project.package_plan, project.package_create, project.package_unpack"
     },
     {
       "id": "cut.top.library",
@@ -689,7 +689,7 @@
       "group": "top",
       "title": "Export menu",
       "where": "Top bar",
-      "description": "Choose delivery targets, output presets, and platform-oriented export paths. After a successful interchange export, read the warning list for edits the format could not carry.",
+      "description": "Choose delivery targets, output presets, and platform-oriented export paths. Settings > General shows the full default export folder; open it in the desktop app or copy its path in a browser. Each finished render in Review shows its own saved folder, including a one-time Save As destination. After a successful interchange export, read the warning list for edits the format could not carry.",
       "requirement": "Requires a renderable timeline.",
       "api": "render.final, export.publish, export.xml, render.queue"
     },
@@ -698,8 +698,8 @@
       "label": "Projects: open project",
       "group": "top",
       "title": "Open project",
-      "where": "Projects menu",
-      "description": "Open an existing .cutproj project directory.",
+      "where": "Projects",
+      "description": "Choose Open project folder, then select an existing .cutproj project directory. Portable copies can be opened here too.",
       "requirement": "Requires an open project.",
       "api": "project.open"
     },
@@ -717,11 +717,11 @@
       "id": "cut.top.projects.portable_copy",
       "label": "Projects: take a copy with you",
       "group": "top",
-      "title": "Take a copy with you",
+      "title": "Save a project package",
       "where": "Projects",
-      "description": "Open Make a copy, choose a destination folder, and preview the exact used-media count, dedupe, cache exclusion, and current collision state before confirming. When the current revision is a grouped bulk relink, Cut carries that durable receipt into the package plan and refuses missing, stale, or mismatched evidence. The copy contains only used media; the current project and original files remain unchanged.",
-      "requirement": "Requires an open project and the desktop app for the destination-folder picker. Switching project or revision clears older relink/package results before another action can run.",
-      "api": "project.package_plan, project.package_create, jobs.status"
+      "description": "Choose Save project package and a destination. Preview the media used in your edit, the estimated disk space needed, and any recording edits that cannot travel. A take with recorded typed keys keeps its playable clips, but its editable recording details are left out. Media from a project received from someone else needs a local import or relink before Cut can package it; verified members of a received package can travel with it. Cut checks the copied media and saves one .cutpackage file. If Cut cannot prepare or write the copy, choose a writable destination with enough free space and try again. Open project package restores an editable copy. Make a copy still creates a .cutproj folder.",
+      "requirement": "Saving requires an open project and the desktop folder picker.",
+      "api": "project.package_plan, project.package_create, project.package_unpack, jobs.status, project.open"
     },
     {
       "id": "cut.top.library.saved",
@@ -730,7 +730,7 @@
       "title": "Saved assets",
       "where": "Library menu",
       "description": "Browse saved assets available for reuse.",
-      "requirement": "Requires an open project.",
+      "requirement": "Saved items appear after you add media to the Library.",
       "api": "library.list"
     },
     {
@@ -799,9 +799,9 @@
       "group": "top",
       "title": "Keeping a copy of a project",
       "where": "Export menu",
-      "description": "There is no project-archive option in Export. To copy the project with its used media, choose Projects > Make a copy. A project-folder copy alone may still need the original linked media. Use Interchange (OTIO, EDL, XML) to hand the edit to another tool.",
+      "description": "To send an editable Cut project with its used media, choose Projects and Save project package. Use Interchange (OTIO, EDL, XML) to hand the edit to another tool.",
       "requirement": "Requires an open project.",
-      "api": "export.otio, export.xml, export.edl"
+      "api": "project.package_plan, project.package_create, export.otio, export.xml, export.edl"
     },
     {
       "id": "cut.export.preflight",
@@ -899,7 +899,7 @@
       "group": "left",
       "title": "Asset filters",
       "where": "Assets tab",
-      "description": "Filter imported media by kind, unused state, 4K, missing files, recent changes, or clips that need action.",
+      "description": "Filter imported media by kind, unused state, 4K, missing or changed sources, recent changes, or clips that need action.",
       "requirement": "Requires imported media.",
       "api": "media.search, media.bin_list, media.check"
     },
@@ -909,17 +909,17 @@
       "group": "left",
       "title": "Needs action filter",
       "where": "Assets tab",
-      "description": "Open the Show list on the Assets tab and choose Needs action to see only media that needs a user decision, such as relinking a missing file or handling a large source-only clip.",
+      "description": "Open the Show list on the Assets tab and choose Needs action to see only media that needs a user decision, such as resolving a missing or changed source or handling a large source-only clip.",
       "requirement": "Requires imported media. The filter is view-only and does not change project media.",
       "api": "media.check, proxy preference"
     },
     {
       "id": "cut.left.media_health",
-      "label": "Media Health and recover missing media",
+      "label": "Media Health and resolve changed or missing media",
       "group": "left",
-      "title": "Media Health and recover missing media",
+      "title": "Media Health and resolve changed or missing media",
       "where": "Assets tab",
-      "description": "Shows whether source files are missing, which large clips are using source playback, how many proxies are ready, and how many items need action. When assets are offline, Recover missing media reviews a chosen folder and offers only uniquely exact full-file hash matches before it rechecks accepted selections as one grouped metadata operation. A unique strong metadata resemblance is labeled “Possible replacement — review individually” and sends you to normal one-file Relink; it is never selected for grouped apply.",
+      "description": "Shows whether source files are missing or changed on disk, which large clips are using source playback, how many proxies are ready, and how many items need action. A changed file is amber and blocks preview, analysis, and export until you Relink it or confirm Use the new file; a shorter replacement warns if a clip uses beyond its end. When assets are offline, Recover missing media reviews a chosen folder and offers only uniquely exact full-file hash matches before it rechecks accepted selections as one grouped metadata operation. A unique strong metadata resemblance is labeled “Possible replacement — review individually” and sends you to normal one-file Relink; it is never selected for grouped apply.",
       "requirement": "Requires imported media. Recover missing media appears only for offline assets; ambiguous, sampled, changed, symlinked, or merely similar files are not selectable. The review hint needs matching basename, kind, byte size, and duration or still dimensions; available format/codec/geometry conflicts refuse it.",
       "api": "media.check, media.relink, media.relink_preview, media.relink_apply, proxy preference"
     },
@@ -1045,11 +1045,11 @@
     },
     {
       "id": "cut.left.sequence_index",
-      "label": "Find: Sequence Index",
+      "label": "Find: In timeline",
       "group": "left",
-      "title": "Sequence Index",
+      "title": "In timeline",
       "where": "Find tab",
-      "description": "Search clips and markers across every project sequence, filter by result kind, sequence, or track, then switch sequences and seek the exact result time.",
+      "description": "Search clips and markers across every project sequence, filter by result kind, sequence, or track, then open a result row to switch sequences and seek its printed time.",
       "requirement": "Requires an open project; results remain path-light and project-scoped.",
       "api": "project.sequence_index, project.sequence_switch, ui.playhead"
     },
@@ -1069,7 +1069,7 @@
       "group": "preview",
       "title": "Preview setup notice",
       "where": "Preview monitor",
-      "description": "When FFmpeg is missing, Preview shows a clear setup notice with an Install action that opens the Video processing card.",
+      "description": "When FFmpeg is missing, Preview shows a clear setup notice with an Install action that opens the Video processing card. A connected agent can point to it with ui.highlight; see the Debug API example.",
       "requirement": "Requires the system doctor to confirm FFmpeg is missing.",
       "api": "system.doctor, system.fetch_tool, ui.highlight"
     },
@@ -1089,7 +1089,7 @@
       "group": "preview",
       "title": "Frame button",
       "where": "Preview controls",
-      "description": "Capture or save the current preview frame for review or reuse.",
+      "description": "Capture or save the current preview frame for review or reuse. A composed preview frame never grows past the project height. Use export.frame when you need an explicitly full-resolution still.",
       "requirement": "Requires a visible preview frame.",
       "api": "export.frame"
     },
@@ -1169,8 +1169,8 @@
       "group": "timeline",
       "title": "Razor",
       "where": "Timeline toolbar",
-      "description": "Split a clip at the playhead so each side can be moved, trimmed, graded, or deleted independently.",
-      "requirement": "Requires a clip under the playhead.",
+      "description": "Choose Razor, then click a clip to split it where you click. The separate Split at playhead shortcut uses the current playhead. Both keys follow your keyboard preset.",
+      "requirement": "Requires a clip under the pointer; Split at playhead requires a clip at the playhead.",
       "api": "edit.split"
     },
     {
@@ -1179,9 +1179,9 @@
       "group": "timeline",
       "title": "Trim",
       "where": "Timeline toolbar",
-      "description": "Adjust clip in and out points while keeping the edit on the timeline.",
-      "requirement": "Requires a selected clip or trim handle.",
-      "api": "edit.trim"
+      "description": "Cycle Trim through Slip (change the source content), Slide (move a clip between its neighbors), and Roll (move a shared cut). Drag the clip body for Slip or Slide and an edge for Roll. The clip menu offers frame steppers; Alt+Left/Right slips a selected clip by a frame. Linked picture and sound move together in one undoable edit. If no matching partner is found, the notice says which half alone changed.",
+      "requirement": "Requires media with enough source on the edited edges. Roll and Slide need adjacent media clips and matching linked neighbors. Unlock a linked track before editing, or align the picture and sound first if the edit says they do not match.",
+      "api": "edit.trim, edit.slip, edit.slide_edit, edit.roll"
     },
     {
       "id": "cut.timeline.snap",
@@ -1339,7 +1339,7 @@
       "group": "timeline",
       "title": "Lock track edits",
       "where": "Timeline track header",
-      "description": "Lock a lane when it should stay in place. Drag/drop, trim, move, split targets, delete, and context-menu edits skip locked tracks until you unlock them. The lock holds for everything: agents and the command palette cannot change a locked track's clips either, and a ripple that would move them is refused with the reason.",
+      "description": "Lock a lane when it should stay in place. Drag/drop, trim, move, split targets, delete, and context-menu edits skip locked tracks until you unlock them. A ripple on another track leaves locked tracks in place and names them. A signed badge shows how far a clip is out of sync with its linked partner. Hover or focus the clip for details.",
       "requirement": "Works on any timeline track.",
       "api": "edit.track_lock"
     },
@@ -1369,7 +1369,7 @@
       "group": "timeline",
       "title": "Solo track",
       "where": "Timeline track header",
-      "description": "Hear only soloed tracks while checking a mix. Explicit mute still wins.",
+      "description": "Hear only soloed tracks while checking a mix. Explicit mute still wins. When every audio track is muted or soloed out, exports contain a silent sound track and say so.",
       "requirement": "Requires an audio-bearing track.",
       "api": "edit.solo"
     },
@@ -1494,6 +1494,16 @@
       "api": "UI-only source navigation plus edit operations retain the exact clip target"
     },
     {
+      "id": "cut.context.timeline_clip.duplicate",
+      "label": "Duplicate a clip",
+      "group": "context",
+      "title": "Duplicate a clip",
+      "where": "Timeline clip menu",
+      "description": "Right-click a video or audio clip and choose Duplicate. You can also select clips and use the Duplicate clip shortcut. Each copy goes just after the original and keeps its clip settings and linked audio. Later clips on the affected tracks move to make room.",
+      "requirement": "Requires an editable video or audio clip on an unlocked track. Right-click a clip to show Duplicate.",
+      "api": "edit.duplicate"
+    },
+    {
       "id": "cut.context.timeline_surface",
       "label": "Timeline: empty lane and gap menu",
       "group": "context",
@@ -1559,7 +1569,7 @@
       "group": "inspector",
       "title": "Chat tab",
       "where": "Inspector",
-      "description": "Use the connected agent to discuss the current project, a selected edit, or an attached timeline target.",
+      "description": "Use the connected agent to discuss the current project, a selected edit, or an attached timeline target. In a narrow window, the Chat button opens a drawer inside the window. Agent Chat is also in the command palette.",
       "requirement": "Requires a configured CLI agent and an open project.",
       "api": "agent.chat"
     },
@@ -1599,7 +1609,7 @@
       "group": "inspector",
       "title": "Tools overlay",
       "where": "Right edge",
-      "description": "Open selected-clip tools without permanently narrowing the timeline. The overlay closes with the close button, Escape, or an outside click.",
+      "description": "The Tools header shows Overlay or Pinned. Overlay floats above the editor without narrowing the timeline. An outside click, Escape, or the close button dismisses it. Choose Pin tools to keep Tools beside the editor with Review below.",
       "requirement": "No setup required.",
       "api": "ui.open, ui.highlight"
     },
@@ -1609,8 +1619,8 @@
       "group": "inspector",
       "title": "Pin tools",
       "where": "Tools header",
-      "description": "Pin the selected-clip tools beside the editor when you want a persistent inspector; unpin to return to the full-width timeline.",
-      "requirement": "Open the Tools overlay first.",
+      "description": "Pin tools to keep them beside the editor and show Review below. When there is room for the Pinned layout, outside clicks and Escape leave Tools open. In a narrow window Tools use the overlay layout. Drag the divider or focus it and use the arrow keys to resize Tools and Review. Unpin to return to Overlay, which closes when you click outside it or press Escape. The close button works in both layouts.",
+      "requirement": "Open Tools first.",
       "api": "ui.state"
     },
     {
@@ -1669,9 +1679,19 @@
       "group": "record",
       "title": "Record workspace",
       "where": "Focused Record workspace",
-      "description": "Screen and sound, the real selected-source preview, recording settings, and a persistent Start/Stop transport share the Record workspace. Native preview shows source pixels before Start; during capture the exact active capture supplies live frames, or Record shows an unavailable or stale state while keeping Stop usable. A selected whole display includes Cut when Cut is visible. Refresh sources after a source or device change, and use optional video-only rehearsal to check framing. Recording settings contain Camera, Background, Video timer, Start, length & pause (on Windows and Linux, where a recording cannot be paused, the tab reads Start & length), and Video quality. Advanced frame rate accepts whole-number custom 1–240 FPS only after Apply or Enter; an invalid draft leaves the prior rate active. Cut remembers one selected microphone as an app-local preference. If Cut restarts, refresh the source preview before Start. After a Stop error, Cut checks whether that take is still recording before offering Retry Stop.",
+      "description": "Screen and sound, the real selected-source preview, recording settings, and a persistent Start/Stop transport share the Record workspace. Native preview shows source pixels before Start; during capture the exact active capture supplies live frames, or Record shows an unavailable or stale state while keeping Stop usable. A selected whole display includes Cut when Cut is visible. Refresh sources after a source or device change, and use optional video-only rehearsal to check framing. Recording settings contain Camera, Background, Video timer, Start and length, and Video quality. Pause sits beside Start before a take and beside Stop while recording. Advanced frame rate accepts whole-number custom 1–240 FPS only after Apply or Enter; an invalid draft leaves the prior rate active. Cut remembers one selected microphone as an app-local preference. If Cut restarts, refresh the source preview before Start. After a Stop error, Cut checks whether that take is still recording before offering Retry Stop.",
       "requirement": "Requires a supported screen source, recording permission, FFmpeg, and a writable export folder. Preview, camera, meters, and Pause depend on your system and devices.",
       "api": "screen_record.preview_capability, screen_record.preview_start, screen_record.preview_frame, screen_record.live_frame, screen_record.rehearsal_start, screen_record.start, screen_record.status, screen_record.stop"
+    },
+    {
+      "id": "cut.record.screen_permission",
+      "label": "Allow screen recording on Mac",
+      "group": "record",
+      "title": "Allow screen recording on Mac",
+      "where": "Record workspace: Capture readiness",
+      "description": "When Cut needs permission to capture the screen, choose Ask and open privacy settings. Allow ShellX Cut to record the screen, then quit and reopen Cut. In Record, choose Check again. Wait until Capture readiness confirms access before starting a take.",
+      "requirement": "This action appears on Mac when screen access needs attention.",
+      "api": "Use the Record workspace permission action."
     },
     {
       "id": "cut.record.scenes",
@@ -1699,9 +1719,9 @@
       "group": "record",
       "title": "Pause and resume",
       "where": "Record workspace",
-      "description": "Pause and resume is available on macOS only. Enable Pause & resume before Start; the setting and live Pause/Resume button are not shown on Windows or Linux. During the live recording the same button becomes Pause or Resume, and Cut changes its state only after the recording confirms the transition.",
-      "requirement": "Requires one selected display at a whole-number frame rate. Scenes, Camera, keystrokes, Window capture, and Quality remain unavailable for that take. Pause and resume requires macOS; Windows and Linux do not show its controls.",
-      "api": "screen_record.doctor pause, screen_record.start {pause}, screen_record.pause, screen_record.resume"
+      "description": "Pause to change the display, window, area, camera, microphone, or system sound. Resume checks the sources and starts at the first new frame. The cut stays in one recording and keeps the original picture size.",
+      "requirement": "If Resume cannot continue, Cut says why and keeps the take paused. Choose another source, continue with camera only when offered, or Stop and save. Escape leaves the take paused. A rehearsal cannot be paused. A camera must have been selected at Start to change it at a cut. Turning it off ends its clip. Microphone and system sound can be switched on or off at a cut.",
+      "api": "screen_record.doctor pause, screen_record.status, screen_record.pause, screen_record.configure_paused, screen_record.resume, screen_record.stop"
     },
     {
       "id": "cut.record.camera_enable",
@@ -1898,8 +1918,8 @@
       "label": "Search across sequences",
       "group": "workflow",
       "title": "Search across sequences",
-      "where": "Find tab: Sequence Index",
-      "description": "Search clips and markers project-wide, narrow by kind, sequence, or track, and open a result to switch sequence and seek its time.",
+      "where": "Find tab: In timeline",
+      "description": "Search clips and markers project-wide, narrow by kind, sequence, or track, and open a result row to switch sequence and seek its printed time.",
       "requirement": "Requires an open project with one or more sequences.",
       "api": "project.sequence_index, project.sequence_switch, ui.playhead"
     },
@@ -1949,7 +1969,7 @@
       "group": "api",
       "title": "Debug API overview",
       "where": "cutd local API",
-      "description": "Use the Debug API when you need repeatable automation, integration tests, external inspection, or MCP access to Cut.",
+      "description": "Use the Debug API for repeatable automation and MCP access. A connected agent can open a panel and point at its control in your window; see the Show where a control is example below.",
       "requirement": "Requires a running cutd server bound to loopback.",
       "api": "POST /api/verb/{name}, GET /api/verbs, cutd mcp"
     },
@@ -2012,6 +2032,36 @@
       "description": "Read the machine-readable verb contract used by tools and docs.",
       "requirement": "Requires a running cutd server or local schema file.",
       "api": "GET /api/verbs, schema/verbs.json"
+    },
+    {
+      "id": "cut.api.configure_paused",
+      "label": "Change sources while paused",
+      "group": "api",
+      "title": "Change sources while paused",
+      "where": "Connected agent: Record",
+      "description": "Pause the exact recording before staging changes to its sources. Inspect current source choices, submit the reviewed settings for that paused take, then Resume. The next part starts with the first new frame and keeps the original canvas. If Cut cannot resume, read the reason and the choices it offers before trying again.",
+      "requirement": "Requires a paused recording and ready sources. To change the camera, start the take with a camera selected.",
+      "api": "screen_record.status, screen_record.doctor, screen_record.pause, screen_record.configure_paused, screen_record.resume"
+    },
+    {
+      "id": "cut.api.focus_window",
+      "label": "Bring Cut to the front",
+      "group": "api",
+      "title": "Bring Cut to the front",
+      "where": "Connected agent",
+      "description": "Ask Cut to show and focus its desktop window. Read in_front before continuing. If Cut can only request attention, ask the person to bring their Cut window forward.",
+      "requirement": "Requires a connected desktop Cut window.",
+      "api": "ui.focus_window"
+    },
+    {
+      "id": "cut.api.point_at_control",
+      "label": "Show where a control is",
+      "group": "api",
+      "title": "Show where a control is",
+      "where": "Connected agent",
+      "description": "Open a panel with ui.open and pass its returned selector to ui.highlight. For a particular control, find its label and selector in ui.state. Check that the reply says applied, and clear the outline with Escape or ui.highlight with clear set to true.",
+      "requirement": "Requires a visible, connected Cut window. Brokered Agent Chat cannot run these window-control commands.",
+      "api": "ui.open, ui.state, ui.highlight"
     }
   ],
   "aliases": {

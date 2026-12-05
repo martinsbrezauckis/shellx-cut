@@ -31,6 +31,44 @@ pub(crate) async fn screen_record_copy_raw(
     crate::project_origin::admit(state, args.expected_origin_path_sha256.as_deref()).await?;
     let (_project, _edl, dir, _revision) = snapshot(state).await?;
     let source = resolve_saved_raw_source(&dir, &args.source)?;
+    let receipt_source = super::strip_verbatim_prefix(&source);
+    let saved_digests = state
+        .jobs
+        .list()
+        .into_iter()
+        .filter_map(|job| {
+            (job.kind == "raw_recording" && job.state == crate::jobs::JobState::Done)
+                .then_some(job.result?)
+                .and_then(|result| {
+                    let path = Path::new(result["path"].as_str()?);
+                    if super::strip_verbatim_prefix(path) != receipt_source {
+                        return None;
+                    }
+                    result["sha256"].as_str().map(str::to_owned)
+                })
+        })
+        .filter(|value| cut_core::store::is_exact_sha256(value))
+        .collect::<Vec<_>>();
+    if saved_digests.is_empty() {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "This raw recording has no complete saved file check",
+            "The saved raw recording has no complete file check.",
+        )
+        .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
+    }
+    let expected = format!(
+        "sha256:{}",
+        crate::project_copy_source::full_file_digest(&source)?
+    );
+    if !saved_digests.contains(&expected) {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "This raw recording changed after it was saved",
+            "The raw recording no longer matches the saved file check.",
+        )
+        .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
+    }
     let input = File::open(&source).map_err(|error| io_error("open raw recording", error))?;
     if !input
         .metadata()
@@ -72,7 +110,7 @@ pub(crate) async fn screen_record_copy_raw(
         .jobs
         .spawn_limited(&job_id, COPY_LIMIT_KEY, 1, async move {
             let result = run_blocking_cancellable("screen_record.copy_raw", move |cancel| {
-                copy_to_output(input, output, cancel)
+                copy_to_output(input, output, &expected, cancel)
             })
             .await;
             match result {
@@ -124,6 +162,7 @@ fn resolve_saved_raw_source(project_dir: &Path, requested: &str) -> Result<PathB
 fn copy_to_output(
     mut input: File,
     output: OutputPath,
+    expected: &str,
     cancel: crate::jobs::JobCancellation,
 ) -> Result<u64, CutError> {
     let stage_dir = cut_media::PrivateStageDir::new()?;
@@ -158,15 +197,27 @@ fn copy_to_output(
     if cancel.is_cancelled() {
         return Err(cancelled());
     }
+    let staged_hash = format!(
+        "sha256:{}",
+        crate::project_copy_source::full_file_digest(&staged_path)?
+    );
+    if staged_hash != expected {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "The raw recording changed while it was copied",
+            "the copied recording no longer matches its saved file check",
+        )
+        .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
+    }
     cut_media::publish_staged_file(&staged_path, &output, false)?;
     Ok(bytes)
 }
 
-fn io_error(action: &str, error: std::io::Error) -> CutError {
+fn io_error(action: &str, _error: std::io::Error) -> CutError {
     CutError::new(
         error_codes::IO,
         format!("could not {action}"),
-        error.to_string(),
+        "The recording folder could not be accessed.",
     )
     .with_suggested_action("Check access and free space in the source and destination folders, then call screen_record.copy_raw again.")
 }
@@ -227,6 +278,17 @@ mod tests {
             let source = project.join("exports/raw_recording.mp4");
             std::fs::create_dir_all(source.parent().unwrap()).unwrap();
             std::fs::write(&source, b"raw recording bytes").unwrap();
+            let missing = dispatch(
+                &state, "screen_record.copy_raw",
+                json!({"source": source, "expected_origin_path_sha256": origin}),
+                Actor::system(),
+            ).await;
+            assert!(!missing.ok, "a folder path without a saved full check must fail");
+            let saved = state.jobs.create("raw_recording");
+            state.jobs.finish(&saved.job_id, json!({
+                "path": source.display().to_string(),
+                "sha256": format!("sha256:{}", crate::project_copy_source::full_file_digest(&source).unwrap()),
+            }));
 
             for (index, expected) in ["raw_recording-copy.mp4", "raw_recording-copy-2.mp4"]
                 .into_iter()
@@ -256,6 +318,18 @@ mod tests {
                 let done = wait_copy(&state, response["job_id"].as_str().unwrap()).await;
                 assert_eq!(done["bytes"], 19);
                 assert_eq!(std::fs::read(path).unwrap(), b"raw recording bytes");
+                if index == 0 {
+                    std::fs::write(&source, b"raw recording changed").unwrap();
+                    let changed = dispatch(
+                        &state,
+                        "screen_record.copy_raw",
+                        json!({"source": source, "expected_origin_path_sha256": origin}),
+                        Actor::system(),
+                    ).await;
+                    assert!(!changed.ok, "changed bytes must not be copied");
+                    assert!(changed.error.unwrap().cause.contains("no longer matches"));
+                    std::fs::write(&source, b"raw recording bytes").unwrap();
+                }
             }
             assert_eq!(std::fs::read(&source).unwrap(), b"raw recording bytes");
 
@@ -322,7 +396,8 @@ mod tests {
         let path = output.to_path_buf();
         let cancel = crate::jobs::JobCancellation::test_active();
         cancel.request_cancel();
-        let error = copy_to_output(File::open(source).unwrap(), output, cancel).unwrap_err();
+        let error = copy_to_output(File::open(source).unwrap(), output, "sha256:unused", cancel)
+            .unwrap_err();
         assert_eq!(error.code, "job_cancelled");
         assert!(!path.exists());
         assert!(std::fs::read_dir(path.parent().unwrap())

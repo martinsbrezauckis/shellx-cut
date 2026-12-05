@@ -7,8 +7,8 @@
     "schema": "shellx-cut/verbs/1",
     "release_truth": {
       "schema": "shellx-cut/release-truth@1",
-      "version": "0.6.202",
-      "status": "published",
+      "version": "0.6.203",
+      "status": "candidate",
       "published_version": "0.6.202"
     },
     "mutation_controls": {
@@ -23,6 +23,11 @@
         "type": "string",
         "pattern": "^op_[0-9]{6,}$",
         "description": "Optional optimistic concurrency guard. Requires request_id and must match the current durable project_revision when the first op commits."
+      },
+      "expected_project_origin_sha256": {
+        "type": "string",
+        "pattern": "^sha256:[a-f0-9]{64}$",
+        "description": "Optional for live editor actions that advertise this control. Pass project_identity.origin_path_sha256 from the project where the edit began. Cut refuses a different origin before replaying or committing the edit."
       }
     },
     "envelope": {

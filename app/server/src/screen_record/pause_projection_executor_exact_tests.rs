@@ -20,6 +20,15 @@ use super::{execute_frame_grid_pause_projection, PauseProjectionExecution};
 
 const CAPTURE_ID: &str = "pause-exact";
 
+#[test]
+fn pause_projection_refusal_does_not_publish_private_error_text() {
+    let error = super::invalid("/private/MARKER_PAUSE_ROOT MARKER_PAUSE_DETAIL");
+    let reply = serde_json::to_string(&error).unwrap();
+    assert!(!reply.contains("MARKER_PAUSE_ROOT"));
+    assert!(!reply.contains("MARKER_PAUSE_DETAIL"));
+    assert!(reply.contains("The paused recording could not be prepared."));
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: record_recovery::CaptureRoot,

@@ -1,8 +1,9 @@
 //! Async screen-record export status and cancellation UI.
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb } from '../../lib/client'
 import { withAuthorizedOutputPath } from '../../lib/exportDestination'
+import { RECORDING_EXPORT_FAILURE_NOTICE } from './recordingUiModel'
 
 export interface FinishedRecording { source: string; plan: string }
 export interface RecordingExportJob {
@@ -13,6 +14,10 @@ export interface RecordingExportJob {
   projectKey: string
 }
 
+interface DeliveryOwner { ownerKey: string | null; projectKey: string | null }
+
+const ADMISSION_UNKNOWN =
+  'Could not confirm that exporting started. Check Jobs before trying again; a second attempt may create a duplicate.'
 const OUTPUT_PATH_HINT =
   'pick another file with "Choose file", or Clear it to use the default export folder'
 
@@ -32,42 +37,39 @@ interface Props {
   ownerKey: string | null
   format: 'mp4' | 'gif'
   outputPath: string | null
-  setNote: Dispatch<SetStateAction<string>>
 }
 
 /// Queue a fenced export, then tell the user exactly whether it is queued,
 /// rendering, saved, cancelled, or failed. The server owns the output lease
 /// after the immediate response, so the temporary UI authorization may end.
-export function useRecordingExport({ capture, projectKey, ownerKey, format, outputPath, setNote }: Props) {
+export function useRecordingExport({ capture, projectKey, ownerKey, format, outputPath }: Props) {
   const [job, setJob] = useState<RecordingExportJob | null>(null)
-  const [submitting, setSubmitting] = useState(false)
+  const [submitting, setSubmitting] = useState<DeliveryOwner | null>(null)
+  const [notice, setNotice] = useState<{ owner: DeliveryOwner; text: string } | null>(null)
   const admittedRef = useRef<RecordingExportJob | null>(null)
   const pendingRef = useRef(false)
   const cancelRef = useRef(false)
   const statusInFlightRef = useRef<Promise<unknown> | null>(null)
   const wakeRef = useRef<(() => void) | null>(null)
   const liveRef = useRef(true)
-  const ownerRef = useRef(ownerKey)
-  const projectRef = useRef(projectKey)
-  const ownerGenerationRef = useRef({ ownerKey, projectKey, value: 0 })
-  if (ownerGenerationRef.current.ownerKey !== ownerKey || ownerGenerationRef.current.projectKey !== projectKey) {
-    ownerGenerationRef.current = { ownerKey, projectKey, value: ownerGenerationRef.current.value + 1 }
+  const ownerRef = useRef<DeliveryOwner>({ ownerKey, projectKey })
+  if (ownerRef.current.ownerKey !== ownerKey || ownerRef.current.projectKey !== projectKey) {
+    ownerRef.current = { ownerKey, projectKey }
   }
-  ownerRef.current = ownerKey
-  projectRef.current = projectKey
+  // An owner round trip retires the displayed notice, while an admitted job
+  // can still be reconciled when its project is active again.
+  const owner = ownerRef.current
 
   useEffect(() => {
     liveRef.current = true
     return () => { liveRef.current = false }
   }, [])
 
-  useEffect(() => {
-    if (job?.projectKey !== projectKey && job) {
-      setNote('A previous project export is unresolved. Return to that project to check its status.')
-    } else if (job && job.ownerKey !== ownerKey) {
-      setNote('A previous recording export is still being checked. Wait before exporting this capture.')
-    }
-  }, [job, ownerKey, projectKey, setNote])
+  const showJobNote = useCallback((job: RecordingExportJob, text: string) => {
+    const currentOwner = ownerRef.current
+    if (admittedRef.current === job && job.ownerKey === currentOwner.ownerKey
+      && job.projectKey === currentOwner.projectKey) setNotice({ owner: currentOwner, text })
+  }, [])
 
   useEffect(() => {
     if (!job || job.projectKey !== projectKey) return
@@ -77,10 +79,10 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
     let wakeRequested = false
     let failures = 0
     const current = () => !stale && liveRef.current && admittedRef.current === job
-      && job.projectKey === projectRef.current
+      && job.projectKey === ownerRef.current.projectKey
     const unknown = () => {
       failures += 1
-      if (job.ownerKey === ownerRef.current) setNote('Export status unknown; checking again…')
+      showJobNote(job, 'Export status unknown; checking again…')
     }
     const poll = async () => {
       if (!current() || inFlight) return
@@ -99,28 +101,25 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
         const status = response.result
         if (!response.ok || !status) unknown()
         else if (status.job_id !== job.id || status.kind !== 'screen_record_export'
-          || !['queued', 'running', 'done', 'failed'].includes(status.state)) unknown()
+          || !['queued', 'running', 'done', 'failed'].includes(status.state)) failures += 1
         else {
           failures = 0
           if (status.state === 'done' || status.state === 'failed') {
-            admittedRef.current = null
-            setJob(null)
-            if (job.ownerKey !== ownerRef.current) setNote('Previous recording export finished. You can export this capture now.')
-            else if (status.state === 'done') {
+            if (status.state === 'done') {
               const result = status.result as { elapsed_ms?: number } | undefined
               const duration = typeof result?.elapsed_ms === 'number' ? ` (${(result.elapsed_ms / 1000).toFixed(1)}s)` : ''
-              setNote(`Saved ${job.format.toUpperCase()}.${duration}`)
+              showJobNote(job, `Saved ${job.format.toUpperCase()}.${duration}`)
             } else if (status.outcome === 'cancelled' || status.error?.code === 'job_cancelled' || status.error?.code === 'render_cancelled') {
-              setNote(`Export canceled after ${elapsed(job.startedAt)}.`)
-            } else setNote(`export failed: ${status.error?.message ?? 'render failed'}`)
+              showJobNote(job, `Export canceled after ${elapsed(job.startedAt)}.`)
+            } else showJobNote(job, RECORDING_EXPORT_FAILURE_NOTICE)
+            admittedRef.current = null
+            setJob(null)
             return
           }
-          if (job.ownerKey === ownerRef.current) {
-            const verb = status.state === 'queued' ? 'Queued' : 'Rendering'
-            const phase = typeof status.message === 'string' && status.message.trim()
-              ? status.message.trim() : `${verb} ${job.format.toUpperCase()}…`
-            setNote(`${phase} · ${elapsed(job.startedAt)}`)
-          }
+          const verb = status.state === 'queued' ? 'Queued' : 'Rendering'
+          const phase = typeof status.message === 'string' && status.message.trim()
+            ? status.message.trim() : `${verb} ${job.format.toUpperCase()}…`
+          showJobNote(job, `${phase} · ${elapsed(job.startedAt)}`)
         }
       } catch {
         if (current()) unknown()
@@ -147,18 +146,19 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
       if (timer !== null) window.clearTimeout(timer)
       wakeRef.current = null
     }
-  }, [job, projectKey, setNote])
+  }, [job, projectKey, showJobNote])
 
   const exportClip = useCallback(async () => {
-    if (!capture || !ownerKey || !projectKey) { setNote('export failed: no finished recording to export'); return }
-    if (pendingRef.current || admittedRef.current) return
+    if (!capture || !ownerKey || !projectKey || pendingRef.current || admittedRef.current) return
+    const intentCurrent = () => liveRef.current && ownerRef.current === owner
+    if (!intentCurrent()) return
+    const showIntentNote = (text: string) => {
+      if (intentCurrent()) setNotice({ owner, text })
+    }
     pendingRef.current = true
-    setSubmitting(true)
-    setNote(`Queueing ${format.toUpperCase()} export…`)
+    setSubmitting(owner)
+    showIntentNote(`Queueing ${format.toUpperCase()} export…`)
     const path = outputPath ?? undefined
-    const intentGeneration = ownerGenerationRef.current.value
-    const intentCurrent = () => liveRef.current && ownerKey === ownerRef.current
-      && projectKey === projectRef.current && intentGeneration === ownerGenerationRef.current.value
     let submitted = false
     try {
       const response = await withAuthorizedOutputPath(path, () => {
@@ -174,61 +174,55 @@ export function useRecordingExport({ capture, projectKey, ownerKey, format, outp
       })
       if (!liveRef.current) return
       if (!response.ok) {
-        if (ownerKey === ownerRef.current) setNote(`export failed: ${response.error?.message ?? 'error'}`)
+        showIntentNote(`export failed: ${response.error?.message ?? 'error'}`)
         return
       }
       const id = (response.result as { job_id?: unknown } | undefined)?.job_id
       if (typeof id !== 'string' || !id.trim() || id !== id.trim()) {
-        if (projectKey === projectRef.current) setNote('Could not confirm that exporting started. Check Jobs before trying again; a second attempt may create a duplicate.')
-        else setNote('Could not confirm that exporting started in the previous project. Open it and check Jobs before trying again; a second attempt may create a duplicate.')
+        showIntentNote(ADMISSION_UNKNOWN)
         return
       }
       const admitted = { id, format, startedAt: Date.now(), ownerKey, projectKey }
       admittedRef.current = admitted
       setJob(admitted)
-      if (projectKey !== projectRef.current) setNote('A previous project export is unresolved. Return to that project to check its status.')
-      else if (ownerKey !== ownerRef.current) setNote('A previous recording export is still being checked. Wait before exporting this capture.')
     } catch (error) {
-      if (!liveRef.current) return
-      if (submitted) {
-        if (projectKey === projectRef.current) setNote('Could not confirm that exporting started. Check Jobs before trying again; a second attempt may create a duplicate.')
-        else setNote('Could not confirm that exporting started in the previous project. Open it and check Jobs before trying again; a second attempt may create a duplicate.')
-        return
-      }
-      if (!intentCurrent()) {
-        setNote('Recording changed before export started. Choose Export again.')
-        return
-      }
-      const reason = failureReason(error)
-      if (ownerKey === ownerRef.current) {
-        setNote(path ? `export failed: ${reason} — ${OUTPUT_PATH_HINT}` : `export failed: ${reason}`)
+      if (submitted) showIntentNote(ADMISSION_UNKNOWN)
+      else if (intentCurrent()) {
+        const reason = failureReason(error)
+        showIntentNote(path ? `export failed: ${reason} — ${OUTPUT_PATH_HINT}` : `export failed: ${reason}`)
       }
     } finally {
       pendingRef.current = false
-      if (liveRef.current) setSubmitting(false)
+      if (liveRef.current) setSubmitting(null)
     }
-  }, [capture, format, outputPath, ownerKey, projectKey, setNote])
+  }, [capture, format, outputPath, owner, ownerKey, projectKey])
 
   const cancelExport = useCallback(async () => {
     const admitted = admittedRef.current
-    if (!admitted || admitted.projectKey !== projectRef.current || cancelRef.current) return
+    if (!admitted || admitted.projectKey !== owner.projectKey || admitted.ownerKey !== owner.ownerKey
+      || ownerRef.current !== owner || cancelRef.current) return
     cancelRef.current = true
-    setNote(`Canceling ${admitted.format.toUpperCase()} export…`)
+    showJobNote(admitted, `Canceling ${admitted.format.toUpperCase()} export…`)
+    const unconfirmed = () => {
+      if (liveRef.current && ownerRef.current === owner) showJobNote(admitted, 'Export cancellation not confirmed; checking export status…')
+    }
     try {
       const response = await callVerb('jobs.cancel', { job_id: admitted.id, expected_origin_path_sha256: admitted.projectKey })
-      if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current && !response.ok) {
-        setNote('Export cancellation not confirmed; checking export status…')
-      }
+      if (!response.ok) unconfirmed()
     } catch {
-      if (liveRef.current && admittedRef.current === admitted && admitted.projectKey === projectRef.current) {
-        setNote('Export cancellation not confirmed; checking export status…')
-      }
+      unconfirmed()
     } finally {
       cancelRef.current = false
       wakeRef.current?.()
     }
-  }, [setNote])
+  }, [owner, showJobNote])
 
-  return { exportJob: job, exportRunning: !!job || submitting,
-    exportCancelable: !!job && job.projectKey === projectKey, exportClip, cancelExport }
+  const exportCancelable = !!job && job.projectKey === projectKey && job.ownerKey === ownerKey
+  const exportRunning = exportCancelable || submitting === owner
+  const pending = job ?? submitting
+  const exportBlocked: 'project' | 'delivery' | null = pending && !exportRunning
+    ? pending.projectKey === projectKey ? 'delivery' : 'project'
+    : null
+  return { exportJob: job, exportRunning, exportCancelable, exportBlocked,
+    exportNote: notice?.owner === owner ? notice.text : '', exportClip, cancelExport }
 }

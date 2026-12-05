@@ -452,6 +452,7 @@ mod tests {
         p.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: "/x.mp4".into(),
                 hash: "sha256:x".into(),
                 probe: Some(json!({"kind":"video","duration_ms":60_000,"has_audio":true})),

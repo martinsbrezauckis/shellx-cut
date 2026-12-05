@@ -29,14 +29,8 @@ pub(super) fn finish(
             ),
             (None, _) => (None, MicrophoneCaptureOutcome::MicrophoneLostNoTrack),
         },
-        Some(Err(error)) => {
-            eprintln!("warning: microphone lost, no track saved: {error}");
-            (None, MicrophoneCaptureOutcome::MicrophoneLostNoTrack)
-        }
-        None => {
-            eprintln!("warning: microphone lost, no track saved before bounded join");
-            (None, MicrophoneCaptureOutcome::MicrophoneLostNoTrack)
-        }
+        Some(Err(_)) => (None, MicrophoneCaptureOutcome::MicrophoneLostNoTrack),
+        None => (None, MicrophoneCaptureOutcome::MicrophoneLostNoTrack),
     }
 }
 

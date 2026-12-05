@@ -14,6 +14,7 @@ use std::time::Instant;
 
 struct State {
     clock: Option<Instant>,
+    gate: Option<crate::PauseGate>,
     previous: Option<Frame>,
     clicks: Vec<(ClickSample, u32, &'static str)>,
     closed: bool,
@@ -37,6 +38,7 @@ impl WindowClickCapture {
             output,
             state: Arc::new(Mutex::new(State {
                 clock: None,
+                gate: None,
                 previous: None,
                 clicks: vec![],
                 closed: false,
@@ -50,6 +52,12 @@ impl WindowClickCapture {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clock = Some(start);
     }
+    pub(crate) fn set_pause_gate(&self, gate: Option<crate::PauseGate>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gate = gate;
+    }
     pub(crate) fn source_closed(&self) {
         let mut state = self
             .state
@@ -62,7 +70,7 @@ impl WindowClickCapture {
     /// on the event tap. Missing metadata inserts a barrier for queued clicks.
     pub(crate) fn observe_frame(&self, sample: &CMSampleBuffer) {
         let lookup_started = Instant::now();
-        let (clock, held) = {
+        let (clock, held, gate) = {
             let state = self
                 .state
                 .lock()
@@ -70,7 +78,7 @@ impl WindowClickCapture {
             if state.closed {
                 return;
             }
-            (state.clock, state.previous)
+            (state.clock, state.previous, state.gate.clone())
         };
         let Some(clock) = clock else {
             return;
@@ -94,8 +102,9 @@ impl WindowClickCapture {
                     .ok_or("missing SCK displayTime attachment")?,
             )
             .ok_or("invalid SCK Mach display timestamp")?;
-            let elapsed =
-                u64::try_from(clock.elapsed().as_millis()).map_err(|_| "capture clock overflow")?;
+            let observed_at = Instant::now();
+            let elapsed = u64::try_from(observed_at.saturating_duration_since(clock).as_millis())
+                .map_err(|_| "capture clock overflow")?;
             if age > MAX_AGE_MS || age > elapsed {
                 return Err("stale or pre-capture SCK frame timestamp");
             }
@@ -134,6 +143,12 @@ impl WindowClickCapture {
             if elapsed_now.saturating_sub(t_ms) > MAX_AGE_MS {
                 return Err("native bounds no longer fresh for SCK frame");
             }
+            let t_ms = match gate.as_ref() {
+                Some(gate) => gate
+                    .compact(observed_at - std::time::Duration::from_millis(age))
+                    .ok_or("frame was captured while paused")?,
+                None => t_ms,
+            };
             let frame = Frame::verified(
                 t_ms,
                 live,

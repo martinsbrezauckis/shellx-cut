@@ -8,6 +8,7 @@
 // Callers: topbar (Format → "Direct…"). Deps: lib/client (verbs + director types).
 
 import { engineMediaUrl } from '../lib/mediaUrl'
+import { MediaImage } from '../lib/MediaImage'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   callVerb,
@@ -184,7 +185,7 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
       {phase === 'pick' && director && (
         <div className="dir-pick" data-cut-director-pick>
           {director.contact_sheet_url && (
-            <img className="dir-sheet" data-cut-director-sheet src={engineMediaUrl(director.contact_sheet_url)} alt="Contact sheet of every scene" />
+            <MediaImage className="dir-sheet" data-cut-director-sheet src={engineMediaUrl(director.contact_sheet_url)} alt="Contact sheet of every scene" />
           )}
           <div className="dir-hint">Choose who each shot follows. <b>Auto</b> lets Cut decide by who is speaking or most prominent.</div>
           <div className="dir-scenes">
@@ -241,7 +242,7 @@ export default function DirectorModal({ aspect, preset, onClose }: DirectorModal
               <div className={`dir-qc-verdict ${qc.review_count > 0 ? 'dir-qc-verdict--flag' : 'dir-qc-verdict--ok'}`}>
                 Quality checks: {qc.review_count > 0 ? `${qc.review_count} of ${qc.scene_count} scenes flagged` : `all ${qc.scene_count} scenes look good`}
               </div>
-              {qc.qc_sheet_url && <img className="dir-sheet" data-cut-director-qc-sheet src={engineMediaUrl(qc.qc_sheet_url)} alt="Quality check review sheet" />}
+              {qc.qc_sheet_url && <MediaImage className="dir-sheet" data-cut-director-qc-sheet src={engineMediaUrl(qc.qc_sheet_url)} alt="Quality check review sheet" />}
               {qc.review_count > 0 && (
                 <ul className="dir-qc-list">
                   {qc.scenes.filter((s) => s.needs_review).map((s) => (

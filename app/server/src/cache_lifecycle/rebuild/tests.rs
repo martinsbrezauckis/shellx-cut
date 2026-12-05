@@ -27,6 +27,7 @@ async fn state_with_image_asset() -> (tempfile::TempDir, AppState, std::path::Pa
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.to_string_lossy().into_owned(),
                     hash: hash.clone(),
                     probe: Some(json!({"kind": "image"})),
@@ -66,6 +67,7 @@ async fn second_reservation_failure_retains_first_retirement_and_durable_partial
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.to_string_lossy().into_owned(),
                     hash: hash.clone(),
                     probe: Some(json!({"kind": "video", "duration_ms": 1000})),

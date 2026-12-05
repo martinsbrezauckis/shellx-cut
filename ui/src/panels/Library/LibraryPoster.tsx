@@ -1,6 +1,7 @@
 import { Thumb } from '../../ds/containers'
 import type { LibItem } from '../../lib/client'
 import { posterSrc, shortDur } from './model'
+import { useMediaUrl } from '../../lib/MediaImage'
 
 export interface LibraryPosterProps {
   item: LibItem
@@ -13,7 +14,7 @@ export interface LibraryPosterProps {
 
 /** The item's picture on the shared Thumb: the poster, else the kind glyph (a missing source or a failed image). */
 export function LibraryPoster({ item, failed, onFail, size = 'fluid', showDuration = false }: LibraryPosterProps) {
-  const src = failed ? undefined : posterSrc(item) ?? undefined
+  const src = useMediaUrl(failed ? undefined : posterSrc(item) ?? undefined)
   return (
     <Thumb
       className="lb-poster"

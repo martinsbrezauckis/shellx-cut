@@ -101,9 +101,10 @@ pub fn duplicate(
     clip_id: &str,
     ripple: bool,
     mut pinned: Option<&mut PinnedIds>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     let pin_clip = pinned.as_deref().and_then(|p| p.added_clip.clone());
-    let mut effects = duplicate_pinned(project, clip_id, ripple, pin_clip.as_deref())?;
+    let mut effects = duplicate_pinned(project, clip_id, ripple, pin_clip.as_deref(), kept_tracks)?;
     let Some(new_clip_id) = effects
         .first()
         .and_then(|e| e.detail.get("added_clip"))

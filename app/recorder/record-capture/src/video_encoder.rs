@@ -83,11 +83,11 @@ impl VideoEncoderReadiness {
                 "Video recording is available at this size and frame rate.".into(),
                 None,
             ),
-            Err(detail) => (
+            Err(_) => (
                 false,
                 Some(VIDEO_ENCODER_UNAVAILABLE.into()),
                 VIDEO_ENCODER_MESSAGE.into(),
-                Some(detail),
+                None,
             ),
         };
         Self {
@@ -110,15 +110,13 @@ impl VideoEncoderReadiness {
             return Err(RecordError::new(
                 "capture",
                 &self.message,
-                self.detail.as_deref().unwrap_or(&self.message),
+                "The selected screen or window is unavailable for a recording check.",
             )
             .with_action(
                 "Choose a current display or window, then check the recording setup again.",
             ));
         }
-        Err(encoder_error(
-            self.detail.as_deref().unwrap_or(&self.message),
-        ))
+        Err(encoder_error(VIDEO_ENCODER_MESSAGE))
     }
 }
 
@@ -147,12 +145,29 @@ pub fn video_encoder_readiness(
     }
 }
 
+/// A pre-admitted region encodes its crop dimensions, not the parent display.
+/// This prepares the same file-free native writer as ordinary Start.
+pub fn region_video_encoder_readiness(
+    request: VideoEncoderRequest,
+    region: crate::CaptureRegion,
+) -> Option<VideoEncoderReadiness> {
+    #[cfg(all(windows, feature = "capture-windows"))]
+    return Some(crate::windows_encoder_probe::region_readiness(
+        request, region,
+    ));
+    #[cfg(not(all(windows, feature = "capture-windows")))]
+    {
+        let _ = (request, region);
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn setup_decision_preserves_ready_and_reports_native_refusal_without_hiding_it() {
+    fn setup_decision_preserves_ready_and_reports_plain_native_refusal() {
         for (width, height, fps) in [(1920, 1080, 30), (2560, 1440, 60)] {
             let usable = VideoEncoderReadiness::from_setup(width, height, fps, Ok(()));
             assert!(usable.ready && usable.checked);
@@ -167,11 +182,11 @@ mod tests {
                 Some(VIDEO_ENCODER_UNAVAILABLE)
             );
             assert_eq!(unavailable.message, VIDEO_ENCODER_MESSAGE);
-            assert_eq!(unavailable.detail.as_deref(), Some(raw));
+            assert!(unavailable.detail.is_none());
             let error = unavailable.ensure_ready().unwrap_err();
             assert_eq!(error.code, VIDEO_ENCODER_UNAVAILABLE);
             assert_eq!(error.message, unavailable.message);
-            assert_eq!(error.cause, raw);
+            assert_eq!(error.cause, VIDEO_ENCODER_MESSAGE);
         }
     }
 
@@ -180,5 +195,20 @@ mod tests {
         let status = VideoEncoderReadiness::unchecked(60);
         assert!(!status.checked && !status.ready);
         assert!(status.ensure_ready().is_err());
+    }
+
+    #[test]
+    fn native_setup_error_is_absent_from_readiness_and_start_refusal() {
+        let path = "/private/encoder-setup-path-marker";
+        let text = "encoder-setup-native-diagnostic-marker";
+        let status =
+            VideoEncoderReadiness::from_setup(1920, 1080, 30, Err(format!("{text}: {path}")));
+        let public = serde_json::to_string(&status).unwrap();
+        let refusal = status.ensure_ready().unwrap_err();
+        for marker in [path, text] {
+            assert!(!public.contains(marker));
+            assert!(!refusal.message.contains(marker));
+            assert!(!refusal.cause.contains(marker));
+        }
     }
 }

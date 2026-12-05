@@ -12,13 +12,13 @@ use std::path::{Path, PathBuf};
 
 /// Point the analysis runtime at nothing (captions tools not installed) for
 /// the life of the guard, restoring the previous values after.
-struct NoCaptionsTools {
+pub(super) struct NoCaptionsTools {
     sidecar: Option<std::ffi::OsString>,
     python: Option<std::ffi::OsString>,
 }
 
 impl NoCaptionsTools {
-    fn set(dir: &Path) -> Self {
+    pub(super) fn set(dir: &Path) -> Self {
         let guard = Self {
             sidecar: std::env::var_os("SHELLX_CUT_SIDECAR_DIR"),
             python: std::env::var_os("SHELLX_CUT_PYTHON"),
@@ -344,12 +344,15 @@ async fn before_the_export_a_tool_that_cannot_start_is_an_error_and_the_verdict_
     dump("pregate-damaged.json", &res);
     let list = &res["export_checks"];
     assert_eq!(list["phase"], "before_export");
-    for id in ["black_or_frozen", "silent_output"] {
-        let row = entry(list, id);
-        assert_eq!(row["state"], "error", "{id}: {row}");
-        assert_eq!(row["action"]["kind"], "copy_details");
-        assert!(row["action"]["text"].as_str().unwrap().contains(id));
-    }
+    let id = "black_or_frozen";
+    let row = entry(list, id);
+    assert_eq!(row["state"], "error", "{id}: {row}");
+    assert_eq!(row["action"]["kind"], "copy_details");
+    assert!(row["action"]["text"].as_str().unwrap().contains(id));
+    // Sound measures the finished file, independently of optional source tools.
+    let sound = entry(list, "silent_output");
+    assert_eq!(sound["state"], "not_checked");
+    assert_eq!(sound["reason_code"], "after_export");
     // Calculated from the timeline: a real answer even with the tools broken.
     assert_eq!(entry(list, "empty_tail")["state"], "checked");
     // The old verdict fields mean what they always meant.

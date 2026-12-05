@@ -6,6 +6,8 @@
 
 #[path = "windows_camera_devices.rs"]
 mod windows_camera_devices;
+#[path = "windows_camera_gated.rs"]
+mod windows_camera_gated;
 #[path = "windows_camera_record.rs"]
 mod windows_camera_record;
 #[path = "windows_camera_run.rs"]
@@ -44,6 +46,8 @@ pub(crate) fn private_runtime(capture_directory: &Path) -> Result<CameraRuntime>
             pending_observations: Vec::new(),
             last_terminal_device_lost: false,
             refusal: Mutex::new(None),
+            run_offset: 0,
+            pause_gate: None,
         },
     )))
 }
@@ -86,6 +90,8 @@ struct WindowsCameraAdapter {
     /// A post-intent state only. `readiness` never creates it by trying to
     /// open the device, which would make passive UI state prompt-capable.
     refusal: Mutex<Option<CameraReadiness>>,
+    run_offset: u32,
+    pause_gate: Option<crate::PauseGate>,
 }
 
 impl CameraRuntimeAdapter for WindowsCameraAdapter {
@@ -95,6 +101,39 @@ impl CameraRuntimeAdapter for WindowsCameraAdapter {
 }
 
 impl CameraSessionBackend for WindowsCameraAdapter {
+    fn set_pause_gate(&mut self, gate: crate::PauseGate) -> Result<()> {
+        if self.active.is_some() {
+            return Err(camera_error(
+                "set Windows camera pause gate",
+                "camera capture has started",
+            ));
+        }
+        if self.pause_gate.is_none() {
+            self.pause_gate = Some(gate);
+        }
+        Ok(())
+    }
+
+    fn request_pause_boundary(
+        &mut self,
+        boundary: &crate::StreamBoundary,
+        _at: Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        self.active
+            .as_mut()
+            .ok_or_else(|| camera_error("command Windows camera", "no active native camera"))?
+            .request_boundary(boundary)
+    }
+    fn set_run_offset(&mut self, index: u32) -> Result<()> {
+        if self.active.is_some() || index >= 16 {
+            return Err(camera_error(
+                "replace Windows camera",
+                "camera run is active or limit reached",
+            ));
+        }
+        self.run_offset = index;
+        Ok(())
+    }
     fn readiness(&self, request: &CameraRequest) -> CameraReadiness {
         if let Some(refusal) = self
             .refusal
@@ -137,6 +176,8 @@ impl CameraSessionBackend for WindowsCameraAdapter {
             intent.request().capture_id.as_str(),
             intent.request().device_id.as_str(),
             screen_origin,
+            self.run_offset,
+            self.pause_gate.clone(),
         ) {
             Ok(run) => {
                 *self
@@ -169,6 +210,13 @@ impl CameraSessionBackend for WindowsCameraAdapter {
         }
     }
 
+    fn capture_failure(
+        &mut self,
+        now: Instant,
+    ) -> Option<crate::private_camera_owner::CameraFailure> {
+        self.active.as_mut()?.capture_failure(now)
+    }
+
     fn stop(&mut self, _terminal_state: CameraTerminalState) -> Result<CameraStopOutcome> {
         let run = self.active.take().ok_or_else(|| {
             camera_error(
@@ -177,6 +225,7 @@ impl CameraSessionBackend for WindowsCameraAdapter {
             )
         })?;
         let stopped = run.stop()?;
+        self.pause_gate = None;
         self.last_terminal_device_lost = stopped.device_lost;
         self.pending_observations = stopped.observations;
         match stopped.seal {

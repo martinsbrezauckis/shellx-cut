@@ -9,6 +9,7 @@ use record_core::{error_codes, RecordError, Result};
 use screencapturekit::cv::CVPixelBufferLockFlags;
 use screencapturekit::error::SCStreamErrorCode;
 use screencapturekit::prelude::*;
+use screencapturekit::shareable_content::SCShareableContentInfo;
 use screencapturekit::stream::StreamCallbacks;
 
 use crate::source_preview::{SourcePreviewRequest, SourcePreviewSource};
@@ -98,6 +99,11 @@ fn run(
     ensure_not_stopped(&stop)?;
     let filter = match request.source {
         SourcePreviewSource::Monitor { monitor_id } => {
+            if region.is_some_and(|crop| {
+                !crate::region_display_source::region_guard_is_current(&monitor_id, crop)
+            }) {
+                return Err(stale_region_preview());
+            }
             let displays = content.displays();
             let display = displays
                 .iter()
@@ -139,6 +145,19 @@ fn run(
         .set_pixel_format(PixelFormat::BGRA)
         .set_queue_depth(2)
         .set_shows_cursor(false);
+    if let Some(crop) = region {
+        // The BMP crop indexes physical source pixels. SCK's default output
+        // size can differ from Retina backing pixels, so ask for the exact
+        // current parent size and refuse a changed display before streaming.
+        let (_, _, _, _, parent_width, parent_height) = crop.native_parts();
+        let actual = SCShareableContentInfo::for_filter(&filter)
+            .map(|info| info.pixel_size())
+            .ok_or_else(stale_region_preview)?;
+        if actual != (parent_width, parent_height) {
+            return Err(stale_region_preview());
+        }
+        config.set_width(parent_width).set_height(parent_height);
+    }
     let terminal_mailbox = mailbox.clone();
     let terminal_stop = stop.clone();
     let delegate = StreamCallbacks::new().on_error(move |error| {
@@ -278,6 +297,15 @@ fn admission_cancelled() -> RecordError {
 
 fn capture_error(context: &str, detail: impl std::fmt::Display) -> RecordError {
     RecordError::new(error_codes::CAPTURE, context, detail.to_string())
+}
+
+fn stale_region_preview() -> RecordError {
+    RecordError::new(
+        error_codes::CAPTURE,
+        "The selected display changed. Choose the area again.",
+        "the native display geometry or backing pixels no longer match the region preview guard",
+    )
+    .with_action("Choose the area again in Record.")
 }
 
 fn unavailable(detail: &str) -> RecordError {

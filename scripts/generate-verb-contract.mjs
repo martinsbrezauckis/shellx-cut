@@ -18,6 +18,7 @@ const corePath = resolve(ROOT, "app/core/src/verb_contract.rs");
 const serverPath = resolve(ROOT, "app/server/src/verb_contract.rs");
 const uiPath = resolve(ROOT, "ui/src/lib/generatedVerbBehavior.ts");
 const jsonPath = resolve(ROOT, "schema/generated/verb-behavior.json");
+const referencePath = resolve(ROOT, "skill/shellx-cut/reference.md");
 
 const semanticKinds = {
   idempotency_modes: ["idempotency", "Idempotency"],
@@ -230,6 +231,41 @@ function generateJson(schema) {
   return `${JSON.stringify({ schema: "shellx-cut/verb-behavior/2", behavior_contract: schema.behavior_contract, verbs }, null, 2)}\n`;
 }
 
+// A question mark means the field is not unconditionally required at its level.
+// Branch constraints and values remain in the schema and can be explained in prose.
+function referenceArgumentPaths(schema, prefix = "", fields = new Map(), conditional = false) {
+  for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    if (!prefix && name === "include_inverse" && property.deprecated) continue;
+    const path = `${prefix}${name}`;
+    const required = !conditional && (schema.required ?? []).includes(name);
+    fields.set(path, required || fields.get(path) === true);
+    referenceArgumentPaths(property, `${path}.`, fields, conditional);
+  }
+  if (schema.items) referenceArgumentPaths(schema.items, `${prefix.slice(0, -1)}[].`, fields, conditional);
+  for (const branch of schema.allOf ?? []) referenceArgumentPaths(branch, prefix, fields, conditional);
+  for (const branch of [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])]) {
+    referenceArgumentPaths(branch, prefix, fields, true);
+  }
+  return fields;
+}
+
+function generateReferenceArguments(schema, reference) {
+  const verbs = new Map(schema.verbs.map((verb) => [verb.name, verb]));
+  const result = reference.replace(/^([|] `([\w.]+)`(?: \(`[a-z_]+` domain\))? +[|] )(.*?)( [|] )/gm,
+    (line, start, name, cell, end) => {
+      const verb = verbs.get(name);
+      if (!verb) throw new Error(`${name}: unexpected or duplicate reference row`);
+      verbs.delete(name);
+      if (verb.behavior.ui_exposure === "internal") return `${start}Internal only${end}`;
+      const summary = /^`\{[^`]*\}`(.*)$/.exec(cell);
+      if (!summary) throw new Error(`${name}: expected an argument cell beginning with a code span in braces`);
+      const argumentsList = [...referenceArgumentPaths(verb.args)].map(([path, required]) => required ? path : `${path}?`);
+      return `${start}\`{${argumentsList.join(", ")}}\`${summary[1]}${end}`;
+    });
+  if (verbs.size) throw new Error(`missing reference rows: ${[...verbs.keys()].join(", ")}`);
+  return result;
+}
+
 function writeOrCheck(path, expected) {
   const current = existsSync(path) ? readFileSync(path, "utf8") : "";
   if (CHECK) {
@@ -252,6 +288,7 @@ try {
   writeOrCheck(serverPath, generateServer(schema));
   writeOrCheck(uiPath, generateUi(schema, kinds));
   writeOrCheck(jsonPath, generateJson(schema));
+  writeOrCheck(referencePath, generateReferenceArguments(schema, readFileSync(referencePath, "utf8")));
   process.stdout.write(`verb contract ${CHECK ? "is current" : "generated"} (${schema.verbs.length} verbs)\n`);
 } catch (error) {
   process.stderr.write(`generate-verb-contract: ${error.message}\n`);

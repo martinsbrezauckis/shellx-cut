@@ -223,6 +223,23 @@ pub(crate) async fn render_compare(
         .try_acquire_owned()
         .map_err(|_| frame_render_busy())?;
 
+    cut_media::render::check_command_budget(&snapshots.prior, &snapshots.prior_edl)?;
+    cut_media::render::check_command_budget(&snapshots.current, &snapshots.current_edl)?;
+    source_admission::admit_snapshot_sources(
+        state,
+        &snapshots.prior,
+        &snapshots.prior_edl,
+        &snapshots.project_dir,
+    )
+    .await?;
+    source_admission::admit_snapshot_sources(
+        state,
+        &snapshots.current,
+        &snapshots.current_edl,
+        &snapshots.project_dir,
+    )
+    .await?;
+
     let (prior, prior_edl) = flatten_snapshot(
         snapshots.prior,
         snapshots.prior_edl,

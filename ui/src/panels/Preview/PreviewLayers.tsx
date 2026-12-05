@@ -5,6 +5,10 @@ import { mountParkedMediaSync } from './BaseVideoDeck'
 import { canPlayPreviewVideo } from './model'
 import { MEDIA_RESYNC_INTERVAL_MS, MEDIA_STALL_MS, overlayResyncDriftS, startsInPlace } from './playbackClock'
 import { useReleasedMediaRef } from './mediaElementRelease'
+import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
+import { mediaHandleIsRecovering } from '../../lib/privateMediaHandle'
+import { useEditorMediaUrl } from '../../lib/useEditorMediaUrl'
+import { publishUserActionMessage } from '../../lib/userActionFeedback'
 import type { DecodeReporter } from './usePreviewDecodeHealth'
 import {
   gradeFilter,
@@ -37,6 +41,14 @@ export function OverlayVideo({
 }) {
   const ref = useRef<HTMLVideoElement>(null)
   const releasedRef = useReleasedMediaRef(ref)
+  const mediaSrc = useEditorMediaElement(ref, layer.isImage ? null : layer.src, message => {
+    publishUserActionMessage(message, { source: 'preview-media', code: 'media_connection_failed' })
+    onLiveDrawn?.(layer.clipId, false)
+  })
+  const imageSrc = useEditorMediaUrl(layer.isImage ? layer.src : null, message => {
+    publishUserActionMessage(message, { source: 'preview-image', code: 'media_connection_failed' })
+    onLiveDrawn?.(layer.clipId, false)
+  })
   const shouldPlay = !preroll && canPlayPreviewVideo(rate, layer.reverse, layer.freezeAtMs)
   const activePlayRef = useRef(shouldPlay)
   activePlayRef.current = shouldPlay
@@ -162,7 +174,7 @@ export function OverlayVideo({
     return (
       <img
         className="pv-overlay"
-        src={layer.src}
+        src={imageSrc}
         alt=""
         style={style}
         data-cut-overlay={layer.trackId}
@@ -174,7 +186,7 @@ export function OverlayVideo({
     <video
       ref={releasedRef}
       className="pv-overlay"
-      src={layer.src}
+      src={mediaSrc}
       muted
       playsInline
       preload="auto"
@@ -188,7 +200,7 @@ export function OverlayVideo({
         onLiveDrawn?.(layer.clipId, e.currentTarget.videoWidth > 0)
       }}
       onError={(e) => {
-        if (layer.kind === 'proxy') decode?.onDecodeError(e.currentTarget, layer.assetId)
+        if (layer.kind === 'proxy' && (e.currentTarget.error?.code === 3 || e.currentTarget.error?.code === 4) && !mediaHandleIsRecovering(e.currentTarget)) decode?.onDecodeError(e.currentTarget, layer.assetId)
         onLiveDrawn?.(layer.clipId, false)
       }}
     />

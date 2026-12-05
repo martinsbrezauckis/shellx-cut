@@ -41,7 +41,10 @@ fn reference_description(verb_count: usize) -> String {
 }
 
 pub(super) const INITIALIZE_INSTRUCTIONS: &str =
-    "tools/list returns concise tool summaries within client size budgets. Full untruncated verb descriptions, argument prose, and shared mutation controls (request_id, expected_revision) live in MCP resources (shellx-cut://verbs, shellx-cut://verb/{name}, shellx-cut://docs/skill, shellx-cut://docs/reference, and the craft guides shellx-cut://docs/craft/{name}, listed by resources/list).";
+    "With the Cut window open, show the person where things are: ui.open brings a panel into view and returns its selector; ui.state lists control selectors; ui.highlight points at a selector. ui.select selects timeline clips by clip ID. tools/list returns concise tool summaries within client size budgets. Full untruncated verb descriptions, argument prose, and shared mutation controls (request_id, expected_revision, expected_project_origin_sha256) live in MCP resources (shellx-cut://verbs, shellx-cut://verb/{name}, shellx-cut://docs/skill, shellx-cut://docs/reference, and the craft guides shellx-cut://docs/craft/{name}, listed by resources/list).";
+
+pub(super) const RESTRICTED_INITIALIZE_INSTRUCTIONS: &str =
+    "tools/list returns concise tool summaries within client size budgets. Full untruncated verb descriptions, argument prose, and shared mutation controls (request_id, expected_revision, expected_project_origin_sha256) live in MCP resources (shellx-cut://verbs, shellx-cut://verb/{name}, shellx-cut://docs/skill, shellx-cut://docs/reference, and the craft guides shellx-cut://docs/craft/{name}, listed by resources/list).";
 
 /// List the static MCP resources visible to the current client environment.
 pub(super) fn list_resources(state: &AppState, restricted_mcp: bool) -> Value {

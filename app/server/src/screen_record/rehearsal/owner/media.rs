@@ -7,11 +7,11 @@ use std::path::{Component, Path, PathBuf};
 /// the native backend's fixed regular `source.mp4`; neither user input nor a
 /// recorder-returned arbitrary output name can become a playback target.
 pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<PathBuf, CutError> {
-    let canonical_root = root.canonicalize().map_err(|error| {
+    let canonical_root = root.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::IO,
             "the disposable rehearsal workspace is unavailable",
-            error.to_string(),
+            "The rehearsal folder could not be accessed.",
         )
         .with_suggested_action("Check access to the temporary folder, then record a new rehearsal.")
     })?;
@@ -25,11 +25,11 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
             "Record a new rehearsal; if this happens again, report this message to support.",
         ));
     }
-    let metadata = std::fs::symlink_metadata(reported).map_err(|error| {
+    let metadata = std::fs::symlink_metadata(reported).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "the native rehearsal did not produce playable media",
-            error.to_string(),
+            "The rehearsal folder could not be accessed.",
         )
         .with_suggested_action(
             "Check free space and access to the temporary folder, then record a new rehearsal.",
@@ -45,11 +45,11 @@ pub(crate) fn media_relative_in_root(root: &Path, reported: &Path) -> Result<Pat
             "Record a new rehearsal; if this happens again, report this message to support.",
         ));
     }
-    let canonical_media = reported.canonicalize().map_err(|error| {
+    let canonical_media = reported.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::IO,
             "the native rehearsal media could not be verified",
-            error.to_string(),
+            "The rehearsal folder could not be accessed.",
         )
         .with_suggested_action("Check access to the temporary folder, then record a new rehearsal.")
     })?;

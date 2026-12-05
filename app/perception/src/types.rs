@@ -72,13 +72,14 @@ pub struct Diarization {
     pub num_speakers: u32,
 }
 
-/// A detected silence span (silero-vad, cross-checked with ffmpeg
-/// silencedetect per perception contract).
+/// A detected span from FFmpeg level silence or Silero speech absence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SilenceSpan {
     pub start_ms: u64,
     pub end_ms: u64,
-    /// Which detector(s) agreed: "silero" | "ffmpeg" | "both".
+    /// "ffmpeg" means level silence; "silero" means no detected speech.
+    /// Older reports may contain "both", whose span extent was the Silero
+    /// span, so it cannot independently prove level silence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }

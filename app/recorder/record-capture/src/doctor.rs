@@ -15,6 +15,11 @@ use std::process::Command;
 #[path = "doctor_gstreamer.rs"]
 mod doctor_gstreamer;
 
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub fn run_gstreamer_probe_if_requested() {
+    doctor_gstreamer::run_if_requested();
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Card {
     pub id: String,

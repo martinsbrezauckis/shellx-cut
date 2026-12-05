@@ -225,6 +225,7 @@ async fn transcript_fixture() -> (tempfile::TempDir, AppState) {
         guard.as_mut().unwrap().record_import(
             Some("a1".into()),
             cut_core::Asset {
+            full_file_digest: None,
                 path: "/fixture/speech.mp4".into(),
                 hash: "sha256:locked-transcript".into(),
                 probe: Some(json!({"kind": "video", "width": 1920, "height": 1080, "duration_ms": 10000, "has_audio": true})),

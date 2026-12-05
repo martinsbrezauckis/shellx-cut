@@ -58,6 +58,7 @@ mod cache_io_tests;
 mod commit_state;
 #[cfg(test)]
 mod format_fit_tests;
+mod full_file_digest;
 mod group;
 mod history;
 mod history_navigation;
@@ -78,6 +79,7 @@ mod overwrite;
 mod portable;
 mod recording_landing;
 mod relink;
+mod ripple;
 mod sequences;
 mod snapshots;
 #[cfg(test)]
@@ -85,10 +87,10 @@ mod speed_ramp_replay_tests;
 pub use atomic_media_insert::AtomicMediaInsertResult;
 pub use atomic_media_insert_request::{AtomicMediaInsert, AtomicMediaInsertTrack};
 pub use cache_io::{
-    open_plain_file, plain_file_state, plain_file_state_detailed, plain_file_state_with_budget,
-    read_bounded_cache, read_bounded_cache_detailed, read_bounded_cache_retry,
-    read_bounded_cache_retry_with_budget, read_bounded_cache_with_budget, replace_project_file,
-    with_plain_file_retry_budget, PlainFileState,
+    open_library_media, open_plain_file, plain_file_state, plain_file_state_detailed,
+    plain_file_state_with_budget, read_bounded_cache, read_bounded_cache_detailed,
+    read_bounded_cache_retry, read_bounded_cache_retry_with_budget, read_bounded_cache_with_budget,
+    replace_project_file, with_plain_file_retry_budget, PlainFileState,
 };
 pub use group::{AtomicGroupPreview, AtomicGroupRejectStatus};
 use name_policy::{validate_logged_project_name, validate_project_name};
@@ -686,10 +688,16 @@ impl ProjectStore {
     pub fn apply(
         &mut self,
         verb: &str,
-        args: Value,
+        mut args: Value,
         actor: Actor,
         rationale: Option<String>,
     ) -> Result<OpRecord, CutError> {
+        if matches!(verb, "edit.slip" | "edit.roll" | "edit.slide_edit")
+            && args.get("linked").and_then(Value::as_bool) == Some(true)
+        {
+            let plan = crate::linked_trim::plan(&self.project, verb, &args)?;
+            return self.apply_lowered(verb, args, actor, rationale, plan.steps, vec![plan.status]);
+        }
         let mut next = self.project.clone(); // transactional: swap only on success
         let effects = if crate::recording::is_op(verb) {
             crate::recording::apply(&mut next, verb, &args)?;
@@ -821,7 +829,7 @@ impl ProjectStore {
                 }),
             )]
         } else {
-            apply_edit_verb(&mut next, verb, &args)?
+            apply_live_edit(&mut next, verb, &mut args)?
         };
         crate::subframe::guard(&self.project, &next, verb, &args)?; // no new clip under a frame
                                                                     // Carry the optional `group_id` meta-arg as an effect so the
@@ -864,13 +872,18 @@ impl ProjectStore {
         args: Value,
         actor: Actor,
         rationale: Option<String>,
-        steps: Vec<InverseOp>,
+        mut steps: Vec<InverseOp>,
         extra_effects: Vec<OpEffect>,
     ) -> Result<OpRecord, CutError> {
         let mut next = self.project.clone(); // transactional: swap only on success
         let mut effects = Vec::new();
-        for s in &steps {
-            effects.extend(apply_edit_verb(&mut next, &s.verb, &s.args)?);
+        for s in &mut steps {
+            if verb.starts_with("transcript.") && s.verb == "edit.ripple_delete" {
+                if let Some(at) = s.args["range_ms"][0].as_u64() {
+                    crate::locked_track::guard_transcript_ripple(&next, at)?;
+                }
+            }
+            effects.extend(apply_live_edit(&mut next, &s.verb, &mut s.args)?);
         }
         crate::subframe::guard(&self.project, &next, verb, &args)?;
         effects.extend(extra_effects);
@@ -1597,11 +1610,11 @@ impl ProjectStore {
             args.insert("asset".into(), json!(asset_id));
             args.entry("ripple").or_insert(Value::Bool(false));
             let args = Value::Object(args);
-            let step = InverseOp {
+            let mut step = InverseOp {
                 verb: "edit.insert".into(),
                 args: args.clone(),
             };
-            let step_effects = apply_edit_verb(&mut next, &step.verb, &step.args)?;
+            let step_effects = apply_live_edit(&mut next, &step.verb, &mut step.args)?;
             let clip_id = step_effects
                 .iter()
                 .find_map(|effect| effect.detail.get("added_clip").and_then(Value::as_str))
@@ -2084,6 +2097,7 @@ impl ProjectStore {
         let old_path = asset.path.clone();
         asset.path = new_path.to_string();
         asset.hash = new_hash.to_string();
+        asset.full_file_digest = None;
         if clear_derived {
             asset.probe = None;
             asset.transcript = None;
@@ -2828,6 +2842,7 @@ pub fn timeline_snapshot(project: &Project) -> InverseOp {
             "nests": project.nests,
             "recordings": project.recordings,
             "transcript_ignores": project.transcript_ignores,
+            "sync_links": project.sync_links,
         }),
     }
 }
@@ -2847,7 +2862,16 @@ pub fn apply_edit_verb(
     verb: &str,
     args: &Value,
 ) -> Result<Vec<OpEffect>, CutError> {
+    apply_live_edit(project, verb, &mut args.clone())
+}
+
+fn apply_live_edit(
+    project: &mut Project,
+    verb: &str,
+    args: &mut Value,
+) -> Result<Vec<OpEffect>, CutError> {
     crate::locked_track::guard(project, verb, args)?;
+    ripple::record(project, verb, args)?;
     apply_edit_verb_pinned(project, verb, args, None)
 }
 
@@ -2872,7 +2896,27 @@ pub fn apply_edit_verb_pinned(
     project: &mut Project,
     verb: &str,
     args: &Value,
+    pinned: Option<&mut crate::rebase::PinnedIds>,
+) -> Result<Vec<OpEffect>, CutError> {
+    let kept: Vec<String> = match args.get(ripple::KEPT_TRACKS) {
+        Some(kept) => serde_json::from_value(kept.clone())?,
+        None => Vec::new(),
+    };
+    let candidates = crate::ripple_sync::candidates(project, &kept);
+    let mut effects = apply_edit_step(project, verb, args, pinned, &kept)?;
+    let offsets = crate::ripple_sync::update(project, candidates, &effects);
+    if !kept.is_empty() {
+        effects.push(ripple::notice(project, &kept, json!(offsets)));
+    }
+    Ok(effects)
+}
+
+fn apply_edit_step(
+    project: &mut Project,
+    verb: &str,
+    args: &Value,
     mut pinned: Option<&mut crate::rebase::PinnedIds>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     /// serde default for `ripple` flags whose pre-flag behavior was close-gap
     /// (`edit.ripple_delete`). A missing key in an old op MUST replay as
@@ -2930,7 +2974,7 @@ pub fn apply_edit_verb_pinned(
             } else {
                 Some(split_ids.as_slice())
             };
-            edit::ripple_delete_pinned(project, a.track.as_deref(), a.range_ms, a.ripple, pin)
+            edit::ripple_delete_pinned(project, a.track.as_deref(), a.range_ms, a.ripple, pin, kept_tracks)
         }
         "edit.trim" => {
             #[derive(serde::Deserialize)]
@@ -2940,7 +2984,14 @@ pub fn apply_edit_verb_pinned(
                 src_out_ms: Option<u64>,
             }
             let a: A = serde_json::from_value(args.clone())?;
-            edit::trim(project, &a.clip, a.src_in_ms, a.src_out_ms)
+            let mut effects = edit::trim(project, &a.clip, a.src_in_ms, a.src_out_ms)?;
+            if let Some(clip) = args[ripple::TRIM_PARTNER].as_str() {
+                let partner = edit::trim(project, clip, a.src_in_ms, a.src_out_ms)?;
+                let track = partner.first().and_then(|effect| effect.track.as_deref());
+                effects.push(edit::fx(None, json!({"linked_trim":{"clip":clip,"track":track}})));
+                effects.extend(partner);
+            }
+            Ok(effects)
         }
         "edit.speed" => {
             #[derive(serde::Deserialize)]
@@ -3015,6 +3066,7 @@ pub fn apply_edit_verb_pinned(
                 a.ripple,
                 a.placement,
                 pin.as_deref(),
+                kept_tracks,
             )
         }
         // Internal final step of one lowered linked A/V move. The two clip
@@ -3036,6 +3088,7 @@ pub fn apply_edit_verb_pinned(
                 a.at_ms,
                 a.duration_ms,
                 &mut effects,
+                kept_tracks,
             );
             Ok(effects)
         }
@@ -3067,6 +3120,7 @@ pub fn apply_edit_verb_pinned(
                 a.ripple,
                 pin_clip.as_deref(),
                 pin_split.as_deref(),
+                kept_tracks,
             )
         }
         "edit.overwrite" => overwrite::apply(project, args, pinned),
@@ -3084,7 +3138,7 @@ pub fn apply_edit_verb_pinned(
                 ripple: bool,
             }
             let a: A = serde_json::from_value(args.clone())?;
-            clip_markers::duplicate(project, &a.clip, a.ripple, pinned.as_deref_mut())
+            clip_markers::duplicate(project, &a.clip, a.ripple, pinned.as_deref_mut(), kept_tracks)
         }
         "edit.nest" => {
             // Compound clip / nest: MOVE a contiguous run of clips into a sub-timeline
@@ -4586,6 +4640,7 @@ pub fn apply_record(
             if let Some(asset) = project.assets.get_mut(id) {
                 asset.path = path.to_string();
                 asset.hash = hash.to_string();
+                asset.full_file_digest = None;
                 if clear {
                     asset.probe = None;
                     asset.transcript = None;
@@ -4597,6 +4652,7 @@ pub fn apply_record(
             Ok(())
         }
         "media.relink_apply" => relink::replay_group(project, op),
+        "media.full_file_digest" => full_file_digest::replay(project, op),
         "edit.insert" if recording_landing::has_detail(op) => {
             recording_landing::replay(project, op)
         }
@@ -5078,6 +5134,7 @@ mod undo_redo_tests {
     /// A probed 10s asset (core never touches the bytes).
     fn asset() -> Asset {
         Asset {
+            full_file_digest: None,
             path: "/testdata/talking_head.mp4".into(),
             hash: "sha256:deadbeef".into(),
             probe: Some(json!({"duration_ms": 10_000})),
@@ -5195,6 +5252,7 @@ mod undo_redo_tests {
         }))
         .unwrap();
         let imported_asset = Asset {
+            full_file_digest: None,
             path: "/media/imported.mov".into(),
             hash: "sha256:imported".into(),
             probe: Some(json!({"kind":"video","duration_ms":5000})),
@@ -5369,6 +5427,7 @@ mod undo_redo_tests {
             .apply_motion_link_refresh(
                 "c1",
                 Asset {
+                    full_file_digest: None,
                     path: "/new.mp4".into(),
                     hash: "sha256:new".into(),
                     probe: Some(json!({"duration_ms": 10_000})),

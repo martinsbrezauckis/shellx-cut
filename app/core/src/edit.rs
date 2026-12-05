@@ -358,7 +358,7 @@ pub fn ripple_delete(
     range_ms: [u64; 2],
     ripple: bool,
 ) -> Result<Vec<OpEffect>, CutError> {
-    ripple_delete_pinned(project, track, range_ms, ripple, None)
+    ripple_delete_pinned(project, track, range_ms, ripple, None, &[])
 }
 
 /// Id-pinning variant of [`ripple_delete`]. A range EDGE can cut a clip whose
@@ -375,6 +375,7 @@ pub fn ripple_delete_pinned(
     range_ms: [u64; 2],
     ripple: bool,
     pinned_split_clips: Option<&[String]>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     let [a, b] = range_ms;
     if a >= b {
@@ -398,7 +399,12 @@ pub fn ripple_delete_pinned(
                 .ok_or_else(|| track_not_found(id))?;
             vec![i]
         }
-        None => (0..project.tracks.len()).collect(),
+        None => project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, track)| (!kept_tracks.contains(&track.id)).then_some(i))
+            .collect(),
     };
     let mut next_n = max_clip_n(project) + 1; // ids for clips split by the range edge
     let mut effects = Vec::new();
@@ -463,7 +469,7 @@ pub fn ripple_delete_pinned(
         // The range-edge split id minted on THIS track (at most one per track:
         // only a clip strictly containing [a,b) survives as both halves). None
         // when no clip was split here. Recorded as `split_clip` in the effect.
-        let mut split_clip_id: Option<String> = None;
+        let mut split_clip = None;
         for clip in t.clips.drain(..) {
             let dur = clip.timeline_duration_ms();
             let (t0, t1) = (cursor, cursor + dur);
@@ -519,7 +525,7 @@ pub fn ripple_delete_pinned(
                                 }
                             };
                             right.id = new_id.clone();
-                            split_clip_id = Some(new_id);
+                            split_clip = Some((c.id.clone(), new_id));
                         }
                         // A crossfade-in on the right remnant survived from the
                         // original clip; but its left neighbour is now a gap
@@ -570,8 +576,11 @@ pub fn ripple_delete_pinned(
         }
         let mut detail =
             json!({"removed_ms": [a, b], "clips_removed": removed_ids, "ripple": ripple});
-        if let Some(sc) = &split_clip_id {
-            detail["split_clip"] = json!(sc);
+        if let Some((from, right)) = split_clip {
+            detail["split_clip"] = json!(right);
+            if !kept_tracks.is_empty() || !project.sync_links.is_empty() {
+                detail["split_from"] = json!(from);
+            }
         }
         effects.push(fx(Some(&track_id), detail));
     }
@@ -930,6 +939,7 @@ pub fn move_clip(
         ripple,
         MovePlacement::Insert,
         None,
+        &[],
     )
 }
 
@@ -937,6 +947,7 @@ pub fn move_clip(
 /// splice-split id (effect `split_clip`) so a skip-replay keeps a move's
 /// destination-split clip id stable (rebase.rs). The moved clip itself keeps
 /// its id, so only the splice-split needs pinning. Live path passes None.
+#[allow(clippy::too_many_arguments)]
 pub fn move_clip_pinned(
     project: &mut Project,
     clip_id: &str,
@@ -945,6 +956,7 @@ pub fn move_clip_pinned(
     ripple: bool,
     placement: MovePlacement,
     pinned_split: Option<&str>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     let (from_track, idx) = project
         .find_clip(clip_id)
@@ -988,7 +1000,8 @@ pub fn move_clip_pinned(
     // is None on the live path; move's replay/skip path passes the recorded id.
     let (split_clip, mut dest_detail) = match placement {
         MovePlacement::Insert => (
-            splice_into_track(project, to_track, at_ms, clip, pinned_split)?,
+            splice_into_track(project, to_track, at_ms, clip, pinned_split)?
+                .map(|(from, right)| (Some(from), right)),
             json!({"added_ms": [at_ms, at_ms + dur]}),
         ),
         // Same split-id rule as the splice: the lifted clip is out of the
@@ -998,15 +1011,22 @@ pub fn move_clip_pinned(
             let split_id = pinned_split.map(str::to_string).unwrap_or_else(|| {
                 format!("c{}", max_clip_n(project).max(incoming_n.unwrap_or(0)) + 1)
             });
-            crate::move_placement::overwrite_place(project, to_track, at_ms, clip, split_id)?
+            let (split, detail) =
+                crate::move_placement::overwrite_place(project, to_track, at_ms, clip, split_id)?;
+            (split.map(|right| (None, right)), detail)
         }
     };
     dest_detail["moved_clip"] = json!(clip_id);
     if placement == MovePlacement::Overwrite {
         dest_detail["placement"] = json!(placement.as_str());
     }
-    if let Some(sc) = &split_clip {
+    if let Some((from, sc)) = split_clip {
         dest_detail["split_clip"] = json!(sc);
+        if let Some(from) =
+            from.filter(|_| !kept_tracks.is_empty() || !project.sync_links.is_empty())
+        {
+            dest_detail["split_from"] = json!(from);
+        }
     }
     let mut effects = vec![
         fx(
@@ -1019,7 +1039,7 @@ pub fn move_clip_pinned(
     // captions/markers/duck-windows right by the clip's duration at at_ms, the
     // same machinery edit.insert{ripple:true} uses.
     if ripple {
-        ripple_open_gap_at(project, to_track, at_ms, dur, &mut effects);
+        ripple_open_gap_at(project, to_track, at_ms, dur, &mut effects, kept_tracks);
     }
     // Drop any trailing gap the move left dangling (the vacated far slot when a
     // clip is moved right then back). A trailing gap is pure black tail that inflates
@@ -1070,6 +1090,7 @@ pub fn insert(
         ripple,
         None,
         None,
+        &[],
     )
 }
 
@@ -1090,6 +1111,7 @@ pub fn insert_pinned(
     ripple: bool,
     pinned_clip: Option<&str>,
     pinned_split: Option<&str>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     let a = project.assets.get(asset).ok_or_else(|| {
         CutError::new(
@@ -1161,8 +1183,11 @@ pub fn insert_pinned(
     // record it as `split_clip` so replay/skip-replay can pin it (rebase.rs).
     let split_clip = splice_into_track(project, track, at_ms, clip, pinned_split)?;
     let mut detail = json!({"added_clip": id, "added_ms": [at_ms, at_ms + d], "src_range_ms": [s_in, s_out], "ripple": ripple});
-    if let Some(sc) = &split_clip {
+    if let Some((from, sc)) = split_clip {
         detail["split_clip"] = json!(sc);
+        if !kept_tracks.is_empty() || !project.sync_links.is_empty() {
+            detail["split_from"] = json!(from);
+        }
     }
     let mut effects = vec![fx(Some(track), detail)];
     // Target track's duck windows follow its own shifted content in BOTH
@@ -1181,7 +1206,7 @@ pub fn insert_pinned(
         }
     }
     if ripple {
-        ripple_open_gap_at(project, &target_id, at_ms, d, &mut effects);
+        ripple_open_gap_at(project, &target_id, at_ms, d, &mut effects, kept_tracks);
     }
     Ok(effects)
 }
@@ -1201,8 +1226,9 @@ fn ripple_open_gap_at(
     at_ms: u64,
     d: u64,
     effects: &mut Vec<OpEffect>,
+    kept_tracks: &[String],
 ) {
-    ripple_open_gap_at_excluding(project, &[exclude_track], at_ms, d, effects);
+    ripple_open_gap_at_excluding(project, &[exclude_track], at_ms, d, effects, kept_tracks);
 }
 
 /// Multi-track form used by one logical linked A/V move. Both destination
@@ -1215,6 +1241,7 @@ pub(crate) fn ripple_open_gap_at_excluding(
     at_ms: u64,
     d: u64,
     effects: &mut Vec<OpEffect>,
+    kept_tracks: &[String],
 ) {
     // Gap-insert into every OTHER cumulative (video/audio) track that has
     // content at/after the point; remap its gain windows with it.
@@ -1223,16 +1250,21 @@ pub(crate) fn ripple_open_gap_at_excluding(
         .iter()
         .filter(|t| {
             !exclude_tracks.contains(&t.id.as_str())
+                && !kept_tracks.contains(&t.id)
                 && matches!(t.kind, TrackKind::Video | TrackKind::Audio)
                 && t.duration_ms() > at_ms // nothing after the point ⇒ nothing to shift
         })
         .map(|t| t.id.clone())
         .collect();
     for sid in sibling_ids {
-        // splice_into_track only fails on a missing track; sid was just listed.
-        // Splicing a GAP never mints a clip id (gaps carry none), so there is
-        // nothing to pin here — pass None and ignore the (always-None) result.
-        let _ = splice_into_track(project, &sid, at_ms, Clip::Gap(GapClip::new(d)), None);
+        let split = splice_into_track(project, &sid, at_ms, Clip::Gap(GapClip::new(d)), None);
+        let mut detail = json!({"rippled_gap_ms": [at_ms, at_ms + d]});
+        if let Ok(Some((from, right))) = split {
+            if !kept_tracks.is_empty() || !project.sync_links.is_empty() {
+                detail["split_from"] = json!(from);
+                detail["split_right"] = json!(right);
+            }
+        }
         let t = project.track_mut(&sid).expect("sibling listed above");
         for w in &mut t.gain_windows {
             w.range_ms = [
@@ -1240,10 +1272,7 @@ pub(crate) fn ripple_open_gap_at_excluding(
                 insert_map(w.range_ms[1], at_ms, d),
             ];
         }
-        effects.push(fx(
-            Some(&sid),
-            json!({"rippled_gap_ms": [at_ms, at_ms + d]}),
-        ));
+        effects.push(fx(Some(&sid), detail));
     }
     // Caption ranges are ABSOLUTE: remap both edges. A caption spanning the
     // point stretches over the inserted content (edge-wise mapping — the same
@@ -1251,7 +1280,7 @@ pub(crate) fn ripple_open_gap_at_excluding(
     for t in project
         .tracks
         .iter_mut()
-        .filter(|t| t.kind == TrackKind::Caption)
+        .filter(|t| t.kind == TrackKind::Caption && !kept_tracks.contains(&t.id))
     {
         let mut shifted = 0u64;
         for c in &mut t.clips {
@@ -1302,7 +1331,7 @@ fn splice_into_track(
     at_ms: u64,
     clip: Clip,
     pinned_split: Option<&str>,
-) -> Result<Option<String>, CutError> {
+) -> Result<Option<(String, String)>, CutError> {
     // Reserve a split id that can't collide with the incoming clip's id
     // (the incoming clip may not be in the project yet, e.g. during move).
     let incoming_n = clip
@@ -1390,10 +1419,11 @@ fn splice_into_track(
                         grade_windows: c.grade_windows.clone(),
                         markers: c.markers.clone(),
                     };
+                    let from = c.id.clone();
                     c.src_out_ms = c.src_in_ms + src_off;
                     c.fade = left_fade;
                     t.clips.insert(i + 1, Clip::Media(right));
-                    Some(split_id.clone())
+                    Some((from, split_id.clone()))
                 }
                 Clip::Gap(g) => {
                     let right = GapClip::new(g.duration_ms - off);
@@ -1443,7 +1473,7 @@ pub fn duplicate(
     clip_id: &str,
     ripple: bool,
 ) -> Result<Vec<OpEffect>, CutError> {
-    duplicate_pinned(project, clip_id, ripple, None)
+    duplicate_pinned(project, clip_id, ripple, None, &[])
 }
 
 /// Id-pinning variant of [`duplicate`]. `pinned_clip` forces the cloned clip id
@@ -1458,6 +1488,7 @@ pub fn duplicate_pinned(
     clip_id: &str,
     ripple: bool,
     pinned_clip: Option<&str>,
+    kept_tracks: &[String],
 ) -> Result<Vec<OpEffect>, CutError> {
     // Allocate the clone id BEFORE the &mut borrow (positional alloc scans the
     // whole project). Replay pins the recorded id.
@@ -1554,7 +1585,7 @@ pub fn duplicate_pinned(
         }
     }
     if ripple {
-        ripple_open_gap_at(project, &track_id, at_ms, d, &mut effects);
+        ripple_open_gap_at(project, &track_id, at_ms, d, &mut effects, kept_tracks);
     }
     Ok(effects)
 }

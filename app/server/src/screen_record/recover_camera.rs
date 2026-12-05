@@ -11,9 +11,13 @@ use record_recovery::{
     list_unsealed_camera_files, verify_media, CameraRecoveryCache, CameraRecoveryCacheEntry,
     ManifestError, UnsealedCameraFile, CAMERA_RECOVERY_CACHE_FILE, CAMERA_RECOVERY_CACHE_SCHEMA,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::recovery::private_output::{publish, RunDir};
+
+#[path = "camera_join_recovery.rs"]
+mod camera_join_recovery;
+pub(crate) use camera_join_recovery::prepare_for_recover;
 
 pub(crate) const RECOVERED_CAMERA_TRACK: &str = "v_camera_recovered";
 pub(crate) const CAMERA_RECOVERED_FILE: &str = "camera.recovered.mp4";
@@ -35,6 +39,10 @@ enum VerifyOutcome {
 fn camera_path(capture_dir: &Path, name: &str) -> PathBuf {
     if name == "camera" {
         capture_dir.join("camera")
+    } else if name == ".camera-staging" {
+        capture_dir.join(".camera-staging")
+    } else if let Some(leaf) = name.strip_prefix(".camera-staging/") {
+        capture_dir.join(".camera-staging").join(leaf)
     } else {
         capture_dir.join("camera").join(name)
     }
@@ -66,37 +74,54 @@ fn verify_and_extract(
     capture_dir: &Path,
     entry: &UnsealedCameraFile,
     publish_dest: Option<&Path>,
+    preserve_valid_prefix: bool,
 ) -> Result<VerifyOutcome, CutError> {
     if !entry.readable || entry.usable_bytes == 0 {
         return Ok(VerifyOutcome::Unreadable);
     }
     let src_path = camera_path(capture_dir, &entry.name);
+    let parent = src_path.parent().unwrap_or(capture_dir);
+    if !record_recovery::is_plain_dir(parent).unwrap_or(false) {
+        return Ok(VerifyOutcome::Unreadable);
+    }
     let Ok(mut src) = cut_core::store::open_plain_file(&src_path) else {
         return Ok(VerifyOutcome::Unreadable);
     };
-    let run = RunDir::create(capture_dir).map_err(|error| {
+    let bytes = src.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if entry.usable_bytes > bytes
+        || (preserve_valid_prefix && bytes > record_recovery::MAX_CAMERA_RUN_BYTES)
+    {
+        return Ok(VerifyOutcome::Unreadable);
+    }
+    let run = RunDir::create(capture_dir).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "the recording folder cannot be written",
-            error.to_string(),
+            "The recording folder could not be written.",
         )
         .with_suggested_action("check that the project folder is writable, then recover again")
     })?;
     let prefix_path = run.file("camera-prefix.mp4");
     {
-        let mut out = File::create(&prefix_path).map_err(|error| {
+        let mut out = File::create(&prefix_path).map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not stage the camera recording for verification",
-                error.to_string(),
+                "The camera recording could not be staged for verification.",
+            )
+            .with_suggested_action(
+                "check that the project folder is writable and has free space, then recover again",
             )
         })?;
         let copied =
-            std::io::copy(&mut (&mut src).take(entry.usable_bytes), &mut out).map_err(|error| {
+            std::io::copy(&mut (&mut src).take(entry.usable_bytes), &mut out).map_err(|_| {
                 CutError::new(
                     error_codes::IO,
                     "could not read the unsealed camera recording",
-                    error.to_string(),
+                    "The unsealed camera recording could not be read.",
+                )
+                .with_suggested_action(
+                    "keep the recording folder, check that its camera file is readable, then recover again",
                 )
             })?;
         if copied == 0 {
@@ -104,28 +129,46 @@ fn verify_and_extract(
         }
         let _ = out.flush();
     }
-    let remuxed_path = run.file("camera-verified.mp4");
-    match run_ffmpeg_remux(&prefix_path, &remuxed_path) {
-        Ok(true) => {}
-        Ok(false) => return Ok(VerifyOutcome::Unreadable),
-        Err(outcome) => return Ok(outcome),
-    }
+    super::align_ffmpeg_env();
     let ffmpeg = cut_media::toolpath::ffmpeg();
     let ffprobe = cut_media::toolpath::ffprobe();
-    match verify_media(
-        &ffmpeg.to_string_lossy(),
-        &ffprobe.to_string_lossy(),
-        &remuxed_path,
-    ) {
-        Ok(facts) if facts.duration_ms > 0 && facts.decoded_video_frames > 0 => {}
-        Ok(_) => return Ok(VerifyOutcome::Unreadable),
-        Err(ManifestError::Invalid(msg)) if msg.contains("playable video contract") => {
-            return Ok(VerifyOutcome::Unreadable);
+    // Numbered runs may carry native edit lists that trim presentation without
+    // removing encoded tail packets. A remux can change that contract before
+    // the joiner applies its explicit duration, so keep a playable prefix as-is.
+    let prefix_playable = preserve_valid_prefix
+        && matches!(
+            verify_media(
+                &ffmpeg.to_string_lossy(),
+                &ffprobe.to_string_lossy(),
+                &prefix_path,
+            ),
+            Ok(facts) if facts.duration_ms > 0 && facts.decoded_video_frames > 0
+        );
+    let verified_path = if prefix_playable {
+        prefix_path
+    } else {
+        let remuxed_path = run.file("camera-verified.mp4");
+        match run_ffmpeg_remux(&prefix_path, &remuxed_path) {
+            Ok(true) => {}
+            Ok(false) => return Ok(VerifyOutcome::Unreadable),
+            Err(outcome) => return Ok(outcome),
         }
-        Err(_) => return Ok(VerifyOutcome::ToolUnavailable),
-    }
+        match verify_media(
+            &ffmpeg.to_string_lossy(),
+            &ffprobe.to_string_lossy(),
+            &remuxed_path,
+        ) {
+            Ok(facts) if facts.duration_ms > 0 && facts.decoded_video_frames > 0 => {}
+            Ok(_) => return Ok(VerifyOutcome::Unreadable),
+            Err(ManifestError::Invalid(msg)) if msg.contains("playable video contract") => {
+                return Ok(VerifyOutcome::Unreadable);
+            }
+            Err(_) => return Ok(VerifyOutcome::ToolUnavailable),
+        }
+        remuxed_path
+    };
     if let Some(dest) = publish_dest {
-        publish(&remuxed_path, dest).map_err(|refused| {
+        publish(&verified_path, dest).map_err(|refused| {
             CutError::new(
                 error_codes::CONFLICT,
                 "recovery refused: the recovered camera file could not be saved by its name",
@@ -142,8 +185,34 @@ fn verify_and_extract(
 /// Probe unsealed camera files after a failed Stop and cache verified decode
 /// readability so process-free `recovery_status` and `pending` reflect it.
 pub(crate) fn cache_unsealed_camera_probe(capture_dir: &Path) {
+    if super::paused_take_guard::check(capture_dir).is_err() {
+        return;
+    }
     let entries = list_unsealed_camera_files(capture_dir);
     if entries.is_empty() {
+        return;
+    }
+    let numbered_runs = entries.iter().any(|entry| {
+        record_recovery::camera_run_leaf(&entry.name)
+            .and_then(record_recovery::camera_run_index)
+            .is_some_and(|(_, index)| index > 0)
+    });
+    // Cache probing must obey the same limits before copying any run bytes.
+    let bounded = entries.iter().try_fold(0u64, |total, entry| {
+        if record_recovery::camera_run_leaf(&entry.name).is_none() {
+            return Some(total);
+        }
+        let bytes = fs::symlink_metadata(camera_path(capture_dir, &entry.name))
+            .ok()?
+            .len();
+        if bytes > record_recovery::MAX_CAMERA_RUN_BYTES {
+            return None;
+        }
+        total
+            .checked_add(bytes)
+            .filter(|sum| *sum <= record_recovery::MAX_CAMERA_TOTAL_BYTES)
+    });
+    if bounded.is_none() {
         return;
     }
     let mut cached = Vec::new();
@@ -153,7 +222,9 @@ pub(crate) fn cache_unsealed_camera_probe(capture_dir: &Path) {
         let readable = if !entry.readable {
             false
         } else {
-            match verify_and_extract(capture_dir, &entry, None) {
+            let preserve_prefix = record_recovery::camera_run_leaf(&entry.name).is_some()
+                && (numbered_runs || entry.name.starts_with(".camera-staging/"));
+            match verify_and_extract(capture_dir, &entry, None, preserve_prefix) {
                 Ok(VerifyOutcome::Playable) => true,
                 Ok(VerifyOutcome::Unreadable) => false,
                 Ok(VerifyOutcome::ToolUnavailable) | Err(_) => continue,
@@ -179,86 +250,59 @@ pub(crate) fn cache_unsealed_camera_probe(capture_dir: &Path) {
     }
 }
 
-pub(crate) fn prepare_for_recover(capture_dir: &Path) -> Result<CameraRecoveryReport, CutError> {
-    let entries = list_unsealed_camera_files(capture_dir);
-    let mut report = CameraRecoveryReport::default();
-    let mut recovered_index = 0usize;
-    for entry in entries {
-        let original = camera_path(capture_dir, &entry.name);
-        if !entry.readable {
-            report.files.push(json!({
-                "name": entry.name,
-                "kind": "unreadable",
-                "recovered": false,
-                "path": original.display().to_string(),
-            }));
-            report.unreadable.push((entry.name, original));
-            continue;
-        }
-        recovered_index += 1;
-        let dest_name = if recovered_index == 1 {
-            CAMERA_RECOVERED_FILE.to_string()
-        } else {
-            format!("camera.recovered-{recovered_index}.mp4")
-        };
-        let dest_path = capture_dir.join(&dest_name);
-        match verify_and_extract(capture_dir, &entry, Some(&dest_path))? {
-            VerifyOutcome::Playable => {
-                report.files.push(json!({
-                    "name": entry.name,
-                    "kind": "camera (not finalized)",
-                    "recovered": true,
-                    "path": dest_path.display().to_string(),
-                }));
-                report.recovered_takes.push((entry.name, dest_path));
-            }
-            VerifyOutcome::Unreadable => {
-                report.files.push(json!({
-                    "name": entry.name,
-                    "kind": "unreadable",
-                    "recovered": false,
-                    "path": original.display().to_string(),
-                }));
-                report.unreadable.push((entry.name, original));
-            }
-            VerifyOutcome::ToolUnavailable => {
-                return Err(CutError::new(
-                    error_codes::FFMPEG,
-                    "video tools are unavailable to verify the camera recording",
-                    format!(
-                        "ffmpeg or ffprobe could not verify {} before recovery",
-                        original.display()
-                    ),
-                )
-                .with_suggested_action(
-                    "Install or configure FFmpeg and ffprobe, then call screen_record.recover again.",
-                ));
-            }
-        }
+pub(crate) const UNREADABLE_CAMERA: &str =
+    "An unreadable camera file was kept in the recording folder.";
+
+/// Older recovery removed the pending note after placing the take. An
+/// ordinary camera original can still be found beside that completed edit.
+pub(super) fn kept_after_legacy_recovery(
+    capture_dir: &Path,
+    camera_files: Option<&[UnsealedCameraFile]>,
+) -> bool {
+    use cut_core::store::{plain_file_state, read_bounded_cache, BoundedCacheRead, PlainFileState};
+
+    let BoundedCacheRead::Bytes(bytes) =
+        read_bounded_cache(&capture_dir.join(super::recover_take::ADDED_MARKER), 1024)
+    else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    if !marker["added_unix_ms"].is_u64()
+        || marker.get("camera_checked").is_some()
+        || plain_file_state(&capture_dir.join(super::pending_recordings::NOTHING_RECORDED_MARKER))
+            != PlainFileState::Missing
+        || plain_file_state(&capture_dir.join(CAMERA_RECOVERED_FILE)) != PlainFileState::Missing
+    {
+        return false;
     }
-    Ok(report)
+    let camera_dir = capture_dir.join("camera");
+    if !record_recovery::is_plain_dir(&camera_dir).unwrap_or(false) {
+        return false;
+    }
+    let has_original = |files: &[UnsealedCameraFile]| {
+        files.iter().any(|file| {
+            file.name != "camera"
+                && !file.name.contains(['/', '\\'])
+                && plain_file_state(&camera_dir.join(&file.name)) == PlainFileState::Plain
+        })
+    };
+    camera_files.map_or_else(
+        || has_original(&list_unsealed_camera_files(capture_dir)),
+        has_original,
+    )
 }
 
-pub(crate) fn pending_camera_notice(capture_dir: &Path, files: &[UnsealedCameraFile]) -> String {
+pub(crate) fn pending_camera_notice(files: &[UnsealedCameraFile]) -> String {
     let mut parts = Vec::new();
-    let readable: Vec<&str> = files
-        .iter()
-        .filter(|file| file.readable)
-        .map(|file| file.name.as_str())
-        .collect();
-    if !readable.is_empty() {
-        parts.push(format!(
-            "Kept for recovery, camera (not finalized): {}. Recover verifies it before adding it.",
-            readable.join(", ")
-        ));
+    if files.iter().any(|file| file.readable) {
+        parts.push(
+            "Kept for recovery, camera (not finalized). Recover verifies it before adding it.",
+        );
     }
-    for file in files.iter().filter(|file| !file.readable) {
-        let place = camera_path(capture_dir, &file.name);
-        parts.push(format!(
-            "Unreadable camera file {} was kept at {} and cannot be added to the timeline.",
-            file.name,
-            super::strip_verbatim_prefix(&place).display()
-        ));
+    if files.iter().any(|file| !file.readable) {
+        parts.push(UNREADABLE_CAMERA);
     }
     parts.join(" ")
 }
@@ -266,36 +310,25 @@ pub(crate) fn pending_camera_notice(capture_dir: &Path, files: &[UnsealedCameraF
 pub(crate) fn recover_camera_notice(report: &CameraRecoveryReport) -> String {
     let mut parts = Vec::new();
     if !report.recovered_takes.is_empty() {
-        let names: Vec<&str> = report
-            .recovered_takes
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        parts.push(format!(
-            "Includes camera (not finalized): {}.",
-            names.join(", ")
-        ));
+        parts.push("Includes camera (not finalized).");
     }
-    for (name, place) in &report.unreadable {
-        parts.push(format!(
-            "Camera file {} could not be read and was kept at {} (not added to the timeline).",
-            name,
-            super::strip_verbatim_prefix(place).display()
-        ));
+    if !report.unreadable.is_empty() {
+        parts.push(UNREADABLE_CAMERA);
+    }
+    if report
+        .recovered_takes
+        .iter()
+        .any(|(name, _)| name.contains(".camera-staging/"))
+    {
+        parts.push("The recovered camera clip starts at the beginning; its timing against the screen is not verified.");
     }
     parts.join(" ")
 }
 
-pub(crate) fn unreadable_camera_detail(unreadable: &[(String, PathBuf)]) -> String {
-    unreadable
-        .iter()
-        .map(|(name, place)| {
-            format!(
-                "unreadable camera file {} was kept at {}",
-                name,
-                super::strip_verbatim_prefix(place).display()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
+pub(crate) fn unreadable_camera_detail(unreadable: &[(String, PathBuf)]) -> &'static str {
+    if unreadable.is_empty() {
+        ""
+    } else {
+        UNREADABLE_CAMERA
+    }
 }

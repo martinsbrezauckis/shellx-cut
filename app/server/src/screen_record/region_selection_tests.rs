@@ -85,6 +85,23 @@ fn consume_is_single_use_and_preserves_the_exact_private_value() {
 }
 
 #[test]
+fn numeric_edit_can_inspect_a_pending_selection_without_using_its_start_right() {
+    let origin = Instant::now();
+    let mut entries = registry(2);
+    let ticket = entries
+        .issue_at_with_random(selection("monitor:exact-a"), origin, fill(21))
+        .unwrap();
+    assert_eq!(
+        entries.peek(ticket.as_str()).unwrap().crop().native_parts(),
+        (20, 40, 200, 100, 1920, 1080)
+    );
+    assert_eq!(entries.active_len(), 1);
+    let consumed = entries.consume(ticket.as_str(), |_| true).unwrap();
+    assert_eq!(consumed.monitor_identity().as_str(), "monitor:exact-a");
+    assert!(entries.peek(ticket.as_str()).is_err());
+}
+
+#[test]
 fn malformed_unknown_and_replaced_monitor_are_distinct_and_never_fallback() {
     let origin = Instant::now();
     let mut entries = registry(2);
@@ -240,13 +257,23 @@ fn macos_visual_picker_contract_keeps_native_display_selection_private_and_keybo
     // This host-independent contract locks the macOS-only Objective-C++ seam
     // without pretending a Linux test runner can exercise AppKit. The installed
     // Mac target still needs a real foreground visual-selection qualification.
-    let picker = include_str!("macos_region_picker.mm");
+    let picker = [
+        include_str!("macos_region_picker.mm"),
+        include_str!("macos_region_picker_view.h"),
+    ]
+    .join("\n");
     for required in [
         "sxc_macos_region_picker_present",
-        "NSPointInRect(point, screen.frame)",
-        "convertRectToBacking:_selectedScreen.frame",
-        "convertRectToBacking:_selection",
-        "parentHeight - (selectedMaxY - parentMinY)",
+        "NSRect frame = screen.frame;",
+        "point.x >= NSMinX(frame) && point.x < NSMaxX(frame)",
+        "&& point.y > NSMinY(frame) && point.y <= NSMaxY(frame)) return screen;",
+        "_selectedScreenFrame = screen.frame;",
+        "NSRect parent = [_selectedScreen convertRectToBacking:_selectedScreenFrame];",
+        "NSRect selected = [_selectedScreen convertRectToBacking:proposed];",
+        "_parentHeight - (NSMaxY(selected) - NSMinY(parent))",
+        "_parentHeight - (NSMinY(selected) - NSMinY(parent))",
+        "_selection = [self alignedSelectionRect];",
+        "*_result = _crop;",
         "NSEventModifierFlagShift",
         "keyCode == 53",
         "keyCode == 36 || keyCode == 76",
@@ -275,7 +302,11 @@ fn windows_visual_picker_contract_owns_one_physical_display_and_refuses_focus_or
     // the native seam stays private and fail-closed on a Linux coordinator;
     // an installed Windows desktop must still qualify actual overlay, WGC crop,
     // mixed-DPI, display-change, and capture/input behavior before exposure.
-    let picker = include_str!("windows_region_picker.cpp");
+    let picker = [
+        include_str!("windows_region_picker.cpp"),
+        include_str!("windows_region_picker_events.h"),
+    ]
+    .join("\n");
     for required in [
         "sxc_windows_region_picker_present",
         "GetForegroundWindow",
@@ -296,8 +327,8 @@ fn windows_visual_picker_contract_owns_one_physical_display_and_refuses_focus_or
         "SXCWindowsNativePickerRefused",
         "sxc_windows_topology_snapshot_for_monitor",
         "sxc_windows_region_picker_selection_is_current",
-        "left = static_cast<uint32_t>(left)",
-        "width = static_cast<uint32_t>(right - left)",
+        "output->left = static_cast<uint32_t>(crop.left)",
+        "output->width = static_cast<uint32_t>(crop.right - crop.left)",
     ] {
         assert!(
             picker.contains(required),
@@ -316,7 +347,7 @@ fn windows_visual_picker_contract_owns_one_physical_display_and_refuses_focus_or
         "QueryDisplayConfig",
         "DisplayConfigGetDeviceInfo",
         "BCRYPT_SHA256_ALGORITHM",
-        "shellx-cut-windows-topology-v1",
+        "shellx-cut-windows-topology-v2",
         "source_gdi == selected",
         "target_path",
         "sxc_windows_topology_snapshot_for_gdi",

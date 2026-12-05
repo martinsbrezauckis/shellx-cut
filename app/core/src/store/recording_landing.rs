@@ -85,7 +85,7 @@ impl RecordingLanding {
     /// Apply one core edit verb, or the take link, to the staged project and
     /// record it for the single history step. Locked tracks refuse here with
     /// the same answer a separate edit gives.
-    pub fn apply(&mut self, verb: &str, args: Value) -> Result<Vec<OpEffect>, CutError> {
+    pub fn apply(&mut self, verb: &str, mut args: Value) -> Result<Vec<OpEffect>, CutError> {
         if !LANDING_STEP_VERBS.contains(&verb) || self.steps.len() >= MAX_LANDING_STEPS {
             return Err(CutError::new(
                 codes::INVALID_ARGS,
@@ -103,7 +103,7 @@ impl RecordingLanding {
             crate::recording::apply(&mut self.next, verb, &args)?;
             Vec::new()
         } else {
-            apply_edit_verb(&mut self.next, verb, &args)?
+            apply_live_edit(&mut self.next, verb, &mut args)?
         };
         self.effects.extend(effects.iter().cloned());
         self.steps.push(InverseOp {

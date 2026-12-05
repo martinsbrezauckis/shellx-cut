@@ -99,6 +99,7 @@ fn planted_segment_windows_are_not_reused() {
     project.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: src.display().to_string(),
             hash: "sha256:test".into(),
             probe: Some(serde_json::to_value(cut_media::probe(&src).unwrap()).unwrap()),

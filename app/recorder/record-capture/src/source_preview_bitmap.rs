@@ -1,4 +1,4 @@
-//! Bounded in-memory BGRA to BMP conversion for native preview callbacks.
+//! Bounded in-memory BMP conversion for native preview callbacks.
 
 use record_core::{error_codes, RecordError, Result};
 
@@ -25,7 +25,10 @@ pub(crate) enum SourcePreviewPixelFormat {
     Bgra,
     #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
     Rgbx,
-    #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+    #[cfg(any(
+        all(windows, feature = "capture-windows"),
+        all(target_os = "linux", feature = "capture-linux")
+    ))]
     Rgba,
     #[cfg(all(target_os = "linux", feature = "capture-linux"))]
     Rgb,
@@ -195,14 +198,17 @@ fn native_bmp_with_pixel_limit(
 }
 
 impl SourcePreviewPixelFormat {
-    const fn bytes_per_pixel(self) -> usize {
+    pub(crate) const fn bytes_per_pixel(self) -> usize {
         match self {
             #[cfg(all(target_os = "linux", feature = "capture-linux"))]
             Self::Rgb | Self::Bgr => 3,
             Self::Bgra => 4,
             #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
             Self::Bgrx | Self::Rgbx => 4,
-            #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+            #[cfg(any(
+                all(windows, feature = "capture-windows"),
+                all(target_os = "linux", feature = "capture-linux")
+            ))]
             Self::Rgba => 4,
         }
     }
@@ -214,7 +220,10 @@ impl SourcePreviewPixelFormat {
             Self::Bgra => [source[0], source[1], source[2], source[3]],
             #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
             Self::Rgbx => [source[2], source[1], source[0], 255],
-            #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+            #[cfg(any(
+                all(windows, feature = "capture-windows"),
+                all(target_os = "linux", feature = "capture-linux")
+            ))]
             Self::Rgba => [source[2], source[1], source[0], source[3]],
             #[cfg(all(target_os = "linux", feature = "capture-linux"))]
             Self::Rgb => [source[2], source[1], source[0], 255],

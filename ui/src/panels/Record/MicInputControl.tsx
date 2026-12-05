@@ -33,6 +33,7 @@ interface Props {
   disabled?: boolean
   /** Why the settings cannot change now (from the page, `recordLockOf`). */
   lock?: RecordLock | null
+  pausedChoice?: { value?: string; onChange: (value: string) => void }
   onStopRecording?: () => void
   /** Opens the system's microphone privacy page (default: the shell's own route; a test passes its own). */
   onOpenPrivacySettings?: () => Promise<PermissionSettingsReply>
@@ -90,11 +91,12 @@ function MicTestButton({ sound, testing, onTest }: { sound: GreyConditions; test
   )
 }
 
-function MicChoice({ sound, selection, microphones, onChoose }: {
+function MicChoice({ sound, selection, microphones, onChoose, draftValue }: {
   sound: GreyConditions
   selection: MicrophoneSelection
   microphones: PublicMicrophone[]
   onChoose: (value: string) => void
+  draftValue?: string
 }) {
   const choice = useControl('record-microphone-choice', sound)
   return (
@@ -104,7 +106,7 @@ function MicChoice({ sound, selection, microphones, onChoose }: {
         inline
         size="sm"
         fit="widest"
-        value={selection.mode === 'selected' ? '__selected__' : 'system_default'}
+        value={draftValue ?? (selection.mode === 'selected' ? '__selected__' : 'system_default')}
         options={[
           { value: 'system_default', label: 'System Default' },
           ...(selection.mode === 'selected' ? [{ value: '__selected__', label: selection.label ?? 'Selected microphone unavailable' }] : []),
@@ -120,7 +122,7 @@ function MicChoice({ sound, selection, microphones, onChoose }: {
 }
 
 /** Public Record control: tokens + sanitized labels only, never native identity. */
-export function MicInputControl({ audio, disabled = false, lock, onStopRecording, onOpenPrivacySettings = () => openPermissionSettings('microphone'), otherTestRunning = false, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
+export function MicInputControl({ audio, disabled = false, lock, pausedChoice, onStopRecording, onOpenPrivacySettings = () => openPermissionSettings('microphone'), otherTestRunning = false, idle, refreshSequence, onAudioChange, onTestingChange }: Props) {
   const [state, setState] = useState<TestState>({ kind: 'idle' })
   const [microphones, setMicrophones] = useState<PublicMicrophone[]>([])
   const [selection, setSelection] = useState<MicrophoneSelection>({ mode: 'system_default', status: 'ready' })
@@ -187,10 +189,10 @@ export function MicInputControl({ audio, disabled = false, lock, onStopRecording
       requestId.current += 1
       setState({ kind: 'idle' })
       onTestingChange(false)
-    } else if (turnedOn) {
+    } else if (turnedOn && !pausedChoice) {
       void testMicrophone()
     }
-  }, [audio, onTestingChange, testMicrophone])
+  }, [audio, onTestingChange, pausedChoice, testMicrophone])
 
   useEffect(() => {
     if (!idle || !navigator.mediaDevices?.addEventListener) return
@@ -234,6 +236,7 @@ export function MicInputControl({ audio, disabled = false, lock, onStopRecording
   const legacyBusy = disabled && !testing
   const config = configLockConditions(lock, legacyBusy)
   const sound = soundLockConditions(lock, otherTestRunning, legacyBusy)
+  const testConditions = pausedChoice ? soundLockConditions('recording', otherTestRunning) : sound
 
   return (
     <div className="rec__mic-input" data-cut-rec-mic-input={statusKind}>
@@ -244,9 +247,12 @@ export function MicInputControl({ audio, disabled = false, lock, onStopRecording
       {audio && (
         <div className="rec__mic-input-detail">
           <div className="rec__mic-input-head">
-            <MicTestButton sound={sound} testing={testing} onTest={() => void testMicrophone()} />
+            <MicTestButton sound={testConditions} testing={testing} onTest={() => void testMicrophone()} />
             <Availability rule="record.microphone-choice" replacement={<span className="rec__mic-input-device">System default microphone</span>}>
-            <MicChoice sound={sound} selection={selection} microphones={microphones} onChoose={(value) => void changeSelection(value)} />
+            <MicChoice sound={sound} selection={selection} microphones={microphones} draftValue={pausedChoice?.value} onChoose={(value) => {
+              if (pausedChoice) pausedChoice.onChange(value)
+              else void changeSelection(value)
+            }} />
             </Availability>
           </div>
           <div data-cut-rec-mic-meter={typeof peak === 'number' ? 'measured' : 'none'}>

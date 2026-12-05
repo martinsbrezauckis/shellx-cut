@@ -8,6 +8,7 @@ import { activeBaseAssetId } from './model'
 import { assetMediaKind } from '../Assets/mediaReadiness'
 import { overlayBoxStyle, type OverlayLayer } from './composite'
 import { Hint } from '../../components/Hint'
+import { activeChangedAudioAsset, changedTimelineMedia } from './changedMediaAudio'
 import './previewFrameError.css'
 
 export function usePreviewOfflineMedia(
@@ -21,15 +22,22 @@ export function usePreviewOfflineMedia(
     // it again before the next exact frame (or says, on the picture, why it
     // cannot), so the stage stays live and asks for that frame.
     const offline = new Set([...media.offlineAssetIds].filter((id) => !isDrawnTitle(project, id)))
+    const changed = new Set(media.changedAssetIds)
+    const unavailable = new Set([...offline, ...changed])
+    const view = (assetId: string | null | undefined) => {
+      const asset = offlineAssetView(project, unavailable, assetId)
+      return asset ? { ...asset, changed: changed.has(asset.id) && !offline.has(asset.id) } : null
+    }
     return {
-      baseOffline: offlineAssetView(project, offline, activeBaseAssetId(project, playheadMs)),
-      onlineOverlays: overlays.filter((overlay) => !offline.has(overlay.assetId)),
+      unavailableOnStage: view(activeBaseAssetId(project, playheadMs)) ?? view(activeChangedAudioAsset(project, playheadMs, changed)),
+      changedInEdit: changedTimelineMedia(project, changed),
+      onlineOverlays: overlays.filter((overlay) => !unavailable.has(overlay.assetId)),
       offlineOverlays: overlays.flatMap((overlay) => {
-        const asset = offlineAssetView(project, offline, overlay.assetId)
+        const asset = view(overlay.assetId)
         return asset ? [{ overlay, asset }] : []
       }),
     }
-  }, [media.offlineAssetIds, overlays, playheadMs, project])
+  }, [media.changedAssetIds, media.offlineAssetIds, overlays, playheadMs, project])
   return { ...media, ...resolved }
 }
 
@@ -44,26 +52,30 @@ export function PreviewOfflineAsset({
   overlay = false,
   style,
   onRelink,
+  onUseNew,
 }: {
   asset: OfflineAssetView
   relinking: boolean
   overlay?: boolean
   style?: CSSProperties
   onRelink: (assetId: string) => Promise<boolean>
+  onUseNew?: (assetId: string) => void
 }) {
   return (
     <div
-      className={`pv-offline${overlay ? ' pv-offline--overlay' : ''}`}
-      data-cut-preview-offline={asset.id}
+      className={`pv-offline ds-on-media${overlay ? ' pv-offline--overlay' : ''}${asset.changed ? ' pv-offline--changed' : ''}`}
+      data-cut-preview-offline={asset.changed ? undefined : asset.id}
+      data-cut-preview-changed={asset.changed ? asset.id : undefined}
       data-cut-preview-offline-kind={overlay ? 'overlay' : 'base'}
       style={style}
       role="status"
     >
       <Icon name="warning" size={overlay ? 16 : 20} />
       <span className="pv-offline__copy">
-        <strong>{overlay ? 'Overlay source cannot be read' : 'Source file cannot be read'}</strong>
-        <Hint describe={false} tip={asset.label}>{asset.label}</Hint>
+        <strong>{asset.changed ? overlay ? 'Overlay source changed on disk' : 'Source file changed on disk' : overlay ? 'Overlay source cannot be read' : 'Source file cannot be read'}</strong>
+        <Hint describe={false} tip={asset.label}>{asset.changed ? `${asset.label} changed since it was added to this project.` : asset.label}</Hint>
       </span>
+      {asset.changed && onUseNew && <Button size="sm" variant="secondary" data-cut-action="use-new-file" data-cut-preview-use-new={asset.id} onClick={() => onUseNew(asset.id)}>Use the new file</Button>}
       <Button
         size="sm"
         className="pv-offline__relink"
@@ -84,22 +96,24 @@ export function PreviewOfflineStage({
   asset,
   relinking,
   onRelink,
+  onUseNew,
 }: {
   stageRef: Ref<HTMLDivElement>
   stageBox: { w: number; h: number }
   asset: OfflineAssetView
   relinking: boolean
   onRelink: (assetId: string) => Promise<boolean>
+  onUseNew?: (assetId: string) => void
 }) {
   return (
     <div
       ref={stageRef}
       className="pv-stage"
       data-cut-stage
-      data-cut-preview-surface="offline"
+      data-cut-preview-surface={asset.changed ? 'changed' : 'offline'}
       style={{ width: stageBox.w || undefined, height: stageBox.h || undefined }}
     >
-      <PreviewOfflineAsset asset={asset} relinking={relinking} onRelink={onRelink} />
+      <PreviewOfflineAsset asset={asset} relinking={relinking} onRelink={onRelink} onUseNew={onUseNew} />
     </div>
   )
 }
@@ -108,10 +122,12 @@ export function PreviewOfflineOverlays({
   entries,
   relinkingAssetId,
   onRelink,
+  onUseNew,
 }: {
   entries: Array<{ overlay: OverlayLayer; asset: OfflineAssetView }>
   relinkingAssetId: string | null
   onRelink: (assetId: string) => Promise<boolean>
+  onUseNew?: (assetId: string) => void
 }) {
   return entries.map(({ overlay, asset }) => (
     <PreviewOfflineAsset
@@ -121,6 +137,7 @@ export function PreviewOfflineOverlays({
       style={overlayBoxStyle(overlay.transform, overlay.sourceAspect)}
       relinking={relinkingAssetId === asset.id}
       onRelink={onRelink}
+      onUseNew={onUseNew}
     />
   ))
 }

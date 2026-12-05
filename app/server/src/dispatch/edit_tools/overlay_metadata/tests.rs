@@ -12,6 +12,7 @@ fn overlay_ops(text: &str, split_count: u64) -> Vec<OpRecord> {
         .record_import(
             Some("a1".into()),
             cut_core::Asset {
+                full_file_digest: None,
                 path: "/testdata/title.mov".into(),
                 hash: "sha256:title".into(),
                 probe: Some(json!({"duration_ms": duration_ms})),

@@ -11,6 +11,54 @@ use windows::Storage::Streams::InMemoryRandomAccessStream;
 type Cached = Option<(VideoEncoderRequest, Instant, VideoEncoderReadiness)>;
 static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
 
+pub(crate) fn region_readiness(
+    request: VideoEncoderRequest,
+    region: crate::CaptureRegion,
+) -> VideoEncoderReadiness {
+    let fps = record_core::backend_fps_v1(request.fps);
+    if !crate::screen_access::admit_native_screen_access() {
+        return VideoEncoderReadiness::unchecked(fps);
+    }
+    std::thread::spawn(move || {
+        let current = request.window.is_none()
+            && request.monitor_id.as_deref().is_some_and(|id| {
+                crate::region_display_source::region_guard_is_current(id, region)
+            });
+        if !current {
+            return source_unavailable(
+                fps,
+                crate::windows::cap_err(
+                    "validate selected region",
+                    "The selected display geometry changed. Choose the area again.",
+                ),
+            );
+        }
+        prepare_region_crop(region, fps, prepare)
+    })
+    .join()
+    .unwrap_or_else(|_| {
+        VideoEncoderReadiness::from_setup(
+            0,
+            0,
+            fps,
+            Err("The region video encoder check worker stopped unexpectedly.".into()),
+        )
+    })
+}
+
+fn prepare_region_crop(
+    region: crate::CaptureRegion,
+    fps: u32,
+    setup: impl FnOnce(u32, u32, u32) -> Result<(), String>,
+) -> VideoEncoderReadiness {
+    let (_, _, width, height, _, _) = region.native_parts();
+    VideoEncoderReadiness::from_setup(width, height, fps, setup(width, height, fps))
+}
+
+#[cfg(test)]
+#[path = "windows_encoder_probe_tests.rs"]
+mod region_tests;
+
 pub(crate) fn readiness(
     request: VideoEncoderRequest,
     check: bool,
@@ -69,7 +117,7 @@ fn source_unavailable(fps: u32, error: record_core::RecordError) -> VideoEncoder
     let mut result = VideoEncoderReadiness::unchecked(fps);
     result.reason = Some("video_encoder_source_unavailable".into());
     result.message = "The selected screen or window is unavailable for a recording check.".into();
-    result.detail = Some(error.to_string());
+    result.detail = None;
     result
 }
 

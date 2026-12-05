@@ -32,17 +32,26 @@ struct ActiveWriter {
     reserved_start_ms: u64,
 }
 
+mod activation;
+pub(crate) mod microphone;
+mod pause;
+mod refresh;
+mod rotation;
+
 pub(crate) fn capture(
     cfg: &CaptureConfig,
     stop: &Arc<AtomicBool>,
     first_frame: &crate::windows_first_frame::WindowsFirstFrameAnchor,
     settings: &Settings,
     mut checkpoints: Checkpoints,
-    mut start_control: impl FnMut(&Path, u64) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
-) -> Result<(u64, Checkpoints)> {
+    mut start_control: impl FnMut(
+        &Path,
+        u64,
+        bool,
+        Option<&crate::ResumeScreenSelection>,
+    ) -> Result<(LiveWgcControl, WgcTimingRecorder)>,
+) -> Result<(u64, Checkpoints, Vec<String>)> {
     let duration_ms = cfg.duration_ms.unwrap_or(u64::MAX / 4);
-    let (width, height, fps) = (settings.width, settings.height, settings.fps as u32);
-    let root = PathBuf::from(&cfg.out_dir);
     let interval = checkpoints.interval_ms();
     let initial = checkpoints.begin_windows_wgc(0)?;
     let (publisher, initial_path) = BackgroundWindowsPublisher::start(
@@ -51,148 +60,204 @@ pub(crate) fn capture(
         tool("SHELLX_RECORD_FFMPEG", "ffmpeg"),
         tool("SHELLX_RECORD_FFPROBE", "ffprobe"),
     )?;
-    let (mut control, timing) = start_control(&initial_path, 0)?;
-    let mut active = ActiveWriter {
+    let (mut control, timing) = start_control(&initial_path, 0, false, None)?;
+    let mut active = Some(ActiveWriter {
         stage: WriterStage::Journal,
         timing,
         reserved_start_ms: 0,
-    };
+    });
     let mut prepared = None;
+    let mut notes = Vec::new();
     let result = (|| {
         let Some((start, origin)) =
             first_frame.wait_started(stop, || publisher.failure().map_or(Ok(()), Err))?
         else {
-            stop.store(true, Ordering::Release);
+            stop_capture(cfg, stop, Instant::now());
             let _ = control.close();
-            return Err(RecordError::new(
-                error_codes::CAPTURE,
-                "capture screen",
+            return Err(error(
                 "capture stopped before the first video frame arrived",
             ));
         };
+        let mut pause = pause::PauseRoute::new(cfg, stop)?;
         let mut next_boundary_ms = interval;
         loop {
-            let end_at = next_boundary_ms.min(duration_ms);
-            while !stop.load(Ordering::Acquire) && elapsed_ms(start) < end_at {
-                if let Some(failure) = publisher.failure() {
-                    return Err(failure);
-                }
-                // Preparing a Media Foundation sink never owns the callback
-                // lock: frames continue into the current writer meanwhile.
-                if end_at < duration_ms
-                    && prepared.is_none()
-                    && end_at.saturating_sub(elapsed_ms(start)) <= 1_000
-                {
-                    let stage = PrivateStaging::create_windows_wgc(&root)
-                        .map_err(|cause| error(&cause.to_string()))?;
-                    let timing = WgcTimingRecorder::new(start, fps, stage.path());
-                    // This is the same native session. A callback queued while
-                    // the writer swaps may carry a real pre-planned-cut frame.
-                    let native_boundary = origin.reserved_boundary_hns(0).map_err(error)?;
-                    let encoder = WgcVideoEncoder::new_with_clock(
-                        width,
-                        height,
-                        fps,
-                        stage.path(),
-                        Some((start, origin, native_boundary)),
-                    )
-                    .map_err(|cause| error(&cause.to_string()))?;
-                    prepared = Some(PreparedWriter {
-                        encoder,
-                        stage,
-                        timing,
-                    });
+            if let Some(failure) = publisher.failure() {
+                return Err(failure);
+            }
+            if let Some(pause) = &mut pause {
+                pause.service(
+                    cfg,
+                    &mut control,
+                    &publisher,
+                    &mut active,
+                    &mut prepared,
+                    stop,
+                    start,
+                    origin,
+                    settings,
+                    &mut next_boundary_ms,
+                    interval,
+                    &mut start_control,
+                    &mut notes,
+                )?;
+            }
+            let paused_end = pause.as_ref().and_then(pause::PauseRoute::paused_end);
+            if let Some(end_ms) = paused_end {
+                if stop.load(Ordering::Acquire) {
+                    if let Some(lifecycle) = cfg.source_lifecycle.as_ref() {
+                        lifecycle.expect_terminal_close();
+                    }
+                    // A private Resume attempt cannot advance a paused journal.
+                    let closed_source = control.source_closed.load(Ordering::Acquire);
+                    let closed = control.close();
+                    if !closed_source {
+                        closed?;
+                    }
+                    active.take();
+                    return Ok(
+                        if pause
+                            .as_ref()
+                            .is_some_and(pause::PauseRoute::camera_only_committed)
+                        {
+                            elapsed_at(
+                                start,
+                                pause
+                                    .as_ref()
+                                    .and_then(pause::PauseRoute::stop_at)
+                                    .unwrap_or_else(Instant::now),
+                            )
+                        } else {
+                            end_ms
+                        },
+                    );
                 }
                 thread::sleep(Duration::from_millis(5));
+                continue;
             }
-            if stop.load(Ordering::Acquire) || elapsed_ms(start) >= duration_ms {
+            if !stop.load(Ordering::Acquire)
+                && pause.as_ref().is_some_and(pause::PauseRoute::gate_closed)
+            {
+                // The coordinator closes the gate before delivering its command.
+                // Do not cross a part boundary in that small delivery interval.
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let full_end = pause
+                .as_ref()
+                .map_or(duration_ms, |pause| pause.wall_limit(duration_ms));
+            let end_at = next_boundary_ms.min(full_end);
+            let current = active
+                .as_mut()
+                .ok_or_else(|| error("The active screen writer is missing."))?;
+            if stop.load(Ordering::Acquire) || elapsed_ms(start) >= full_end {
                 if let Some(lifecycle) = cfg.source_lifecycle.as_ref() {
                     lifecycle.expect_terminal_close();
                 }
-                let boundary_at = Instant::now();
-                stop.store(true, Ordering::Release);
+                let boundary_at = pause
+                    .as_ref()
+                    .and_then(pause::PauseRoute::stop_at)
+                    .unwrap_or_else(Instant::now);
+                stop_capture(cfg, stop, boundary_at);
                 control.close_at(boundary_at)?;
-                let end_ms = elapsed_at(start, boundary_at).max(active.reserved_start_ms + 1);
-                let media_start_ms = media_start(&active.timing, origin, active.reserved_start_ms)?;
-                let part = RetiredPart {
-                    stage: std::mem::replace(&mut active.stage, WriterStage::Journal),
-                    reserved_start_ms: active.reserved_start_ms,
-                    media_start_ms,
-                    end_ms,
-                    boundary_at,
-                    next_start_ms: None,
-                    next_media_start: None,
-                    timing: active.timing.clone(),
-                    close_writer: Box::new(|| Ok(())),
+                let end_ms = elapsed_at(start, boundary_at).max(current.reserved_start_ms);
+                let end_ms = if current.timing.accepted_frames() == 0 {
+                    end_ms
+                } else {
+                    end_ms.max(current.reserved_start_ms + 1)
                 };
-                submit(&publisher, part)?;
+                let media_start_ms =
+                    media_start(&current.timing, origin, current.reserved_start_ms)?;
+                submit_terminal(
+                    &publisher,
+                    RetiredPart {
+                        stage: std::mem::replace(&mut current.stage, WriterStage::Journal),
+                        reserved_start_ms: current.reserved_start_ms,
+                        media_start_ms,
+                        end_ms,
+                        boundary_at,
+                        next_start_ms: None,
+                        next_media_start: None,
+                        timing: current.timing.clone(),
+                        close_writer: Box::new(|| Ok(())),
+                    },
+                )?;
                 return Ok(end_ms);
             }
-            let next = prepared
-                .take()
-                .ok_or_else(|| error("next writer was not prepared"))?;
-            let PreparedWriter {
-                encoder,
-                stage,
-                timing,
-            } = next;
-            let retired = control.rotate_writer(WriterSwap {
-                encoder,
-                timing: timing.clone(),
-            })?;
-            let boundary_at = retired.boundary_at;
-            // A queued callback may predate the wall-clock swap. Wait outside
-            // its callback lock for the first new native frame and use that
-            // one cut for both journal ranges and the old pixel hold. On a
-            // still screen, retain the wall cut after this bounded wait.
-            let first_new_native = await_first_native(&timing, Duration::from_millis(100));
-            let (end_ms, media_cut_at) = match first_new_native {
-                Some(native) => origin.native_cut(start, native).map_err(error)?,
-                None => (elapsed_at(start, boundary_at), boundary_at),
-            };
-            if end_ms <= active.reserved_start_ms {
-                return Err(error("next native writer cut precedes its reservation"));
+            if elapsed_ms(start) < end_at {
+                if end_at < full_end
+                    && prepared.is_none()
+                    && end_at.saturating_sub(elapsed_ms(start)) <= 1_000
+                {
+                    // Preparing a sink never owns the callback lock.
+                    prepared = Some(prepare_writer(cfg, settings, start, origin, 0)?);
+                }
+                thread::sleep(Duration::from_millis(5));
+                continue;
             }
-            let media_start_ms = media_start(&active.timing, origin, active.reserved_start_ms)?;
-            let old_stage = std::mem::replace(&mut active.stage, WriterStage::Private(stage));
-            let old_start_ms = active.reserved_start_ms;
-            active.reserved_start_ms = end_ms;
-            active.timing = timing.clone();
-            let next_media_start =
-                Box::new(move || media_start(&timing, origin, end_ms).ok().flatten());
-            let sealed_timing = retired.timing.clone();
-            let part = RetiredPart {
-                stage: old_stage,
-                reserved_start_ms: old_start_ms,
-                media_start_ms,
-                end_ms,
-                boundary_at,
-                next_start_ms: Some(end_ms),
-                next_media_start: Some(next_media_start),
-                timing: retired.timing,
-                close_writer: Box::new(move || {
-                    let finished = retired.encoder.finish_after_control_stop(media_cut_at);
-                    sealed_timing.encoder_finished(Instant::now(), finished.is_ok());
-                    if let Ok(Some(held_ms)) = &finished {
-                        sealed_timing.held_pixel_duration(*held_ms);
-                    }
-                    finished
-                        .map(|_| ())
-                        .map_err(|cause| error(&cause.to_string()))
-                }),
-            };
-            submit(&publisher, part)?;
-            next_boundary_ms = next_boundary_ms.saturating_add(interval);
+            if rotation::rotate(
+                &mut control,
+                &publisher,
+                current,
+                &mut prepared,
+                start,
+                origin,
+            )? {
+                next_boundary_ms = next_boundary_ms.saturating_add(interval);
+            }
         }
     })();
     if result.is_err() {
-        stop.store(true, Ordering::Release);
+        stop_capture(cfg, stop, Instant::now());
         let _ = control.close();
     }
-    // Join outside the capture callback. The immutable published prefix is
-    // already recoverable while this waits for the final writer and cache.
     let published = publisher.finish();
-    result.and_then(|duration| published.map(|checkpoints| (duration, checkpoints)))
+    result.and_then(|duration| {
+        published.map(|checkpoints| {
+            let gate = cfg.clock.as_ref().and_then(crate::CaptureClock::pause_gate);
+            let shared_stop_ms = gate.map(|gate| gate.logical_elapsed_ms_at(Instant::now()));
+            let compact_duration = match shared_stop_ms {
+                Some(duration_ms) if gate.is_some_and(|gate| gate.screen_is_retired()) => {
+                    duration_ms
+                }
+                _ => checkpoints.compact_screen_stop_ms(duration, shared_stop_ms),
+            };
+            (compact_duration, checkpoints, notes)
+        })
+    })
+}
+
+pub(crate) fn stop_capture(cfg: &CaptureConfig, stop: &AtomicBool, at: Instant) {
+    cfg.clock
+        .clone()
+        .unwrap_or_default()
+        .stop_capture_at(stop, at);
+}
+
+fn prepare_writer(
+    cfg: &CaptureConfig,
+    settings: &Settings,
+    start: Instant,
+    origin: QpcCaptureOrigin,
+    reserved: u64,
+) -> Result<PreparedWriter> {
+    let stage = PrivateStaging::create_windows_wgc(&PathBuf::from(&cfg.out_dir))
+        .map_err(|cause| error(&cause.to_string()))?;
+    let fps = settings.fps as u32;
+    let timing = WgcTimingRecorder::new(start, fps, stage.path());
+    let boundary = origin.reserved_boundary_hns(reserved).map_err(error)?;
+    let encoder = WgcVideoEncoder::new_with_clock(
+        settings.width,
+        settings.height,
+        fps,
+        stage.path(),
+        Some((start, origin, boundary)),
+    )
+    .map_err(|cause| error(&cause.to_string()))?;
+    Ok(PreparedWriter {
+        encoder,
+        stage,
+        timing,
+    })
 }
 
 fn submit(publisher: &BackgroundWindowsPublisher, part: RetiredPart) -> Result<()> {
@@ -202,6 +267,26 @@ fn submit(publisher: &BackgroundWindowsPublisher, part: RetiredPart) -> Result<(
         let _ = (part.close_writer)();
         failure
     })
+}
+
+fn submit_terminal(publisher: &BackgroundWindowsPublisher, mut part: RetiredPart) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match publisher.try_retire(part) {
+            Ok(()) => return Ok(()),
+            Err((failure, returned)) => {
+                if failure.cause == "Windows checkpoint writer queue is full"
+                    && Instant::now() < deadline
+                {
+                    part = *returned;
+                    thread::sleep(Duration::from_millis(5));
+                } else {
+                    let _ = (returned.close_writer)();
+                    return Err(failure);
+                }
+            }
+        }
+    }
 }
 
 fn media_start(
@@ -256,5 +341,7 @@ fn tool(variable: &str, fallback: &str) -> String {
 }
 
 fn error(cause: &str) -> RecordError {
-    RecordError::new(error_codes::CAPTURE, "rotate recording writer", cause)
+    RecordError::new(error_codes::CAPTURE, "rotate recording writer", cause).with_action(
+        "Restore the selected screen or window, then resume; or stop to save the recorded parts.",
+    )
 }

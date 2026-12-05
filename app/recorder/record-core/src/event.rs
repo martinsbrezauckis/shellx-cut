@@ -18,6 +18,7 @@ pub enum MouseButton {
 
 /// A cursor position sample.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CursorSample {
     pub t_ms: u64,
     pub x: f64,
@@ -43,6 +44,7 @@ pub enum ClickPositionQuality {
 
 /// A mouse button transition (press or release).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClickSample {
     pub t_ms: u64,
     pub x: f64,
@@ -84,6 +86,7 @@ pub enum CursorCoordinateState {
 
 /// Persisted cursor/click provenance for receipts, debug responses, and the Record UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct CursorCorrelation {
     pub source: CursorCoordinateSource,
     pub state: CursorCoordinateState,
@@ -120,6 +123,7 @@ impl CursorCorrelation {
 
 /// A scroll-wheel sample (dx/dy in wheel notches; negative dy = scroll down).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScrollSample {
     pub t_ms: u64,
     pub x: f64,
@@ -130,6 +134,7 @@ pub struct ScrollSample {
 
 /// A keyboard transition (for the key-cast overlay).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KeySample {
     pub t_ms: u64,
     /// Human-readable key label (e.g. "a", "Enter", "Ctrl").
@@ -139,6 +144,7 @@ pub struct KeySample {
 
 /// A captured monitor's geometry in the virtual desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Monitor {
     pub id: u32,
     pub x: i32,
@@ -149,7 +155,11 @@ pub struct Monitor {
 }
 
 /// The full captured input track for one recording.
+///
+/// Package admission checks this schema before carrying the original event
+/// bytes, so the track and its nested objects reject unknown fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EventTrack {
     /// Total recording length (ms).
     pub duration_ms: u64,

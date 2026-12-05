@@ -3,12 +3,15 @@ import type { GreyConditions } from '../../lib/availability/types'
 import { Button } from '../../ds/controls'
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { isMockRuntime } from '../../mockBootstrap'
+import { CHECKING_RECORDING_LINE, UNKNOWN_RECORDING_LINE, recordingPauseTransitionLabel, type RecordingPauseState } from './recordingPause'
 import { recordingNotice } from './recordingUiModel'
 import { studioBackgroundPreset, type StudioState } from './studioTypes'
 import type { RecordingSourcePreviewPresentation } from './recordingNativeSourcePreview'
 import { recordingLivePreviewWords } from './recordingLiveFramePresentation'
 import { useRecordingLiveFrame } from './useRecordingLiveFrame'
+import { MediaImage } from '../../lib/MediaImage'
 import { RecordingCompositionMenu, type RecordingCompositionActions, type RecordingCompositionMenuState } from './RecordingCompositionMenu'
+import { RecordingPortalCroppedPreview, type RecordingPortalCrop } from './RecordingPortalCroppedPreview'
 import './recordingSourcePreview.css'
 import './recordingCompositionMenu.css'
 
@@ -25,12 +28,15 @@ interface StudioPreviewProps {
   sourcePreviewBusy?: boolean
   onSourcePreviewStart?: () => void
   activeCaptureId?: string | null
-  /** The live take is paused: the preview says so instead of waiting for a frame. */
-  paused?: boolean
+  pauseState: RecordingPauseState
+  cameraOnly: boolean
+  microphoneRecording: boolean
+  regionSize?: { width: number; height: number } | null
+  portalCrop?: RecordingPortalCrop | null
   actions?: RecordingCompositionActions
 }
 
-export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, sourcePreview, sourcePreviewConditions, sourcePreviewBusy = false, onSourcePreviewStart, activeCaptureId, paused = false, actions }: StudioPreviewProps) {
+export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, sourcePreview, sourcePreviewConditions, sourcePreviewBusy = false, onSourcePreviewStart, activeCaptureId, pauseState, cameraOnly, microphoneRecording, regionSize = null, portalCrop = null, actions }: StudioPreviewProps) {
   const previewAvailability = useAvailability('record.source-preview')
   const previewStartAnswer = useControl('record-source-preview', sourcePreviewConditions)
   const [menu, setMenu] = useState<RecordingCompositionMenuState | null>(null)
@@ -61,11 +67,22 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
   const liveCaptureId = phase === 'recording' && activeCaptureId ? activeCaptureId : null
   const live = useRecordingLiveFrame(liveCaptureId)
   const showLive = phase === 'recording'
+  const paused = pauseState === 'paused'
+  const transition = showLive ? recordingPauseTransitionLabel(pauseState) : undefined
   const showSource = phase === 'idle' || phase === 'countdown'
-  const frameUrl = showLive ? live?.state === 'ready' ? live.frameUrl : null : showSource ? sourcePreview.frameUrl : null
+  // The recorder can still return a ready frame from the ended screen.
+  const showLiveFrame = showLive && !cameraOnly && !paused && !transition && live?.state === 'ready'
+  const frameUrl = showLiveFrame ? live.frameUrl : showSource ? sourcePreview.frameUrl : null
   const showSourcePreviewAction = showSource && !frameUrl
     && !['starting', 'ready', 'paused'].includes(sourcePreview.state)
-  const liveWords = recordingLivePreviewWords({ presentation: live, hasCapture: liveCaptureId !== null, hasFrame: frameUrl !== null, paused: showLive && paused })
+  const liveWords = transition ? {
+    heading: 'Recording source',
+    headingNote: '',
+    label: transition,
+    detail: pauseState === 'unknown' ? UNKNOWN_RECORDING_LINE : CHECKING_RECORDING_LINE,
+  } : recordingLivePreviewWords({
+    presentation: live, hasCapture: liveCaptureId !== null, hasFrame: frameUrl !== null, paused, cameraOnly, microphoneRecording,
+  })
   const sourceLabel = showLive ? liveWords.label
     : frameUrl ? offlineFixture ? 'Offline fixture · not captured' : 'Selected source · before recording'
       : sourcePreview.state === 'idle' || sourcePreview.state === 'stopped' ? 'Source preview is off' : 'No source frame'
@@ -107,9 +124,10 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
           data-cut-rec-native-preview-kind={frameUrl ? showLive ? 'recording' : offlineFixture ? 'fixture' : 'source' : 'unavailable'}
           data-cut-rec-live-capture-id={liveCaptureId ?? undefined}
         >
-          {frameUrl ? (
-            <img
+          {frameUrl ? portalCrop && !showLive ? <RecordingPortalCroppedPreview crop={portalCrop} /> : (
+            <MediaImage
               className="rec-studio-preview__native-frame"
+              style={regionSize ? { objectFit: 'contain' } : undefined}
               data-cut-rec-native-preview-frame
               src={frameUrl}
               alt={showLive ? 'Current frame from this recording' : offlineFixture ? 'Offline source preview fixture, not desktop capture' : 'Selected source preview before recording'}
@@ -127,7 +145,7 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
               )}
             </div>
           )}
-          {frameUrl && <span className="rec-studio-preview__screen-label">{sourceLabel}</span>}
+          {frameUrl && <span className="rec-studio-preview__screen-label">{sourceLabel}{regionSize ? ` · ${regionSize.width} × ${regionSize.height}` : ''}</span>}
         </div>
         {studio.camera.enabled && !rawCapture && (
           <div
@@ -156,8 +174,10 @@ export function StudioPreview({ studio, phase, elapsed, sceneName, sceneState, s
           </div>
         )}
         <div className="rec-studio-preview__status" data-cut-rec-preview-status role="status" aria-live="polite">
-          <span data-cut-rec-preview-phase={phase} data-cut-rec-preview-paused={paused && phase === 'recording' ? 'true' : undefined}>
-            {phase === 'recording' ? paused ? 'Paused' : 'REC' : phase === 'countdown' || phase === 'starting' ? 'Starting'
+          <span data-cut-rec-preview-phase={phase}
+            data-cut-rec-preview-paused={paused && phase === 'recording' ? 'true' : undefined}
+            data-cut-rec-preview-unconfirmed={transition ? 'true' : undefined}>
+            {phase === 'recording' ? transition ?? (paused ? 'Paused' : 'REC') : phase === 'countdown' || phase === 'starting' ? 'Starting'
               : phase === 'finalizing' ? 'Finishing' : phase === 'error' ? 'Needs attention' : phase === 'done' ? 'Recorded' : 'Ready'}
           </span>
           <span data-cut-rec-scene-preview={sceneState}>{sceneName}</span>

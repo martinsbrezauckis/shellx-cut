@@ -326,21 +326,18 @@ fn read_nofollow(path: &Path) -> Result<Vec<u8>, CutError> {
     Ok(bytes)
 }
 
-fn audio_error(error: std::io::Error) -> CutError {
-    refusal(
-        format!("the recording audio could not be accessed: {error}"),
-        CHECK_ACCESS,
-    )
+fn audio_error(_error: std::io::Error) -> CutError {
+    refusal("The recording audio could not be accessed.", CHECK_ACCESS)
 }
 
 fn invalid(detail: impl Into<String>) -> CutError {
     refusal(detail, REPORT)
 }
-fn refusal(detail: impl Into<String>, action: &str) -> CutError {
+fn refusal(_detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "the paused recording audio could not be prepared",
-        detail.into(),
+        "The paused recording audio could not be prepared.",
     )
     .with_suggested_action(action)
 }

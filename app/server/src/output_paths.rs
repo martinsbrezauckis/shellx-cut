@@ -94,14 +94,9 @@ impl Drop for OutputReservation {
         let _ = std::fs::remove_file(&self.marker);
         // Only the file this reservation created and locked is ever deleted:
         // the identity check fails for anything else at that name, including
-        // a link planted there, which is then left alone and logged.
+        // a link planted there, which is then left alone.
         if lease_identity::still_named(&self.lease, &self.lease_path) {
             let _ = std::fs::remove_file(&self.lease_path);
-        } else {
-            tracing::warn!(
-                lease = %self.lease_path.display(),
-                "output lock file no longer names this reservation's file; left in place"
-            );
         }
     }
 }
@@ -284,6 +279,48 @@ fn set_session_output_dir_if_empty(dir: PathBuf) -> bool {
     })
 }
 
+fn push_canonical_root(roots: &mut Vec<PathBuf>, dir: PathBuf) {
+    // Canonicalize so membership tests compare resolved paths (a symlinked
+    // root and its target are the same fence), and so a root that no longer
+    // exists simply drops out instead of matching by prefix string.
+    if let Ok(canon) = dir.canonicalize() {
+        if canon.is_dir() && !roots.contains(&canon) {
+            roots.push(canon);
+        }
+    }
+}
+
+/// Authorized user-facing export folders for an optional open project:
+/// `<project>/exports` (only when it is a plain local directory),
+/// `CUTD_OUTPUTS_DIR`, and the user's chosen session output dir.
+pub(crate) fn authorized_export_folder_roots(project_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    // A project is untrusted data. Its literal exports component must be a
+    // plain local directory, not a link/reparse point that canonicalization
+    // would turn into standing read authority elsewhere on the host. The
+    // record-recovery helper carries the Windows name-surrogate (junction) check as well
+    // as the cross-platform symlink check.
+    if let Some(project_dir) = project_dir {
+        if let Ok(project) = project_dir.canonicalize() {
+            let exports = project.join("exports");
+            if record_recovery::is_plain_dir(&exports).unwrap_or(false) {
+                push_canonical_root(&mut roots, exports);
+            }
+        }
+    }
+    if let Ok(d) = std::env::var("CUTD_OUTPUTS_DIR") {
+        if !d.is_empty() {
+            push_canonical_root(&mut roots, PathBuf::from(d));
+        }
+    }
+    if let Some(dir) = session_output_dir() {
+        if record_recovery::is_plain_dir(&dir).unwrap_or(false) {
+            push_canonical_root(&mut roots, dir);
+        }
+    }
+    roots
+}
+
 /// The directories the HTTP export routes may READ from, canonical, most
 /// specific first: `<project>/exports`, then `CUTD_OUTPUTS_DIR`, then the user's
 /// session output dir. Roots that do not currently resolve are dropped.
@@ -302,42 +339,59 @@ fn set_session_output_dir_if_empty(dir: PathBuf) -> bool {
 /// (`withAuthorizedOutputPath`) is likewise NOT retained — it authorized one
 /// write, not a standing read root.
 pub(crate) fn authorized_export_read_roots(project_dir: &Path) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    let mut push = |dir: PathBuf| {
-        // Canonicalize so membership tests compare resolved paths (a symlinked
-        // root and its target are the same fence), and so a root that no longer
-        // exists simply drops out instead of matching by prefix string.
-        if let Ok(canon) = dir.canonicalize() {
-            if canon.is_dir() && !roots.contains(&canon) {
-                roots.push(canon);
-            }
-        }
-    };
-    // A project is untrusted data. Its literal exports component must be a
-    // plain local directory, not a link/reparse point that canonicalization
-    // would turn into standing read authority elsewhere on the host. The
-    // record-recovery helper carries the Windows name-surrogate (junction) check as well
-    // as the cross-platform symlink check.
-    if let Ok(project) = project_dir.canonicalize() {
-        let exports = project.join("exports");
-        if record_recovery::is_plain_dir(&exports).unwrap_or(false) {
-            push(exports);
-        }
-        // Item 98: the app's playback audio (export.audio scratch) lives in
-        // the engine's private folder, never derived from the project path.
+    let mut roots = authorized_export_folder_roots(Some(project_dir));
+    // The app's playback audio (export.audio scratch) lives in
+    // the engine's private folder, never derived from the project path.
+    if project_dir.canonicalize().is_ok() {
         if let Some(scratch) = monitor_scratch::monitor_dir() {
-            push(scratch);
+            push_canonical_root(&mut roots, scratch);
         }
-    }
-    if let Ok(d) = std::env::var("CUTD_OUTPUTS_DIR") {
-        if !d.is_empty() {
-            push(PathBuf::from(d));
-        }
-    }
-    if let Some(dir) = session_output_dir() {
-        push(dir);
     }
     roots
+}
+
+fn output_error(mut error: CutError, message: &'static str, cause: &'static str) -> CutError {
+    error.message = message.into();
+    error.cause = cause.into();
+    error
+}
+
+/// The folder probe also serves explicit folder selection, which can echo the
+/// supplied name. All output writers and folder status use the fixed reason.
+fn export_folder_refusal(error: CutError) -> CutError {
+    let prefix = error.message.split_once(": ").map(|(prefix, _)| prefix);
+    let (message, cause) = match prefix {
+        Some("output directory can be written by anyone on this computer") => (
+            "export folder can be written by anyone on this computer",
+            "the selected folder allows anyone on this computer to change its files",
+        ),
+        Some("output folder not found") => (
+            "output folder not found",
+            "the output folder could not be found",
+        ),
+        Some("export folder not found") => (
+            "export folder not found",
+            "the output folder could not be found",
+        ),
+        Some("output folder is a file, not a folder" | "export folder is a file, not a folder") => {
+            (
+                "output folder is a file, not a folder",
+                "a destination folder cannot be an existing file",
+            )
+        }
+        Some("output folder cannot be written" | "export folder cannot be written") => (
+            "output folder cannot be written",
+            "access to the output folder was denied",
+        ),
+        Some("output folder is full" | "export folder is full") => {
+            ("output folder is full", "the disk has no free space")
+        }
+        _ => (
+            "export folder cannot be used",
+            "the export folder is unavailable or cannot accept files",
+        ),
+    };
+    output_error(error, message, cause)
 }
 
 /// The render stages exports privately first, then moves them into the final
@@ -345,31 +399,11 @@ pub(crate) fn authorized_export_read_roots(project_dir: &Path) -> Vec<PathBuf> {
 /// still refuses a folder that EVERYONE can write to unless its sticky bit is
 /// set; a folder only the group can write to is fine. The chosen-folder check
 /// applies the same rule through `cut_media::check_output_dir_policy`.
-fn shared_folder_refusal(error: CutError) -> CutError {
-    if !error
-        .message
-        .contains("can be written by anyone on this computer")
-    {
-        return error;
-    }
-    let folder = error
-        .message
-        .rsplit_once(": ")
-        .map(|(_, path)| path.to_owned())
-        .unwrap_or_default();
-    CutError::new(
-        error_codes::IO,
-        format!("export folder can be written by anyone on this computer: {folder}"),
-        "the selected folder allows anyone on this computer to change its files",
-    ).with_suggested_action("Choose a folder that only trusted users can write to, or change its permissions before exporting.")
-}
-
-/// Prove the chosen export folder still exists and accepts files; otherwise the
-/// plain refusal that names the folder and the way forward.
+/// Prove the chosen export folder still exists and accepts files.
 pub(crate) fn check_export_folder(dir: &Path) -> Result<(), CutError> {
     let result = if dir.is_dir() {
         cut_media::folder_access::ensure_writable_folder("export folder", dir)
-            .and_then(|()| cut_media::check_output_dir_policy(dir).map_err(shared_folder_refusal))
+            .and_then(|()| cut_media::check_output_dir_policy(dir))
     } else {
         Err(cut_media::folder_access::folder_error(
             "export folder",
@@ -378,7 +412,7 @@ pub(crate) fn check_export_folder(dir: &Path) -> Result<(), CutError> {
         ))
     };
     result.map_err(|error| {
-        error.with_suggested_action(
+        export_folder_refusal(error).with_suggested_action(
             "nothing was exported. Choose another export folder (Export > Choose folder, or project.set_output_dir), change this folder's permissions so that not everyone can write to it (or set its sticky bit), or clear the choice to use the project's exports folder (project.set_output_dir with no dir)",
         )
         .with_requirement("export_folder")
@@ -490,16 +524,67 @@ fn make_fence_with_default(
     project_dir: &Path,
     default_dir: Option<&Path>,
 ) -> Result<PathFence, CutError> {
-    let mut fence = PathFence::new(project_dir)?;
+    let mut fence = PathFence::new(project_dir).map_err(project_folder_refusal)?;
     if let Ok(d) = std::env::var("CUTD_OUTPUTS_DIR") {
         if !d.is_empty() {
-            fence = fence.with_extra_root(Path::new(&d))?;
+            fence = fence
+                .with_extra_root(Path::new(&d))
+                .map_err(output_root_refusal)?;
         }
     }
     if let Some(dir) = default_dir {
-        fence = fence.with_extra_root(dir)?;
+        fence = fence.with_extra_root(dir).map_err(output_root_refusal)?;
     }
     Ok(fence)
+}
+
+fn project_folder_refusal(error: CutError) -> CutError {
+    output_error(
+        error,
+        "Project folder cannot be opened",
+        "The project folder could not be accessed.",
+    )
+}
+
+fn output_root_refusal(error: CutError) -> CutError {
+    output_error(
+        error,
+        "Output folder cannot be opened",
+        "The output folder could not be accessed.",
+    )
+}
+
+fn fence_candidate(fence: &PathFence, path: &Path) -> Result<PathBuf, CutError> {
+    fence.fence_output_path(path).map_err(|error| {
+        let (message, cause) = match error.cause.as_str() {
+            "path traversal is refused by the public output-fencing contract" => (
+                "output path contains '..'",
+                "path traversal is refused by the public output-fencing contract",
+            ),
+            "the chosen output path does not name a file" => (
+                "output path has no file name",
+                "the chosen output path does not name a file",
+            ),
+            "colon is refused in output file names to avoid Windows alternate-data-stream targets" => (
+                "output file name contains ':'",
+                "colon is refused in output file names to avoid Windows alternate-data-stream targets",
+            ),
+            cause if cause.starts_with("fence roots: ") => (
+                "output path is outside the project/outputs dirs",
+                "Cut may write only inside the project or an authorized output folder.",
+            ),
+            cause if cause.starts_with("the chosen output is not a regular unlinked file: ") => (
+                "output path is a link or is not a regular file",
+                "the chosen output is not a regular unlinked file",
+            ),
+            cause if cause.starts_with("overwrite allowlist: ") => (
+                "refusing to overwrite a file that is not a media/sidecar file",
+                "the existing file is not a supported export target",
+            ),
+            _ => return export_folder_refusal(error),
+        };
+        output_error(error, message, cause)
+    })
 }
 
 /// Resolve + validate an output path for a file-writing verb. Precedence:
@@ -562,7 +647,7 @@ pub(crate) fn fence_output_path(
         ensure_plain_project_relative_dir(fence.project_dir(), &parent)?;
     }
     if requested.is_some() {
-        let path = fence.fence_output_path(&candidate)?;
+        let path = fence_candidate(&fence, &candidate)?;
         return reserve_explicit_output_path(path);
     }
 
@@ -587,7 +672,7 @@ fn reject_relative_output_traversal(path: &Path) -> Result<(), CutError> {
     {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("output path {} contains '..'", path.display()),
+            "output path contains '..'",
             "path traversal is refused by the public output-fencing contract",
         )
         .with_suggested_action("pass an absolute path inside the project or outputs dir"));
@@ -659,10 +744,7 @@ pub(crate) fn ensure_plain_project_relative_dir(
             }
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                format!(
-                    "project output directory {} is not relative",
-                    relative.display()
-                ),
+                "project output directory is not relative",
                 "the output folder path contains a non-child component",
             )
             .with_suggested_action(
@@ -677,11 +759,11 @@ pub(crate) fn ensure_plain_project_relative_dir(
                 match std::fs::create_dir(&child) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(output_directory_error(&child, error)),
+                    Err(_) => return Err(output_directory_error()),
                 }
                 require_plain_project_dir(&child)?;
             }
-            Err(error) => return Err(output_directory_error(&child, error)),
+            Err(_) => return Err(output_directory_error()),
         }
         current = child;
     }
@@ -705,7 +787,7 @@ pub(crate) fn existing_plain_project_relative_dir(
             }
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                format!("project directory {} is not relative", relative.display()),
+                "project directory is not relative",
                 "the project folder path contains a non-child component",
             )
             .with_suggested_action(
@@ -723,27 +805,21 @@ fn require_plain_project_dir(path: &Path) -> Result<(), CutError> {
         Ok(true) => Ok(()),
         Ok(false) => Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "project output directory {} is not a plain directory",
-                path.display()
-            ),
+            "project output directory is not a plain directory",
             "a folder in the project output path is a link or is not a plain folder",
         )
         .with_suggested_action(
             "Restore the named project folder as a regular folder, then try again.",
         )),
-        Err(error) => Err(output_directory_error(path, error)),
+        Err(_) => Err(output_directory_error()),
     }
 }
 
-fn output_directory_error(path: &Path, error: impl std::fmt::Display) -> CutError {
+fn output_directory_error() -> CutError {
     CutError::new(
         error_codes::IO,
-        format!(
-            "could not inspect or create project output directory {}",
-            path.display()
-        ),
-        error.to_string(),
+        "could not inspect or create project output directory",
+        "The project output folder could not be accessed or created.",
     )
     .with_suggested_action(
         "Check disk space and write access to the named project folder, then try again.",
@@ -777,20 +853,25 @@ pub(crate) fn temp_output_path_for_render(path: &Path) -> PathBuf {
 /// parent-pinned destination directory without following links at the target or
 /// its ancestors.
 pub(crate) fn publish_output_atomic(tmp: &Path, path: &Path) -> Result<(), CutError> {
-    cut_media::publish_staged_file(tmp, path, true)
+    cut_media::publish_staged_file(tmp, path, true).map_err(|error| {
+        output_error(
+            error,
+            "Could not publish the file",
+            "The file could not be saved to the output folder.",
+        )
+    })
 }
 
 /// Write a fenced export/sidecar file into Cut's private user-only staging
 /// directory, flush to disk, and publish atomically into its parent-pinned
 /// destination directory without following links at the target or ancestors.
 pub(crate) fn write_output_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), CutError> {
-    cut_media::write_bytes_privately_and_publish(path, bytes.as_ref()).map_err(|mut error| {
-        error.message = format!(
-            "Could not write the file '{}': {}",
-            path.display(),
-            error.message
-        );
-        error
+    cut_media::write_bytes_privately_and_publish(path, bytes.as_ref()).map_err(|error| {
+        output_error(
+            error,
+            "Could not write the file",
+            "The file could not be saved to the output folder.",
+        )
     })
 }
 
@@ -824,7 +905,7 @@ fn reserve_next_available_output_path(
         // Preserve every PathFence check for each collision suffix. This must
         // happen before the sidecar is created, so a rejected path is never
         // reserved and the canonical fence remains the authority on location.
-        let candidate = fence.fence_output_path(&candidate)?;
+        let candidate = fence_candidate(fence, &candidate)?;
         if candidate.exists() {
             continue;
         }
@@ -844,10 +925,7 @@ fn reserve_next_available_output_path(
     }
     Err(CutError::new(
         error_codes::CONFLICT,
-        format!(
-            "could not allocate a free output name near {}",
-            path.display()
-        ),
+        "could not allocate a free output name",
         "10,000 default names are already files or reserved by active writers",
     )
     .with_suggested_action("choose an explicit output filename or clear old exports"))
@@ -858,10 +936,7 @@ fn reserve_explicit_output_path(path: PathBuf) -> Result<OutputPath, CutError> {
         Some(reservation) => Ok(OutputPath::reserved(path, reservation)),
         None => Err(CutError::new(
             error_codes::CONFLICT,
-            format!(
-                "output path {} is reserved by an active export",
-                path.display()
-            ),
+            "output path is reserved by an active export",
             "an active writer owns this output path until it finishes",
         )
         .with_suggested_action(
@@ -881,10 +956,7 @@ fn try_reserve_output_path(path: &Path) -> Result<Option<OutputReservation>, Cut
     if cut_core::store::plain_file_state(&lease_path) == cut_core::store::PlainFileState::NotPlain {
         return Err(CutError::new(
             error_codes::CONFLICT,
-            format!(
-                "output lease {} is a link or not an ordinary file",
-                lease_path.display()
-            ),
+            "output lease is a link or not an ordinary file",
             "export reservation files must be ordinary files inside the output folder",
         )
         .with_suggested_action(
@@ -920,11 +992,11 @@ fn try_reserve_output_path(path: &Path) -> Result<Option<OutputReservation>, Cut
     match std::fs::remove_file(&marker) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
+        Err(_) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("could not prepare output in {}", path.display()),
-                error.to_string(),
+                "could not prepare output",
+                "The existing export reservation could not be cleared.",
             )
             .with_suggested_action("Check write access to the output folder and try again."));
         }
@@ -933,11 +1005,11 @@ fn try_reserve_output_path(path: &Path) -> Result<Option<OutputReservation>, Cut
         .create_new(true)
         .write(true)
         .open(&marker)
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!("could not reserve output name {}", path.display()),
-                error.to_string(),
+                "could not reserve output name",
+                "An export reservation could not be created.",
             )
             .with_suggested_action(
                 "Check disk space and write access to the output folder, then try again.",
@@ -969,12 +1041,16 @@ fn lock_named_lease(
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::StorageFull
         ) {
             let folder = lease_path.parent().unwrap_or(lease_path);
-            return cut_media::folder_access::folder_error("output folder", folder, &error);
+            return export_folder_refusal(cut_media::folder_access::folder_error(
+                "output folder",
+                folder,
+                &error,
+            ));
         }
         CutError::new(
             error_codes::IO,
-            format!("could not prepare output in {}", lease_path.display()),
-            error.to_string(),
+            "could not prepare output",
+            "The export reservation could not be opened.",
         )
         .with_suggested_action(
             "Check disk space and write access to the output folder, then try again.",
@@ -989,11 +1065,11 @@ fn lock_named_lease(
         {
             return Ok(LeaseLock::Busy);
         }
-        Err(error) => {
+        Err(_) => {
             return Err(CutError::new(
                 error_codes::IO,
-                format!("could not prepare output in {}", lease_path.display()),
-                error.to_string(),
+                "could not prepare output",
+                "The export reservation could not be locked.",
             ).with_suggested_action("Check access to the output folder and try again; report the folder if the problem continues."));
         }
     }
@@ -1077,18 +1153,18 @@ pub(crate) fn fenced_existing_file_under_dir(
     label: &str,
     suggested_action: &str,
 ) -> Result<PathBuf, CutError> {
-    let base = base_dir.canonicalize().map_err(|e| {
+    let base = base_dir.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::NOT_FOUND,
-            format!("cannot access {label} base {}: {e}", base_dir.display()),
+            format!("cannot access the containing folder for {label}"),
             "the containing directory must exist before resolving the file",
         )
         .with_suggested_action(suggested_action)
     })?;
-    let target = path.canonicalize().map_err(|e| {
+    let target = path.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::NOT_FOUND,
-            format!("{label} not found: {} ({e})", path.display()),
+            format!("{label} not found"),
             "the requested file must exist",
         )
         .with_suggested_action(suggested_action)
@@ -1096,7 +1172,7 @@ pub(crate) fn fenced_existing_file_under_dir(
     if !target.is_file() {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
-            format!("{label} is not a file: {}", target.display()),
+            format!("{label} is not a file"),
             "the requested path must point at a file",
         )
         .with_suggested_action(suggested_action));
@@ -1104,8 +1180,8 @@ pub(crate) fn fenced_existing_file_under_dir(
     if !target.starts_with(&base) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("{label} must stay inside {}", base.display()),
-            format!("resolved path was {}", target.display()),
+            format!("{label} must stay inside the containing folder"),
+            "the requested file resolves outside the allowed folder",
         )
         .with_suggested_action(suggested_action));
     }
@@ -1121,13 +1197,15 @@ pub(crate) fn fenced_existing_project_export_read(
     label: &str,
     suggested_action: &str,
 ) -> Result<PathBuf, CutError> {
-    let project = project_dir.canonicalize()?;
+    let project = project_dir
+        .canonicalize()
+        .map_err(|error| project_folder_refusal(error.into()))?;
     let exports = project.join("exports");
     if !record_recovery::is_plain_dir(&exports).unwrap_or(false) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("{label} needs this project's exports folder"),
-            format!("{} is missing or is not a plain folder", exports.display()),
+            "The project exports folder is missing or is not a plain folder.",
         )
         .with_suggested_action(suggested_action));
     }
@@ -1160,10 +1238,10 @@ pub(crate) fn fenced_existing_export_read(
     label: &str,
     suggested_action: &str,
 ) -> Result<PathBuf, CutError> {
-    let target = path.canonicalize().map_err(|e| {
+    let target = path.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::NOT_FOUND,
-            format!("{label} not found: {} ({e})", path.display()),
+            format!("{label} not found"),
             "the requested file must exist",
         )
         .with_suggested_action(suggested_action)
@@ -1171,7 +1249,7 @@ pub(crate) fn fenced_existing_export_read(
     if !target.is_file() {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
-            format!("{label} is not a file: {}", target.display()),
+            format!("{label} is not a file"),
             "the requested path must point at a file",
         )
         .with_suggested_action(suggested_action));
@@ -1183,19 +1261,7 @@ pub(crate) fn fenced_existing_export_read(
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         format!("{label} is outside every authorized export folder"),
-        format!(
-            "resolved path was {}; authorized: {}",
-            target.display(),
-            if roots.is_empty() {
-                "none".to_string()
-            } else {
-                roots
-                    .iter()
-                    .map(|r| r.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        ),
+        "the requested file resolves outside the authorized export folders",
     )
     .with_suggested_action(suggested_action))
 }
@@ -1223,10 +1289,37 @@ pub(crate) fn resolve_existing_project_file(
     fenced_existing_file_under_dir(project_dir, &candidate, label, suggested_action)
 }
 
+// Name only the explicitly supplied folder in the folder picker refusal.
+fn selected_folder_refusal(requested: &str, mut error: CutError) -> CutError {
+    let name = cut_media::folder_access::display_path(Path::new(requested));
+    let name = cut_core::error::refusal_value(&name.to_string_lossy(), 240);
+    error.message.push_str(": ");
+    error.message.push_str(&name);
+    error
+}
+
 /// project.get_output_dir {} — read the export destination the engine holds.
 /// Read-only; works with or without an open project.
-pub(crate) async fn project_get_output_dir() -> Result<VerbResult, CutError> {
-    Ok(VerbResult::ok(output_folder_status()))
+pub(crate) async fn project_get_output_dir(
+    state: &crate::state::AppState,
+) -> Result<VerbResult, CutError> {
+    let mut status = output_folder_status();
+    let project = state.project.read().await;
+    let project_dir = project.as_ref().map(|store| store.dir.as_path());
+    let resolved = if status["destination"] == "chosen" {
+        status["dir"].clone()
+    } else {
+        project_dir
+            .map(|dir| json!(dir.join("exports").display().to_string()))
+            .unwrap_or(Value::Null)
+    };
+    let authorized_roots: Vec<String> = authorized_export_folder_roots(project_dir)
+        .into_iter()
+        .map(|root| root.display().to_string())
+        .collect();
+    status["resolved_dir"] = resolved;
+    status["authorized_roots"] = json!(authorized_roots);
+    Ok(VerbResult::ok(status))
 }
 
 /// project.set_output_dir{dir?, only_if_empty?} — choose where exports/renders land when a verb
@@ -1264,15 +1357,23 @@ pub(crate) async fn project_set_output_dir(
             true
         }
         Some(d) => {
-            let path = std::fs::canonicalize(d).map_err(|e| {
-                cut_media::folder_access::folder_error("output folder", Path::new(d), &e)
+            let path = std::fs::canonicalize(d).map_err(|error| {
+                selected_folder_refusal(
+                    d,
+                    export_folder_refusal(cut_media::folder_access::folder_error(
+                        "output folder",
+                        Path::new(d),
+                        &error,
+                    )),
+                )
             })?;
             if !path.is_dir() {
-                // Say the path as it was given: the canonical form carries a
-                // Windows "\\?\" prefix a person never typed.
+                // Use the spelling supplied with this request, cleaned for display.
+                let name = cut_media::folder_access::display_path(Path::new(d));
+                let name = cut_core::error::refusal_value(&name.to_string_lossy(), 240);
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
-                    format!("output folder is a file, not a folder: {}", cut_core::error::refusal_value(d, 240)),
+                    format!("output folder is a file, not a folder: {name}"),
                     "the chosen path is a file, so exports cannot be written inside it",
                 )
                 .with_suggested_action(
@@ -1281,10 +1382,11 @@ pub(crate) async fn project_set_output_dir(
             }
             // An existing folder that refuses new files would only fail later,
             // at the end of an export or a recording. Refuse it now, by name.
-            cut_media::folder_access::ensure_writable_folder("output folder", &path)?;
+            cut_media::folder_access::ensure_writable_folder("output folder", &path)
+                .map_err(|error| selected_folder_refusal(d, export_folder_refusal(error)))?;
             // The render refuses a folder other users can write to; say so now,
             // not at the end of the first export.
-            check_export_folder(&path)?;
+            check_export_folder(&path).map_err(|error| selected_folder_refusal(d, error))?;
             if a.only_if_empty {
                 if !set_session_output_dir_if_empty(path) {
                     return Ok(VerbResult::ok(output_folder_status()));
@@ -1457,13 +1559,19 @@ mod tests {
             OutputPathPolicy::MP4,
         )
         .unwrap();
-        assert!(ok.starts_with(chosen.canonicalize().unwrap()));
+        let chosen_dir = chosen.canonicalize().unwrap();
+        assert!(ok.starts_with(&chosen_dir));
         drop(ok);
 
         // The person's folder disappears (an unplugged drive, a deleted folder).
         std::fs::remove_dir_all(&chosen).unwrap();
-        let status = project_get_output_dir().await.unwrap().result.unwrap();
+        let status = project_get_output_dir(&state)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
         assert_eq!(status["usable"], false);
+        assert_eq!(status["dir"], json!(chosen_dir));
         assert!(
             status["problem"].as_str().unwrap().contains("not found"),
             "{status}"
@@ -1479,16 +1587,8 @@ mod tests {
             OutputPathPolicy::MP4,
         )
         .expect_err("a vanished export folder must be refused up front");
-        assert!(
-            refused.message.contains("export folder not found"),
-            "{}",
-            refused.message
-        );
-        assert!(
-            refused.message.contains("deliveries"),
-            "{}",
-            refused.message
-        );
+        assert_eq!(refused.code, error_codes::NOT_FOUND);
+        assert_eq!(refused.message, "export folder not found");
         let action = refused.suggested_action.unwrap();
         assert!(action.contains("Choose another export folder"), "{action}");
         assert!(action.contains("clear the choice"), "{action}");
@@ -1658,7 +1758,11 @@ mod tests {
         mode(0o755);
         set().await.unwrap();
         mode(0o777);
-        let status = project_get_output_dir().await.unwrap().result.unwrap();
+        let status = project_get_output_dir(&state)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
         assert_eq!(status["usable"], false, "{status}");
         assert!(status["problem"]
             .as_str()
@@ -2422,17 +2526,12 @@ mod tests {
 #[cfg(test)]
 mod refusal_path_tests {
     #[test]
-    fn output_failure_names_the_requested_file() {
+    fn output_failure_explains_the_failed_write() {
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("not-a-folder");
         std::fs::write(&parent, b"file").unwrap();
         let path = parent.join("timeline.xml");
         let error = super::write_output_atomic(&path, b"data").unwrap_err();
-        assert!(
-            error.message.contains(&path.display().to_string()),
-            "{}",
-            error.message
-        );
         assert!(error.message.contains("write"), "{}", error.message);
         assert!(error.suggested_action.is_some());
     }

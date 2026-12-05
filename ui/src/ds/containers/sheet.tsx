@@ -232,7 +232,7 @@ export const sheet: SheetFamily = {
           <Card title="Install captions" badge="Optional" footer={<><Button size="sm">Details</Button><Button size="sm" variant="primary">Install</Button></>}>Adds transcripts and captions to your clips.</Card>
           <Card variant="status" status="ok" statusLabel="Ready" title="Video tools">Version 7.1 found.</Card>
           <Card variant="status" status="running" statusLabel="Working" title="Proxy files">Building 3 of 12.</Card>
-          <Card variant="status" status="review" statusLabel="Check" title="Frame rate">The clips differ.</Card>
+          <Card variant="status" status="review" statusLabel="Changed" title="Source file changed on disk">Relink or use the new file before preview or export.</Card>
           <Card variant="status" status="error" statusLabel="Failed" title="Export">The disk is full.</Card>
           <Card variant="technical" title="Hardware acceleration" details={<DescriptionList items={[{ label: 'Encoder', value: 'h264_nvenc', mono: true }]} />}>Faster exports.</Card>
         </div>

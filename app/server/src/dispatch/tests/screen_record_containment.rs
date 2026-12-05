@@ -117,6 +117,76 @@ async fn screen_record_stop_ignores_forged_legacy_marker_project_path() {
     );
 }
 
+#[tokio::test]
+async fn stop_file_refusals_keep_the_recording_location_private() {
+    let temp = tempfile::Builder::new()
+        .prefix("private-stop-root-")
+        .tempdir()
+        .unwrap();
+    let state = AppState::new();
+    let project_dir = temp.path().join("private-stop-project.cutproj");
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name":"private-stop-project", "dir": project_dir}),
+        test_actor(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+
+    let root = record_recovery::CaptureRoot::for_project(&project_dir).unwrap();
+    let marker_capture = root.create_capture_dir("cap-marker-refusal").unwrap();
+    std::fs::write(
+        marker_capture.join(".capture.json"),
+        vec![b' '; 1024 * 1024 + 1],
+    )
+    .unwrap();
+    let project_capture = root.create_capture_dir("cap-project-refusal").unwrap();
+    std::fs::create_dir(project_capture.join("project.json")).unwrap();
+
+    let mut replies = Vec::new();
+    for capture_id in ["cap-marker-refusal", "cap-project-refusal"] {
+        replies.push(
+            dispatch(
+                &state,
+                "screen_record.stop",
+                json!({"capture_id": capture_id}),
+                test_actor(),
+            )
+            .await,
+        );
+    }
+    for reply in &replies {
+        assert_eq!(
+            reply.error.as_ref().unwrap().code,
+            cut_core::error_codes::IO
+        );
+    }
+    let wire = serde_json::to_string(&replies).unwrap();
+    assert!(
+        !wire.contains("private-stop-root-") && !wire.contains("private-stop-project.cutproj"),
+        "Stop refusals exposed the recording location: {wire}"
+    );
+    let marker_error = replies[0].error.as_ref().unwrap();
+    assert_eq!(marker_error.message, "Could not read the capture marker.");
+    assert!(marker_error.cause.contains("larger than 1 MiB"));
+    assert!(marker_error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("screen_record.pending"));
+    let project_error = replies[1].error.as_ref().unwrap();
+    assert_eq!(
+        project_error.message,
+        "Could not inspect capture project: the recording file is not a local regular file."
+    );
+    assert!(project_error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("screen_record.pending"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn screen_record_stop_rejects_a_linked_marker_without_reading_outside() {

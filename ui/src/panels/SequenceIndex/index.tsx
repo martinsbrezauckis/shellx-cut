@@ -9,6 +9,7 @@ import {
 import { Icon } from '../../icons'
 import { writeClipboardText } from '../../lib/clipboard'
 import { Button, IconButton, Segmented } from '../../ds/controls'
+import { Row } from '../../ds/containers'
 import { Select, TextField } from '../../ds/inputs'
 import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
@@ -27,7 +28,7 @@ type StatusFilter = 'all' | 'issues' | 'offline' | 'gaps' | 'effects' | 'hidden'
 
 export interface SequenceIndexProps {
   project: Project | null
-  onProjectChanged: () => void | Promise<void>
+  onSequenceChanged: () => void | Promise<void>
 }
 
 function formatTime(ms: number): string {
@@ -56,7 +57,7 @@ function clipBadges(row: SequenceIndexClipRow): Array<{ label: string; kind: str
   return badges
 }
 
-export default function SequenceIndex({ project, onProjectChanged }: SequenceIndexProps) {
+export default function SequenceIndex({ project, onSequenceChanged }: SequenceIndexProps) {
   const [q, setQ] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
   const [kind, setKind] = useState<IndexKind>('all')
@@ -136,13 +137,13 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
       if (row.sequence_id !== (project.active_sequence ?? 'seq1')) {
         const switched = await callVerb('project.sequence_switch', {
           id: row.sequence_id,
-          rationale: 'human: open Sequence Index result',
+          rationale: 'human: open In timeline result',
         })
         if (!switched.ok) {
           setErr(humanFailureMessage(switched.error, 'That sequence could not be opened. Try again.'))
           return
         }
-        await onProjectChanged()
+        await onSequenceChanged()
       }
       const jumped = await callVerb('ui.playhead', { at_ms: Math.round(row.at_ms) })
       if (!jumped.ok) setErr(humanFailureMessage(jumped.error, 'The playhead could not be moved. Try again.'))
@@ -178,7 +179,7 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
   const clearFilters = () => { setQ(''); setAppliedQuery(''); setKind('all'); setSequence(''); setTrackKind(''); setStatus('all') }
 
   return (
-    <section className="si" data-cut-sequence-index aria-label="Sequence Index">
+    <section className="si" data-cut-sequence-index aria-label="In timeline">
       <AvailabilityGroup
         id="sequence-index-start" conditions={{ 'project.none': project === null }} blocked="replace"
         renderEmpty={(answer, line) => {
@@ -206,7 +207,7 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
               clearProps={{ 'data-cut-action': 'sequence-index-query-clear' } as never}
               placeholder="Search clips and markers"
             />
-            <IconButton label="Search Sequence Index" tooltip="Search this project's timelines" icon={<Icon name="search" size={14} />} busy={busy ? 'quiet' : undefined} data-cut-sequence-index-search onClick={submit} />
+            <IconButton label="Search in timeline" tooltip="Search this project's timelines" icon={<Icon name="search" size={14} />} busy={busy ? 'quiet' : undefined} data-cut-sequence-index-search onClick={submit} />
           </div>
 
           <div className="si__toolbar">
@@ -302,27 +303,28 @@ export default function SequenceIndex({ project, onProjectChanged }: SequenceInd
               const clip = row.kind === 'clip' ? row : null
               const badges = clip ? clipBadges(clip) : []
               return (
-                <article className="si__row" data-cut-sequence-index-row={key} data-cut-sequence-index-row-kind={row.kind} data-cut-sequence-index-issues={clip?.issues?.join(',') ?? ''} key={key}>
-                  <div className="si__row-icon">
-                    <Icon name={row.kind === 'marker' ? 'marker' : row.clip_kind === 'gap' ? 'warning' : row.track_kind === 'audio' ? 'audioClip' : row.clip_kind === 'caption' ? 'captions' : 'videoClip'} size={14} tone={clip?.issues?.length ? 'warn' : 'default'} />
-                  </div>
-                  <div className="si__row-main">
-                    <Hint as="strong" describe={false} tip={row.label}>{row.label}</Hint>
-                    <span>{row.sequence_name} / {row.kind === 'clip' ? `${row.track_id} / ` : ''}{formatTime(row.at_ms)}</span>
-                    {badges.length > 0 && (
-                      <Hint as="div" className="si__badges" tip={clip?.effects?.join(', ')}>
-                        {badges.map((badge) => <span key={`${badge.kind}:${badge.label}`} data-kind={badge.kind}>{badge.label}</span>)}
-                      </Hint>
-                    )}
-                    {row.kind === 'marker' && row.note && <p>{row.note}</p>}
-                  </div>
-                  <div className="si__row-actions">
+                <Row
+                  as="div" role="group" className="si__row" rowKey={key} key={key}
+                  aria-label={`Open ${row.label} in ${row.sequence_name} at ${formatTime(row.at_ms)}`}
+                  data-cut-sequence-index-row={key} data-cut-sequence-index-row-kind={row.kind}
+                  data-cut-sequence-index-issues={clip?.issues?.join(',') ?? ''}
+                  leading={<Icon name={row.kind === 'marker' ? 'marker' : row.clip_kind === 'gap' ? 'warning' : row.track_kind === 'audio' ? 'audioClip' : row.clip_kind === 'caption' ? 'captions' : 'videoClip'} size={14} tone={clip?.issues?.length ? 'warn' : 'default'} />}
+                  primary={<Hint as="strong" describe={false} tip={row.label}>{row.label}</Hint>}
+                  secondary={`${row.sequence_name} / ${row.kind === 'clip' ? `${row.track_id} / ` : ''}${formatTime(row.at_ms)}`}
+                  busy={opening === key}
+                  onActivate={() => void openRow(row)}
+                  actions={<>
                     {clip?.asset && (
                       <IconButton size="sm" label="Open source clip" icon={<Icon name="screenPlay" size={14} />} data-cut-sequence-index-source={key} onClick={() => openSource(clip)} />
                     )}
                     <IconButton size="sm" label="Open sequence and move playhead" icon={<Icon name="playhead" size={14} />} busy={opening === key ? true : undefined} data-cut-sequence-index-open={key} onClick={() => void openRow(row)} />
-                  </div>
-                </article>
+                  </>}
+                >
+                  {badges.length > 0 && <Hint as="div" className="si__badges" tip={clip?.effects?.join(', ')}>
+                    {badges.map((badge) => <span key={`${badge.kind}:${badge.label}`} data-kind={badge.kind}>{badge.label}</span>)}
+                  </Hint>}
+                  {row.kind === 'marker' && row.note && <p className="si__note">{row.note}</p>}
+                </Row>
               )
             })}
           </div>

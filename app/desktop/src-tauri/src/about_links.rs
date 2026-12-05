@@ -51,7 +51,9 @@ pub(super) fn destination_url(
         AboutDestination::Github if version.is_none() => Ok(REPO.into()),
         AboutDestination::PremiumLicence if version.is_none() => Ok(PREMIUM_LICENCE_URL.into()),
         AboutDestination::FfmpegLicence if version.is_none() => Ok(FFMPEG_LICENCE_URL.into()),
-        AboutDestination::VcRuntimeLicence if version.is_none() => Ok(VC_RUNTIME_LICENCE_URL.into()),
+        AboutDestination::VcRuntimeLicence if version.is_none() => {
+            Ok(VC_RUNTIME_LICENCE_URL.into())
+        }
         AboutDestination::RvmLicence if version.is_none() => Ok(RVM_LICENCE_URL.into()),
         AboutDestination::MmsFaLicence if version.is_none() => Ok(MMS_FA_LICENCE_URL.into()),
         AboutDestination::ReleaseNotes => match version {

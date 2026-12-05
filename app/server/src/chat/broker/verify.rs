@@ -31,6 +31,11 @@ pub enum CapabilityFailure {
     TimedOut(String),
     /// The probe ran and the provider cannot do what Agent Chat needs.
     Unsupported(String),
+    /// The child could not complete its readiness check.
+    ProbeFailed {
+        message: String,
+        native_code: Option<i32>,
+    },
 }
 
 impl CapabilityFailure {
@@ -42,6 +47,14 @@ impl CapabilityFailure {
     pub fn message(&self) -> &str {
         match self {
             Self::TimedOut(message) | Self::Unsupported(message) => message,
+            Self::ProbeFailed { message, .. } => message,
+        }
+    }
+
+    pub(crate) fn native_code(&self) -> Option<i32> {
+        match self {
+            Self::ProbeFailed { native_code, .. } => *native_code,
+            _ => None,
         }
     }
 }
@@ -83,11 +96,10 @@ fn timeout_message(agent: &str, first: Duration, retry: Duration) -> String {
 
 enum ProbeFailure {
     TimedOut,
-    Failed(String),
+    Failed(Option<i32>),
 }
 
 async fn probe(
-    agent: &str,
     executable: &crate::gen::ProviderChildCommand,
     arguments: &[String],
     environment: &LaunchEnvironment,
@@ -96,7 +108,7 @@ async fn probe(
 ) -> Result<String, ProbeFailure> {
     let mut command = executable
         .tokio_command(arguments)
-        .map_err(|error| ProbeFailure::Failed(format!("cannot probe {agent} CLI: {error}")))?;
+        .map_err(|_| ProbeFailure::Failed(None))?;
     environment.apply_with_admitted_environment(&mut command, executable.admitted_environment());
     command.current_dir(workspace);
     let output = crate::jobs::run_owned(
@@ -107,17 +119,10 @@ async fn probe(
     .await
     .map_err(|error| match error.termination() {
         Some(crate::jobs::ProcessTermination::DeadlineExceeded) => ProbeFailure::TimedOut,
-        _ => ProbeFailure::Failed(format!(
-            "{agent} capability probe {} failed: {error}",
-            arguments.join(" ")
-        )),
+        _ => ProbeFailure::Failed(error.native_code()),
     })?;
     if !output.status.success() {
-        return Err(ProbeFailure::Failed(format!(
-            "{agent} capability probe {} exited {}",
-            arguments.join(" "),
-            output.status.code().unwrap_or(-1)
-        )));
+        return Err(ProbeFailure::Failed(output.status.code()));
     }
     let help = if output.stdout.is_empty() {
         &output.stderr
@@ -138,27 +143,11 @@ async fn verify_capability_contract(
         CapabilityFailure::Unsupported(format!("agent '{agent}' has no Agent Chat launch contract"))
     })?;
     let (first, retry) = probe_limits();
-    let mut outcome = probe(
-        display_name,
-        executable,
-        &arguments,
-        environment,
-        workspace,
-        first,
-    )
-    .await;
+    let mut outcome = probe(executable, &arguments, environment, workspace, first).await;
     if matches!(outcome, Err(ProbeFailure::TimedOut)) {
         // One retry with a longer limit: a probe that only needed longer than
         // the first limit must not make the provider look unavailable.
-        outcome = probe(
-            display_name,
-            executable,
-            &arguments,
-            environment,
-            workspace,
-            retry,
-        )
-        .await;
+        outcome = probe(executable, &arguments, environment, workspace, retry).await;
     }
     match outcome {
         Ok(output) => {
@@ -169,7 +158,12 @@ async fn verify_capability_contract(
             first,
             retry,
         ))),
-        Err(ProbeFailure::Failed(reason)) => Err(CapabilityFailure::Unsupported(reason)),
+        Err(ProbeFailure::Failed(native_code)) => Err(CapabilityFailure::ProbeFailed {
+            message: format!(
+                "The {display_name} CLI could not complete its readiness check. Try again or choose another ready agent."
+            ),
+            native_code,
+        }),
     }
 }
 

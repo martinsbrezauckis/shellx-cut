@@ -8,6 +8,7 @@ use super::*;
 
 fn asset() -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: "/fixture/subframe.mp4".into(),
         hash: "sha256:subframe".into(),
         probe: Some(

@@ -61,7 +61,7 @@ impl ProjectStore {
             .ok_or_else(invalid_insert)?
             .clone();
         insert.insert("asset".into(), Value::String(asset_id.clone()));
-        let insert = Value::Object(insert);
+        let mut insert = Value::Object(insert);
         let mut next = self.project.clone();
         if next
             .assets
@@ -78,7 +78,7 @@ impl ProjectStore {
             ));
         }
         let mut effects = apply_track(&mut next, request.track.as_ref(), None)?;
-        effects.extend(apply_edit_verb(&mut next, "edit.insert", &insert)?);
+        effects.extend(apply_live_edit(&mut next, "edit.insert", &mut insert)?);
         let clip_id = effects
             .iter()
             .find_map(|effect| effect.detail.get("added_clip").and_then(Value::as_str))

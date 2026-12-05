@@ -20,11 +20,16 @@ async fn mutation_retry_replays_exact_response_without_duplicate_op() {
     let created = create_project(&state, root.path()).await;
     assert!(created.ok, "{:?}", created.error);
     let baseline = created.project_revision.as_deref().unwrap();
+    let origin = {
+        let project = state.project.read().await;
+        path_free_project_identity(project.as_ref().unwrap()).unwrap()["origin_path_sha256"].clone()
+    };
     let args = json!({
         "at_ms": 120,
         "label": "idempotent",
         "request_id": "request-marker-0001",
         "expected_revision": baseline,
+        "expected_project_origin_sha256": origin,
     });
 
     let first = dispatch(&state, "edit.add_marker", args.clone(), test_actor()).await;

@@ -40,6 +40,7 @@ async fn project_with_clip(root: &std::path::Path, probe: Value) -> AppState {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().unwrap();
         let asset = cut_core::Asset {
+            full_file_digest: None,
             path: media.display().to_string(),
             hash: "sha256:00".into(),
             probe: Some(probe),

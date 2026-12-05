@@ -26,6 +26,7 @@ pub(super) async fn detach_audio_refuses_its_locked_destination_and_succeeds_aft
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/linked.mp4".into(),
                     hash: "sha256:linked".into(),
                     probe: Some(json!({"kind":"video", "duration_ms":4_000, "has_audio":true})),

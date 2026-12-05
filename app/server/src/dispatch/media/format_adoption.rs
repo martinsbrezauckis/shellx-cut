@@ -32,11 +32,12 @@ pub(crate) async fn adopt_first_clip_format(
             op.verb == "project.format"
                 || (op.verb == "project.create" && op.args["format_explicit"] == true)
         }),
-        Err(error) => {
+        Err(_) => {
+            let reason = "The project format history could not be checked, so its size was kept.";
             return (
-                json!({"adopted": false, "reason": "The project format history could not be checked, so its size was kept."}),
-                Some(error.message),
-            )
+                json!({"adopted": false, "reason": reason}),
+                Some(reason.into()),
+            );
         }
     };
     let st = &store.project.settings;
@@ -106,13 +107,19 @@ pub(crate) async fn adopt_first_clip_format(
             }
             (record, None)
         }
-        Err(e) => {
+        Err(mut error) => {
+            if error.code == error_codes::IO {
+                error.message = "The project format could not be saved.".into();
+                error.cause = "The project format could not be saved.".into();
+            } else if error.message == "The project data or request could not be read" {
+                error.cause = "The project format data could not be read.".into();
+            }
             let reason = format!(
                 "The project format could not be set from the clip: {} ({}).",
-                e.message, e.cause
+                error.message, error.cause
             );
             (
-                json!({"adopted": false, "reason": reason, "error": e}),
+                json!({"adopted": false, "reason": reason, "error": error}),
                 Some(reason),
             )
         }

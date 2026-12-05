@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { callVerb, type Project } from '../../lib/client'
 import { scopeMediaUrl } from '../../lib/mediaScope'
+import { useMediaUrl } from '../../lib/MediaImage'
 import { placeLinkedAV, planAssetInsertAtPlayhead } from '../../lib/placement'
 import { ASSET_DRAG_DROP } from '../../lib/dnd'
 import { useAssetCardDrag, type AssetCardDragItem } from '../../lib/useAssetCardDrag'
@@ -31,7 +32,7 @@ import { Disclosure, List, Panel, Row } from '../../ds/containers'
 import { confirmAction, pickMedia } from '../../lib/tauri'
 import { getGenerateProxies, setGenerateProxies } from '../../lib/proxyPref'
 import { openCutManual } from '../../lib/manual'
-import { publishUserActionFailure, TOOL_MISSING } from '../../lib/userActionFeedback'
+import { humanFailureMessage, publishUserActionFailure, TOOL_MISSING } from '../../lib/userActionFeedback'
 import type { DoctorReport } from '../../lib/doctor'
 import { Icon } from '../../icons'
 import { OPEN_SURFACE_EVENT } from '../../ds/base'
@@ -56,6 +57,7 @@ export interface AssetsProps {
   playheadMs: number
   /** Refresh the active sequence after cross-sequence Source Monitor navigation. */
   onProjectChanged?: () => void | Promise<void>
+  onSequenceChanged?: () => void | Promise<void>
   /** Exact registered asset requested by a timeline or Source Monitor occurrence. */
   sourceNavigation?: SourceNavigationState | null
 }
@@ -156,7 +158,8 @@ const THUMB_H = 36
 function AssetThumb({ assetId, kind, film }: { assetId: string; kind?: string; film?: string }) {
   const [stripW, setStripW] = useState<number | null>(null)
   const [frac, setFrac] = useState(0.15) // resting poster position
-  const url = (film ? scopeMediaUrl(`/${film}`) : '') || null
+  const resource = (film ? scopeMediaUrl(`/${film}`) : '') || null
+  const url = useMediaUrl(resource) || null
   useEffect(() => {
     if (!url) return
     let alive = true
@@ -197,7 +200,7 @@ function AssetThumb({ assetId, kind, film }: { assetId: string; kind?: string; f
   )
 }
 
-export default function Assets({ project, projectScope, doctor, playheadMs, onProjectChanged, sourceNavigation }: AssetsProps) {
+export default function Assets({ project, projectScope, doctor, playheadMs, onProjectChanged, onSequenceChanged, sourceNavigation }: AssetsProps) {
   const importAvailability = useAvailability('shell.desktop')
   // One busy state per action: `importing` is the long import job; `busy` is the asset a short add or remove runs on.
   const [importing, setImporting] = useState(false)
@@ -242,11 +245,13 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
   const { ghost, startPointerDrag, startMouseDrag, preventNativeDrag } = useAssetCardDrag(dropAsset)
   const {
     offlineAssetIds: offline,
+    changedAssetIds: changed,
     modifiedMs,
     checking: offlineChecking,
     healthKnown,
     refresh: refreshOfflineNow,
     relinkAsset,
+    acceptChangedAsset,
     relinkingAssetId,
   } = useOfflineMedia()
   const assetCount = Object.keys(project?.assets ?? {}).length
@@ -266,7 +271,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
 
   const sourceMonitorAsset = useMemo<SourceMonitorAsset | null>(() => {
     const row = sourceMonitorId ? assetRows.find((asset) => asset.id === sourceMonitorId) : null
-    if (!row || (row.probe.kind !== 'video' && row.probe.kind !== 'audio' && row.probe.kind !== 'image')) return null
+    if (!row || offline.has(row.id) || changed.has(row.id) || (row.probe.kind !== 'video' && row.probe.kind !== 'audio' && row.probe.kind !== 'image')) return null
     return {
       id: row.id,
       name: mediaBasename(row.path),
@@ -275,7 +280,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       hasAudio: row.probe.kind === 'video' ? row.probe.has_audio : undefined,
       proxy: row.probe.kind === 'image' ? undefined : row.proxy,
     }
-  }, [assetRows, sourceMonitorId])
+  }, [assetRows, changed, offline, sourceMonitorId])
 
   useEffect(() => {
     const openFromSearch = (event: Event) => {
@@ -283,15 +288,15 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
       if (!request) return
       const row = assetRows.find((asset) => asset.id === request.asset)
       if (!row || (row.probe.kind !== 'video' && row.probe.kind !== 'audio' && row.probe.kind !== 'image')) return
-      if (offline.has(row.id)) {
-        say('Relink this source first.')
+      if (offline.has(row.id) || changed.has(row.id)) {
+        say(changed.has(row.id) ? 'This source changed on disk. Relink it or use the new file first.' : 'Relink this source first.')
         return
       }
       openSourceMonitor(row.id, request.atMs)
     }
     document.addEventListener('cut:open-source-monitor', openFromSearch)
     return () => document.removeEventListener('cut:open-source-monitor', openFromSearch)
-  }, [assetRows, offline, openSourceMonitor, say])
+  }, [assetRows, changed, offline, openSourceMonitor, say])
 
   // assetId → number of timeline clips referencing it (re-use indicator).
   const usage = useMemo(() => {
@@ -383,9 +388,10 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     assetRows.map((row) => ({
       ...row,
       offline: offline.has(row.id),
+      changed: changed.has(row.id),
       used: usage.get(row.id) ?? 0,
     }))
-  ), [assetRows, offline, usage])
+  ), [assetRows, changed, offline, usage])
 
   const readinessById = useMemo(() => (
     new Map(readinessRows.map((row) => [row.id, assetReadiness(row)]))
@@ -441,6 +447,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
   const firstOfflineRow = useMemo(() => (
     mediaHealth.firstOffline ? assetRows.find((row) => row.id === mediaHealth.firstOffline) ?? null : null
   ), [assetRows, mediaHealth.firstOffline])
+  const firstChangedRow = useMemo(() => assetRows.find((row) => changed.has(row.id)) ?? null, [assetRows, changed])
 
   const activeBinMatchIds = useMemo(() => {
     const bin = activeBin ? bins.find((b) => b.name === activeBin) : null
@@ -513,7 +520,10 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     let libraryMisses = 0
     const refused: { message?: string; suggested_action?: string }[] = []
     for (const path of list) {
-      const r = await callVerb('media.import', { path, proxy: getGenerateProxies(), rationale: 'user import from Assets' })
+      const r = await callVerb('media.import', {
+        path, proxy: getGenerateProxies(), rationale: 'user import from Assets',
+        expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
+      })
       if (r.ok) {
         imported++
         const res = r.result as { asset_id?: string; job_id?: string }
@@ -603,10 +613,14 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
     )
       return
     setBusy(assetId)
-    const r = await callVerb('media.remove', { asset: assetId, rationale: 'user: remove asset from project (Assets tray)' })
+    const r = await callVerb('media.remove', {
+      asset: assetId,
+      rationale: 'user: remove asset from project (Assets tray)',
+      expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
+    })
     setBusy(null)
     if (r.ok) say(`Removed "${name}". The source file is kept.`, 'success')
-    else say('The media could not be removed. Try again.', 'error')
+    else say(humanFailureMessage(r.error, 'The media could not be removed. Try again.'), 'error')
   }
 
   const hasProject = !!project
@@ -783,8 +797,10 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
           offlineChecking={offlineChecking}
           healthKnown={healthKnown}
           firstOfflineRow={firstOfflineRow}
+          firstChangedRow={firstChangedRow}
           relinkingAssetId={relinkingAssetId}
           relinkAsset={relinkAsset}
+          acceptChangedAsset={acceptChangedAsset}
           refreshOfflineNow={refreshOfflineNow}
           projectScope={projectScope}
           revision={project?.project_revision ?? ''}
@@ -824,7 +840,8 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
                 probe={probe}
                 used={used}
                 isOffline={offline.has(id)}
-                readiness={healthKnown || offline.has(id) ? readinessById.get(id) : undefined}
+                isChanged={changed.has(id)}
+                readiness={healthKnown || offline.has(id) || changed.has(id) ? readinessById.get(id) : undefined}
                 inLibrary={!!libraryId && libraryIds.has(libraryId)}
                 selected={id === revealedAssetId}
                 importing={importing}
@@ -845,6 +862,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
                 onOpenSource={() => openSourceMonitor(id)}
                 onInsert={() => void insertAtPlayhead(id, probe)}
                 onRelink={() => void relinkAsset(id)}
+                onUseNew={() => acceptChangedAsset(id)}
                 onRemove={() => void removeAsset(id, mediaBasename(path), used)}
               />
             )
@@ -865,6 +883,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
           name: mediaBasename(assetMenuRow.path),
           kind: assetMenuRow.probe.kind,
           offline: offline.has(assetMenuRow.id),
+          changed: changed.has(assetMenuRow.id),
           used: assetMenuUsed,
         }}
         importing={importing}
@@ -874,6 +893,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
           if (asset) void insertAtPlayhead(asset.id, asset.probe)
         }}
         onRelink={(assetId) => { void relinkAsset(assetId) }}
+        onUseNew={acceptChangedAsset}
         onRemove={(assetId) => {
           const asset = assetRows.find((candidate) => candidate.id === assetId)
           if (asset) void removeAsset(asset.id, mediaBasename(asset.path), usage.get(asset.id) ?? 0)
@@ -897,6 +917,7 @@ export default function Assets({ project, projectScope, doctor, playheadMs, onPr
         playheadMs={playheadMs}
         initialMs={sourceMonitorAtMs}
         onProjectChanged={onProjectChanged}
+        onSequenceChanged={onSequenceChanged}
         onClose={closeSourceMonitor}
       />
     )}
@@ -911,6 +932,7 @@ interface AssetCardProps {
   probe: ProbeView
   used: number
   isOffline: boolean
+  isChanged: boolean
   readiness: ReturnType<typeof assetReadiness> | undefined
   inLibrary: boolean
   selected: boolean
@@ -925,19 +947,21 @@ interface AssetCardProps {
   onOpenSource: () => void
   onInsert: () => void
   onRelink: () => void
+  onUseNew: () => void
   onRemove: () => void
 }
 
 /** One asset card: a Row with its own buttons. A missing source can still be added (the timeline shows an
  * offline clip); Open in Source Monitor is not drawn for it, Relink is. */
 function AssetCard(props: AssetCardProps) {
-  const { id, path, film, probe, used, isOffline, readiness, inLibrary, selected, importing, busy, relinking } = props
+  const { id, path, film, probe, used, isOffline, isChanged, readiness, inLibrary, selected, importing, busy, relinking } = props
   const dims = probe.width && probe.height ? `${probe.width}×${probe.height}` : null
   const name = mediaBasename(path)
   const stop = (e: React.PointerEvent) => e.stopPropagation()
   const add = useControl('insert-asset', { 'operation.running': importing })
   const remove = useControl('remove-asset', { 'operation.running': importing, 'library.assets-in-use': used > 0 })
   const canOpen = (probe.kind === 'video' || probe.kind === 'audio' || probe.kind === 'image') && !isOffline
+  const openSource = useControl('open-source-monitor', { 'source.changed': isChanged })
   return (
     <Row
       rowKey={id}
@@ -948,6 +972,7 @@ function AssetCard(props: AssetCardProps) {
       data-cut-asset-kind={probe.kind ?? 'video'}
       data-cut-asset-readiness={readiness?.level}
       {...(isOffline ? { 'data-cut-asset-offline': id } : {})}
+      {...(isChanged ? { 'data-cut-asset-changed': id } : {})}
       {...(readiness?.needsAction ? { 'data-cut-asset-needs-action': id } : {})}
       selected={selected}
       tabIndex={selected ? -1 : undefined}
@@ -956,17 +981,17 @@ function AssetCard(props: AssetCardProps) {
       onContextMenu={props.onContextMenu}
       onDragStart={props.onDragStart}
       tooltip={isOffline
-        ? `${displayMediaPath(path)}\nThe source file is missing: renders will fail until you relink it.`
+        ? `${displayMediaPath(path)}\nThe source file is unavailable or cannot be checked. Relink it before preview or export.`
         : `${displayMediaPath(path)}\n${readiness?.hint ?? 'Drag onto the timeline, or use Add at playhead.'}\nDrag onto the timeline, or use Add at playhead.`}
-      leading={<AssetThumb assetId={id} kind={probe.kind} film={film} />}
+      leading={isChanged ? <Icon name="warning" size={20} /> : <AssetThumb assetId={id} kind={probe.kind} film={film} />}
       primary={<Hint describe={false} className="assets__name" tip={name}>{name}</Hint>}
       secondary={(
         <span className="assets__sub">
           {isOffline && <Badge status="error" className="assets__offline">offline</Badge>}
           <span className="assets__kind">{probe.kind ?? 'video'}</span>
           <span className="assets__dot">·</span>
-          <span className="assets__dur">{shortDur(probe.duration_ms)}</span>
-          {dims && <><span className="assets__dot">·</span><span className="assets__dims">{dims}</span></>}
+          <span className="assets__dur">{isChanged ? '—' : shortDur(probe.duration_ms)}</span>
+          {!isChanged && dims && <><span className="assets__dot">·</span><span className="assets__dims">{dims}</span></>}
           {used > 0 && <Hint className="assets__used" tip={`${used} clip${used === 1 ? '' : 's'} on the timeline`}>on timeline ×{used}</Hint>}
           {inLibrary && <Badge className="assets__library-badge" data-cut-asset-in-library>In Library</Badge>}
           {readiness?.badges.map((badge) => (
@@ -983,11 +1008,12 @@ function AssetCard(props: AssetCardProps) {
       )}
       actions={(
         <>
-          {isOffline && (
-            <Button size="sm" data-cut-action="relink-asset" data-cut-asset-relink={id} busy={relinking} tooltip="The source file is missing: browse to its new location. The same file keeps editing media; a different file makes it again." onPointerDown={stop} onClick={props.onRelink}>Relink…</Button>
+          {(isOffline || isChanged) && (
+            <Button size="sm" data-cut-action="relink-asset" data-cut-asset-relink={id} busy={relinking} tooltip={isChanged ? 'Choose the original or a replacement file.' : 'Browse to the moved source file.'} onPointerDown={stop} onClick={props.onRelink}>Relink…</Button>
           )}
+          {isChanged && <Button size="sm" variant="secondary" data-cut-action="use-new-file" data-cut-asset-use-new={id} busy={relinking} onPointerDown={stop} onClick={props.onUseNew}>Use the new file</Button>}
           {canOpen && (
-            <IconButton size="sm" label={`Open ${name} in Source monitor`} tooltip="Open in Source monitor" icon={<Icon name="screenPlay" size={14} />} data-cut-action="open-source-monitor" data-cut-source-monitor-open={id} onPointerDown={stop} onClick={props.onOpenSource} />
+            <IconButton size="sm" label={`Open ${name} in Source monitor`} tooltip="Open in Source monitor" availability={openSource} icon={<Icon name="screenPlay" size={14} />} data-cut-action="open-source-monitor" data-cut-source-monitor-open={id} onPointerDown={stop} onClick={props.onOpenSource} />
           )}
           <Button size="sm" data-cut-action="insert-asset" availability={add} busy={busy ? 'quiet' : false} tooltip="Adds the asset on the base timeline at the playhead. Drag to overwrite; Alt-drag to insert. Drop on an overlay lane to place video on top." onPointerDown={stop} onClick={props.onInsert}>Add at playhead</Button>
           <IconButton size="sm" label={`More actions for ${name}`} icon={<Icon name="moreH" size={14} />} data-cut-asset-menu-button={id} aria-haspopup="menu" onPointerDown={stop} onClick={(event) => props.onMenuButton(event.currentTarget.getBoundingClientRect())} />
@@ -1004,8 +1030,10 @@ interface MediaHealthStripProps {
   offlineChecking: boolean
   healthKnown: boolean
   firstOfflineRow: AssetRow | null
+  firstChangedRow: AssetRow | null
   relinkingAssetId: string | null
   relinkAsset: (assetId: string) => unknown
+  acceptChangedAsset: (assetId: string) => void
   refreshOfflineNow: () => Promise<void>
   projectScope: number
   revision: string
@@ -1014,10 +1042,10 @@ interface MediaHealthStripProps {
 
 /** One line of summary; the six readiness tiles, the counts and the recovery sit under Details, which opens by
  * itself when a source is missing. Relink (the first missing source) is never hidden. */
-function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healthKnown, firstOfflineRow, relinkingAssetId, relinkAsset, refreshOfflineNow, projectScope, revision, onProjectChanged }: MediaHealthStripProps) {
-  const [open, setOpen] = useState(mediaHealth.offline > 0)
-  const missing = mediaHealth.offline
-  useEffect(() => { if (missing > 0) setOpen(true) }, [missing])
+function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healthKnown, firstOfflineRow, firstChangedRow, relinkingAssetId, relinkAsset, acceptChangedAsset, refreshOfflineNow, projectScope, revision, onProjectChanged }: MediaHealthStripProps) {
+  const [open, setOpen] = useState(mediaHealth.offline + mediaHealth.changed > 0)
+  const attentionCount = mediaHealth.offline + mediaHealth.changed
+  useEffect(() => { if (attentionCount > 0) setOpen(true) }, [attentionCount])
   if (!healthKnown) return (
     <section className="assets__health" data-cut-media-health data-cut-media-health-checking={offlineChecking ? 'true' : 'false'}>
       <strong data-cut-media-health-title>{offlineChecking ? 'Checking source files' : 'Source files have not been checked'}</strong>
@@ -1032,6 +1060,7 @@ function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healt
       data-cut-media-health
       data-cut-media-health-status={mediaHealth.level}
       data-cut-media-health-offline-count={mediaHealth.offline}
+      data-cut-media-health-changed-count={mediaHealth.changed}
       data-cut-media-health-checking={offlineChecking ? 'true' : 'false'}
     >
       {attention ? (
@@ -1054,6 +1083,8 @@ function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healt
             Relink
           </Button>
         )}
+        {firstChangedRow && <><Button size="sm" variant="secondary" data-cut-action="media-health-relink-first" data-cut-media-health-relink-changed={firstChangedRow.id} busy={relinkingAssetId === firstChangedRow.id} onClick={() => void relinkAsset(firstChangedRow.id)}>Relink…</Button>
+          <Button size="sm" variant="secondary" data-cut-action="use-new-file" data-cut-media-health-use-new={firstChangedRow.id} onClick={() => acceptChangedAsset(firstChangedRow.id)}>Use the new file</Button></>}
       </div>
       <Disclosure variant="details" title="Details" open={open} onOpenChange={setOpen} data-cut-media-health-advanced-toggle containerProps={{ 'data-cut-media-health-advanced': true }}>
         <div className="assets__health-actions">
@@ -1091,6 +1122,7 @@ function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healt
           <div><dt>Assets</dt><dd>{mediaHealth.total}</dd></div>
           <div><dt>Videos</dt><dd>{mediaHealth.videos}</dd></div>
           <div><dt>Missing</dt><dd>{mediaHealth.offline}{mediaHealth.usedOffline > 0 ? ` (${mediaHealth.usedOffline} on timeline)` : ''}</dd></div>
+          <div><dt>Changed</dt><dd>{mediaHealth.changed}</dd></div>
           <div><dt>Source playback</dt><dd>{mediaHealth.sourceOnly}</dd></div>
           <div><dt>Large source clips</dt><dd>{mediaHealth.heavySource}</dd></div>
           <div><dt>Proxy ready</dt><dd>{mediaHealth.proxyReady}</dd></div>
@@ -1146,6 +1178,7 @@ function MediaHealthStrip({ mediaHealth, mediaDimensions, offlineChecking, healt
           <div><dt>Assets</dt><dd>{mediaHealth.total}</dd></div>
           <div><dt>Videos</dt><dd>{mediaHealth.videos}</dd></div>
           <div><dt>Missing</dt><dd>{mediaHealth.offline}{mediaHealth.usedOffline > 0 ? ` (${mediaHealth.usedOffline} on timeline)` : ''}</dd></div>
+          <div><dt>Changed</dt><dd>{mediaHealth.changed}</dd></div>
           <div><dt>Source playback</dt><dd>{mediaHealth.sourceOnly}</dd></div>
           <div><dt>Large source clips</dt><dd>{mediaHealth.heavySource}</dd></div>
           <div><dt>Proxy ready</dt><dd>{mediaHealth.proxyReady}</dd></div>

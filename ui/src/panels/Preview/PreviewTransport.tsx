@@ -21,11 +21,14 @@ interface PreviewTransportProps {
   snapNote: string | null
   snapBusy: boolean
   hasProject: boolean
+  changedMedia: boolean
   exactBusy: boolean
   /** A dragged range or a video/audio clip is selected (the span Render selection would use). */
   hasSection: boolean
   audioOn: boolean
   mixBusy: boolean
+  mixPending: boolean
+  mixProblem: string | null
   meterAnalyser: AnalyserNode | null
   composed: boolean
   video: ActiveVideo | null
@@ -71,10 +74,13 @@ export default function PreviewTransport({
   snapNote,
   snapBusy,
   hasProject,
+  changedMedia,
   exactBusy,
   hasSection,
   audioOn,
   mixBusy,
+  mixPending,
+  mixProblem,
   meterAnalyser,
   composed,
   video,
@@ -96,6 +102,7 @@ export default function PreviewTransport({
   // Greying (GREYING.md): both commands need a project; Render selection also needs a range or video/audio clips.
   const frame = useControl('snapshot-frame', { 'project.none': !hasProject })
   const render = useControl('render-section', { 'project.none': !hasProject, 'preview.no-section': hasProject && !hasSection })
+  const playback = useControl('preview-play', { 'source.changed': changedMedia })
   const guidesOn = guides !== 'off'
   const frameLabel = snapBusy ? 'Saving frame' : 'Frame'
   const renderLabel = exactBusy ? 'Rendering' : 'Render selection'
@@ -115,6 +122,7 @@ export default function PreviewTransport({
           pressed={rate < 0}
           icon={<Icon name="rewind" size={14} />}
           data-cut-transport-btn="back"
+          availability={playback}
           onClick={() => onShuttle(-1)}
         >
           {rate < -1 ? <span className="pv-rate">{Math.abs(rate)}×</span> : null}
@@ -126,6 +134,7 @@ export default function PreviewTransport({
           shortcut="Space"
           icon={playing ? <Icon name="pause" size={14} /> : <Icon name="play" size={14} />}
           data-cut-transport-btn="play"
+          availability={playback}
           onClick={onPlayPause}
         />
         <Button
@@ -137,6 +146,7 @@ export default function PreviewTransport({
           pressed={rate > 0}
           icon={<Icon name="fastForward" size={14} />}
           data-cut-transport-btn="fwd"
+          availability={playback}
           onClick={() => onShuttle(1)}
         >
           {rate > 1 ? <span className="pv-rate">{rate}×</span> : null}
@@ -183,10 +193,11 @@ export default function PreviewTransport({
           className="pv-icon-toggle pv-audio"
           data-cut-audio-toggle
           data-cut-audio-on={audioOn ? 'true' : 'false'}
+          data-cut-audio-problem={audioOn && mixProblem ? mixProblem : undefined}
           pressed={audioOn}
           aria-label="Timeline audio monitoring"
           tooltip={audioOn
-            ? 'Timeline audio monitoring ON: play to hear the full mix (all tracks, gains, fades; matches the export). Click to mute the preview.'
+            ? mixProblem ?? (mixPending ? 'Updating timeline sound. The preview is silent until the mix is ready.' : 'Timeline audio monitoring ON: play to hear the full mix (all tracks, gains, fades; matches the export). Click to mute the preview.')
             : 'Timeline audio monitoring OFF: the preview is silent. Click to hear the mix on play.'}
           icon={<Icon name={audioOn ? 'volume' : 'mute'} size={14} />}
           busy={mixBusy ? 'quiet' : undefined}

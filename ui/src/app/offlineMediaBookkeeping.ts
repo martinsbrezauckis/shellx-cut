@@ -2,6 +2,18 @@ import type { Project } from '../lib/client'
 import type { MediaCheckRow } from '../lib/offlineMedia'
 
 export type HealthSnapshot = { project: Project | null; rows: MediaCheckRow[] }
+export type ChangedApproval = { project: Project; assetId: string; path: string; hash: string }
+
+export function changedApprovalStillCurrent(approval: ChangedApproval | null, project: Project | null): boolean {
+  if (!approval || !project || !sameRevision(approval.project, project)) return false
+  const asset = project.assets[approval.assetId]
+  return !!asset && asset.path === approval.path && asset.hash === approval.hash
+}
+
+/** A successful relink may advance its own revision/hash before the HTTP reply reaches the UI. */
+export function relinkReplyBelongsToCurrentProject(origin: Project, current: Project | null, requestScope: string, activeScope: string): boolean {
+  return requestScope === activeScope && sameProject(origin, current)
+}
 
 export function sameProject(left: Project | null, right: Project | null): boolean {
   if (left === right) return true
@@ -27,7 +39,7 @@ export function hasCompleteHealth(snapshot: HealthSnapshot, project: Project | n
 
 export function relinkedSnapshot(snapshot: HealthSnapshot, project: Project, assetId: string): HealthSnapshot {
   if (!sameProject(snapshot.project, project)) return snapshot
-  return { ...snapshot, rows: snapshot.rows.map(row => row.asset === assetId ? { ...row, exists: true, readable: true } : row) }
+  return { ...snapshot, rows: snapshot.rows.map(row => row.asset === assetId ? { ...row, exists: true, readable: true, changed: false, unverified: false, cause: undefined, suggested_action: undefined } : row) }
 }
 
 export class HealthRequests {

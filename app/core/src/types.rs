@@ -268,6 +268,10 @@ pub struct Asset {
     pub path: String,
     /// "sha256:<hex>" content hash — cache key for proxies/perception.
     pub hash: String,
+    /// Whole-file SHA-256 recorded after a live check of large media. This is
+    /// a claim from the journal; copy operations compare it with current bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_file_digest: Option<String>,
     /// Normalized probe JSON (duration_ms, streams, ...). None until probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<serde_json::Value>,
@@ -2256,6 +2260,8 @@ pub enum KfParam {
     /// a clip — the keyframe channel IS the richer form (validated in `edit::keyframe`).
     /// This is the native target the integrated recorder's eased auto-zoom lowers onto.
     Scale,
+    /// Radius of a square recording-camera mask as a fraction of its size.
+    CornerRadius,
 }
 
 /// Keyframe interpolation mode. `linear`/`hold` are the originals (and render
@@ -3046,6 +3052,8 @@ pub struct Sequence {
     pub nests: Vec<Nest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript_ignores: Vec<TranscriptIgnore>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_links: Vec<crate::ripple_sync::SyncLink>,
 }
 
 impl Sequence {
@@ -3145,6 +3153,8 @@ pub struct Project {
     /// words, while source transcript views can still render them quietly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript_ignores: Vec<TranscriptIgnore>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_links: Vec<crate::ripple_sync::SyncLink>,
     /// Probes this engine established in this session (probe_facts.rs).
     /// Runtime-only: never saved, never part of equality.
     #[serde(skip)]
@@ -3202,6 +3212,7 @@ impl Project {
             smart_bins: vec![],
             caption_style_presets: vec![],
             transcript_ignores: vec![],
+            sync_links: vec![],
             probe_facts: Default::default(),
         }
     }
@@ -3218,6 +3229,7 @@ impl Project {
             adjustments: self.adjustments.clone(),
             nests: self.nests.clone(),
             transcript_ignores: self.transcript_ignores.clone(),
+            sync_links: self.sync_links.clone(),
         }
     }
 
@@ -3235,6 +3247,7 @@ impl Project {
         self.adjustments = sequence.adjustments.clone();
         self.nests = sequence.nests.clone();
         self.transcript_ignores = sequence.transcript_ignores.clone();
+        self.sync_links.clone_from(&sequence.sync_links);
         self.active_sequence = sequence.id.clone();
     }
 

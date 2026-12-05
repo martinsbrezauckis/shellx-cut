@@ -30,6 +30,7 @@ fn title_or_shape_ops(root: &std::path::Path, kind: &str, points: usize) -> Vec<
         .record_import(
             Some("a1".into()),
             Asset {
+                full_file_digest: None,
                 path: "/legacy/title.mov".into(),
                 hash: "sha256:legacy-title".into(),
                 probe: Some(json!({"duration_ms": 30000})),
@@ -233,6 +234,7 @@ async fn oversized_movement_data_refuses_before_any_render_job_starts() {
             .record_import(
                 Some("a1".into()),
                 Asset {
+            full_file_digest: None,
                     path: "/nonexistent/video.mp4".into(),
                     hash: "sha256:v1".into(),
                     probe: Some(
@@ -360,6 +362,7 @@ async fn oversized_audio_volume_curve_refuses_export_audio_before_work() {
         store.project.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: "/nonexistent/audio.wav".into(),
                 hash: "sha256:a1".into(),
                 probe: Some(json!({"kind":"audio","duration_ms":200_000_000,"has_audio":true})),
@@ -433,6 +436,7 @@ async fn nested_and_concurrent_restart_oversized_projects_refuse_before_work() {
             .record_import(
                 Some("a1".into()),
                 Asset {
+            full_file_digest: None,
                     path: "/nonexistent/video.mp4".into(),
                     hash: "sha256:v1".into(),
                     probe: Some(

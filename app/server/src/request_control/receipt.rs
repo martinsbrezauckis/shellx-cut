@@ -5,6 +5,10 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+mod reader;
+use reader::read;
+
 const SCHEMA: &str = "shellx-cut/mutation-request/1";
 #[derive(Debug, Serialize, Deserialize)]
 struct DurableRequestReceipt {
@@ -36,7 +40,7 @@ pub(super) fn replay(
             "do not retry with a new request_id; inspect the listed ops and refresh project.state",
         ));
     }
-    let receipt = read(&path)?;
+    let receipt = read(&path, &request.request_id)?;
     validate(&receipt, verb, actor, op_ids)?;
     Ok(receipt.response)
 }
@@ -50,7 +54,8 @@ pub(super) fn replay_without_ops(
     if !path.is_file() {
         return Ok(None);
     }
-    let receipt = read(&path)?;
+    let request = actor.request.as_ref().expect("request actor");
+    let receipt = read(&path, &request.request_id)?;
     validate_without_ops(&receipt, verb, actor)?;
     Ok(Some(receipt.response))
 }
@@ -90,7 +95,7 @@ pub(super) fn write(
     }
     let path = path(store, actor)?;
     if path.is_file() {
-        let existing = read(&path)?;
+        let existing = read(&path, &request.request_id)?;
         validate(&existing, verb, actor, &op_ids)?;
         return Ok(());
     }
@@ -155,7 +160,7 @@ pub(super) fn write_without_ops(
     let request = actor.request.as_ref().expect("controlled request actor");
     let path = path(store, actor)?;
     if path.is_file() {
-        let existing = read(&path)?;
+        let existing = read(&path, &request.request_id)?;
         validate_without_ops(&existing, verb, actor)?;
         return Ok(());
     }
@@ -239,46 +244,6 @@ fn path(store: &ProjectStore, actor: &Actor) -> Result<PathBuf, CutError> {
         }
     }
     Ok(path)
-}
-/// Refuse a received response receipt larger than this limit.
-const MAX_REQUEST_RECEIPT_BYTES: u64 = 16 * 1024 * 1024;
-fn read(path: &Path) -> Result<DurableRequestReceipt, CutError> {
-    let bytes = match cut_core::store::read_bounded_cache_retry(path, MAX_REQUEST_RECEIPT_BYTES) {
-        Ok(cut_core::store::BoundedCacheRead::Bytes(bytes)) => bytes,
-        Ok(cut_core::store::BoundedCacheRead::Oversized) => {
-            return Err(CutError::new(
-                error_codes::IO,
-                "mutation response receipt is larger than 16 MiB, so it was not read",
-                path.display().to_string(),
-            )
-            .with_suggested_action(
-                "delete the receipt from the project's request-receipts folder, then retry the request with a new request_id",
-            ))
-        }
-        Ok(cut_core::store::BoundedCacheRead::Unavailable) => {
-            return Err(CutError::new(
-                error_codes::INVALID_ARGS,
-                "mutation response receipt is not a plain file",
-                path.display().to_string(),
-            )
-            .with_suggested_action(
-                "delete the receipt from the project's request-receipts folder, then retry the request with a new request_id",
-            ))
-        }
-        Err(error) => return Err(CutError::new(
-            error_codes::IO,
-            "mutation response receipt could not be read",
-            format!("{}: {error}", path.display()),
-        ).with_suggested_action("Another program may be using this file. Wait a moment and retry the same request; check access if the problem continues.")),
-    };
-    serde_json::from_slice(&bytes).map_err(|error| {
-        CutError::new(
-            error_codes::IO,
-            "mutation response receipt is corrupt",
-            format!("{}: {error}", path.display()),
-        )
-        .with_suggested_action("inspect the receipt and project journal before retrying")
-    })
 }
 fn validate(
     receipt: &DurableRequestReceipt,

@@ -65,6 +65,11 @@ fn only_regular_source_mp4_inside_the_owned_root_is_playable() {
 
 #[test]
 fn rejected_rehearsal_owner_keeps_preview_release_uninvoked() {
+    if super::super::capture_registry::run_capture_test_in_child(
+        "screen_record::rehearsal::tests::rejected_rehearsal_owner_keeps_preview_release_uninvoked",
+    ) {
+        return;
+    }
     let _rehearsal_lock = super::rehearsal_test_lock().blocking_lock();
     let _capture_lock = super::super::capture_registry::capture_test_lock().blocking_lock();
     let _ = owner::discard(None);
@@ -99,6 +104,11 @@ fn rejected_rehearsal_owner_keeps_preview_release_uninvoked() {
 
 #[tokio::test]
 async fn discard_is_idempotent_and_expiry_revokes_playback() {
+    if super::super::capture_registry::run_capture_test_in_child(
+        "screen_record::rehearsal::tests::discard_is_idempotent_and_expiry_revokes_playback",
+    ) {
+        return;
+    }
     let _lock = super::rehearsal_test_lock().lock().await;
 
     let handle = owner::install_test_playback();
@@ -138,6 +148,7 @@ async fn discard_is_idempotent_and_expiry_revokes_playback() {
 #[test]
 fn dropped_start_receiver_leaves_worker_owner_intact_until_completion() {
     let _lock = super::rehearsal_test_lock().blocking_lock();
+    let _capture_lock = super::super::capture_registry::capture_test_lock().blocking_lock();
     let _ = owner::discard(None);
 
     let handle = "rehearsal_cccccccccccccccccccccccccccccccccccccccccccccccc".to_string();

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-editor-session"
+description = "Allows the selected main window to connect to its owned engine."
+commands.allow = ["editor_session"]

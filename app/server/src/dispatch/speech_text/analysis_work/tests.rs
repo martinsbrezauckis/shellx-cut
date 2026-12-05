@@ -210,6 +210,7 @@ async fn later_asset_budget_failure_preserves_timeline_and_durable_log() {
         let store = guard.as_mut().unwrap();
         for id in ["a1", "a2"] {
             store.record_import(Some(id.into()), cut_core::Asset {
+            full_file_digest: None,
                 path: "/fixture/speech.mp4".into(), hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"duration_ms":20_000,"kind":"video","has_audio":true})),
                 transcript: Some(format!("receipts/{id}.words.json")),

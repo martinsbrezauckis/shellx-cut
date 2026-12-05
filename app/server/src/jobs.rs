@@ -13,12 +13,6 @@ mod locking;
 mod locking_tests;
 mod outcome;
 mod persistence;
-#[cfg(test)]
-pub(crate) use persistence::owned_temp::with_test_home as with_test_installation_home;
-pub(crate) use persistence::owned_temp::{
-    current_key as installation_key, folder_identity as canonical_path_identity,
-    key_for_sweep as installation_key_for_live_import, KeyState as InstallationKeyState,
-};
 mod process;
 mod queue;
 mod render_queue_cancel;
@@ -30,6 +24,8 @@ use cut_core::CutError;
 pub use dependency::JobDependencyInfo;
 pub(crate) use outcome::{JobOutcome, JobOutcomeReason};
 use persistence::{persist, recover, JobPersistenceNotice};
+#[cfg(test)]
+pub(crate) use process::TEST_CHILD_OUTPUT_READ_FAILURE;
 pub(crate) use process::{run_owned, spawn_retrying_busy, ProcessControl, ProcessTermination};
 pub use queue::JobQueueInfo;
 pub use retry::{
@@ -105,6 +101,9 @@ pub struct JobRecord {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// Asset whose large source is being checked for a project copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     pub state: JobState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<JobCompletion>,
@@ -360,6 +359,22 @@ impl JobManager {
     /// then spawns the tokio task and drives `progress`/`finish`/`fail`.
     pub fn create(&self, kind: &str) -> JobRecord {
         self.create_with_retry(kind, None)
+    }
+
+    pub fn create_media_digest(&self, asset_id: &str) -> JobRecord {
+        let job = self.create("media_digest");
+        self.update(&job.job_id, |record| {
+            record.asset_id = Some(asset_id.to_owned())
+        });
+        self.get(&job.job_id).unwrap_or(job)
+    }
+
+    pub fn media_digest_pending(&self, asset_id: &str) -> bool {
+        self.list().iter().any(|record| {
+            record.kind == "media_digest"
+                && record.asset_id.as_deref() == Some(asset_id)
+                && matches!(record.state, JobState::Queued | JobState::Running)
+        })
     }
 
     /// `create` for a verb that records no op: the caller's `rationale` is kept

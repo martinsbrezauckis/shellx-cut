@@ -407,6 +407,7 @@ mod tests {
     /// A probed asset of `dur_ms` total length.
     fn asset(dur_ms: u64) -> Asset {
         Asset {
+            full_file_digest: None,
             path: "/testdata/clip.mp4".into(),
             hash: "sha256:deadbeef".into(),
             probe: Some(json!({ "duration_ms": dur_ms, "has_audio": true })),

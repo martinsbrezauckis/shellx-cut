@@ -85,6 +85,22 @@ fn relay_failure(window: Value, error: CutError) -> VerbResult {
     }
 }
 
+fn early_relay_failure(
+    refusal: crate::ui_bridge::UiRequestError,
+    verb: &str,
+) -> Result<VerbResult, CutError> {
+    let error = if refusal.error.code == error_codes::NO_UI_CLIENT && verb != "ui.update" {
+        no_ui_client()
+    } else {
+        refusal.error
+    };
+    if let Some(window) = refusal.window {
+        Ok(relay_failure(json!(window), error))
+    } else {
+        Err(error)
+    }
+}
+
 /// ui.screenshot{inline?} — ask the UI client to capture its own app root
 /// and relay the PNG back (UI contract: a verification PRIMITIVE).
 pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbResult, CutError> {
@@ -94,17 +110,14 @@ pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbR
         inline: bool,
     }
     let a: Args = parse_args(args)?;
-    let reply = state
+    let reply = match state
         .ui_bridge
         .request_visible(json!({"type": "screenshot_request"}))
         .await
-        .map_err(|e| {
-            if e.code == error_codes::NO_UI_CLIENT {
-                no_ui_client()
-            } else {
-                e
-            }
-        })?;
+    {
+        Ok(reply) => reply,
+        Err(refusal) => return early_relay_failure(refusal, "ui.screenshot"),
+    };
     let window = reply["window"].clone();
     let outcome: Result<VerbResult, CutError> = async {
         let b64 = reply
@@ -125,7 +138,7 @@ pub(super) async fn ui_screenshot(state: &AppState, args: Value) -> Result<VerbR
             )
             })?;
         // Persist next to the project (frames/) or tmp when nothing is open.
-        // Item 140 sweep: inside a project the folder is created only through
+        // Inside a project the folder is created only through
         // plain folders and the file is replaced by name, never written in place.
         let name = screenshot_name("ui");
         let path = match project_paths(state).await {
@@ -244,17 +257,14 @@ pub(super) async fn ui_forward(
     verb: &str,
     args: Value,
 ) -> Result<VerbResult, CutError> {
-    let reply = state
+    let reply = match state
         .ui_bridge
         .request_visible(json!({"type": "ui_command", "verb": verb, "args": args.clone()}))
         .await
-        .map_err(|error| {
-            if error.code == error_codes::NO_UI_CLIENT && verb != "ui.update" {
-                no_ui_client()
-            } else {
-                error
-            }
-        })?;
+    {
+        Ok(reply) => reply,
+        Err(refusal) => return early_relay_failure(refusal, verb),
+    };
     let request_id = match reply.get("request_id").and_then(Value::as_u64) {
         Some(id) => id,
         None => return Ok(relay_failure(reply["window"].clone(), CutError::new(

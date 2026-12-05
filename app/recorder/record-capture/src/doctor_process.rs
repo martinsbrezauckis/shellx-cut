@@ -14,6 +14,30 @@ pub(super) fn output(command: &mut Command, context: &str) -> Option<Output> {
     cut_media::ffmpeg::run_owned_command(command, &control, context).ok()
 }
 
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum GstreamerProbeFailure {
+    Unavailable,
+    TimedOut,
+}
+
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub(super) fn gstreamer_output(command: &mut Command) -> Result<Output, GstreamerProbeFailure> {
+    // The isolated scanner needed 7.27 seconds on a cold disk. Give it time
+    // to read its libraries and build the registry while keeping Check bounded.
+    let control =
+        cut_media::ffmpeg::OwnedProcessControl::bounded(Duration::from_secs(15), || false);
+    cut_media::ffmpeg::run_owned_command(command, &control, "probe GStreamer recording libraries")
+        .map_err(|error| {
+            // The owned process reports its deadline separately from spawn and pipe errors.
+            if error.message == "operation timed out" {
+                GstreamerProbeFailure::TimedOut
+            } else {
+                GstreamerProbeFailure::Unavailable
+            }
+        })
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

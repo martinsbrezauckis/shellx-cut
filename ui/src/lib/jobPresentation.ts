@@ -19,6 +19,7 @@ const LABELS: Record<string, string> = {
   autopilot: 'Running autopilot',
   bundle: 'Making social versions',
   asset_generate: 'Generating media',
+  raw_recording: 'Saving raw recording',
   screen_record_copy_raw: 'Copying recording',
   screen_record_take_refresh: 'Updating recording video',
   screen_record_stop: 'Saving recording',
@@ -30,7 +31,9 @@ const LABELS: Record<string, string> = {
   setup_matte: 'Setting up background removal',
   cache_purge: 'Cleaning cache',
   cache_rebuild: 'Rebuilding cache',
+  media_digest: 'Checking media for copying',
   portable_package: 'Packaging project copy',
+  portable_package_unpack: 'Opening project package',
   'verify-rerun': 'Checking output',
 }
 
@@ -57,6 +60,7 @@ const TASK_NAMES: Record<string, string> = {
   recipe: 'Recipe run',
   asset_generate: 'Generation',
   screen_record_export: 'Recording export',
+  raw_recording: 'Raw recording',
   screen_record_copy_raw: 'Recording copy',
   screen_record_take_refresh: 'Recording video update',
   screen_record_stop: 'Recording save',
@@ -68,7 +72,9 @@ const TASK_NAMES: Record<string, string> = {
   setup_matte: 'Background removal setup',
   cache_purge: 'Cache cleanup',
   cache_rebuild: 'Cache rebuild',
+  media_digest: 'Media copy check',
   portable_package: 'Project copy',
+  portable_package_unpack: 'Project package restore',
   'verify-rerun': 'Output check',
 }
 

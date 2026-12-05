@@ -176,6 +176,7 @@ async fn setup_old_polished_project(with_camera: bool, duration_ms: u64) -> OldR
             .apply_atomic_media_insert_plan(
                 &"1".repeat(64),
                 vec![cut_core::Asset {
+                    full_file_digest: None,
                     path: baked_path.to_string_lossy().into_owned(),
                     hash: baked_hash,
                     probe: Some(json!({"kind":"video","duration_ms":duration_ms,"width":1920,"height":1080})),
@@ -211,6 +212,7 @@ async fn setup_old_polished_project(with_camera: bool, duration_ms: u64) -> OldR
                 .apply_atomic_media_insert_plan(
                     &"2".repeat(64),
                     vec![cut_core::Asset {
+                        full_file_digest: None,
                         path: cam_path.to_string_lossy().into_owned(),
                         hash: cam_hash,
                         probe: Some(json!({"kind":"video","duration_ms":duration_ms,"width":640,"height":480})),
@@ -439,6 +441,7 @@ async fn make_editable_refuses_second_attempt_after_conversion_and_non_recording
         s.apply_atomic_media_insert_plan(
             &"3".repeat(64),
             vec![cut_core::Asset {
+                full_file_digest: None,
                 path: raw_path.to_string_lossy().into_owned(),
                 hash: "sha256:raw".into(),
                 probe: Some(json!({"kind":"video","duration_ms":2000})),
@@ -455,6 +458,7 @@ async fn make_editable_refuses_second_attempt_after_conversion_and_non_recording
         s.apply_atomic_media_insert_plan(
             &"4".repeat(64),
             vec![cut_core::Asset {
+                full_file_digest: None,
                 path: ord_path.to_string_lossy().into_owned(),
                 hash: "sha256:ord".into(),
                 probe: Some(json!({"kind":"video","duration_ms":2000})),
@@ -747,16 +751,15 @@ async fn make_editable_errors_omit_absolute_paths_and_keep_path_free_cause() {
     )
     .await;
     assert_reply_has_no_absolute_paths_and_path_free_cause(&missing_res, &f.project_dir);
-    assert!(
-        missing_res
-            .error
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("cache/screen_record/"),
-        "expected project-relative name in message: {:?}",
-        missing_res.error
+    let missing_error = missing_res.error.as_ref().unwrap();
+    assert_eq!(missing_error.code, cut_core::error_codes::NOT_FOUND);
+    assert_eq!(
+        missing_error.message,
+        "The recording video file could not be found."
     );
+    assert!(!serde_json::to_string(missing_error)
+        .unwrap()
+        .contains("cache/screen_record"));
 
     // 2. Non-polished asset path with private absolute directory (Unix and Windows spellings)
     for bad_path in [

@@ -15,6 +15,7 @@ use std::time::Duration;
 
 fn asset(path: &Path) -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:fixture".into(),
         probe: None,

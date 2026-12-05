@@ -54,6 +54,10 @@ workflow requests its plan through `screen_record.stop`.
   should be checked against the implemented view before publication; a mock
   frame, configured shortcut, or source test alone is not installed proof.
 
+On Windows, if the camera cannot start or stops sending picture during a
+screen take, Record shows the camera warning while screen and selected sound
+continue. Use Stop to save the take and check the camera before the next one.
+
 ## Editing a recording
 
 For new polished recordings, select the screen clip in Edit and use the Inspector

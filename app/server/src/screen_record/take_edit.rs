@@ -8,11 +8,39 @@ use cut_core::{
 };
 use record_core::zoom_segments::{self, ZoomOrigin};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn bad(message: &str, cause: &str, action: &str) -> CutError {
     CutError::new(error_codes::INVALID_ARGS, message, cause).with_suggested_action(action)
 }
+
+pub(crate) fn recording_track_lock_refusal(error: &mut CutError) -> bool {
+    if error.code != error_codes::CONFLICT || error.message != "Track is locked" {
+        return false;
+    }
+    let track = error
+        .cause
+        .strip_prefix("Track '")
+        .and_then(|cause| cause.strip_suffix("' is locked."))
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        });
+    error.suggested_action = Some(match track {
+        Some(track) => format!(
+            "Call edit.track_lock with {{track:\"{track}\", on:false}}, or choose a clip on another track."
+        ),
+        None => {
+            error.cause = "The recording track is locked.".into();
+            "Find the track in project.state and call edit.track_lock with its full id and on:false, or choose another track.".into()
+        }
+    });
+    true
+}
+
 fn convert<T: serde::de::DeserializeOwned>(value: &impl serde::Serialize) -> Result<T, CutError> {
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
@@ -40,8 +68,8 @@ fn segments_to_record(
 ) -> Result<Vec<record_core::zoom_segments::ZoomSegment>, CutError> {
     convert(&segments)
 }
-fn record_error(error: record_core::RecordError) -> CutError {
-    bad(&error.to_string(), "the recording zoom plan did not pass its checks", "Call screen_record.zoom_list for the clip, then correct its zooms with screen_record.zoom_set.")
+fn record_error(_error: record_core::RecordError) -> CutError {
+    bad("The recording zoom plan could not be applied.", "The recording zoom plan could not be applied.", "Call screen_record.zoom_list for the clip, then correct its zooms with screen_record.zoom_set.")
 }
 
 pub(crate) fn publish(
@@ -65,7 +93,9 @@ pub(crate) fn publish(
     pending.zoom = zoom;
     pending.validate().map_err(record_error)?;
     let cache = super::screen_record_cache_dir(dir)?;
-    let stage = super::plan_output::PlanStage::new(&cache)?;
+    let capture_dir = dir.join(&take.capture_folder);
+    let capture_id = super::plan_output::capture_id_for_plan(&cache, &capture_dir);
+    let stage = super::plan_output::PlanStage::new(&cache, capture_id)?;
     super::cache_output::write(stage.path(), &serde_json::to_vec_pretty(&pending)?)?;
     Ok(stage
         .publish(&file(dir, &take.events)?)?
@@ -135,6 +165,7 @@ pub(crate) async fn handle(
     };
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let take = take(&store.project, clip)?.clone();
     let pending = if let Some((initial_take, initial_dir, pending, _)) = &prepared_auto {
         if &take != initial_take || &store.dir != initial_dir {
@@ -312,9 +343,14 @@ pub(crate) async fn handle(
     let segments = zoom_segments::normalize_segments(&segments).map_err(record_error)?;
     let resolved: Vec<ZoomSegment> = convert(&segments)?;
     let pending_plan = publish(&store.dir, &take, &resolved)?;
+    let pending_plan_file = file(&store.dir, &pending_plan)?;
+    let pending_plan_sha256 = format!(
+        "sha256:{}",
+        crate::project_copy_source::full_file_digest(&pending_plan_file)?
+    );
     let op = store.apply(
         "screen_record.zoom_set",
-        json!({"take":take.id,"segments":resolved,"pending_plan":pending_plan}),
+        json!({"take":take.id,"segments":resolved,"pending_plan":pending_plan,"pending_plan_sha256":pending_plan_sha256}),
         actor,
         args["rationale"].as_str().map(String::from),
     )?;
@@ -488,6 +524,7 @@ pub(crate) struct PolishedLink {
     source: PathBuf,
     events: PathBuf,
     plan: PathBuf,
+    member_sha256: BTreeMap<String, String>,
     segments: Vec<zoom_segments::ZoomSegment>,
 }
 
@@ -497,6 +534,7 @@ pub(crate) fn prepare_polished_link(
     dir: &Path,
     source: &Path,
     plan_path: &Path,
+    camera_artifact: Option<&Value>,
 ) -> Result<Option<PolishedLink>, CutError> {
     let capture = source
         .parent()
@@ -508,12 +546,15 @@ pub(crate) fn prepare_polished_link(
     let events = file(dir, &events.display().to_string())?;
     let original = super::polish::load_plan(plan_path)?;
     let segments = zoom_segments::keys_to_segments(&original.zoom).map_err(record_error)?;
+    let member_sha256 =
+        recording_member_digests(dir, capture, [source, &events, plan_path], camera_artifact)?;
     Ok(Some(PolishedLink {
         id: take_id_for_capture(dir, capture)?,
         capture: capture.to_path_buf(),
         source: source.to_path_buf(),
         events,
         plan: plan_path.to_path_buf(),
+        member_sha256,
         segments,
     }))
 }
@@ -548,15 +589,94 @@ pub(crate) fn stage_polished_link(
         source,
         events,
         plan,
+        member_sha256,
         segments,
     } = link;
-    landing.apply("screen_record.take_link",json!({"recording":{"id":id,"capture_folder":capture,"source":source,"events":events,"pending_plan":plan,"applied_plan":plan,"clip_ids":clip_ids,"asset":asset,"camera_clip":camera_clip,"camera_asset":camera_asset,"camera_artifact":camera_artifact,"camera_look":camera_look,"segments":segments}}))?;
+    landing.apply("screen_record.take_link",json!({"recording":{"id":id,"capture_folder":capture,"source":source,"events":events,"pending_plan":plan,"applied_plan":plan,"member_sha256":member_sha256,"clip_ids":clip_ids,"asset":asset,"camera_clip":camera_clip,"camera_asset":camera_asset,"camera_artifact":camera_artifact,"camera_look":camera_look,"segments":segments}}))?;
     Ok(())
+}
+
+fn recording_member_digests(
+    project_dir: &Path,
+    capture: &Path,
+    required: [&Path; 3],
+    camera_artifact: Option<&Value>,
+) -> Result<BTreeMap<String, String>, CutError> {
+    let mut digests = BTreeMap::new();
+    for path in required {
+        let path = file(project_dir, &path.to_string_lossy())?;
+        let digest = crate::project_copy_source::full_file_digest(&path)?;
+        digests.insert(
+            path.to_string_lossy().into_owned(),
+            format!("sha256:{digest}"),
+        );
+    }
+    let mut optional = vec![capture.join("mic.wav")];
+    let plan = super::polish::load_plan(required[2])?;
+    if let Some(webcam) = plan.webcam {
+        optional.push(PathBuf::from(webcam.source));
+    }
+    if let record_core::Background::Image { path } = plan.background {
+        optional.push(PathBuf::from(path));
+    }
+    if let Some(captions) = plan.captions {
+        optional.push(PathBuf::from(captions.words_path));
+    }
+    if let Some(video) = camera_artifact.and_then(|artifact| artifact["video"].as_str()) {
+        optional.push(if video.starts_with("media/sha256/") {
+            project_dir.join(video)
+        } else {
+            capture.join(video)
+        });
+    }
+    for path in optional {
+        if let Ok(path) = file(project_dir, &path.to_string_lossy()) {
+            let key = path.to_string_lossy().into_owned();
+            if digests.contains_key(&key) {
+                continue;
+            }
+            if let Ok(digest) = crate::project_copy_source::full_file_digest(&path) {
+                digests.insert(key, format!("sha256:{digest}"));
+            }
+        }
+    }
+    Ok(digests)
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use sha2::Digest;
+
+    #[test]
+    fn new_take_records_only_named_members_with_complete_digests() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("recording.cutproj");
+        let capture = project.join("cache/screen_record/take");
+        std::fs::create_dir_all(&capture).unwrap();
+        let source = capture.join("source.mp4");
+        let events = capture.join("events.json");
+        let plan = capture.join("plan.json");
+        std::fs::write(&source, b"screen").unwrap();
+        std::fs::write(&events, b"[]").unwrap();
+        std::fs::write(
+            &plan,
+            serde_json::to_vec(&record_core::EditPlan::empty(320, 180, 1000, 30.0)).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(capture.join("mic.wav"), b"audio").unwrap();
+        std::fs::write(capture.join("private-notes.txt"), b"private").unwrap();
+        let digests =
+            recording_member_digests(&project, &capture, [&source, &events, &plan], None).unwrap();
+        let source = source.canonicalize().unwrap();
+        let note = capture.join("private-notes.txt").canonicalize().unwrap();
+        assert_eq!(digests.len(), 4);
+        assert!(!digests.contains_key(note.to_string_lossy().as_ref()));
+        assert_eq!(
+            digests[source.to_string_lossy().as_ref()],
+            format!("sha256:{:x}", sha2::Sha256::digest(b"screen"))
+        );
+    }
     pub(crate) fn actor() -> Actor {
         serde_json::from_value(json!({"kind":"human","name":"test","via":"test"})).unwrap()
     }
@@ -608,6 +728,27 @@ pub(super) mod tests {
         (root, state, capture)
     }
     use cut_core::Asset;
+
+    #[tokio::test]
+    async fn zoom_plan_complete_check_survives_reopen() {
+        let (_root, state, _) = fixture().await;
+        call(
+            &state,
+            "screen_record.zoom_add",
+            json!({"clip":"c1","at_ms":1000,"duration_ms":1000}),
+        )
+        .await;
+        let guard = state.project.read().await;
+        let store = guard.as_ref().unwrap();
+        let take = &store.project.recordings[0];
+        let plan = take.pending_plan.clone();
+        let digest = take.member_sha256.get(&plan).cloned().unwrap();
+        assert!(cut_core::store::is_exact_sha256(&digest));
+        let dir = store.dir.clone();
+        drop(guard);
+        let reopened = cut_core::ProjectStore::open(&dir).unwrap();
+        assert_eq!(reopened.project.recordings[0].member_sha256[&plan], digest);
+    }
 
     #[tokio::test]
     async fn unknown_zoom_and_out_of_range_zoom_name_the_next_step() {

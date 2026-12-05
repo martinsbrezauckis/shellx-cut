@@ -1,6 +1,10 @@
 //! cutd server entrypoint: serve, MCP stdio, and one-shot verb dispatch.
+
 mod cache_lifecycle;
 mod chat;
+mod command_line;
+mod connection;
+mod connection_cli;
 mod csp_diagnostic;
 mod desktop_identity_pipe;
 mod desktop_parent;
@@ -29,6 +33,7 @@ mod library;
 mod linux_microphone_probe;
 mod matte;
 mod mcp;
+mod media_digest;
 mod media_tool_gate;
 mod motion_artifact;
 mod motion_bridge;
@@ -36,8 +41,6 @@ mod motion_discovery;
 mod motion_discovery_contract;
 mod motion_edit_return;
 mod motion_editable_import;
-mod packaged_resources;
-// Compile the adapter while its authenticated binding remains deferred; expose no verb.
 #[allow(dead_code)]
 mod motion_generic_consumer;
 mod motion_jobs;
@@ -50,6 +53,7 @@ mod motion_tracking;
 mod nest;
 mod ocr;
 mod output_paths;
+mod packaged_resources;
 mod panic_log;
 mod paste_attributes;
 mod perception_setup;
@@ -73,7 +77,6 @@ mod screen_record_studio;
 mod screen_record_studio_camera_timeline;
 mod screen_record_studio_journal;
 mod server_shutdown;
-mod source_attestation;
 mod startup_tasks;
 mod state;
 mod stt_settings;
@@ -86,65 +89,15 @@ mod vc_runtime;
 mod vissearch;
 mod voiceover_timeline_coordinator;
 mod voiceover_timeline_owner;
-use clap::{Parser, Subcommand};
+use clap::Parser;
+use command_line::{Cli, Command};
 use cut_core::{Actor, ActorKind, ProjectStore};
 use state::AppState;
 use std::path::PathBuf;
-/// cutd — agent-native server; every surface routes through the same verb dispatcher.
-#[derive(Parser)]
-#[command(name = "cutd", version, about)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-#[derive(Subcommand)]
-enum Command {
-    /// Run the REST+WS+UI server (background-run friendly).
-    Serve {
-        /// Open this .cutproj directory at startup.
-        #[arg(long)]
-        project: Option<PathBuf>,
-        /// Don't serve the UI bundle (API only). The API works headless
-        /// regardless; this just skips the static-file mount.
-        #[arg(long)]
-        headless: bool,
-        /// Bind address (loopback only by policy).
-        #[arg(long, default_value = http::DEFAULT_ADDR)]
-        addr: String,
-        /// Path to the built UI bundle (default: ui/dist next to the repo,
-        /// resolved relative to the executable's workspace in dev).
-        #[arg(long)]
-        ui_dist: Option<PathBuf>,
-    },
-    /// Run as an MCP server over stdio (newline-delimited JSON-RPC 2.0).
-    /// Default: PROXIES every verb to the running `cutd serve` on
-    /// 127.0.0.1:6161 (the single-state-holder contract — one state holder).
-    Mcp {
-        /// Open this .cutproj directory before serving tools (standalone
-        /// mode only — in proxy mode the SERVER owns the project).
-        #[arg(long)]
-        project: Option<PathBuf>,
-        /// Dispatch verbs in-process instead of proxying. Only legal when no
-        /// server is running (refused otherwise to avoid split state).
-        #[arg(long)]
-        standalone: bool,
-    },
-    /// Dispatch one verb and print the result envelope (testing escape hatch).
-    Verb {
-        /// Verb name from schema/verbs.json, e.g. project.state
-        name: String,
-        /// Args as a JSON object string; defaults to {}.
-        args: Option<String>,
-        /// Open this .cutproj directory first.
-        #[arg(long)]
-        project: Option<PathBuf>,
-        /// Dispatch in-process for isolated test harnesses instead of proxying
-        /// to a running desktop server.
-        #[arg(long)]
-        standalone: bool,
-    },
-}
 fn main() {
+    if let Some(code) = cut_connection_auth::run_worker_if_requested() {
+        std::process::exit(code);
+    }
     desktop_port::exit_after(run_main());
 }
 fn run_main() -> anyhow::Result<()> {
@@ -158,6 +111,9 @@ fn run_main() -> anyhow::Result<()> {
     cut_media::toolpath::harden_process_search_path();
     engine_lifeline::run_if_requested();
     let cli = Cli::parse();
+    if let Command::Connection { command } = &cli.command {
+        return connection_cli::run(*command);
+    }
     #[cfg(unix)]
     if let Some(home) = userdata::shellx_cut_home() {
         userdata::create_private_state_home_at(&home)?;
@@ -248,6 +204,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
     match cli.command {
+        Command::Connection { command } => connection_cli::run(command),
         Command::Serve {
             project,
             headless,
@@ -255,6 +212,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ui_dist,
         } => {
             let state = AppState::new();
+            if let Some(session) = ui_bridge::editor_session() {
+                state.connections.install_editor_session(session)?;
+            }
             open_if_given(&state, project).await?;
             let dist = if headless {
                 None

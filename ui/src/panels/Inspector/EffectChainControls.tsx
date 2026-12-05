@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { callVerb, type ClipEffect } from '../../lib/client'
+import { callVerb, currentEditorProjectOrigin, type ClipEffect } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import { Icon } from '../../icons'
 import { Chip, IconButton } from '../../ds/controls'
@@ -95,6 +95,7 @@ export default function EffectChainControls({
 
   const beginDrain = (targetClip: string) => {
     if (drainRef.current !== null) return
+    const origin = currentEditorProjectOrigin()
     const drainId = Symbol('effect-chain')
     drainRef.current = drainId
     setBusy(true)
@@ -108,13 +109,14 @@ export default function EffectChainControls({
         try {
           result = await callVerb('edit.effect', {
             clip: targetClip,
+            expected_project_origin_sha256: origin,
             effects: queued.next,
             rationale: `inspector: ${queued.action}`,
           })
-        } catch (cause) {
+        } catch {
           result = {
             ok: false,
-            error: { code: 'request_failed', message: String(cause), cause: 'effect chain request' },
+            error: { code: 'request_failed', message: 'Cut did not answer.', cause: 'The effects could not be changed.', suggested_action: 'Try again.' },
           }
         }
 

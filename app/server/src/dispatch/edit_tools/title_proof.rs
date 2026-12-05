@@ -7,7 +7,7 @@ use super::title_movie_path::{title_movie, TitleMovie};
 use super::title_remake::{not_drawn, overlay_name, MissingOverlay};
 use super::title_shape::{recover_shape_args, recover_title_args};
 use super::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a title movie is bound to: its asset and the exact spec it was drawn
 /// from (a movie drawn for other settings, or by someone else, does not count).
@@ -16,6 +16,100 @@ pub(crate) fn title_binding(asset_id: &str, spec: &cut_media::title::TitleSpec) 
         "title\n{asset_id}\n{}",
         serde_json::to_string(spec).unwrap_or_default()
     )
+}
+
+/// A regenerated title can differ from its original imported hash. Accept it
+/// only when this engine drew its current bytes for a title/shape clip's exact
+/// settings in the pinned project. A title-shaped filename alone proves nothing.
+pub(crate) async fn trusted_title_source(
+    state: &AppState,
+    pinned_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+) -> Option<PathBuf> {
+    // Health and bin listing call this for every asset. Ordinary media should
+    // return without a worker or a project-wide asset scan.
+    let name = recorded_path.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = name
+        .strip_prefix("title_")
+        .and_then(|n| n.strip_suffix(".mov"))?;
+    if stem.is_empty()
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let state = state.clone();
+    let pinned_dir = pinned_dir.to_path_buf();
+    let recorded_path = recorded_path.to_owned();
+    let recorded_hash = recorded_hash.to_owned();
+    run_blocking("trusted title source", move || {
+        // The request may spell this directory without the Windows verbatim prefix.
+        // prefix. Resolve through the verifier's pinned-project identity before
+        // checking the current store, without holding the project lock.
+        let pinned_dir = state.source_verdicts.project_dir_for_blocking(&pinned_dir);
+        let guard = state.project.blocking_read();
+        let Some(store) = guard.as_ref().filter(|store| store.dir == pinned_dir) else {
+            return Ok(None);
+        };
+        let project = &store.project;
+        let TitleMovie::Ours(path) = title_movie(&pinned_dir, &recorded_path) else {
+            return Ok(None);
+        };
+        let Some((id, _)) = project
+            .assets
+            .iter()
+            .find(|(_, asset)| asset.path == recorded_path && asset.hash == recorded_hash)
+        else {
+            return Ok(None);
+        };
+        if !matches!(cut_core::matte_cache::plain_file_exists(&path), Ok(true)) {
+            return Ok(None);
+        }
+        let (Ok(real_dir), Ok(real_titles), Ok(real_path)) = (
+            pinned_dir.canonicalize(),
+            pinned_dir.join("titles").canonicalize(),
+            path.canonicalize(),
+        ) else {
+            return Ok(None);
+        };
+        if real_titles.parent() != Some(real_dir.as_path())
+            || real_path.parent() != Some(real_titles.as_path())
+            || !matches!(crate::userdata::state_home_contains(&real_path), Ok(false))
+        {
+            return Ok(None);
+        }
+        let settings = &project.settings;
+        let geometry = (settings.width, settings.height, settings.fps);
+        let Ok(ops) = store.log.read_all() else {
+            return Ok(None);
+        };
+        for track in project
+            .tracks
+            .iter()
+            .chain(project.nests.iter().flat_map(|nest| nest.tracks.iter()))
+        {
+            for clip in &track.clips {
+                let cut_core::Clip::Media(media) = clip else {
+                    continue;
+                };
+                if media.asset.as_str() != id.as_str() {
+                    continue;
+                }
+                if let Ok((_, spec, _)) = resolve_spec(&ops, geometry, &media.id) {
+                    if cut_media::cache_trust::trusted_bound(&real_path, &title_binding(id, &spec))
+                    {
+                        return Ok(Some(real_path));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The person's name for the clip's title or shape, the spec it is drawn

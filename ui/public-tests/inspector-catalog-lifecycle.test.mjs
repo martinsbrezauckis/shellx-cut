@@ -32,8 +32,11 @@ function rig(kind, reply) {
   const context = {
     AbortController,
     API_BASE: 'http://127.0.0.1:6161',
+    VERB_BEHAVIOR: {},
+    editorOriginActions: new Set(),
     uiActorHeader: () => 'human:test:ui',
     deliveryFeedbackSession: () => 0,
+    activeMediaScope: () => 'catalog-project',
     isHumanDeliveryVerb: () => false,
     reportExportRefusal: () => assert.fail('catalog reads must not publish delivery feedback'),
     project: { name: 'sample' },
@@ -47,7 +50,7 @@ function rig(kind, reply) {
     setColorNote: (value) => { writes.notes.push(value) },
     useCallback: (fn) => fn,
     useEffect: (fn) => { cleanup = fn() },
-    fetch: (url, init) => {
+    editorFetch: (url, init) => {
       calls.push({ url, args: JSON.parse(init.body), signal: init.signal })
       return reply.then((result) => ({ json: async () => result }))
     },

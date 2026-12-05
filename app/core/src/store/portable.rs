@@ -15,8 +15,8 @@ impl ProjectStore {
     ///
     /// Callers must construct `snapshot` from referenced media only.  This
     /// method enforces the invariants that make it safe to replay on another
-    /// host: package-relative media paths, full content identities, and no
-    /// source-machine derived-cache pointers.
+    /// host: package-relative media paths, full content claims (separate from
+    /// sampled cache keys for large media), and no source-machine cache pointers.
     pub fn record_portable_snapshot(
         &mut self,
         snapshot: Project,
@@ -85,7 +85,14 @@ fn validate_snapshot(snapshot: &Project, manifest_path: &str) -> Result<(), Stri
         return Err("portable baseline must name package.manifest.json".into());
     }
     for (asset_id, asset) in &snapshot.assets {
-        if !is_exact_sha256(&asset.hash) {
+        let complete_identity = is_exact_sha256(&asset.hash)
+            || (is_usable_asset_hash(&asset.hash)
+                && asset.hash.starts_with("sha256s:")
+                && asset
+                    .full_file_digest
+                    .as_deref()
+                    .is_some_and(is_exact_sha256));
+        if !complete_identity {
             return Err(format!(
                 "asset '{asset_id}' does not have a full SHA-256 identity"
             ));
@@ -136,6 +143,7 @@ mod tests {
         snapshot.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: format!("media/sha256/{}.mov", "a".repeat(64)),
                 hash: exact(),
                 probe: None,
@@ -157,6 +165,54 @@ mod tests {
     }
 
     #[test]
+    fn portable_large_media_replays_a_claim_without_reading_its_named_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::create(dir.path(), "portable", None).unwrap();
+        let mut snapshot = store.project.clone();
+        let asset = Asset {
+            path: format!("media/sha256/{}.mov", "b".repeat(64)),
+            hash: format!("sha256s:{}", "a".repeat(64)),
+            full_file_digest: Some(format!("sha256:{}", "b".repeat(64))),
+            probe: None,
+            transcript: None,
+            perception: None,
+            proxy: None,
+            filmstrip: None,
+        };
+        snapshot.assets.insert("a1".into(), asset.clone());
+        store
+            .record_portable_snapshot(snapshot, "package.manifest.json", Actor::system())
+            .unwrap();
+        std::fs::remove_file(store.dir.join("project.json")).unwrap();
+        let reopened = ProjectStore::open(&store.dir).unwrap();
+        assert_eq!(reopened.project.assets["a1"], asset);
+        assert!(!store.dir.join(&asset.path).exists());
+    }
+
+    #[test]
+    fn portable_large_media_needs_a_complete_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::create(dir.path(), "portable", None).unwrap();
+        let mut snapshot = store.project.clone();
+        snapshot.assets.insert(
+            "a1".into(),
+            Asset {
+                path: format!("media/sha256/{}.mov", "b".repeat(64)),
+                hash: format!("sha256s:{}", "a".repeat(64)),
+                full_file_digest: None,
+                probe: None,
+                transcript: None,
+                perception: None,
+                proxy: None,
+                filmstrip: None,
+            },
+        );
+        assert!(store
+            .record_portable_snapshot(snapshot, "package.manifest.json", Actor::system())
+            .is_err());
+    }
+
+    #[test]
     fn portable_baseline_refuses_an_absolute_path_or_cache_pointer() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = ProjectStore::create(dir.path(), "portable", None).unwrap();
@@ -164,6 +220,7 @@ mod tests {
         snapshot.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: "/host/source.mov".into(),
                 hash: exact(),
                 probe: Some(json!({"duration_ms": 1})),

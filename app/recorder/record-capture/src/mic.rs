@@ -20,10 +20,14 @@ mod tests;
 pub use audio_level::{AudioLevelLifecycle, AudioLevelSnapshot, RollingAudioLevel};
 pub(crate) use device::{
     join_bounded, reserve_microphone_capture, spawn_device_mic_reserved,
-    spawn_device_mic_reserved_unpadded, spawn_device_mic_with_level_and_gate, CapturedMicrophone,
-    MicRecordingGate, MicrophoneCaptureReservation,
+    spawn_device_mic_reserved_unpadded, spawn_device_mic_reserved_with_pause_gate,
+    spawn_device_mic_with_pause_gate, CapturedMicrophone, MicRecordingGate,
+    MicrophoneCaptureReservation,
 };
 #[allow(unused_imports)]
 pub(crate) use device_warm::{warm_device, WarmResult};
 #[cfg(windows)]
-pub use windows_loopback::{capture_system_loopback, capture_system_loopback_with_level};
+pub use windows_loopback::{
+    capture_system_loopback, capture_system_loopback_with_level,
+    capture_system_loopback_with_pause_gate,
+};

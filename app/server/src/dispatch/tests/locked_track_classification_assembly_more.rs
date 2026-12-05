@@ -26,6 +26,7 @@ pub(super) async fn otio_replace_refuses_locked_video_and_succeeds_after_unlock_
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/existing.mp4".into(),
                     hash: "sha256:existing".into(),
                     probe: Some(

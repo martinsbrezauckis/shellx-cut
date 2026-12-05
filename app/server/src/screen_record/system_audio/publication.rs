@@ -51,11 +51,11 @@ pub(super) fn discard_incomplete_timing_publication(out: &Path, capture_dir: &Pa
 pub(super) fn write_timing(capture_dir: &Path, timing: &SystemAudioTiming) -> Result<(), CutError> {
     ensure_capture_dir(capture_dir)?;
     let path = timing_path(capture_dir);
-    let bytes = serde_json::to_vec_pretty(timing).map_err(|error| {
+    let bytes = serde_json::to_vec_pretty(timing).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not save the system audio timing",
-            error.to_string(),
+            "The recording information could not be saved.",
         )
         .with_suggested_action("Report this message to support, then start a new recording.")
     })?;
@@ -136,19 +136,19 @@ pub(super) fn local_regular_file_or_absent(path: &Path, stage: &str) -> Result<b
     }
 }
 
-fn unsafe_path(path: &Path, stage: &str) -> CutError {
+fn unsafe_path(_path: &Path, stage: &str) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not {stage}: unsafe local path {}", path.display()),
+        format!("could not {stage}"),
         "the recording folder or timing path is linked or has the wrong file type",
     ).with_suggested_action("Keep this capture folder for inspection; after this take ends, start a new recording with screen_record.start.")
 }
 
-fn io_error(path: &Path, stage: &str, error: std::io::Error) -> CutError {
+fn io_error(_path: &Path, stage: &str, _error: std::io::Error) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not {stage} at {}: {error}", path.display()),
-        format!("the recording folder or its timing file could not be accessed: {error}"),
+        format!("could not {stage}"),
+        "The recording folder could not be accessed.",
     )
     .with_suggested_action(
         "Restore access or free space in the recording capture folder, then start a new recording.",

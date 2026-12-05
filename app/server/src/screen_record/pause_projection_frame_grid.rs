@@ -52,7 +52,7 @@ pub(crate) fn plan_frame_grid_legacy_root_projection(
         )?;
     validate_settings(legacy.merged_events().settings, output_policy)?;
     let source_grid = quantize_run_aware_stitch(legacy.source_stitch(), output_policy)
-        .map_err(|error| invalid(format!("frame-grid source policy is invalid: {error}")))?;
+        .map_err(|_| invalid("The recording video layout could not be prepared."))?;
     validate_fragment_evidence(&replayed, &source_grid)?;
     Ok(FrameGridLegacyRootProjectionPlan {
         legacy,
@@ -124,8 +124,8 @@ fn validate_fragment_evidence(
     Ok(())
 }
 
-fn replay_error(error: record_recovery::SessionJournalError) -> CutError {
-    invalid(format!("frame-grid journal replay failed: {error}"))
+fn replay_error(_error: record_recovery::SessionJournalError) -> CutError {
+    invalid("The recording information could not be read.")
 }
 
 fn invalid(detail: impl Into<String>) -> CutError {

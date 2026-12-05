@@ -28,10 +28,13 @@ const FRAME_CACHE_BYTE_CAP: usize = 32 * 1024 * 1024;
 /// Uncached frames each own an ffmpeg process and decoded image buffers. Keep
 /// interactive scrubbing responsive without admitting an unbounded queue.
 const FRAME_RENDER_CONCURRENCY: usize = 2;
+pub(crate) const SOURCE_STREAM_CONCURRENCY: usize = 16;
 
 /// Shared server state. Clone = cheap (Arc fields).
 #[derive(Clone)]
 pub struct AppState {
+    /// Independent, process-local editor and per-turn Chat sessions.
+    pub(crate) connections: crate::connection::ConnectionSessions,
     /// The open project, if any. RwLock: verbs mutate, readers snapshot.
     pub project: Arc<RwLock<Option<ProjectStore>>>,
     /// Serializes create/open/close/delete ownership changes and project-bound
@@ -130,6 +133,10 @@ pub struct AppState {
     /// Bounded cache of source-media verification verdicts keyed by canonical path,
     /// byte length, and modified timestamp so `/api/source` playback stays fast.
     pub(crate) source_media_cache: Arc<SourceMediaCache>,
+    /// Direct and scoped source responses share these non-queuing slots.
+    pub(crate) source_stream_limiter: Arc<Semaphore>,
+    /// Remembered per-source verification verdicts for the open project.
+    pub(crate) source_verdicts: Arc<crate::dispatch::SourceVerdicts>,
 }
 
 const SOURCE_MEDIA_CACHE_CAP: usize = 4096;
@@ -191,6 +198,7 @@ impl AppState {
         let addr = Arc::new(RwLock::new(None));
         let doctor_cache = DoctorCache::new(doctor.clone(), addr.clone(), events.clone());
         Self {
+            connections: Default::default(),
             project: Arc::new(RwLock::new(None)),
             project_transition: Arc::new(Mutex::new(())),
             request_gate: Arc::new(Mutex::new(())),
@@ -228,6 +236,8 @@ impl AppState {
             frame_project_generation: Arc::new(AtomicU64::new(0)),
             picture_checks: Arc::new(crate::picture_checks::PictureChecks::default()),
             source_media_cache: Arc::new(SourceMediaCache::default()),
+            source_stream_limiter: Arc::new(Semaphore::new(SOURCE_STREAM_CONCURRENCY)),
+            source_verdicts: Arc::new(crate::dispatch::SourceVerdicts::default()),
         }
     }
 
@@ -251,7 +261,8 @@ impl AppState {
     }
 
     pub(crate) fn cancel_project_frames(&self) {
-        self.frame_project_generation.fetch_add(1, Ordering::AcqRel);
+        let next = self.frame_project_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.connections.invalidate_project(next);
     }
 
     pub(crate) fn frame_generation(&self) -> u64 {

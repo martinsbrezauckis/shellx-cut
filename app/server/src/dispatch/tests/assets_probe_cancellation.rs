@@ -185,12 +185,30 @@ async fn assets_generate_refuses_signed_out_provider_before_start() {
     .await;
     assert!(created.ok);
     let witness = dir.path().join("started");
+    let auth_probe = dir.path().join("auth-status-reached");
     let _cli = generation_cli::FakeGenerationCli::install(
         dir.path(),
         generation_cli::FakeGenerationCliConfig::waiting()
             .signed_out()
+            .log_auth_probes(auth_probe.clone())
             .log_invocations(witness.clone()),
     );
+    // This case starts from a confirmed signed-out provider. A fresh status
+    // process can miss its bounded probe under load; that means "unknown",
+    // not "signed out". Keep the matching Doctor snapshot so this assertion
+    // tests the refusal even when that optional live refresh is unavailable.
+    let command = crate::gen::provider_child_command("codex", "codex").unwrap();
+    let mut report = crate::doctor::scan_minimal();
+    report.cards.push(crate::doctor::Card {
+        id: "judge.codex".into(),
+        kind: "judge".into(),
+        status: crate::doctor::CardStatus::Degraded,
+        source: None,
+        version: None,
+        hint: None,
+        details: json!({"chat":{"resolved":command.executable(),"authenticated":"no","ready":false}}),
+    });
+    *state.doctor.write().await = Some(report);
     let result = dispatch(
         &state,
         "assets.generate",
@@ -199,10 +217,18 @@ async fn assets_generate_refuses_signed_out_provider_before_start() {
     )
     .await;
     assert!(
+        auth_probe.exists(),
+        "signed-out status probe never reached the fixture: {result:?}"
+    );
+    assert!(
         !result.ok,
-        "signed-out provider must be refused before a job is queued"
+        "signed-out provider must be refused before a job is queued: {result:?}"
     );
     assert!(!witness.exists(), "generation command must not start");
+    assert!(state.jobs.list().is_empty(), "no job must have been queued");
+    let error = result.error.unwrap();
+    assert!(error.message.contains("not signed in"), "{error:?}");
+    assert!(error.suggested_action.is_some());
 }
 
 #[tokio::test]

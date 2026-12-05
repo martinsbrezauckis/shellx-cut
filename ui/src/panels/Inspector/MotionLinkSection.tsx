@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { MotionClipLink } from '../../lib/client'
 import { Availability, ReasonLine, availabilitySentence, greyAnswer, useAvailability, useControl, useOwnControl } from '../../lib/availability'
-import { callVerb } from '../../lib/client'
+import { callVerb, currentEditorProjectOrigin } from '../../lib/client'
 import { pickMotionPackage } from '../../lib/tauri'
 import { Badge, Button } from '../../ds/controls'
 import type { BadgeStatus } from '../../ds/controls'
@@ -88,6 +88,11 @@ export default function MotionLinkSection({ link }: MotionLinkSectionProps) {
 
   const relink = async () => {
     if (busy) return
+    const expected_project_origin_sha256 = currentEditorProjectOrigin()
+    if (!expected_project_origin_sha256) {
+      setNote('Wait for this project to finish loading, then relink the source.')
+      return
+    }
     if (relinkAvailability.state === 'absent') {
       setNote(availabilitySentence('shell.desktop'))
       return
@@ -101,6 +106,7 @@ export default function MotionLinkSection({ link }: MotionLinkSectionProps) {
         clip: link.clipId,
         package_dir: packageDir,
         rationale: 'inspector: relink Motion package',
+        expected_project_origin_sha256,
       })
       setNote(result.ok ? 'The source is relinked. Refresh the render to update the picture.' : failureText(result, 'The source could not be relinked. Try again.'))
     } catch {

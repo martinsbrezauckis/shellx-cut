@@ -147,7 +147,7 @@ pub(crate) fn map_rdevin_input(
     let mut outside_surface = 0_u32;
     for click in clicks {
         if click.position_quality != ClickPositionQuality::Exact {
-            click.position_quality = ClickPositionQuality::Unavailable;
+            mark_click_unavailable(click);
             unavailable = unavailable.saturating_add(1);
             no_absolute_position = no_absolute_position.saturating_add(1);
         } else if let Some((x, y)) = transform.point(click.x, click.y) {
@@ -156,7 +156,7 @@ pub(crate) fn map_rdevin_input(
             click.position_quality = ClickPositionQuality::Exact;
             exact = exact.saturating_add(1);
         } else {
-            click.position_quality = ClickPositionQuality::Unavailable;
+            mark_click_unavailable(click);
             unavailable = unavailable.saturating_add(1);
             outside_surface = outside_surface.saturating_add(1);
         }
@@ -179,7 +179,7 @@ pub(crate) fn map_rdevin_input(
 
 /// Fallback when selected-window event geometry cannot be attested. A launch-time
 /// rectangle is deliberately never reused after the window may have moved or resized.
-#[cfg(any(test, windows, target_os = "macos"))]
+#[cfg(any(test, windows))]
 pub(crate) fn unavailable_window_rdevin_input(
     _cursor: Vec<CursorSample>,
     clicks: &mut [ClickSample],
@@ -226,8 +226,16 @@ fn unavailable_output(click_count: usize, detail: &str) -> AbsoluteInputOutput {
 
 fn mark_unavailable(clicks: &mut [ClickSample]) {
     for click in clicks {
-        click.position_quality = ClickPositionQuality::Unavailable;
+        mark_click_unavailable(click);
     }
+}
+
+fn mark_click_unavailable(click: &mut ClickSample) {
+    click.position_quality = ClickPositionQuality::Unavailable;
+    // Click transitions remain in the event stream for timing, but their raw
+    // desktop coordinates are not frame pixels and must not be persisted.
+    click.x = 0.0;
+    click.y = 0.0;
 }
 
 fn coordinate_state(exact: u32, unavailable: u32) -> CursorCoordinateState {

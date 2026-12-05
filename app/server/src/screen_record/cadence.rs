@@ -6,11 +6,11 @@
 use record_core::CaptureCadence;
 
 pub(crate) fn from_server_fps(value: f64) -> Result<CaptureCadence, cut_core::CutError> {
-    CaptureCadence::from_server_fps(value).map_err(|error| {
+    CaptureCadence::from_server_fps(value).map_err(|_| {
         cut_core::CutError::new(
             cut_core::error_codes::INVALID_ARGS,
             "fps must be a finite decimal that can be represented exactly",
-            error.to_string(),
+            "Pass a supported decimal frame rate.",
         )
         .with_suggested_action("Pass a finite decimal frame rate in fps, such as 30 or 29.97.")
     })

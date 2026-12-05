@@ -15,6 +15,7 @@ pub(crate) fn args(
     cutd_exe: &str,
     proxy_addr: &str,
     proxy_actor: &str,
+    grant_channel: &str,
     model: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
@@ -30,11 +31,13 @@ pub(crate) fn args(
         "mcp_servers.cutd.args=[\"mcp\"]".into(),
         "-c".into(),
         format!(
-            "mcp_servers.cutd.env={{CUTD_PROXY_ADDR={},CUTD_PROXY_ACTOR={},{}={}}}",
+            "mcp_servers.cutd.env={{CUTD_PROXY_ADDR={},CUTD_PROXY_ACTOR={},{}={},{}={}}}",
             toml_str(proxy_addr),
             toml_str(proxy_actor),
             crate::chat::capabilities::RESTRICTED_MCP_MARKER,
             toml_str(crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE),
+            crate::chat::grant_channel::LOCATOR_ENV,
+            toml_str(grant_channel),
         ),
     ];
     if let Some(model) = model.filter(|model| !model.is_empty()) {

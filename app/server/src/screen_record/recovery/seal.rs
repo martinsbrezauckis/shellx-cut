@@ -13,6 +13,7 @@ use super::ownership::{pause_session_ownership, PauseSessionOwnership};
 /// `None` when the capture belongs to a pause session (sealed by its own
 /// owner) or the journal cannot be read.
 pub(crate) fn seal_after_failure(capture_dir: &Path) -> Option<RecoveryReceipt> {
+    super::super::paused_take_guard::check(capture_dir).ok()?;
     crate::screen_record::recover_camera::cache_unsealed_camera_probe(capture_dir);
     if !matches!(
         pause_session_ownership(capture_dir),
@@ -41,9 +42,6 @@ pub(crate) fn seal_after_failure(capture_dir: &Path) -> Option<RecoveryReceipt> 
     ) {
         Ok(Some(result)) => Some(result.receipt),
         Ok(None) => read_manifest(capture_dir).ok()?.receipt,
-        Err(error) => {
-            tracing::warn!(error = %error, "failed capture could not be sealed; a later scan retries");
-            None
-        }
+        Err(_) => None,
     }
 }

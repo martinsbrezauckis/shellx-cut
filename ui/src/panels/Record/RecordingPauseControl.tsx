@@ -30,6 +30,8 @@ function PauseResumeButton({
 }) {
   const switching = state === 'pausing' || state === 'resuming'
   const isPaused = state === 'paused' || state === 'resuming'
+  const unknown = state === 'unknown'
+  const stateAvailability = useControl('record-pause-resume', { 'record.pause-checking': switching, 'record.pause-unknown': unknown })
   const action = isPaused ? 'Resume' : 'Pause'
   // Its own work (Pausing, Resuming) is the button's busy state: a second press is ignored while it runs.
   return (
@@ -37,11 +39,11 @@ function PauseResumeButton({
       className="rec-pause__action"
       data-cut-action="record-pause-resume"
       busy={switching}
-      availability={availability}
-      icon={switching ? undefined : <span aria-hidden="true">{isPaused ? '▶' : 'Ⅱ'}</span>}
+      availability={switching || unknown ? stateAvailability : availability}
+      icon={switching || unknown ? undefined : <span aria-hidden="true">{isPaused ? '▶' : 'Ⅱ'}</span>}
       onClick={onControl}
     >
-      {switching ? (state === 'pausing' ? 'Pausing…' : 'Resuming…') : `${action}${compact ? '' : ' recording'}`}
+      {unknown ? 'Pause / Resume' : switching ? (state === 'pausing' ? 'Pausing…' : 'Resuming…') : `${action}${compact ? '' : ' recording'}`}
     </Button>
   )
 }
@@ -60,7 +62,7 @@ export function RecordingPauseControl({
   onControl,
 }: RecordingPauseControlProps) {
   const switching = state === 'pausing' || state === 'resuming'
-  const recording = state === 'recording' || state === 'paused' || switching
+  const recording = state === 'recording' || state === 'paused' || state === 'unknown' || switching
   if (mode === 'live') {
     if (!recording) return null
     return (

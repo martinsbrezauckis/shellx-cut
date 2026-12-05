@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest;
 use std::io::Write;
 
 fn write_tmp(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -72,6 +73,41 @@ fn hash_sampled_branch_keys_on_size_head_tail() {
     );
     // A sampled key never equals the full key of the same file.
     assert_ne!(hb, hash_file_impl(&base, u64::MAX, 256).unwrap());
+}
+
+#[test]
+fn live_complete_receipt_is_replayed_without_a_side_note() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::create(root.path(), "edit", None).unwrap();
+    let source = root.path().join("linked.wav");
+    std::fs::write(&source, b"linked media").unwrap();
+    let asset: Asset = serde_json::from_value(json!({
+        "path": source,
+        "hash": format!("sha256s:{}", "a".repeat(64))
+    }))
+    .unwrap();
+    store
+        .record_import(None, asset, Actor::system(), None)
+        .unwrap();
+    let path = source.to_str().unwrap();
+    let hash = format!("sha256s:{}", "a".repeat(64));
+    let digest = format!("sha256:{:x}", sha2::Sha256::digest(b"linked media"));
+    std::fs::write(
+        store.dir.join(".cut-source-attestations-v1"),
+        b"unreadable note",
+    )
+    .unwrap();
+
+    store
+        .record_full_file_digest("a1", path, &hash, &digest)
+        .unwrap();
+    let project_dir = store.dir.clone();
+    drop(store);
+    let reopened = ProjectStore::open(&project_dir).unwrap();
+    assert_eq!(
+        serde_json::to_value(&reopened.project.assets["a1"]).unwrap()["full_file_digest"],
+        digest
+    );
 }
 
 #[test]

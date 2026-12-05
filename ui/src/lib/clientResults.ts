@@ -135,6 +135,14 @@ export interface UiKeymapResult {
 /** ui.state result. Keep the relay's path-safe fields typed for UI-internal
  * satisfied-state checks without importing the app layer back into lib/. */
 export interface UiStateResult {
+  record_region?: {
+    available: boolean
+    state: 'none' | 'choosing' | 'review' | 'selected' | 'recording'
+    display_label: string | null
+    width: number | null
+    height: number | null
+    refusal: string | null
+  } | null
   schema: 'shellx-cut/ui-state/2'
   connected: true
   ui_clients: number
@@ -279,6 +287,9 @@ export interface PortablePackagePlan {
   destination: string
   name: string
   target: string
+  format?: 'file' | 'folder'
+  estimated_required_bytes?: number
+  available_bytes?: number | null
   /** Destination state at preview time; creation checks again without replacement. */
   target_status: 'available' | 'occupied'
   b5_receipt_sha256?: string | null
@@ -306,6 +317,12 @@ export interface PortablePackageCreateResult {
   job_id: string
   plan_hash: string
   source_revision: string
+  target: string
+  status: 'queued'
+}
+
+export interface PortablePackageUnpackResult {
+  job_id: string
   target: string
   status: 'queued'
 }
@@ -1229,6 +1246,10 @@ export interface MediaCheckRow {
   path: string
   exists: boolean
   readable?: boolean
+  changed?: boolean
+  unverified?: boolean
+  cause?: string
+  suggested_action?: string
   modified_ms?: number
   referenced: number
 }
@@ -1236,6 +1257,7 @@ export interface MediaCheckRow {
 export interface MediaCheckResult {
   count: number
   offline_count: number
+  changed_count?: number
   assets: MediaCheckRow[]
 }
 
@@ -1252,13 +1274,16 @@ export interface ProjectHealthNotice {
 
 export interface ProjectHealthAsset {
   asset: string
-  source: 'available' | 'offline'
+  source: 'available' | 'offline' | 'changed'
+  cause?: string
+  suggested_action?: string
   proxy: ProjectHealthDerivedState
   filmstrip: ProjectHealthDerivedState
 }
 
 export interface ProjectHealthPageCounts {
   offline: number
+  changed_count?: number
   proxy_available: number
   proxy_missing: number
   proxy_not_recorded: number
@@ -1441,6 +1466,8 @@ export interface CaptureRecoveryItem {
   camera_files?: CaptureRecoveryCameraFile[]
   /** Whether screen_record.recover can make a clip from the files (newer engines). */
   recoverable?: boolean
+  /** Person-facing refusal for a capture that cannot be recovered. */
+  message?: string
 }
 
 export interface ScreenRecordRecoveryStatusResult {
@@ -1508,6 +1535,8 @@ export interface ScreenRecordStatusResult {
   ready: boolean
   terminal: boolean
   state: 'awaiting_first_screen_frame' | 'ready' | 'terminal_before_first_screen_frame' | 'terminal_after_first_screen_frame'
+  /** Fixed Cut notice when a Windows take continues without its camera. */
+  camera_notice?: string | null
   audio_meters: {
     microphone: ScreenRecordAudioMeter
     system_audio: ScreenRecordAudioMeter
@@ -1540,7 +1569,7 @@ export interface ScreenRecordLiveFrameResult {
 
 /** In-process adapter admission only; it never proves a selected source or frame. */
 export type ScreenRecordSourcePreviewCapability =
-  | { state: 'available'; source_selection: 'exact' | 'portal' }
+  | { state: 'available'; source_selection: 'exact' | 'portal'; region_selection?: 'native_picker' | 'portal_frame' | 'unavailable' }
   | { state: 'unsupported'; prerequisite: string }
 
 export type ScreenRecordSourcePreviewState =
@@ -1579,6 +1608,15 @@ export interface ScreenRecordSourcePreviewFrame {
 export interface ScreenRecordSourcePreviewFrameResult {
   status: ScreenRecordSourcePreviewStatus
   frame: ScreenRecordSourcePreviewFrame | null
+  region_selection?: {
+    monitor_id: string
+    geometry_id: string
+    pixel_width: number
+    pixel_height: number
+    preview_width: number
+    preview_height: number
+    generation: number
+  } | null
 }
 
 export interface ScreenRecordSourcePreviewActionResult {
@@ -1643,6 +1681,7 @@ export interface VerbResults {
   'project.create': { path: string; project: Project; starter_asset_path?: string }
   'project.package_plan': PortablePackagePlanResult
   'project.package_create': PortablePackageCreateResult
+  'project.package_unpack': PortablePackageUnpackResult
   // Default project.state is always the materialized Project. Incremental
   // callers decode the sync-only delta in projectSync.ts after passing
   // since_revision; keeping this default type preserves existing readers.
@@ -1670,14 +1709,14 @@ export interface VerbResults {
   'verify.brand': BrandCheckResult
   // agent.chat — SUCCESS path is {ok:true, agent, reply, actions, attachments, cost_usd}.
   // The ok:false path adds structured fields the UI renders
-  // inline so the user always knows WHY a turn did not execute:
+  // inline to explain why the turn did not complete:
   //   reason         — the human explanation (also mirrored into `reply` for
   //                    back-compat with the v1 bubble).
   //   error          — a machine category: not_available | auth | quota |
   //                    blocked | cli_error | no_change | timeout (drives a small tag).
-  //   agent_message  — the agent's OWN final words on the ran-but-no-change /
-  //                    refusal path (parsed from the CLI output); null otherwise.
-  //   detail         — the raw CLI tail (diagnostics). All four omitted on success.
+  //   agent_message  — the agent's final words when it completed without edits.
+  //                    Null for provider diagnostic failures.
+  //   detail         — legacy field, now null on failures. All four are omitted on success.
   'agent.chat': {
     ok: boolean
     conversation_id?: string

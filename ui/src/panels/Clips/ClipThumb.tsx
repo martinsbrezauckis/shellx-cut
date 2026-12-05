@@ -2,22 +2,24 @@ import { useEffect, useState } from 'react'
 import { Thumb } from '../../ds/containers'
 import { scopeMediaUrl } from '../../lib/mediaScope'
 import { takeThumbTurn } from './thumbTurns'
+import { useMediaUrl } from '../../lib/MediaImage'
 
 /** One suggestion's frame. Cards take turns asking for it (thumbTurns); the shared Thumb shows the picture, a
  * spinner while it waits, and the video glyph when the frame cannot be loaded. */
 export default function ClipThumb({ atMs }: { atMs: number }) {
-  const [src, setSrc] = useState<string | null>(null)
+  const [resource, setResource] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [release, setRelease] = useState<(() => void) | null>(null)
+  const src = useMediaUrl(resource, () => { setFailed(true); release?.() })
 
   useEffect(() => {
     let cancelled = false
     const turn = takeThumbTurn()
-    setSrc(null)
+    setResource(null)
     setFailed(false)
     setRelease(() => turn.release)
     void turn.ready.then(() => {
-      if (!cancelled) setSrc(scopeMediaUrl(`/api/frame?at_ms=${atMs}&h=120`))
+      if (!cancelled) setResource(scopeMediaUrl(`/api/frame?at_ms=${atMs}&h=120`))
     })
     return () => {
       cancelled = true
@@ -39,7 +41,7 @@ export default function ClipThumb({ atMs }: { atMs: number }) {
     <Thumb
       size="md"
       kind="video"
-      state={src === null && !failed ? 'loading' : failed ? 'missing' : 'ready'}
+      state={!src && !failed ? 'loading' : failed ? 'missing' : 'ready'}
       src={src ?? undefined}
       alt="A frame from this moment"
       data-cut-clip-thumb-wrap

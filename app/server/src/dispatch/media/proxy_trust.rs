@@ -125,7 +125,7 @@ pub(crate) fn sort_held(held: &HeldProxies) -> (Vec<(String, String)>, Vec<Strin
 /// `job_progress` 1.0 is the one event every client re-reads the project on
 /// (the UI's Assets panel and preview then use the proxies). One job and one
 /// event per opened project, however many assets it has.
-pub(crate) fn check_held_proxies(state: &AppState, held: HeldProxies) {
+pub(crate) fn check_held_proxies(state: &AppState, held: HeldProxies, source_generation: u64) {
     // Every opened project with media: its probes are read again too.
     if held.hashes.is_empty() {
         return;
@@ -210,6 +210,14 @@ pub(crate) fn check_held_proxies(state: &AppState, held: HeldProxies) {
         };
         let remake: Vec<String> = remake.into_iter().filter(|id| verified.contains(id)).collect();
         let missing: Vec<String> = missing.into_iter().filter(|id| verified.contains(id)).collect();
+        // The source pass may still be hashing unused assets after proxy
+        // checks finish. Keep the existing terminal job refresh pending until
+        // that exact project's source verdicts are ready. A project switch
+        // cancels this job and releases the generation-bound wait.
+        state
+            .source_verdicts
+            .wait_for_pinned_open_pass(&dir, source_generation)
+            .await;
         // `finish` publishes the job_progress 1.0 ("done"): the one refresh.
         state.jobs.finish(
             &jid,

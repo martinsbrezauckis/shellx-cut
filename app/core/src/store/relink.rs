@@ -117,6 +117,7 @@ impl ProjectStore {
                 ).with_suggested_action("call media.relink_preview again and review the new candidates before media.relink_apply"));
             }
             asset.path = change.chosen_path.clone();
+            asset.full_file_digest = None;
         }
         let rec = OpRecord {
             op_id: self.log.next_id()?,
@@ -276,6 +277,7 @@ pub(super) fn replay_group(project: &mut Project, op: &OpRecord) -> Result<(), C
             ));
         }
         asset.path = change.chosen_path.clone();
+        asset.full_file_digest = None;
     }
     Ok(())
 }
@@ -302,6 +304,7 @@ mod tests {
         store.project.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: "/gone.mov".into(),
                 hash: exact(),
                 probe: None,
@@ -334,6 +337,7 @@ mod tests {
             .record_import(
                 Some("a1".into()),
                 Asset {
+                    full_file_digest: None,
                     path: "/gone/one.mov".into(),
                     hash: exact(),
                     probe: None,

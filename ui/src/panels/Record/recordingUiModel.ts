@@ -41,19 +41,19 @@ export function fmtElapsed(totalSec: number): string {
  * Keep replacements idempotent: a session notice is presented again by Record.
  */
 const RECORDING_INSTRUCTIONS: readonly (readonly [RegExp, string])[] = [
-  [/ffmpeg not found — install it or set SHELLX_RECORD_FFMPEG to its path/g,
+  [/ffmpeg not found — install it or set SHELLX_RECORD_FFMPEG to its path|Install FFmpeg or check where ShellX Cut finds it, then try again\./g,
     'Video tools are missing. Install FFmpeg, or set SHELLX_RECORD_FFMPEG to its location.'],
   [/no graphical session \(WAYLAND_DISPLAY\/DISPLAY unset\) — at a login greeter or headless SSH the ScreenCast portal has no backend; log into a desktop first/g,
     'Sign in to a desktop before recording.'],
   [/Wayland session but \/dev\/input not readable — add user to the 'input' group: sudo usermod -aG input \$USER, then re-login/g,
     'Pointer and keyboard access is not allowed for your user. To allow it, run sudo usermod -aG input $USER in a terminal, then log out and back in.'],
-  [/gst present but pipewiresrc missing — install gstreamer1\.0-pipewire/g,
+  [/gst present but pipewiresrc missing(?: or could not load)? — install gstreamer1\.0-pipewire/g,
     'Screen recording needs an additional system package. Install gstreamer1.0-pipewire.'],
   [/gst-launch-1\.0 not found — install gstreamer1\.0-tools \+ gstreamer1\.0-pipewire/g,
     'Screen recording needs additional system packages. Install gstreamer1.0-tools and gstreamer1.0-pipewire.'],
-  [/GStreamer element x264enc is missing — install gstreamer1\.0-plugins-ugly \(Debian\/Ubuntu\) or gstreamer1-plugins-ugly from RPM Fusion \(Fedora\)/g,
+  [/GStreamer element x264enc is missing(?: or could not load)? — install gstreamer1\.0-plugins-ugly \(Debian\/Ubuntu\) or gstreamer1-plugins-ugly from RPM Fusion \(Fedora\)/g,
     'Screen recording needs an additional system package. Install gstreamer1.0-plugins-ugly (Debian/Ubuntu) or gstreamer1-plugins-ugly from RPM Fusion (Fedora).'],
-  [/GStreamer element mp4mux is missing — install gstreamer1\.0-plugins-good \(Debian\/Ubuntu\) or gstreamer1-plugins-good \(Fedora\)/g,
+  [/GStreamer element (?:mp4mux|splitmuxsink) is missing(?: or could not load)? — install gstreamer1\.0-plugins-good \(Debian\/Ubuntu\) or gstreamer1-plugins-good \(Fedora\)/g,
     'Screen recording needs an additional system package. Install gstreamer1.0-plugins-good (Debian/Ubuntu) or gstreamer1-plugins-good (Fedora).'],
   [/Core Audio system capture is compiled; use Test system audio to check Audio Capture permission and packet delivery because Doctor will not start an aggregate tap or trigger the system prompt/g,
     'Use Test system audio to check sound recording. Allow Audio Capture for ShellX Cut if asked.'],
@@ -71,10 +71,14 @@ const RECORDING_INSTRUCTIONS: readonly (readonly [RegExp, string])[] = [
     'Screen capture is not checked yet. Press Check or start a recording to check it.'],
   [/ScreenCaptureKit \(cursor hidden, system audio supported\); (screen recording permission is needed for ShellX Cut: turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen ShellX Cut)/g,
     '$1'],
+  [/^(?:[^;]+; )?screen recording permission is needed for ShellX Cut: turn it on in System Settings, then quit and reopen ShellX Cut$/,
+    'Turn on screen recording for ShellX Cut in System Settings, then quit and reopen ShellX Cut.'],
   [/choose one source from the current screen_record\.doctor result/g, 'Choose one current source from the source picker.'],
   [/choose a display from screen_record\.doctor instead of a window/g, 'Choose a display in the source picker instead of a window.'],
   [/Refresh the Recorder camera list and pass a listed camera id to screen_record\.start\./g, 'Refresh the camera list and choose a listed camera.'],
 ]
+
+export const RECORDING_EXPORT_FAILURE_NOTICE = 'The export could not be completed. Check your export settings and try again.'
 
 /** Engine diagnostics are not editing instructions. Keep plain instructions; never show code or implementation details. */
 export function recordingNotice(value: string, fallback = 'This recording action could not be completed. Check your recording setup and try again.'): string {

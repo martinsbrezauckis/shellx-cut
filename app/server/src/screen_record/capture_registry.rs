@@ -35,6 +35,50 @@ pub(crate) fn capture_test_lock() -> &'static tokio::sync::Mutex<()> {
     CAPTURE_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+#[cfg(test)]
+pub(super) struct TestCaptureReservation {
+    _reservation: CaptureReservation,
+    _project_root: tempfile::TempDir,
+}
+
+/// Register a fixture under the capture test lock. Tests without an open
+/// project still give their fake recorder a private root, so its reservation
+/// cannot veto unrelated project transitions in the same process.
+#[cfg(test)]
+pub(super) fn reserve_test_capture(
+    capture_id: String,
+    control: CaptureSessionControl,
+) -> TestCaptureReservation {
+    let project_root = tempfile::tempdir().expect("create test capture project root");
+    let reservation =
+        reserve_capture_for_project(capture_id, control, Some(project_root.path().to_path_buf()))
+            .expect("admit test capture");
+    TestCaptureReservation {
+        _reservation: reservation,
+        _project_root: project_root,
+    }
+}
+
+/// Run a fixture that intentionally changes process-wide capture state in
+/// its own test process, such as an unbound reservation or a rehearsal I/O
+/// failure hook.
+#[cfg(test)]
+pub(super) fn run_capture_test_in_child(test_name: &str) -> bool {
+    const CHILD: &str = "SHELLX_CUT_CAPTURE_TEST_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test_name) {
+        return false;
+    }
+    let status = std::process::Command::new(
+        std::env::current_exe().expect("resolve server test executable"),
+    )
+    .args(["--exact", test_name, "--nocapture"])
+    .env(CHILD, test_name)
+    .status()
+    .expect("start isolated capture test");
+    assert!(status.success(), "isolated {test_name} failed");
+    true
+}
+
 pub(super) fn capture_sessions() -> &'static Mutex<HashMap<String, CaptureSessionEntry>> {
     CAPTURE_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -46,6 +90,7 @@ pub(super) fn preview_capture_gate() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
 pub(super) fn has_active_capture() -> bool {
     !capture_sessions()
         .lock()

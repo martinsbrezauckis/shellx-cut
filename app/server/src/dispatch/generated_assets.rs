@@ -351,6 +351,7 @@ fn generation_reference_source(
     project: &cut_core::Project,
     expected: &GenerationReference,
     project_dir: &Path,
+    checking_now: bool,
 ) -> Result<crate::project_copy_source::Admission, CutError> {
     let asset = project.assets.get(&expected.asset_id).ok_or_else(|| {
         CutError::new(
@@ -379,7 +380,8 @@ fn generation_reference_source(
         project_dir,
         &asset.path,
         &asset.hash,
-        "Relink this file or add it to the project again, then use it as a generation reference.",
+        asset.full_file_digest.as_deref(),
+        checking_now,
     )?;
     if !admitted.canonical.is_file() {
         return Err(CutError::new(
@@ -395,10 +397,16 @@ pub(crate) fn validate_generation_references(
     project: &cut_core::Project,
     references: &[GenerationReference],
     project_dir: &Path,
+    checking: impl Fn(&str) -> bool,
 ) -> Result<(), CutError> {
     for expected in references {
-        let admitted = generation_reference_source(project, expected, project_dir)?;
-        let full = admitted.full_digest()?;
+        let admitted = generation_reference_source(
+            project,
+            expected,
+            project_dir,
+            checking(&expected.asset_id),
+        )?;
+        let full = crate::project_copy_source::full_file_digest(&admitted.canonical)?;
         admitted.verify_with_full_digest(&full)?;
     }
     Ok(())
@@ -409,12 +417,18 @@ pub(crate) fn copy_generation_references(
     references: &[GenerationReference],
     project_dir: &Path,
     workspace: &Path,
+    checking: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, CutError> {
     let mut copied = Vec::with_capacity(references.len());
     for (index, expected) in references.iter().enumerate() {
-        let admitted = generation_reference_source(project, expected, project_dir)?;
+        let admitted = generation_reference_source(
+            project,
+            expected,
+            project_dir,
+            checking(&expected.asset_id),
+        )?;
         let source = &admitted.canonical;
-        let source_full = admitted.full_digest()?;
+        let source_full = crate::project_copy_source::full_file_digest(source)?;
         admitted.verify_with_full_digest(&source_full)?;
         let extension = source
             .extension()
@@ -758,37 +772,41 @@ mod tests {
         file.write_all(b"private middle differs").unwrap();
         assert_eq!(cut_core::hash_file(&source).unwrap(), sampled);
         let (project, references) = reference_project(&source, &sampled);
-        let error =
-            validate_generation_references(&project, &references, &project_dir).unwrap_err();
+        let error = validate_generation_references(&project, &references, &project_dir, |_| false)
+            .unwrap_err();
         assert!(error.suggested_action.is_some(), "{error:?}");
         let scratch = root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
         let error =
-            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap_err();
+            copy_generation_references(&project, &references, &project_dir, &scratch, |_| false)
+                .unwrap_err();
         assert!(error.suggested_action.is_some(), "{error:?}");
         assert!(std::fs::read_dir(scratch).unwrap().next().is_none());
     }
 
     #[test]
-    fn generation_copies_large_outside_reference_approved_here() {
+    fn generation_copies_sampled_reference_with_whole_digest() {
         let root = tempfile::tempdir().unwrap();
         let project_dir = root.path().join("source.cutproj");
         std::fs::create_dir(&project_dir).unwrap();
         let source = root.path().join("outside.mp4");
-        sparse_reference_video(&source);
-        let sampled = cut_core::hash_file(&source).unwrap();
-        assert!(sampled.starts_with("sha256s:"));
-        assert!(crate::source_attestation::remember(
-            &project_dir,
-            &source.canonicalize().unwrap(),
-            &sampled,
+        std::fs::write(
+            &source,
+            include_bytes!("../../assets/first-edit-sample.mp4"),
+        )
+        .unwrap();
+        let sampled = format!("sha256s:{}", "a".repeat(64));
+        let (mut project, references) = reference_project(&source, &sampled);
+        project.assets.get_mut("ref").unwrap().full_file_digest = Some(format!(
+            "sha256:{}",
+            crate::project_copy_source::full_file_digest(&source).unwrap()
         ));
-        let (project, references) = reference_project(&source, &sampled);
-        validate_generation_references(&project, &references, &project_dir).unwrap();
+        validate_generation_references(&project, &references, &project_dir, |_| false).unwrap();
         let scratch = root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
         let copied =
-            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
+            copy_generation_references(&project, &references, &project_dir, &scratch, |_| false)
+                .unwrap();
         assert_eq!(
             crate::project_copy_source::full_file_digest(Path::new(&copied[0])).unwrap(),
             crate::project_copy_source::full_file_digest(&source).unwrap()
@@ -796,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn generation_allows_own_project_reference_without_import_hash() {
+    fn generation_refuses_own_project_reference_without_import_hash() {
         let root = tempfile::tempdir().unwrap();
         let project_dir = root.path().join("source.cutproj");
         std::fs::create_dir(&project_dir).unwrap();
@@ -807,15 +825,16 @@ mod tests {
         )
         .unwrap();
         let (project, references) = reference_project(&source, "");
-        validate_generation_references(&project, &references, &project_dir).unwrap();
+        assert!(
+            validate_generation_references(&project, &references, &project_dir, |_| false).is_err()
+        );
         let scratch = root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
-        let copied =
-            copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
-        assert_eq!(
-            std::fs::read(&copied[0]).unwrap(),
-            std::fs::read(source).unwrap()
+        assert!(
+            copy_generation_references(&project, &references, &project_dir, &scratch, |_| false)
+                .is_err()
         );
+        assert!(std::fs::read_dir(scratch).unwrap().next().is_none());
     }
 
     #[test]
@@ -831,14 +850,15 @@ mod tests {
         .unwrap();
         let full = cut_core::hash_file(&source).unwrap();
         let (project, references) = reference_project(&source, &full);
-        validate_generation_references(&project, &references, &project_dir).unwrap();
+        validate_generation_references(&project, &references, &project_dir, |_| false).unwrap();
         let scratch = root.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
-        copy_generation_references(&project, &references, &project_dir, &scratch).unwrap();
+        copy_generation_references(&project, &references, &project_dir, &scratch, |_| false)
+            .unwrap();
         std::fs::write(&source, b"changed source").unwrap();
-        let error =
-            validate_generation_references(&project, &references, &project_dir).unwrap_err();
-        assert!(error.message.contains("outside.mp4"), "{error:?}");
+        let error = validate_generation_references(&project, &references, &project_dir, |_| false)
+            .unwrap_err();
+        assert_eq!(error.message, "outside.mp4 has changed since it was added.");
     }
 
     #[cfg(unix)]
@@ -857,7 +877,9 @@ mod tests {
         let link = project_dir.join("linked.mp4");
         symlink(&outside, &link).unwrap();
         let (project, references) = reference_project(&link, "");
-        assert!(validate_generation_references(&project, &references, &project_dir).is_err());
+        assert!(
+            validate_generation_references(&project, &references, &project_dir, |_| false).is_err()
+        );
     }
 
     #[test]

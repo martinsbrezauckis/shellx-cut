@@ -10,7 +10,7 @@ use crate::input;
 
 pub(super) fn note_unavailable(correlation: &mut record_core::CursorCorrelation) {
     correlation.detail = Some(
-        "Input events unavailable: /dev/input was not readable; relative pointer, button, scroll and key events were not recorded; screen cursor metadata may still be present"
+        "Input events unavailable: the desktop could not provide every input source with readable, reliable event times; relative pointer, button, scroll and key capture may be incomplete; screen cursor metadata may still be present"
             .into(),
     );
 }
@@ -24,7 +24,7 @@ pub(super) enum LinuxInputListener {
 
 impl LinuxInputListener {
     pub(super) fn input_unavailable(&self) -> bool {
-        matches!(self, Self::Evdev(listener) if !listener.has_readers())
+        matches!(self, Self::Evdev(listener) if !listener.has_readers() || listener.pause_timestamps_failed())
     }
 
     pub(super) fn startup_observation(&self, capture_keys: bool) -> crate::InputHookStartup {
@@ -50,6 +50,7 @@ impl LinuxInputListener {
     }
 }
 
+#[cfg(test)]
 pub(super) fn start(
     use_evdev: bool,
     start: Instant,
@@ -59,17 +60,46 @@ pub(super) fn start(
     screen_height: u32,
     readiness: Option<&crate::CaptureReadiness>,
 ) -> Result<LinuxInputListener> {
+    start_with_clock(
+        (use_evdev, None),
+        start,
+        external_stop,
+        capture_keys,
+        screen_width,
+        screen_height,
+        readiness,
+    )
+}
+
+pub(super) fn start_with_clock(
+    (use_evdev, clock): (bool, Option<&crate::CaptureClock>),
+    start: Instant,
+    external_stop: Arc<AtomicBool>,
+    capture_keys: bool,
+    screen_width: u32,
+    screen_height: u32,
+    readiness: Option<&crate::CaptureReadiness>,
+) -> Result<LinuxInputListener> {
+    let gate = clock.and_then(crate::CaptureClock::pause_gate).cloned();
     let listener = if use_evdev {
-        LinuxInputListener::Evdev(crate::input_evdev::spawn_evdev_listener(
+        LinuxInputListener::Evdev(crate::input_evdev::spawn_evdev_listener_with_pause_gate(
             start,
             external_stop,
             capture_keys,
             screen_width,
             screen_height,
+            gate,
         ))
     } else {
-        LinuxInputListener::Rdevin(input::InputListener::start(start, capture_keys)?)
+        LinuxInputListener::Rdevin(input::InputListener::start_with_pause_gate(
+            start,
+            capture_keys,
+            gate,
+        )?)
     };
+    if let LinuxInputListener::Evdev(evdev) = &listener {
+        validate_pause_input(capture_keys, evdev.pause_timestamps_failed())?;
+    }
     if listener.input_unavailable() {
         if let Some(readiness) = readiness {
             readiness.publish_input_hook_startup(crate::InputHookStartup {
@@ -89,7 +119,32 @@ pub(super) fn start(
     } else if let Some(readiness) = readiness {
         readiness.publish_input_hook_startup(listener.startup_observation(capture_keys));
     }
+    match &listener {
+        LinuxInputListener::Rdevin(listener) => listener.register_pause(clock)?,
+        LinuxInputListener::Evdev(listener) => {
+            crate::input_listener::pause_handle::register(clock, |gate| {
+                listener.pause_handle(gate)
+            })?
+        }
+    }
     Ok(listener)
+}
+
+pub(super) fn validate_pause_input(capture_keys: bool, timestamps_failed: bool) -> Result<()> {
+    if capture_keys && timestamps_failed {
+        return Err(RecordError::new(
+            error_codes::CAPTURE,
+            "Keystrokes could not be recorded with pause and resume on this desktop",
+            "An input device could not provide reliable event times",
+        ).with_action("Turn off Show keystrokes, or use a desktop with reliable input-device timestamps and start another recording."));
+    }
+    Ok(())
+}
+
+pub(super) fn stop(clock: Option<&crate::CaptureClock>, stop: &AtomicBool) {
+    clock
+        .unwrap_or(&crate::CaptureClock::new())
+        .stop_capture_at(stop, Instant::now());
 }
 
 #[cfg(test)]

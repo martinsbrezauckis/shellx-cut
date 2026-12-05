@@ -84,6 +84,9 @@ pub(crate) struct BakeInput {
 /// The bake of `input`; nothing to do when the cache already holds it.
 pub(crate) fn bake_work(input: BakeInput) -> BakeWork {
     Box::new(move |control, on_frame| {
+        if let Some(capture_dir) = input.source.parent() {
+            super::paused_take_guard::verified_live_pauses(capture_dir, &input.source, true)?;
+        }
         if input.cached {
             return Ok(());
         }
@@ -282,7 +285,7 @@ pub(crate) fn waiting_reply(capture_id: Option<&str>, project_dir: &Path, baked:
         .file_name()
         .and_then(|name| name.to_str())
         .map(|name| name.trim_end_matches(".cutproj").to_string())
-        .unwrap_or_else(|| project_dir.display().to_string());
+        .unwrap_or_else(|| "the recording project".to_string());
     if let Some(capture_id) = capture_id {
         // Offer it again when its project opens (or at the next start).
         super::pending_recordings::note_started(capture_id, project_dir);

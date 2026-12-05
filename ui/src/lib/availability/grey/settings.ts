@@ -16,6 +16,7 @@ export const settingsGreyRules: readonly GreyRule[] = [
   { id: 'settings.cache-nothing-missing', state: 'not-now', sentence: 'Nothing needs rebuilding.' },
   { id: 'settings.stt-already-default', state: 'not-now', sentence: 'This is already the default caption model.' },
   { id: 'settings.export-folder-default', state: 'not-now', sentence: 'Exports already go to each project folder.' },
+  { id: 'settings.export-folder-unavailable', state: 'not-now', sentence: 'Open a project or choose an available export folder first.' },
   { id: 'settings.agent-details-loading', state: 'busy', sentence: 'Wait for the connection details to load.' },
   // wp18a end
   // wp18b begin

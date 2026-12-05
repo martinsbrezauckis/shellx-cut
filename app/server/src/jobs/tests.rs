@@ -22,6 +22,7 @@ fn attach_advances_seq_past_persisted_ids() {
         job_id: "job_005".into(),
         kind: "render".into(),
         display_name: None,
+        asset_id: None,
         state: JobState::Done,
         completion: Some(JobCompletion::Success),
         outcome: Some(JobOutcome::Succeeded),

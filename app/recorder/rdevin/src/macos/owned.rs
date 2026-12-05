@@ -1,17 +1,19 @@
 #![allow(improper_ctypes_definitions)]
 
 use crate::macos::common::*;
-use crate::rdevin::Event;
+use crate::macos_event_mask::CaptureRoute;
+use crate::rdevin::{Button, Event, EventType, NativePointerSample};
 use crate::OwnedListenerJoinError;
 use cocoa::base::nil;
 use cocoa::foundation::NSAutoreleasePool;
 use core_graphics::event::{CGEventTapLocation, CGEventType};
+use core_graphics::event_source::CGEventSourceStateID;
 use lazy_static::lazy_static;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 type OwnedEventCallback = Box<dyn FnMut(Event) + Send>;
 
@@ -32,8 +34,8 @@ struct Control {
     stop_requested: AtomicBool,
 }
 
-/// One passive `ListenOnly` event tap attached to the listener thread's current
-/// run loop. It intentionally has no input interception or simulation path.
+/// Owns pointer sampling or a passive `ListenOnly` event tap on a worker thread.
+/// It has no input interception or simulation path.
 pub(crate) struct OwnedListener {
     control: Arc<Control>,
     thread: Option<JoinHandle<()>>,
@@ -41,7 +43,7 @@ pub(crate) struct OwnedListener {
 }
 
 impl OwnedListener {
-    pub(crate) fn start<T>(callback: T) -> Result<Self, super::ListenError>
+    pub(crate) fn start<T>(route: CaptureRoute, callback: T) -> Result<Self, super::ListenError>
     where
         T: FnMut(Event) + Send + 'static,
     {
@@ -53,7 +55,12 @@ impl OwnedListener {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (exit_tx, exit_rx) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || {
-            let outcome = owned_listen(callback, thread_control, ready_tx);
+            let outcome = match route {
+                CaptureRoute::PollPointer => poll_pointer(callback, &thread_control, ready_tx),
+                CaptureRoute::KeyboardTap(mask) => {
+                    owned_listen(mask, callback, thread_control, ready_tx)
+                }
+            };
             let _ = exit_tx.send(outcome);
         });
         match ready_rx.recv() {
@@ -74,6 +81,9 @@ impl OwnedListener {
 
     pub(crate) fn request_stop(&self) -> Result<(), super::ListenError> {
         self.control.stop_requested.store(true, Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
         let state = self
             .control
             .state
@@ -117,7 +127,84 @@ impl OwnedListener {
     }
 }
 
+// WindowServer checks Input Monitoring when creating a global event tap, even
+// for a mouse-only mask. Read the cursor and button counters without a tap.
+fn poll_pointer(
+    mut callback: impl FnMut(Event),
+    control: &Control,
+    ready: mpsc::SyncSender<Result<(), ()>>,
+) -> Result<(), super::ListenError> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceCounterForEventType(state: CGEventSourceStateID, kind: CGEventType) -> u32;
+    }
+
+    const INTERVAL: Duration = Duration::from_millis(8);
+    const SESSION: CGEventSourceStateID = CGEventSourceStateID::CombinedSessionState;
+    const TRANSITIONS: [(CGEventType, EventType); 4] = [
+        (
+            CGEventType::LeftMouseDown,
+            EventType::ButtonPress(Button::Left),
+        ),
+        (
+            CGEventType::LeftMouseUp,
+            EventType::ButtonRelease(Button::Left),
+        ),
+        (
+            CGEventType::RightMouseDown,
+            EventType::ButtonPress(Button::Right),
+        ),
+        (
+            CGEventType::RightMouseUp,
+            EventType::ButtonRelease(Button::Right),
+        ),
+    ];
+    // SAFETY: The Quartz query takes only state and event type enum values.
+    let counter = |kind| unsafe { CGEventSourceCounterForEventType(SESSION, kind) };
+    let mut counts = TRANSITIONS.map(|(kind, _)| counter(kind));
+    if ready.send(Ok(())).is_err() {
+        return Err(super::ListenError::ListenerThread);
+    }
+    let mut previous = None;
+    while !control.stop_requested.load(Ordering::Acquire) {
+        if let Some((x, y)) = current_pointer_position() {
+            if previous != Some((x, y)) {
+                callback(pointer_event(EventType::MouseMove { x, y }, None));
+                previous = Some((x, y));
+            }
+            // Separate counters preserve a press and release between two polls.
+            // Timestamp these observations at the sampled cursor position.
+            for (i, (kind, event_type)) in TRANSITIONS.iter().copied().enumerate() {
+                let count = counter(kind);
+                if count != counts[i] {
+                    counts[i] = count;
+                    callback(pointer_event(
+                        event_type,
+                        Some(NativePointerSample { x, y, age_ms: 0 }),
+                    ));
+                }
+            }
+        }
+        thread::park_timeout(INTERVAL);
+    }
+    Ok(())
+}
+
+fn pointer_event(event_type: EventType, native_pointer: Option<NativePointerSample>) -> Event {
+    Event {
+        event_type,
+        time: SystemTime::now(),
+        unicode: None,
+        platform_code: 0,
+        position_code: 0,
+        usb_hid: 0,
+        extra_data: 0,
+        native_pointer,
+    }
+}
+
 fn owned_listen<T>(
+    event_mask: CGEventMask,
     callback: T,
     control: Arc<Control>,
     ready: mpsc::SyncSender<Result<(), ()>>,
@@ -130,13 +217,6 @@ where
     // is dispatched back to that thread by the maintained converter.
     set_is_main_thread(false);
     let _pool = unsafe { NSAutoreleasePool::new(nil) };
-    let event_mask = if crate::keyboard_only() {
-        (1 << CGEventType::KeyDown as u64)
-            + (1 << CGEventType::KeyUp as u64)
-            + (1 << CGEventType::FlagsChanged as u64)
-    } else {
-        kCGEventMaskForAllEvents
-    };
     let tap = unsafe {
         CGEventTapCreate(
             CGEventTapLocation::HID,

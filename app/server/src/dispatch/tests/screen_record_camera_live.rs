@@ -264,6 +264,7 @@ async fn live_camera_case(kind: &'static str, build: fn(&mut record_core::EditPl
         pending = dir.join("cache/screen_record/timeline/legacy-screen-plan.json");
         std::fs::write(&pending, serde_json::to_vec(&legacy).unwrap()).unwrap();
     }
+    let pending_digest = crate::project_copy_source::full_file_digest(&pending).unwrap();
     {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().unwrap();
@@ -271,7 +272,7 @@ async fn live_camera_case(kind: &'static str, build: fn(&mut record_core::EditPl
         store
             .apply(
                 "screen_record.zoom_set",
-                json!({"take":take.id,"segments":[],"pending_plan":pending}),
+                json!({"take":take.id,"segments":[],"pending_plan":pending,"pending_plan_sha256":format!("sha256:{pending_digest}")}),
                 test_actor(),
                 None,
             )
@@ -287,10 +288,13 @@ async fn live_camera_case(kind: &'static str, build: fn(&mut record_core::EditPl
     )
     .await;
     assert!(plan.ok, "{:?}", plan.error);
+    let plan_result = plan.result.unwrap();
+    let omitted = &plan_result["plan"]["recordings_not_carried"];
+    assert!(omitted.as_array().is_some_and(Vec::is_empty), "{omitted}");
     let copy = dispatch(
         &state,
         "project.package_create",
-        json!({"destination":dest,"name":"copy","plan_hash":plan.result.unwrap()["plan_hash"]}),
+        json!({"destination":dest,"name":"copy","plan_hash":plan_result["plan_hash"]}),
         test_actor(),
     )
     .await;

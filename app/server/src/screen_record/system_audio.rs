@@ -6,7 +6,9 @@
 //! the gap-padded timeline. Older captures with no sidecar retain legacy
 //! zero-offset behavior.
 
-use super::system_audio_capture::capture_system_audio_until;
+use super::system_audio_capture::{
+    capture_system_audio_until, capture_system_audio_until_with_pause_gate,
+};
 use cut_core::{error_codes, CutError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -27,6 +29,19 @@ pub(crate) struct SystemAudioTiming {
     pub first_packet_offset_ms: Option<u64>,
 }
 
+impl SystemAudioTiming {
+    pub(super) fn from_offset(offset_ms: u64) -> Self {
+        Self {
+            schema: SYSTEM_AUDIO_TIMING_SCHEMA.into(),
+            first_packet_offset_ms: Some(offset_ms),
+        }
+    }
+}
+
+pub(super) fn has_pending_timing(capture_dir: &Path) -> Result<bool, CutError> {
+    publication::timing_publication_is_pending(capture_dir)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SystemAudioPlacement {
     Insert { at_ms: u64, source_duration_ms: u64 },
@@ -37,12 +52,38 @@ pub(crate) fn timing_path(capture_dir: &Path) -> PathBuf {
     capture_dir.join(SYSTEM_AUDIO_TIMING_FILE)
 }
 
+pub(crate) fn capture_system_audio_artifact_with_pause_gate(
+    out: &Path,
+    duration_ms: Option<u64>,
+    stop: Arc<AtomicBool>,
+    capture_started: Instant,
+    meter: Option<Arc<record_capture::RollingAudioLevel>>,
+    gate: Option<record_capture::PauseGate>,
+) -> Result<(), CutError> {
+    capture_system_audio_artifact_inner(out, duration_ms, stop, capture_started, meter, gate)
+}
+
+#[allow(
+    dead_code,
+    reason = "legacy no-gate capture entrypoint remains available per platform"
+)]
 pub(crate) fn capture_system_audio_artifact(
     out: &Path,
     duration_ms: Option<u64>,
     stop: Arc<AtomicBool>,
     capture_started: Instant,
     meter: Option<Arc<record_capture::RollingAudioLevel>>,
+) -> Result<(), CutError> {
+    capture_system_audio_artifact_inner(out, duration_ms, stop, capture_started, meter, None)
+}
+
+fn capture_system_audio_artifact_inner(
+    out: &Path,
+    duration_ms: Option<u64>,
+    stop: Arc<AtomicBool>,
+    capture_started: Instant,
+    meter: Option<Arc<record_capture::RollingAudioLevel>>,
+    gate: Option<record_capture::PauseGate>,
 ) -> Result<(), CutError> {
     let capture_dir = out.parent().ok_or_else(|| {
         CutError::new(
@@ -57,8 +98,18 @@ pub(crate) fn capture_system_audio_artifact(
     // refuses the incomplete current-format artifact instead of treating it as a
     // legacy zero-offset recording.
     publication::begin_timing_publication(capture_dir)?;
-    let capture =
-        capture_system_audio_until(out, duration_ms, stop, capture_started, meter.clone());
+    let capture = if gate.is_some() {
+        capture_system_audio_until_with_pause_gate(
+            out,
+            duration_ms,
+            stop,
+            capture_started,
+            meter.clone(),
+            gate,
+        )
+    } else {
+        capture_system_audio_until(out, duration_ms, stop, capture_started, meter.clone())
+    };
     if let Some(meter) = meter {
         meter.mark_stopped();
     }
@@ -88,75 +139,60 @@ pub(crate) fn capture_system_audio_artifact(
 
 pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming>, CutError> {
     if publication::timing_publication_is_pending(capture_dir)? {
-        let pending = publication::pending_timing_path(capture_dir);
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "system-audio timing publication at {} is incomplete",
-                pending.display()
-            ),
-            "the recording's system-audio timing was left unfinished",
+            "The system-audio timing publication is incomplete.",
+            "the recording's system-audio timing publication is incomplete",
         ).with_suggested_action("Keep this recording's files; restore its matching timing file from backup, or make a new recording with screen_record.start."));
     }
     let path = timing_path(capture_dir);
     if !publication::local_regular_file_or_absent(&path, "inspect system-audio timing")? {
         return Ok(None);
     }
-    let file = std::fs::File::open(&path).map_err(|error| {
-        CutError::new(
-            error_codes::IO,
-            format!(
-                "could not read system-audio timing at {}: {error}",
-                path.display()
-            ),
-            "the system-audio timing file exists but cannot be opened",
-        ).with_suggested_action("Restore access to this recording's timing file or its matching backup, then retry the recording operation.")
-    })?;
-    let metadata = file.metadata()?;
+    let file = std::fs::File::open(&path).map_err(|_| timing_read_error())?;
+    let metadata = file.metadata().map_err(|_| timing_read_error())?;
     if !metadata.is_file() || metadata.len() > MAX_SYSTEM_AUDIO_TIMING_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "system-audio timing at {} exceeds its 64 KiB limit",
-                path.display()
-            ),
+            "The system-audio timing exceeds its 64 KiB limit.",
             "the timing file is not a regular file or exceeds 64 KiB",
         ).with_suggested_action("Keep the recording files and restore the matching timing file from backup, or make a new recording."));
     }
     let mut bytes = Vec::new();
     file.take(MAX_SYSTEM_AUDIO_TIMING_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(&mut bytes)
+        .map_err(|_| timing_read_error())?;
     if bytes.len() as u64 > MAX_SYSTEM_AUDIO_TIMING_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "system-audio timing at {} exceeds its 64 KiB limit",
-                path.display()
-            ),
+            "The system-audio timing exceeds its 64 KiB limit.",
             "the timing file grew beyond 64 KiB while it was being read",
         ).with_suggested_action("Keep the recording files and restore the matching timing file from backup, or make a new recording."));
     }
-    let timing: SystemAudioTiming = serde_json::from_slice(&bytes).map_err(|error| {
+    let timing: SystemAudioTiming = serde_json::from_slice(&bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "system-audio timing at {} is invalid: {error}",
-                path.display()
-            ),
+            "The system-audio timing is damaged.",
             "the system-audio timing file cannot be read as valid recording timing",
         ).with_suggested_action("Keep the recording files; restore the matching timing file from backup, or make a new recording with screen_record.start.")
     })?;
     if timing.schema != SYSTEM_AUDIO_TIMING_SCHEMA {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "system-audio timing at {} has an unsupported schema",
-                path.display()
-            ),
+            "The system-audio timing format is unsupported.",
             "the system-audio timing file uses a format this version cannot read",
         ).with_suggested_action("Open the recording in the Cut version that made it, or make a new recording with screen_record.start."));
     }
     Ok(Some(timing))
+}
+
+fn timing_read_error() -> CutError {
+    CutError::new(
+        error_codes::IO,
+        "The system-audio timing could not be read.",
+        "The system-audio timing could not be read.",
+    )
+    .with_suggested_action("Restore access to the matching recording timing file, then try again.")
 }
 
 pub(crate) fn plan_placement(

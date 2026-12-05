@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,8 +91,23 @@ fn load(dir: &Path) -> Vec<Origin> {
 fn save(dir: &Path, origins: &[Origin]) -> Result<(), CutError> {
     let path = registry(dir)
         .ok_or_else(|| take_edit::bad("recording-render ownership storage is unavailable", "the app cannot find its local record of recording renders", "Keep the earlier render; check the app data folder, then retry screen_record.take_refresh."))?;
-    std::fs::create_dir_all(path.parent().expect("registry parent"))?;
-    crate::output_paths::write_output_atomic(&path, &serde_json::to_vec(origins)?)
+    std::fs::create_dir_all(path.parent().expect("registry parent"))
+        .map_err(|_| render_record_error(cut_core::error_codes::IO))?;
+    let bytes = serde_json::to_vec(origins)
+        .map_err(|_| render_record_error(cut_core::error_codes::INVALID_ARGS))?;
+    crate::output_paths::write_output_atomic(&path, &bytes)
+        .map_err(|error| render_record_error(&error.code))
+}
+
+fn render_record_error(code: &str) -> CutError {
+    CutError::new(
+        code,
+        "The local recording render record could not be saved.",
+        "The recording render could not be registered.",
+    )
+    .with_suggested_action(
+        "Keep the rendered video, check access to the app data folder, then try again.",
+    )
 }
 
 fn ensure_render_dirs(dir: &Path, folder: &Path) -> Result<(), CutError> {
@@ -101,9 +116,27 @@ fn ensure_render_dirs(dir: &Path, folder: &Path) -> Result<(), CutError> {
         match std::fs::create_dir(&path) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e.into()),
+            Err(_) => {
+                return Err(CutError::new(
+                    cut_core::error_codes::IO,
+                    "File operation failed",
+                    "The recording render folder could not be created.",
+                )
+                .with_suggested_action(
+                    "Check access and free space in the project folder, then try again.",
+                ));
+            }
         }
-        cut_core::matte_cache::require_plain_directory(&path)?;
+        cut_core::matte_cache::require_plain_directory(&path).map_err(|error| {
+            CutError::new(
+                &error.code,
+                "The recording render folder cannot be used.",
+                "The folder must be a regular, unlinked local folder.",
+            )
+            .with_suggested_action(
+                "Restore a regular local recording render folder in the project, then try again.",
+            )
+        })?;
     }
     Ok(())
 }
@@ -143,7 +176,14 @@ fn remember_take(
     source_path: &Path,
     path: &Path,
 ) -> Result<(), CutError> {
-    let identity = render_files::access(path, None, false)?;
+    let identity = render_files::access(path, None, false).map_err(|_| {
+        CutError::new(
+            cut_core::error_codes::IO,
+            "File operation failed",
+            "The recording render could not be checked.",
+        )
+        .with_suggested_action("Check access to the recording render, then try again.")
+    })?;
     let project = project_identity(dir)
         .ok_or_else(|| take_edit::bad("the project's creation record cannot be read", "the project history does not contain a readable creation record", "Keep the earlier render and reopen the project; review old videos in Settings > Old recording renders."))?;
     let mut origins = load(dir);
@@ -268,14 +308,16 @@ fn reason(dir: &Path, project: &Project, origin: &Origin) -> Option<&'static str
     None
 }
 /// A name safe to show: relative to the project folder, never an absolute path.
-fn shown(dir: &Path, path: &Path) -> String {
-    let (dir, path) = (
-        super::strip_verbatim_prefix(dir),
-        super::strip_verbatim_prefix(path),
-    );
-    match path.strip_prefix(&dir) {
-        Ok(inside) => inside.display().to_string(),
-        Err(_) => format!(
+pub(crate) fn shown(dir: &Path, path: &Path) -> String {
+    use cut_media::folder_access::display_path;
+
+    let dir = display_path(dir);
+    let path = display_path(path);
+    match path.strip_prefix(dir.as_ref()) {
+        Ok(inside) if !inside.components().any(|part| part == Component::ParentDir) => {
+            inside.display().to_string()
+        }
+        _ => format!(
             "outside project/{}",
             path.file_name().unwrap_or_default().to_string_lossy()
         ),

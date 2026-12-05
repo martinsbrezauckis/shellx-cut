@@ -5,7 +5,10 @@ import { Select, TextField } from '../../ds/inputs'
 import { Dialog } from '../../ds/overlays'
 import { callVerb, sourceUrl, type Project } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
+import { humanFailureMessage } from '../../lib/userActionFeedback'
 import { scopeMediaUrl } from '../../lib/mediaScope'
+import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
+import { useEditorMediaUrl } from '../../lib/useEditorMediaUrl'
 import {
   overwriteSourceRange,
   overwriteSourceStill,
@@ -40,6 +43,7 @@ interface SourceMonitorProps {
   playheadMs: number
   initialMs?: number
   onProjectChanged?: () => void | Promise<void>
+  onSequenceChanged?: () => void | Promise<void>
   onClose: () => void
 }
 
@@ -51,7 +55,7 @@ function formatTime(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
 }
 
-export default function SourceMonitor({ asset, project, playheadMs, initialMs = 0, onProjectChanged, onClose }: SourceMonitorProps) {
+export default function SourceMonitor({ asset, project, playheadMs, initialMs = 0, onProjectChanged, onSequenceChanged, onClose }: SourceMonitorProps) {
   const desktopAvailability = useAvailability('shell.desktop')
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const releasedMediaRef = useReleasedMediaRef(mediaRef)
@@ -68,6 +72,12 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const [playing, setPlaying] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [sourceFileBusy, setSourceFileBusy] = useState(false)
+  const mediaResource = (asset.proxy ? scopeMediaUrl(asset.proxy) : '') || sourceUrl(asset.id)
+  const mediaSrc = useEditorMediaElement(mediaRef, asset.kind === 'image' ? null : mediaResource, message => {
+    setPlaying(false)
+    setNote(message)
+  })
+  const stillSrc = useEditorMediaUrl(asset.kind === 'image' ? sourceUrl(asset.id) : null, message => setNote(message))
   const overwriteTargets = useMemo(() => sourceOverwriteTrackTargets(project), [project])
   const isStill = asset.kind === 'image'
   const sourceHasVideo = asset.kind === 'video' || isStill
@@ -226,7 +236,9 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
         project,
       })
       if (!result.ok) {
-        setNote('The range could not be inserted. Try again.')
+        setNote(result.error && result.error.code !== 'io'
+          ? humanFailureMessage(result.error, 'The range could not be inserted')
+          : 'The range could not be inserted. Try again.')
       } else {
         setNote(`Inserted ${formatTime(sourceOut - sourceIn)} at ${formatTime(playheadMs)}`)
       }
@@ -375,7 +387,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           setUsesNote('That sequence could not be opened.')
           return
         }
-        await onProjectChanged?.()
+        await (onSequenceChanged ?? onProjectChanged)?.()
       }
       const jumped = await callVerb('ui.playhead', { at_ms: use.atMs })
       if (!jumped.ok) {
@@ -399,7 +411,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
   const mediaProps = {
     ref: releasedMediaRef,
     className: 'source-monitor__media',
-    src: (asset.proxy ? scopeMediaUrl(asset.proxy) : '') || sourceUrl(asset.id),
+    src: mediaSrc,
     controls: true,
     preload: 'metadata' as const,
     onLoadedMetadata: syncDuration,
@@ -489,7 +501,7 @@ export default function SourceMonitor({ asset, project, playheadMs, initialMs = 
           ? <video {...mediaProps} playsInline />
           : asset.kind === 'audio'
             ? <audio {...mediaProps} />
-            : <img className="source-monitor__still" data-cut-source-still-preview src={sourceUrl(asset.id)} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still could not be shown.')} />}
+            : <img className="source-monitor__still" data-cut-source-still-preview src={stillSrc} alt={`Still preview: ${asset.name}`} onError={() => setNote('This still could not be shown.')} />}
       </div>
 
       {!isStill && <div className="source-monitor__readout" aria-live="polite">

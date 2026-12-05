@@ -7,6 +7,7 @@
 // Callers: panels/Review/*, panels/Transcript/*. Deps: lib/client only.
 
 import { API_BASE, type OpRecord, type VerbResult } from '../../lib/client'
+import { editorFetch } from '../../lib/editorSession'
 import { VERB_BEHAVIOR } from '../../lib/generatedVerbBehavior'
 import { mutatesTimeline } from '../../lib/ops'
 import { wordIndexRangeFrom } from './wordIndexRange'
@@ -237,7 +238,7 @@ export function highlightOpTargets(opId: string, on: boolean): void {
 
 /** Call a verb by wire name with args validated by the server, not the map. */
 export async function dispatchVerb(name: string, args: unknown): Promise<VerbResult> {
-  const res = await fetch(`${API_BASE}/api/verb/${encodeURIComponent(name)}`, {
+  const res = await editorFetch(`${API_BASE}/api/verb/${encodeURIComponent(name)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-cut-actor': 'human:ui:ui' },
     body: JSON.stringify(args ?? {}),

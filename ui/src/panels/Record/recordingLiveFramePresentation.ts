@@ -76,8 +76,8 @@ export interface RecordingLivePreviewWords {
 /**
  * The visible sentences of the live recording preview. While the take is paused
  * the recorder has no frame to give, so its "waiting" and "stale" states would
- * read as a fault; a paused take says that it is paused and what to do next.
- * `presentation.state` stays the machine-readable truth and is not changed here.
+ * read as a fault. A camera-only continuation also has no screen frame to wait
+ * for. `presentation.state` still reports the frame owner's state.
  */
 export function recordingLivePreviewWords(args: {
   presentation: RecordingLiveFramePresentation | null
@@ -85,14 +85,24 @@ export function recordingLivePreviewWords(args: {
   hasCapture: boolean
   hasFrame: boolean
   paused: boolean
+  cameraOnly: boolean
+  microphoneRecording: boolean
 }): RecordingLivePreviewWords {
-  const { presentation, hasCapture, hasFrame, paused } = args
+  const { presentation, hasCapture, hasFrame, paused, cameraOnly, microphoneRecording } = args
   if (paused) {
     return {
       heading: 'Recording source · paused',
       headingNote: 'Nothing is recorded until you resume',
       label: 'Recording paused',
       detail: 'Resume to continue recording.',
+    }
+  }
+  if (cameraOnly) {
+    return {
+      heading: 'Recording source · camera only',
+      headingNote: 'The screen part has ended',
+      label: 'Camera only',
+      detail: microphoneRecording ? 'The camera and microphone are still recording.' : 'The camera is still recording.',
     }
   }
   const waiting = presentation?.state === 'connecting' || presentation?.state === 'awaiting_source'

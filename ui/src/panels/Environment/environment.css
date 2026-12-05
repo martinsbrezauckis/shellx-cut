@@ -71,9 +71,8 @@
   min-width: 0;
   color: var(--ink-2);
   font: var(--type-mono-micro);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .env-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); min-height: 32px; }
 .env-export-actions p { margin: 0; color: var(--ink-3); font: var(--type-caption); }

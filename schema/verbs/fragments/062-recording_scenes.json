@@ -5,7 +5,7 @@
     {
       "name": "screen_record.scene_activate",
       "domain": "screen_record",
-      "description": "Durably switch one active Recording Scenes capture to one exact frozen named Screen or Presenter PiP preset. The server issues logical_media_time_ms only from that capture's shared CaptureClock and appends the reducer-validated event before acknowledging it. A Presenter PiP activation requires a selected admitted live camera at this point; a catalog may still contain Presenter while an initial Screen capture starts without one. Requires an open project and a live capture returned by screen_record.start.",
+      "description": "Durably switch one active Recording Scenes capture to one exact frozen named Screen or Presenter PiP preset. The server issues logical_media_time_ms from the capture's one pause coordinator on recorded time, excluding paused spans, and appends the reducer-validated event before acknowledging it. While the recording is paused, pausing, or resuming, this action refuses with 'Resume to change the scene.'; call screen_record.resume and wait for recording state before retrying. A Presenter PiP activation requires a selected admitted live camera at this point; a catalog may still contain Presenter while an initial Screen capture starts without one. Requires an open project and a live capture returned by screen_record.start.",
       "args": {
         "type": "object",
         "required": [
@@ -34,7 +34,7 @@
           }
         }
       },
-      "result": "{capture_id, saved:true, scene_id, preset_revision, logical_media_time_ms, scene} — saved:true acknowledges the canonical durable journal event; scene is the exact reducer projection at that CaptureClock time.",
+      "result": "{capture_id, saved:true, scene_id, preset_revision, logical_media_time_ms, scene} — saved:true acknowledges the canonical durable journal event; scene is the exact reducer projection at that recorded time.",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -57,7 +57,7 @@
     {
       "name": "screen_record.scene_timer",
       "domain": "screen_record",
-      "description": "Durably change the one capture-wide Recording Scenes timer on a live capture. pause, resume, reset, restart, and end map to the existing reducer events at one shared CaptureClock timestamp; reset/restart immediately restart at that same boundary so the acknowledged state remains running, paused, or ended. Requires an open project and a live capture returned by screen_record.start.",
+      "description": "Durably change the one capture-wide Recording Scenes timer on a live capture. pause, resume, reset, restart, and end map to the existing reducer events at one timestamp from the capture's pause coordinator on recorded time, excluding paused spans; reset/restart immediately restart at that same boundary so the acknowledged state remains running, paused, or ended. While the recording is paused, pausing, or resuming, this action refuses with 'Resume to change the timer.'; call screen_record.resume and wait for recording state before retrying. Requires an open project and a live capture returned by screen_record.start.",
       "args": {
         "type": "object",
         "required": [
@@ -85,7 +85,7 @@
           }
         }
       },
-      "result": "{capture_id, action, state:\"running\"|\"paused\"|\"ended\", logical_media_time_ms, scene} — action and state are exact durable acknowledgements; scene is the reducer projection at that CaptureClock time.",
+      "result": "{capture_id, action, state:\"running\"|\"paused\"|\"ended\", logical_media_time_ms, scene} — action and state are exact durable acknowledgements; scene is the reducer projection at that recorded time.",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {

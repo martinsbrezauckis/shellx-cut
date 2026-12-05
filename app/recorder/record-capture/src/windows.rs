@@ -18,110 +18,39 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use record_core::{error_codes, EventTrack, Monitor as RMonitor, RecordError, Result, Settings};
+use record_core::{EventTrack, Monitor as RMonitor, Result, Settings};
 
 use windows_capture::{
     capture::GraphicsCaptureApiHandler,
-    monitor::Monitor as WcMonitor,
     settings::{
         ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as WcSettings,
     },
-    window::Window as WcWindow,
 };
 
-use crate::windows_wgc_handler::{EncFlags, Handler, LiveWgcControl};
+use crate::windows_wgc_handler::{
+    EncFlags, Handler, HandlerEffects, LiveWgcControl, SessionEffects,
+};
 use crate::{
     checkpoint::Checkpoints,
     region_geometry::NativePixelCrop,
     surface_coordinates,
-    windows_wgc_run::{
-        WgcAcceptedCapture, WgcCaptureRange, WgcNativeControl, WgcStartObservation,
-        WgcStartedControl,
-    },
-    Capture, CaptureConfig, CaptureOutput, MonitorInfo, WindowInfo,
+    windows_wgc_run::{WgcAcceptedCapture, WgcNativeControl, WgcStartedControl},
+    Capture, CaptureConfig, CaptureOutput,
 };
 
-pub(crate) fn even_capture_dimension(value: i32) -> Option<u32> {
-    let even = u32::try_from(value).ok()? & !1;
-    (even >= 2).then_some(even)
-}
+mod monitor;
+mod source;
+pub(crate) use monitor::{monitor_surface, wgc_monitor_range};
+pub(crate) use source::validate_resume_source;
+use source::Src;
 
-fn capture_fps(value: f64) -> u32 {
-    record_core::backend_fps_v1(value)
-}
-
-/// The global desktop rectangle WGC captures for this monitor. rdevin's low-level
-/// hook reports this desktop coordinate space, so an exact transform needs it.
-pub(crate) fn monitor_surface(monitor: &WcMonitor) -> Option<surface_coordinates::CaptureSurface> {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
-
-    let mut info = MONITORINFO {
-        cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>()).ok()?,
-        rcMonitor: RECT::default(),
-        rcWork: RECT::default(),
-        dwFlags: 0,
-    };
-    // SAFETY: the raw HMONITOR remains owned by `monitor`; `info` is initialized
-    // writable storage of the exact Win32 structure size.
-    if unsafe { !GetMonitorInfoW(HMONITOR(monitor.as_raw_hmonitor()), &mut info).as_bool() } {
-        return None;
-    }
-    let rect = info.rcMonitor;
-    surface_coordinates::CaptureSurface::new(
-        f64::from(rect.left),
-        f64::from(rect.top),
-        f64::from(rect.right - rect.left),
-        f64::from(rect.bottom - rect.top),
-    )
-}
-
-pub(crate) fn wgc_monitor_range(
-    surface: surface_coordinates::CaptureSurface,
-) -> Option<WgcCaptureRange> {
-    let (origin_x, origin_y, width, height) = surface.global_geometry();
-    let integral = |value: f64| value.is_finite() && value.fract() == 0.0;
-    if !integral(origin_x) || !integral(origin_y) || !integral(width) || !integral(height) {
-        return None;
-    }
-    WgcCaptureRange::new(
-        i32::try_from(origin_x as i64).ok()?,
-        i32::try_from(origin_y as i64).ok()?,
-        u32::try_from(width as u64).ok()?,
-        u32::try_from(height as u64).ok()?,
-    )
-    .ok()
-}
-
-pub(crate) fn observe_wgc_start(start: Instant) -> Result<WgcStartObservation> {
-    let start_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    WgcStartObservation::observed_now(start_ms)
-}
-
-fn ffmpeg_bin() -> String {
-    std::env::var("SHELLX_RECORD_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_string())
-}
-fn ffprobe_bin() -> String {
-    std::env::var("SHELLX_RECORD_FFPROBE").unwrap_or_else(|_| "ffprobe".to_string())
-}
-
-// Raw Win32 for our OWN window enumeration (see list_windows below). windows-capture's
-// Window::enumerate uses EnumChildWindows(GetDesktopWindow()), which returns EMPTY from
-// cutd's sidecar thread; we use EnumWindows on a thread bound to the interactive desktop.
-use windows::Win32::Foundation::{HWND, RECT};
-
-pub(crate) fn list_monitors() -> Vec<MonitorInfo> {
-    crate::windows_picker::list_monitors()
-}
-
-pub(crate) fn list_windows() -> Vec<WindowInfo> {
-    crate::windows_picker::list_windows()
-}
-
-pub(crate) fn cap_err(ctx: &str, e: impl std::fmt::Display) -> RecordError {
-    RecordError::new(error_codes::CAPTURE, ctx, e.to_string())
-        .with_action("ensure this is a Windows desktop session with Graphics Capture available")
-}
+mod util;
+pub(crate) use util::{
+    cap_err, even_capture_dimension, list_monitors, list_windows, observe_wgc_start,
+};
+use util::{capture_fps, ffmpeg_bin, ffprobe_bin};
+use windows::Win32::Foundation::HWND;
 
 /// Live Windows capture backend.
 pub struct WindowsCapture;
@@ -148,66 +77,19 @@ impl Capture for WindowsCapture {
         let dur = cfg.duration_ms.unwrap_or(u64::MAX / 4);
         let fps = capture_fps(cfg.fps);
 
-        // Resolve the capture SOURCE. A specific opaque native window id takes precedence
-        // over a monitor; else an exact opaque monitor id; else the legacy chosen
-        // monitor index; else primary. An exact monitor id never falls back to an
-        // ordinal/name/geometry match. WGC accepts either a Window or a Monitor as
-        // the capture item (both impl TryInto<…ItemType>).
-        #[derive(Clone, Copy)]
-        enum Src {
-            Monitor(WcMonitor),
-            Window(WcWindow),
-        }
-        let (src, parent_w, parent_h, parent_surface) = if let Some(ref window_id) = cfg.window {
-            let (win, width, height) = crate::windows_capture_source::window(
-                window_id,
-                crate::windows_capture_source::WindowResolution::RecordingStart,
-            )?;
-            (Src::Window(win), width, height, None)
-        } else {
-            let monitor =
-                crate::windows_capture_source::monitor(cfg.monitor, cfg.monitor_id.as_deref())?;
-            let width = monitor
-                .width()
-                .map_err(|error| cap_err("monitor width", error))?;
-            let height = monitor
-                .height()
-                .map_err(|error| cap_err("monitor height", error))?;
-            let surface = monitor_surface(&monitor);
-            (Src::Monitor(monitor), width, height, surface)
-        };
-        crate::windows_controller_exclusion::admit_controller_placement(
-            cfg.controller_placement.as_ref(),
-            matches!(src, Src::Window(_)),
-        );
-        if let Some(preview) = cfg.active_preview.as_ref() {
-            if matches!(src, Src::Window(_)) {
-                preview.set_controller_safety(
-                    crate::active_capture_preview::RecursionStatus::Possible,
-                    crate::active_capture_preview::ControllerExclusionStatus::NotApplicable,
-                );
-            } else {
-                let excluded = cfg.controller_placement.as_ref().is_some_and(|placement| {
-                    placement.status().state == crate::CaptureControllerPlacementState::Excluded
-                });
-                preview.set_controller_safety(
-                    if excluded {
-                        crate::active_capture_preview::RecursionStatus::None
-                    } else {
-                        crate::active_capture_preview::RecursionStatus::Possible
-                    },
-                    if excluded {
-                        crate::active_capture_preview::ControllerExclusionStatus::ConfirmedExcluded
-                    } else {
-                        crate::active_capture_preview::ControllerExclusionStatus::NotConfirmed
-                    },
-                );
-            }
-            preview.enable();
-        }
+        let (src, parent_w, parent_h, parent_surface) = source::initial_source(cfg)?;
+        source::configure_preview(cfg, src);
 
         let (w, h, surface, crop) = match cfg.region {
             Some(region) => {
+                if !cfg.monitor_id.as_deref().is_some_and(|id| {
+                    crate::region_display_source::region_guard_is_current(id, region)
+                }) {
+                    return Err(cap_err(
+                        "capture the selected Region",
+                        "the selected display changed before WGC started; choose the region again",
+                    ));
+                }
                 if matches!(src, Src::Window(_)) {
                     return Err(cap_err(
                         "capture the selected Region",
@@ -277,21 +159,33 @@ impl Capture for WindowsCapture {
             anchor.input_origin_cell(),
         )?;
         anchor.set_input_seed(input.seed_handle());
-        let mic_handle = if cfg.audio {
-            let ready = Arc::new(AtomicBool::new(false));
+        let microphone_ready = Arc::new(AtomicBool::new(false));
+        let mut mic_handle = if cfg.audio {
             let mic_path = format!("{out_dir}/mic.wav");
-            Some(crate::mic_endpoint::spawn_microphone_capture_with_gate(
-                mic_path,
-                cfg.microphone_source.clone(),
-                stop.clone(),
-                ready,
-                Instant::now(),
-                mic_gate,
-                cfg.microphone_level.clone(),
-            ))
+            Some(
+                crate::mic_endpoint::spawn_microphone_capture_with_pause_gate(
+                    mic_path,
+                    cfg.microphone_source.clone(),
+                    stop.clone(),
+                    microphone_ready.clone(),
+                    Instant::now(),
+                    mic_gate,
+                    cfg.microphone_level.clone(),
+                    cfg.clock
+                        .as_ref()
+                        .and_then(|clock| clock.pause_gate().cloned()),
+                ),
+            )
         } else {
             None
         };
+        let microphone_pause =
+            crate::windows_continuous::microphone::MicrophonePauseOwner::register(
+                cfg,
+                &mut mic_handle,
+                microphone_ready,
+                stop.clone(),
+            )?;
 
         let range = match src {
             Src::Monitor(_) => surface.and_then(wgc_monitor_range),
@@ -312,7 +206,10 @@ impl Capture for WindowsCapture {
         let factory_wgc_timing = current_wgc_timing.clone();
         let mut start_wgc = |target: &Src,
                              destination: &Path,
-                             reserved_start_ms: u64|
+                             reserved_start_ms: u64,
+                             provisional: bool,
+                             selected_crop: Option<NativePixelCrop>,
+                             fit_to_recording: bool|
          -> Result<WgcStartedControl<LiveWgcControl>> {
             let started_origin = anchor.qpc_origin();
             let timed_clock = started_origin
@@ -333,10 +230,12 @@ impl Capture for WindowsCapture {
                     crate::windows_wgc_timing::WgcTimingRecorder::new_deferred(fps, destination)
                 }
             };
-            *factory_wgc_timing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timing.clone());
-            if matches!(target, Src::Window(_)) {
+            if !provisional {
+                *factory_wgc_timing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timing.clone());
+            }
+            if !provisional && matches!(target, Src::Window(_)) {
                 if let Some(lifecycle) = source_lifecycle.as_ref() {
                     if selected_window_segment_started {
                         lifecycle.arm_next_owned_segment(
@@ -350,20 +249,83 @@ impl Capture for WindowsCapture {
                     }
                 }
             }
+            let source_closed = Arc::new(AtomicBool::new(false));
+            let source_epoch = source_lifecycle
+                .as_ref()
+                .map(|lifecycle| {
+                    if provisional {
+                        lifecycle.prepare_replacement().ok_or_else(|| {
+                            cap_err(
+                                "prepare replacement screen source",
+                                "the recording ended before the new source was admitted",
+                            )
+                        })
+                    } else {
+                        Ok(lifecycle.current_epoch())
+                    }
+                })
+                .transpose()?;
+            let resume_activation_pending = Arc::new(AtomicBool::new(provisional));
+            let picture_suspended = Arc::new(AtomicBool::new(false));
+            let private_preview = provisional.then(|| {
+                let preview = crate::active_capture_preview::ActiveCapturePreview::default();
+                preview.enable();
+                preview
+            });
+            let preview = if provisional {
+                private_preview.as_ref()
+            } else {
+                cfg.active_preview.as_ref()
+            };
+            let effects = HandlerEffects {
+                stop: stop.clone(),
+                terminal_gate: cfg
+                    .clock
+                    .as_ref()
+                    .and_then(|clock| clock.pause_gate().map(crate::PauseGate::closer)),
+                readiness: cfg.readiness.clone(),
+                source_lifecycle: source_lifecycle.clone(),
+                window_clicks: (!fit_to_recording).then(|| window_clicks.clone()).flatten(),
+                active_preview: cfg.active_preview.clone(),
+                arm_window: !provisional && matches!(target, Src::Window(_)),
+            };
             let flags = EncFlags {
+                pause_gate: cfg
+                    .clock
+                    .as_ref()
+                    .and_then(|clock| clock.pause_gate().cloned()),
+                terminal_gate: (!provisional)
+                    .then(|| {
+                        cfg.clock
+                            .as_ref()
+                            .and_then(|clock| clock.pause_gate().map(crate::PauseGate::closer))
+                    })
+                    .flatten(),
+                source_closed: source_closed.clone(),
+                source_epoch,
+                resume_activation_pending: resume_activation_pending.clone(),
+                picture_suspended: picture_suspended.clone(),
                 w,
                 h,
                 fps,
                 path: destination.display().to_string(),
-                crop,
-                readiness: cfg.readiness.clone(),
-                source_lifecycle: source_lifecycle.clone(),
-                stop: stop.clone(),
+                crop: selected_crop,
+                readiness: (!provisional).then(|| cfg.readiness.clone()).flatten(),
+                source_lifecycle: (!provisional).then(|| source_lifecycle.clone()).flatten(),
+                stop: if provisional {
+                    Arc::new(AtomicBool::new(false))
+                } else {
+                    stop.clone()
+                },
                 timing: Some(timing.clone()),
                 timed_clock,
                 first_frame,
-                window_clicks: window_clicks.clone(),
-                active_preview: cfg.active_preview.as_ref().and_then(|preview| {
+                window_clicks: (!provisional && !fit_to_recording)
+                    .then(|| window_clicks.clone())
+                    .flatten(),
+                window_capture: matches!(target, Src::Window(_)),
+                fit_to_recording,
+                active_preview: preview.and_then(|preview| {
                     preview
                         .begin_segment()
                         .map(|generation| (preview.clone(), generation))
@@ -393,16 +355,106 @@ impl Capture for WindowsCapture {
                 )),
             }
             .map_err(|e| cap_err("start capture", e))?;
+            if provisional {
+                *factory_wgc_timing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timing.clone());
+            }
+            let skip_preview_clear = Arc::new(AtomicBool::new(provisional));
+            let session_effects = if provisional {
+                let callback = control.callback();
+                let retirement_callback = control.callback();
+                let halted = control.halt_handle();
+                let activate_preview = skip_preview_clear.clone();
+                let retire_preview = skip_preview_clear.clone();
+                Some(SessionEffects::provisional(
+                    move |retire_old| {
+                        let mut handler = callback.lock();
+                        if halted.load(Ordering::Acquire) {
+                            return Err(cap_err("promote WGC session", "fresh capture stopped"));
+                        }
+                        handler.promote_effects(effects, retire_old)?;
+                        activate_preview.store(false, Ordering::Release);
+                        Ok(())
+                    },
+                    move |lifecycle| {
+                        let mut handler = retirement_callback.lock();
+                        if let Some(lifecycle) = lifecycle {
+                            lifecycle.expect_segment_close();
+                        }
+                        handler.retire_effects();
+                        retire_preview.store(true, Ordering::Release);
+                    },
+                    source_lifecycle.clone(),
+                ))
+            } else {
+                let callback = control.callback();
+                let skip = skip_preview_clear.clone();
+                Some(SessionEffects::active(move |lifecycle| {
+                    let mut handler = callback.lock();
+                    if let Some(lifecycle) = lifecycle {
+                        lifecycle.expect_segment_close();
+                    }
+                    handler.retire_effects();
+                    skip.store(true, Ordering::Release);
+                }))
+            };
+            let activation_callback = control.callback();
+            let activation_closed = source_closed.clone();
+            let activation_halted = control.halt_handle();
+            let activation_pending = resume_activation_pending.clone();
+            let activation_lifecycle = source_lifecycle.clone();
+            let selected_window = matches!(target, Src::Window(_));
+            let session_effects = session_effects.map(|effects| {
+                effects.with_activation(move |report| {
+                    let _handler = activation_callback.lock();
+                    if activation_closed.load(Ordering::Acquire)
+                        || activation_halted.load(Ordering::Acquire)
+                    {
+                        return Err(cap_err(
+                            "finish Resume activation",
+                            "the screen source closed",
+                        ));
+                    }
+                    report()?;
+                    if provisional {
+                        if let (Some(lifecycle), Some(epoch)) =
+                            (activation_lifecycle.as_ref(), source_epoch)
+                        {
+                            let _ = lifecycle.confirm_replacement(epoch, selected_window);
+                        }
+                    }
+                    activation_pending.store(false, Ordering::Release);
+                    Ok(())
+                })
+            });
             let rotation_callback = control.callback();
+            let pause_callback = control.callback();
+            let empty_callback = control.callback();
+            let resume_callback = control.callback();
             let closing_callback = control.callback();
+            let skip_on_close = skip_preview_clear.clone();
             Ok(WgcStartedControl::new(
                 LiveWgcControl {
+                    source_closed,
+                    resume_activation_pending,
+                    picture_suspended,
+                    capture_halted: control.halt_handle(),
+                    take_writer: Some(Box::new(move |at| pause_callback.lock().take_writer(at))),
+                    take_empty_writer: Some(Box::new(move |at| {
+                        empty_callback.lock().take_empty_writer(at)
+                    })),
+                    insert_writer: Some(Box::new(move |next| {
+                        resume_callback.lock().insert_writer(next)
+                    })),
                     rotate: Some(Box::new(move |next| {
                         rotation_callback.lock().rotate_writer(next)
                     })),
                     close: Some(Box::new(move |boundary| {
-                        if let Some(preview) = preview_on_close.as_ref() {
-                            preview.clear_current_generation();
+                        if !skip_on_close.load(Ordering::Acquire) {
+                            if let Some(preview) = preview_on_close.as_ref() {
+                                preview.clear_current_generation();
+                            }
                         }
                         let timing = closing_callback.lock().current_timing();
                         let result = crate::windows_wgc_handler::stop_with_held_sample(
@@ -411,73 +463,95 @@ impl Capture for WindowsCapture {
                         );
                         if let Some(timing) = timing {
                             timing.control_stopped(Instant::now(), result.is_ok());
-                            if let Err(error) = timing.persist() {
-                                eprintln!("WGC timing observation could not be retained: {error}");
-                            }
+                            let _ = timing.persist();
                         }
                         result
                     })),
-                    source_lifecycle,
+                    source_lifecycle: (!provisional).then_some(source_lifecycle).flatten(),
+                    effects: session_effects,
                 },
                 accepted.clone(),
             ))
         };
-        let (duration_ms, checkpoints) = match Checkpoints::open(cfg.checkpoint.as_ref())? {
-            Some(checkpoints) => {
-                let (duration, checkpoints) = crate::windows_continuous::capture(
-                    cfg,
-                    &stop,
-                    &anchor,
-                    &accepted.settings,
-                    checkpoints,
-                    |destination, reserved_start_ms| {
-                        let started = start_wgc(&src, destination, reserved_start_ms)?;
-                        let timing = current_wgc_timing
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .as_ref()
-                            .cloned()
-                            .ok_or_else(|| {
-                                cap_err("rotate recording writer", "capture timing missing")
-                            })?;
-                        Ok((started.control, timing))
-                    },
-                )?;
-                (duration, Some(checkpoints))
-            }
-            None => {
-                let mut control = start_wgc(&src, Path::new(&path), 0)?.control;
-                let Some((start, _)) = anchor.wait_started(&stop, || Ok(()))? else {
-                    stop.store(true, Ordering::Release);
-                    let _ = control.close();
-                    return Err(cap_err(
-                        "capture screen",
-                        "capture stopped before the first video frame arrived",
-                    ));
-                };
-                while !stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_millis(dur)
-                {
-                    thread::sleep(Duration::from_millis(50));
+        let (duration_ms, checkpoints, mut capture_warnings) =
+            match Checkpoints::open(cfg.checkpoint.as_ref())? {
+                Some(checkpoints) => {
+                    let (duration, checkpoints, notes) = crate::windows_continuous::capture(
+                        cfg,
+                        &stop,
+                        &anchor,
+                        &accepted.settings,
+                        checkpoints,
+                        |destination, reserved_start_ms, fresh, selection| {
+                            let (target, chosen_crop, fit_to_recording) =
+                                source::select_for_wgc_start(
+                                    cfg,
+                                    src,
+                                    (parent_w, parent_h),
+                                    crop,
+                                    fresh,
+                                    selection,
+                                )?;
+                            let started = start_wgc(
+                                &target,
+                                destination,
+                                reserved_start_ms,
+                                fresh,
+                                chosen_crop,
+                                fit_to_recording,
+                            )?;
+                            let timing = current_wgc_timing
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .as_ref()
+                                .cloned()
+                                .ok_or_else(|| {
+                                    cap_err("rotate recording writer", "capture timing missing")
+                                })?;
+                            Ok((started.control, timing))
+                        },
+                    )?;
+                    (duration, Some(checkpoints), notes)
                 }
-                let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                if let Some(lifecycle) = cfg.source_lifecycle.as_ref() {
-                    lifecycle.expect_terminal_close();
+                None => {
+                    let mut control =
+                        start_wgc(&src, Path::new(&path), 0, false, crop, false)?.control;
+                    let Some((start, _)) = anchor.wait_started(&stop, || Ok(()))? else {
+                        crate::windows_continuous::stop_capture(cfg, &stop, Instant::now());
+                        let _ = control.close();
+                        return Err(cap_err(
+                            "capture screen",
+                            "capture stopped before the first video frame arrived",
+                        ));
+                    };
+                    while !stop.load(Ordering::Relaxed)
+                        && start.elapsed() < Duration::from_millis(dur)
+                    {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    let duration_ms =
+                        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    if let Some(lifecycle) = cfg.source_lifecycle.as_ref() {
+                        lifecycle.expect_terminal_close();
+                    }
+                    control.close()?;
+                    (duration_ms, None, Vec::new())
                 }
-                control.close()?;
-                (duration_ms, None)
-            }
-        };
-        stop.store(true, Ordering::Relaxed);
+            };
+        crate::windows_continuous::stop_capture(cfg, &stop, Instant::now());
         let (cursor, mut clicks, scrolls, keys) = input.seal(duration_ms)?;
         let (source_path, verified_media) = if let Some(checkpoints) = checkpoints.as_ref() {
-            let (source, media, notes) =
-                checkpoints.stitch(&ffmpeg_bin(), &ffprobe_bin(), "source.mp4")?;
+            let (source, media, mut notes) =
+                checkpoints.stitch_after_screen_end(&ffmpeg_bin(), &ffprobe_bin())?;
+            notes.append(&mut capture_warnings);
             crate::capture_notes::publish(std::path::Path::new(&out_dir), &notes);
             (source.display().to_string(), Some(media))
         } else {
             (path, None)
         };
 
+        let mic_handle =
+            mic_handle.or_else(|| microphone_pause.and_then(|owner| owner.take_worker()));
         let (audio, microphone_outcome) = crate::microphone_result::finish(cfg.audio, mic_handle);
         let coordinates = if let Some(window_clicks) = window_clicks {
             window_clicks.finish(duration_ms, &mut clicks)
@@ -520,20 +594,5 @@ impl Capture for WindowsCapture {
             capture_quality: None,
             verified_media,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{capture_fps, even_capture_dimension};
-
-    #[test]
-    fn checked_capture_numbers_reject_or_bound_invalid_values() {
-        assert_eq!(even_capture_dimension(-1), None);
-        assert_eq!(even_capture_dimension(1), None);
-        assert_eq!(even_capture_dimension(3), Some(2));
-        assert_eq!(capture_fps(f64::NAN), 30);
-        assert_eq!(capture_fps(0.1), 1);
-        assert_eq!(capture_fps(500.0), 240);
     }
 }

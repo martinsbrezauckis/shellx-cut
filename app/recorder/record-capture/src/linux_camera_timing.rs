@@ -129,3 +129,59 @@ pub(super) fn project_interval(
         duration_ms,
     ))
 }
+
+/// A paused MP4 quantizes the native interval onto its container clock. Keep
+/// exact finalizer equality, but choose the nearest millisecond projection
+/// whose start AND end stay within the existing one-millisecond clock bound.
+pub(super) fn project_paused_interval(
+    start: Instant,
+    end: Instant,
+    origin: Instant,
+    movie_duration_ms: u64,
+) -> Result<(CameraFrameObservation, u64)> {
+    let (legacy, _) = project_interval(start, end, origin)?;
+    let native_duration = end.duration_since(start);
+    let movie_duration = Duration::from_millis(movie_duration_ms);
+    let distance = |a: Duration, b: Duration| a.abs_diff(b);
+    if movie_duration_ms == 0
+        || distance(native_duration, movie_duration) > Duration::from_millis(1)
+    {
+        return Err(error(
+            "measure paused Linux camera",
+            "movie duration differs from the native compact interval by more than one millisecond",
+        ));
+    }
+    let floor_ms = u64::try_from(start.duration_since(origin).as_millis()).map_err(|_| {
+        error(
+            "measure paused Linux camera",
+            "camera start offset overflow",
+        )
+    })?;
+    let floor = origin.checked_add(Duration::from_millis(floor_ms));
+    let ceil = floor.and_then(|at| at.checked_add(Duration::from_millis(1)));
+    for candidate in [Some(legacy.started_at), floor, ceil].into_iter().flatten() {
+        let Some(projected_end) = candidate.checked_add(movie_duration) else {
+            continue;
+        };
+        let start_error = if candidate >= start {
+            candidate - start
+        } else {
+            start - candidate
+        };
+        let end_error = if projected_end >= end {
+            projected_end - end
+        } else {
+            end - projected_end
+        };
+        if start_error <= Duration::from_millis(1) && end_error <= Duration::from_millis(1) {
+            return Ok((
+                CameraFrameObservation::new(candidate, projected_end),
+                movie_duration_ms,
+            ));
+        }
+    }
+    Err(error(
+        "measure paused Linux camera",
+        "container clock cannot project within one millisecond",
+    ))
+}

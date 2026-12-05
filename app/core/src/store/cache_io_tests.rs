@@ -8,6 +8,7 @@ fn project_without_probe(base: &Path) -> PathBuf {
         .record_import(
             Some("a1".into()),
             Asset {
+                full_file_digest: None,
                 path: "missing-test-media.mp4".into(),
                 hash: "sha256:synthetic".into(),
                 probe: None,

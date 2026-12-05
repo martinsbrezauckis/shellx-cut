@@ -17,7 +17,7 @@ import { callVerb, type JobRecord, type Project, type ProjectEntry } from './lib
 import { isTauri, onFileDrop } from './lib/tauri'
 import { getGenerateProxies } from './lib/proxyPref'
 import { projectChangeRefusal, publishProjectChangeRefusal, type ProjectChangeRefusal } from './lib/projectChangeRefusal'
-import { publishUserActionFailure, publishUserActionMessage, TOOL_MISSING } from './lib/userActionFeedback'
+import { humanFailureMessage, publishUserActionFailure, publishUserActionMessage, TOOL_MISSING } from './lib/userActionFeedback'
 import {
   availableProjectName,
   planDrop,
@@ -84,6 +84,7 @@ export default function DropZone({
     if (skippedNotice && announce) publishUserActionMessage(skippedNotice, { source: 'drop', code: 'not_imported', count: paths.length - mediaPaths.length })
     if (mediaPaths.length === 0) return null
     busyRef.current = true
+    const openingProject = projectRef.current
     let createdName: string | null = null
     let createdProject: Project | null = null
     let firstReady = true
@@ -91,7 +92,7 @@ export default function DropZone({
     let ok = 0
     let firstError: string | null = null
     try {
-      if (!projectRef.current) {
+      if (!openingProject) {
         setMsg('Creating a project from your media…')
         const listed = await callVerb('project.list', { sort: 'recent' })
         const existing = listed.ok
@@ -122,15 +123,17 @@ export default function DropZone({
         createdProject = created.result.project
       }
 
+      const origin = (createdProject ?? openingProject)?.project_identity?.origin_path_sha256
       for (const [index, path] of mediaPaths.entries()) {
         setMsg(`${createdName ? `Creating “${createdName}”` : 'Importing media'} · ${index + 1} of ${mediaPaths.length}`)
         const imported = await callVerb('media.import', {
           path,
           proxy: getGenerateProxies(),
           rationale: createdName ? 'drop-to-create project import' : 'drag-drop import',
+          expected_project_origin_sha256: origin,
         })
         if (!imported.ok) {
-          firstError ??= imported.error?.message ?? imported.error?.code ?? 'import failed'
+          firstError ??= humanFailureMessage(imported.error, 'The media could not be imported. Try again.')
           if (imported.error?.code === TOOL_MISSING) {
             publishUserActionFailure('media.import', imported, 'Import failed')
             firstReady = false
@@ -164,18 +167,20 @@ export default function DropZone({
                 at_ms: 0,
                 duration_ms: FIRST_STILL_DURATION_MS,
                 rationale: 'drop-to-create: first still becomes a five-second timeline',
+                expected_project_origin_sha256: origin,
               })
               firstPlaced = inserted.ok
-              if (!inserted.ok) firstError ??= inserted.error?.message ?? 'could not place the first image'
+              if (!inserted.ok) firstError ??= humanFailureMessage(inserted.error, 'The first image could not be placed. Try again.')
             }
           } else if (createdProject) {
             // Timed first media should be auto-placed by the completed import
             // chain. Read it back instead of claiming placement from success
             // alone (a malformed/zero-duration source can finish unplaced).
             const state = await callVerb('project.state', {})
-            firstPlaced = !!state.result?.tracks.some((track) =>
-              track.clips.some((clip) => 'asset' in clip && clip.asset === result?.asset_id),
-            )
+            firstPlaced = (!origin || state.result?.project_identity?.origin_path_sha256 === origin)
+              && !!state.result?.tracks.some((track) =>
+                track.clips.some((clip) => 'asset' in clip && clip.asset === result?.asset_id),
+              )
             if (!firstPlaced) firstError ??= 'first media imported but was not placed on the timeline'
           }
         }
@@ -187,14 +192,14 @@ export default function DropZone({
         finish(
           partial ? 'warning' : 'success',
           partial
-            ? `“${createdName}” was created, but only ${ok} of ${mediaPaths.length} files were imported.`
+            ? `“${createdName}” was created, but only ${ok} of ${mediaPaths.length} files were imported.${firstError ? ` ${firstError}` : ''}`
             : `Created “${createdName}” and imported ${files(ok)}.`,
         )
         onProjectCreatedRef.current?.()
       } else {
         finish(
           ok === mediaPaths.length ? 'success' : 'warning',
-          ok === mediaPaths.length ? `Imported ${files(ok)}.` : `Imported ${ok} of ${files(mediaPaths.length)}. The rest could not be imported.`,
+          ok === mediaPaths.length ? `Imported ${files(ok)}.` : `Imported ${ok} of ${files(mediaPaths.length)}. The rest could not be imported.${firstError ? ` ${firstError}` : ''}`,
         )
         onChangedRef.current?.()
       }

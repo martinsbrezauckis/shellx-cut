@@ -191,9 +191,37 @@ pub(super) async fn media_intelligence_search(
     args: Value,
 ) -> Result<VerbResult, CutError> {
     let args: SearchArgs = parse_args(args)?;
-    Ok(VerbResult::ok(
-        search_value(project_snapshot(state).await?, args).await?,
-    ))
+    let snapshot = project_snapshot(state).await?;
+    let mut result = search_value(snapshot.clone(), args).await?;
+    if let Some(hits) = result["hits"].as_array_mut() {
+        for hit in hits {
+            let Some(asset_id) = hit["asset_id"].as_str() else {
+                continue;
+            };
+            let Some(asset) = snapshot.project.assets.get(asset_id) else {
+                continue;
+            };
+            let status = crate::dispatch::inspect_asset_record_cached(
+                state,
+                &snapshot.dir,
+                asset_id,
+                &asset.path,
+                &asset.hash,
+            )
+            .await?;
+            let changed = status.kind == crate::dispatch::VerdictKind::Changed;
+            hit["changed"] = json!(changed);
+            if changed {
+                hit["available"] = json!(false);
+                hit["cause"] =
+                    json!("This source changed on disk since it was added to this project.");
+                hit["suggested_action"] = json!(
+                    "Open Assets to relink or use the new file before previewing this result."
+                );
+            }
+        }
+    }
+    Ok(VerbResult::ok(result))
 }
 
 pub(super) async fn inspect_media(state: &AppState, args: Value) -> Result<VerbResult, CutError> {

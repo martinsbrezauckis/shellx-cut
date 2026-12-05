@@ -20,6 +20,7 @@ import './recordingSettingsTabs.css'
 
 interface StudioControlsProps {
   cameraSeparate?: boolean
+  cameraPresentationFixed?: boolean
   onCameraSeparate?: (separate: boolean) => void
   videoTimerControl: ReactNode
   captureTimingControl: ReactNode
@@ -33,6 +34,7 @@ interface StudioControlsProps {
   rawCapture: boolean
   /** Why the settings cannot change now (one value for the page); forwarded to the settings pages once they take it. */
   lock?: RecordLock | null
+  cameraLock?: RecordLock | null
   /** What the capture check knows about cameras: still checking, read, or failed. */
   cameraRead?: CameraRead
   /** Pause and resume is switched on for the next take. */
@@ -53,6 +55,7 @@ interface StudioControlsProps {
 
 export function StudioControls({
   cameraSeparate,
+  cameraPresentationFixed,
   onCameraSeparate,
   videoTimerControl,
   captureTimingControl,
@@ -64,6 +67,7 @@ export function StudioControls({
   configurationDisabled,
   liveAdjustDisabled,
   lock,
+  cameraLock,
   cameraRead,
   pauseOn,
   onRefreshSources,
@@ -83,12 +87,13 @@ export function StudioControls({
     camera: (
       <CameraControl
         cameraSeparate={cameraSeparate}
+        cameraPresentationFixed={cameraPresentationFixed}
         onCameraSeparate={onCameraSeparate}
         capability={cameraCapability}
         enabled={studio.camera.enabled}
         deviceId={cameraDeviceId}
         disabled={configurationDisabled}
-        lock={lock}
+        lock={cameraLock === undefined ? lock : cameraLock}
         cameraRead={cameraRead}
         pauseOn={pauseOn}
         onRefreshSources={onRefreshSources}

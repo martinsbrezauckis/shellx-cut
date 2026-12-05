@@ -16,7 +16,12 @@ pub fn seal_torn_receipt(root: &Path, receipt: &RecoveryReceipt) -> Result<(), M
             "manifest has no torn final entry to seal".into(),
         ));
     }
-    if !valid_receipt(receipt, &manifest.checkpoints, manifest.has_open_segment()) {
+    if !valid_receipt(
+        receipt,
+        &manifest.checkpoints,
+        manifest.has_open_segment(),
+        &manifest.pauses,
+    ) {
         return Err(ManifestError::Invalid(
             "recovery receipt is inconsistent with the capture journal".into(),
         ));

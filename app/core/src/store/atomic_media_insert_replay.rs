@@ -28,6 +28,7 @@ mod tests {
         let request = AtomicMediaInsert {
             idempotency_key: "a".repeat(64),
             asset: Asset {
+                full_file_digest: None,
                 path: "/sealed/voiceover.wav".into(),
                 hash: format!("sha256:{}", "b".repeat(64)),
                 probe: Some(json!({"duration_ms": 160})),

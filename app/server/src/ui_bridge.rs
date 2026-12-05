@@ -31,6 +31,31 @@ pub fn initialize_desktop_identity() {
     let _ = DESKTOP_IDENTITY.set(crate::desktop_identity_pipe::read_identity());
 }
 
+/// A separate role for the owned window, derived from the pipe-only launch root.
+/// It is never published in discovery or shared with a proxy connector.
+pub(crate) fn editor_session() -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let identity = DESKTOP_IDENTITY.get()?.as_deref()?;
+    if identity.len() != 64 {
+        return None;
+    }
+    let mut root = [0u8; 32];
+    for (index, byte) in root.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&identity[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"shellx-cut/editor-session/v1\0");
+    digest.update(root);
+    Some(
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
 /// How long a relayed UI request waits for the exact client response.
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 
@@ -38,6 +63,30 @@ const REQUEST_TIMEOUT_SECS: u64 = 10;
 #[derive(Clone)]
 pub struct UiBridge {
     inner: Arc<Mutex<Inner>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct UiRequestError {
+    pub(crate) error: CutError,
+    pub(crate) window: Option<&'static str>,
+}
+
+impl UiRequestError {
+    fn selected(error: CutError, desktop: bool) -> Self {
+        Self {
+            error,
+            window: Some(routing::window_name(desktop)),
+        }
+    }
+}
+
+impl From<CutError> for UiRequestError {
+    fn from(error: CutError) -> Self {
+        Self {
+            error,
+            window: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -67,6 +116,38 @@ struct PendingRequest {
     verb: Option<String>,
     sender: oneshot::Sender<Result<Value, CutError>>,
     visibility_guarded: bool,
+}
+
+impl Inner {
+    fn unregister(&mut self, id: u64) {
+        self.clients.remove(&id);
+        self.desktop_clients.remove(&id);
+        if self
+            .desktop_state
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            self.desktop_state = None;
+        }
+        if self
+            .browser_state
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            self.browser_state = None;
+        }
+        if self
+            .desktop_update
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            self.desktop_update = None;
+        }
+        self.order.retain(|x| *x != id);
+        // Dropping the senders wakes every waiter immediately with a
+        // disconnect error; do not leave commands hanging for the timeout.
+        self.pending.retain(|_, pending| pending.client_id != id);
+    }
 }
 
 impl Default for UiBridge {
@@ -144,51 +225,20 @@ impl UiBridge {
     /// Remove a disconnected client.
     pub fn unregister(&self, id: u64) {
         let mut g = self.inner.lock().expect("ui bridge lock");
-        g.clients.remove(&id);
-        g.desktop_clients.remove(&id);
-        if g.desktop_state
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == id)
-        {
-            g.desktop_state = None;
-        }
-        if g.browser_state
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == id)
-        {
-            g.browser_state = None;
-        }
-        if g.desktop_update
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == id)
-        {
-            g.desktop_update = None;
-        }
-        g.order.retain(|x| *x != id);
-        // Dropping the senders wakes every waiter immediately with a
-        // disconnect error; do not leave commands hanging for the timeout.
-        g.pending.retain(|_, pending| pending.client_id != id);
+        g.unregister(id);
     }
 
     pub fn client_count(&self) -> usize {
         self.inner.lock().expect("ui bridge lock").clients.len()
     }
 
-    /// Request/response round-trip: stamps a request_id onto `msg`, sends it
-    /// to the selected UI client, awaits the correlated `resolve` (or times
-    /// out with an actionable error).
-    pub async fn request(&self, msg: Value) -> Result<Value, CutError> {
-        self.request_with_timeout(msg, std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .await
-    }
-
     async fn request_with_timeout(
         &self,
         mut msg: Value,
         timeout: std::time::Duration,
-    ) -> Result<Value, CutError> {
+    ) -> Result<Value, UiRequestError> {
         let (tx, rx) = oneshot::channel();
-        let (request_id, response_type, verb) = {
+        let (request_id, response_type, verb, desktop) = {
             let mut g = self.inner.lock().expect("ui bridge lock");
             let command = (msg.get("type").and_then(Value::as_str) == Some("ui_command"))
                 .then(|| msg.get("verb").and_then(Value::as_str))
@@ -196,11 +246,16 @@ impl UiBridge {
             let client_id = g
                 .selected_client(matches!(command, Some("ui.update" | "ui.focus_window")))
                 .ok_or_else(|| match command {
-                    Some("ui.update") => no_desktop_client(),
+                    Some("ui.update") => routing::no_desktop_client(),
                     Some("ui.focus_window") => routing::no_desktop_for_focus(g.clients.is_empty()),
                     _ => no_ui_client(),
                 })?;
-            let sender = g.clients.get(&client_id).ok_or_else(no_ui_client)?.clone();
+            let desktop = g.desktop_clients.contains(&client_id);
+            let sender = g
+                .clients
+                .get(&client_id)
+                .ok_or_else(|| UiRequestError::selected(no_ui_client(), desktop))?
+                .clone();
             let request_type = msg.get("type").and_then(Value::as_str).unwrap_or_default();
             let (response_type, verb) = match request_type {
                 "screenshot_request" => ("screenshot_result", None),
@@ -214,7 +269,8 @@ impl UiBridge {
                         "unsupported UI bridge request",
                         format!("request type '{request_type}' cannot receive a response"),
                     )
-                    .with_suggested_action("Use a supported interface request and try again."));
+                    .with_suggested_action("Use a supported interface request and try again.")
+                    .into());
                 }
             };
             g.next_request += 1;
@@ -234,33 +290,12 @@ impl UiBridge {
             // while holding one lock. That prevents a newer tab from stealing
             // the correlation between selection and delivery.
             if sender.send(msg.to_string()).is_err() {
-                g.pending.remove(&rid);
-                g.clients.remove(&client_id);
-                g.desktop_clients.remove(&client_id);
-                if g.desktop_state
-                    .as_ref()
-                    .is_some_and(|(owner, _)| *owner == client_id)
-                {
-                    g.desktop_state = None;
-                }
-                if g.browser_state
-                    .as_ref()
-                    .is_some_and(|(owner, _)| *owner == client_id)
-                {
-                    g.browser_state = None;
-                }
-                if g.desktop_update
-                    .as_ref()
-                    .is_some_and(|(owner, _)| *owner == client_id)
-                {
-                    g.desktop_update = None;
-                }
-                g.order.retain(|known| *known != client_id);
-                return Err(no_ui_client());
+                g.unregister(client_id);
+                return Err(UiRequestError::selected(no_ui_client(), desktop));
             }
-            (rid, response_type, verb)
+            (rid, response_type, verb, desktop)
         };
-        match tokio::time::timeout(timeout, rx).await {
+        let reply = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(v)) => v,
             Ok(Err(_)) => Err(CutError::new(
                 error_codes::NO_UI_CLIENT,
@@ -291,19 +326,9 @@ impl UiBridge {
                     "check that the Cut window is responsive and connected, then retry",
                 ))
             }
-        }
+        };
+        reply.map_err(|error| UiRequestError::selected(error, desktop))
     }
-}
-
-fn no_desktop_client() -> CutError {
-    CutError::new(
-        error_codes::NO_UI_CLIENT,
-        "Update settings in the desktop app are not available yet.",
-        "No desktop window is registered.",
-    )
-    .with_suggested_action(
-        "Wait a moment and try again. The About page in the app works meanwhile.",
-    )
 }
 
 /// Shared actionable "no UI connected" error.

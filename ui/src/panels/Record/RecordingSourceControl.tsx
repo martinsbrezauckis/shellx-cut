@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
 import {
   type RecordingSourceKind,
-  type RegionPickerCapability,
 } from './regionPickerModel'
+import type { RecordingRegionCapability } from './recordingRegionSelection'
 import { useControl } from '../../lib/availability'
 import { Button, Segmented } from '../../ds/controls'
 import { Select } from '../../ds/inputs'
@@ -36,6 +36,7 @@ interface RecordingSourceControlProps {
   readonly windows: readonly WindowInfo[]
   readonly windowTargetId: string | null
   readonly selectedWindowMissing: boolean
+  readonly portalChoiceKind?: 'display' | 'window' | null
   /** Why the source cannot change now (starting, recording, saving); null: it can. */
   readonly lock: RecordLock | null
   /** Pause and resume is on: it records one exact display, so a window source waits. */
@@ -44,7 +45,7 @@ interface RecordingSourceControlProps {
   readonly onRefreshStatus?: () => void
   readonly allowWindow?: boolean
   readonly windowCaptureSupported?: boolean
-  readonly regionCapability: RegionPickerCapability
+  readonly regionCapability: RecordingRegionCapability
   readonly onRefresh: () => void | Promise<unknown>
   readonly onSourceKindChange: (source: RecordingSourceKind) => void
   readonly onMonitorChange: (index: number) => void
@@ -62,6 +63,7 @@ export function RecordingSourceControl({
   windows,
   windowTargetId,
   selectedWindowMissing,
+  portalChoiceKind = null,
   lock,
   pauseOn = false,
   onRefreshStatus,
@@ -79,6 +81,7 @@ export function RecordingSourceControl({
   const refreshAnswer = useControl('record-source-refresh', lockConditions)
   const displayAnswer = useControl('record-source-display', lockConditions)
   const windowAnswer = useControl('record-source-window', { ...lockConditions, 'record.window-pause': pauseOn })
+  const regionAnswer = useControl('record-source-region', { ...lockConditions, 'record.region-unsupported': !regionCapability.available })
   const listAnswer = useControl('rec-source', lockConditions)
   const refresh = async (): Promise<boolean> => {
     if (lock !== null || refreshing) return false
@@ -99,20 +102,13 @@ export function RecordingSourceControl({
     finally { setRefreshing(false) }
   }
   const selectedWindow = windowTargetId ? windows.find((window) => window.id === windowTargetId) : undefined
-  const regionUnavailable = regionCapability.availability === 'unavailable'
-  // A persisted/stale `region` source must not make an unavailable control
-  // visible. Record keeps its own fail-closed start guard; this surface repairs
-  // to the normal Display presentation while React settles that stale state.
-  const visibleSourceKind = (sourceKind === 'region' && regionUnavailable)
-    || (sourceKind === 'window' && !windowCaptureSupported) ? 'display' : sourceKind
+  const visibleSourceKind = sourceKind === 'window' && !windowCaptureSupported ? 'display' : sourceKind
   const selectionValue = visibleSourceKind === 'window' && !selectedWindowMissing && windowTargetId
     ? `win:${windowTargetId}`
     : visibleSourceKind === 'window' ? '' : displayValue(monitors, monitorIdx)
   const sourceKinds = !allowWindow
-    ? (['display'] as const)
-    : regionCapability.availability === 'available'
-    ? (['display', 'window', 'region'] as const)
-    : (['display', 'window'] as const)
+    ? (['display', 'region'] as const)
+    : (['display', 'window', 'region'] as const)
 
   return (
     <div className="rec__source-control" data-cut-rec-source-kind={visibleSourceKind}>
@@ -129,7 +125,7 @@ export function RecordingSourceControl({
           ? { value: kind, label: 'Display', availability: displayAnswer, props: { 'data-cut-action': 'record-source-display', 'data-cut-rec-source-kind-button': kind } }
           : kind === 'window'
             ? { value: kind, label: 'Window', availability: windowAnswer, props: { 'data-cut-action': 'record-source-window', 'data-cut-rec-source-kind-button': kind } }
-            : { value: kind, label: 'Region', props: { 'data-cut-rec-source-kind-button': kind } })}
+            : { value: kind, label: 'Region', availability: regionAnswer, props: { 'data-cut-action': 'record-source-region', 'data-cut-rec-source-kind-button': kind } })}
       />
       <Button
         variant="quiet"
@@ -143,11 +139,14 @@ export function RecordingSourceControl({
         {refreshing ? 'Refreshing…' : 'Refresh sources'}
       </Button>
       {refreshError && <Notice tone="error" className="rec__source-note" data-cut-rec-source-refresh-error>{refreshError}</Notice>}
+      {!regionCapability.available && <span className="rec__source-note" data-cut-rec-region-unavailable>{regionCapability.reason}</span>}
 
-      {visibleSourceKind === 'region' ? (
-        <Notice tone="neutral" className="rec__source-note" data-cut-rec-region-ready>
-          Choose a region from the focused display picker.
+      {portalChoiceKind ? (
+        <Notice tone="neutral" live="off" className="rec__source-note" data-cut-rec-paused-portal-source>
+          Shared {portalChoiceKind} selected for the part after Resume.
         </Notice>
+      ) : visibleSourceKind === 'region' ? (
+        <span className="rec__source-note" data-cut-rec-region-ready>Choose a fixed area on one display.</span>
       ) : (
         <>
           <Select

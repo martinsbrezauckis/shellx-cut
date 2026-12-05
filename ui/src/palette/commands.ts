@@ -195,6 +195,7 @@ export const COMMANDS: Command[] = [
   { id: "music", label: "Music bed", description: "Place music under speech and auto-duck it.", group: "Audio", icon: "music", keywords: "soundtrack duck background", manualId: "cut.header.music", run: drawer("music") },
   { id: "mixer", label: "Audio mixer", description: "Adjust track levels, pan, mute, solo, and loudness.", group: "Audio", icon: "mixer", keywords: "gain volume levels mute solo listen pan loudness lufs", manualId: "cut.header.mixer", run: openAndHighlight(drawer("mixer"), { selector: "[data-cut-mixer]", label: "Audio mixer", description: "Track controls for level, pan, mute, solo, and listen." }, 220) },
   // ── Agent ──
+  { id: "chat", label: "Agent Chat", description: "Discuss the project and ask the connected agent for an edit.", group: "Agent", icon: "agent", keywords: "chat assistant ask ai conversation", manualId: "cut.inspector.chat", run: surface("chat") },
   { id: "autopilot", label: "Autopilot", description: "Let the agent plan low-risk fixes from measured receipts.", group: "Agent", icon: "autopilot", keywords: "ai auto edit agent assemble", manualId: "cut.header.autopilot", run: drawer("autopilot") },
   { id: "recipes", label: "Recipes", description: "Run named workflows such as podcast or screen-demo cleanup.", group: "Agent", icon: "bolt", keywords: "workflow pipeline template podcast talking head screen demo one click gated", manualId: "cut.header.recipes", run: drawer("recipes") },
   // ── Navigate / Review ──

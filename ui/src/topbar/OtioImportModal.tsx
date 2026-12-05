@@ -17,6 +17,7 @@ export interface OtioTrackPreview {
 
 export interface OtioImportPreview {
   status: 'preview'
+  projectOrigin?: string
   path: string
   source_hash: string
   name: string

@@ -335,7 +335,7 @@ export function checkLinuxPackage(paths, format, declaredText) {
     results.push({ file, ...info })
     problems.push(...checkElf(info, format, declared, file))
   }
-  // Programs the app starts (tar, xz, gst-launch-1.0 ...): see linux-executed-programs.mjs.
+  // Programs the app starts (tar, xz and others): see linux-executed-programs.mjs.
   if (files.length > 0) problems.push(...checkExecutedDeclared(format, declared))
   return { files: results, problems }
 }

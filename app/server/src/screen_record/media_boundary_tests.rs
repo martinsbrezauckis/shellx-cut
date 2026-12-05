@@ -426,6 +426,7 @@ fn admitted_captured_and_registered_cameras_render_real_frames_and_cache_normall
     project.assets.insert(
         "registered".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: external_camera.to_string_lossy().into_owned(),
             hash: "synthetic".into(),
             probe: None,

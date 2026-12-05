@@ -12,11 +12,19 @@ export type RecordingSourcePreviewSelection =
   | { kind: 'monitor'; monitor_id: string }
   | { kind: 'window'; window_id: string }
   | { kind: 'portal' }
+  | { kind: 'region'; region: { selection_id: string } }
+
+export interface RegionPreviewSelection {
+  selectionId: string
+  displayLabel: string
+  rect: { width: number; height: number }
+}
 
 /** The sole preview target derived from the existing Screen & sound control. */
 export interface RecordingSourcePreviewTarget {
   source: RecordingSourcePreviewSelection
   label: string
+  regionSelection?: true
 }
 
 export interface RecordingSourcePreviewPresentation {
@@ -32,7 +40,10 @@ export function recordingSourcePreviewCapability(value: unknown): ScreenRecordSo
     const capability = value as Record<string, unknown>
     if (capability.state === 'available'
       && (capability.source_selection === 'exact' || capability.source_selection === 'portal')) {
-      return { state: 'available', source_selection: capability.source_selection }
+      const region = capability.region_selection
+      return { state: 'available', source_selection: capability.source_selection,
+        ...(region === 'native_picker' || region === 'portal_frame' || region === 'unavailable'
+          ? { region_selection: region } : {}) }
     }
     if (capability.state === 'unsupported' && typeof capability.prerequisite === 'string') {
       return { state: 'unsupported', prerequisite: capability.prerequisite }
@@ -49,6 +60,7 @@ export function recordingSourcePreviewSelectionKey(source: RecordingSourcePrevie
     case 'monitor': return `monitor:${source.monitor_id}`
     case 'window': return `window:${source.window_id}`
     case 'portal': return 'portal'
+    case 'region': return `region:${source.region.selection_id}`
   }
 }
 
@@ -64,8 +76,15 @@ export function recordingSourcePreviewTarget(
   monitorIdx: number | null,
   windows: readonly WindowInfo[],
   windowTargetId: string | null,
+  region: RegionPreviewSelection | null = null,
 ): RecordingSourcePreviewTarget | null {
-  if (!capability || capability.state !== 'available' || sourceKind === 'region') return null
+  if (!capability || capability.state !== 'available') return null
+  if (sourceKind === 'region') {
+    if (region) return { source: { kind: 'region', region: { selection_id: region.selectionId } }, label: `${region.displayLabel} · ${region.rect.width} × ${region.rect.height}` }
+    return capability.source_selection === 'portal' && capability.region_selection === 'portal_frame'
+      ? { source: { kind: 'portal' }, label: 'Choose a display to select an area.', regionSelection: true }
+      : null
+  }
   if (capability.source_selection === 'portal') {
     return { source: { kind: 'portal' }, label: 'Choose the preview source in the system dialog.' }
   }

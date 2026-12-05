@@ -9,7 +9,9 @@ use crate::manifest::{
     checkpoint_name, checkpoint_path, io, is_local_checkpoint_file, is_plain_dir,
     is_plain_regular_file, staging_name, ManifestOwner,
 };
+use crate::settings_cut::SettingsCut;
 use crate::staging::PrivateStaging;
+use crate::stitch::plan::MAX_TAKE_MS;
 
 impl ManifestOwner {
     /// Reserve one private, absent output leaf while retaining the fixed logical
@@ -19,7 +21,7 @@ impl ManifestOwner {
         sequence: u64,
         start_ms: u64,
     ) -> Result<std::path::PathBuf, ManifestError> {
-        self.ensure_can_begin(sequence)?;
+        self.ensure_can_begin(sequence, start_ms)?;
         let staging = PrivateStaging::create(
             &self.root,
             &format!("checkpoint-{sequence:06}"),
@@ -37,10 +39,79 @@ impl ManifestOwner {
         sequence: u64,
         start_ms: u64,
     ) -> Result<std::path::PathBuf, ManifestError> {
-        self.ensure_can_begin(sequence)?;
+        self.ensure_can_begin(sequence, start_ms)?;
         let staging = PrivateStaging::create_windows_wgc(&self.root)
             .map_err(|source| io(&self.root, source))?;
         self.begin_segment_with_staging(sequence, start_ms, staging)
+    }
+
+    /// Close the current pause and reserve its resumed writer with one
+    /// journal append. All fallible staging work precedes that append.
+    pub fn resume_segment(
+        &mut self,
+        sequence: u64,
+        at_ms: u64,
+        windows_wgc: bool,
+    ) -> Result<std::path::PathBuf, ManifestError> {
+        self.resume_segment_with_settings(sequence, at_ms, windows_wgc, None)
+    }
+
+    pub fn resume_segment_with_settings(
+        &mut self,
+        sequence: u64,
+        at_ms: u64,
+        windows_wgc: bool,
+        mut settings_cut: Option<SettingsCut>,
+    ) -> Result<std::path::PathBuf, ManifestError> {
+        self.ensure_writable()?;
+        if self.manifest.receipt.is_some()
+            || !self.manifest.openings.is_empty()
+            || sequence != self.manifest.next_sequence()
+        {
+            return Err(ManifestError::Invalid(
+                "invalid paused checkpoint reservation".into(),
+            ));
+        }
+        let pauses = self.prepare_settings_cut(at_ms, &mut settings_cut)?;
+        if self
+            .manifest
+            .settings_cuts
+            .iter()
+            .any(|cut| cut.screen_end.is_some())
+            || settings_cut
+                .as_ref()
+                .is_some_and(|cut| cut.screen_end.is_some())
+        {
+            return Err(ManifestError::Invalid(
+                "cannot reserve a retired screen".into(),
+            ));
+        }
+        let staging = if windows_wgc {
+            PrivateStaging::create_windows_wgc(&self.root)
+        } else {
+            PrivateStaging::create(
+                &self.root,
+                &format!("checkpoint-{sequence:06}"),
+                "segment.mp4",
+            )
+        }
+        .map_err(|source| io(&self.root, source))?;
+        self.append(&Entry::PauseEnd {
+            at_ms,
+            resumed_sequence: Some(sequence),
+            resumed_camera_generation: None,
+            settings_cut: settings_cut.clone(),
+        })?;
+        self.manifest.pauses = pauses;
+        self.manifest.settings_cuts.extend(settings_cut);
+        self.manifest.openings.push(OpenCheckpoint {
+            sequence,
+            staging: staging_name(sequence),
+            start_ms: at_ms,
+        });
+        let path = staging.path().to_path_buf();
+        self.staging = Some(staging);
+        Ok(path)
     }
 
     fn begin_segment_with_staging(
@@ -68,9 +139,32 @@ impl ManifestOwner {
         Ok(path)
     }
 
-    fn ensure_can_begin(&self, sequence: u64) -> Result<(), ManifestError> {
+    fn ensure_can_begin(&self, sequence: u64, start_ms: u64) -> Result<(), ManifestError> {
+        self.ensure_writable()?;
         if self.manifest.receipt.is_some() {
             return Err(ManifestError::Invalid("capture already completed".into()));
+        }
+        if !self.manifest.pauses.is_empty() {
+            if self.manifest.pauses.open_start_ms().is_some() {
+                return Err(ManifestError::Invalid(
+                    "cannot open checkpoint while recording is paused".into(),
+                ));
+            }
+            if start_ms > MAX_TAKE_MS {
+                return Err(ManifestError::Invalid(format!(
+                    "checkpoint start exceeds maximum recording duration ({MAX_TAKE_MS} ms)"
+                )));
+            }
+            if self
+                .manifest
+                .pauses
+                .last_end_ms()
+                .is_some_and(|end| start_ms < end)
+            {
+                return Err(ManifestError::Invalid(
+                    "checkpoint start precedes prior pause end".into(),
+                ));
+            }
         }
         if !self.manifest.openings.is_empty() {
             return Err(ManifestError::Invalid(
@@ -95,6 +189,34 @@ impl ManifestOwner {
         media: MediaFacts,
     ) -> Result<Checkpoint, ManifestError> {
         self.publish_with_held_tail(sequence, staging, facts, media, None)
+    }
+
+    /// Keep a closed GStreamer fragment when validation or publication fails.
+    /// A failed move leaves the stage reservation alive on disk for inspection.
+    #[cfg(target_os = "linux")]
+    pub fn preserve_failed_gst_fragment(
+        &mut self,
+        sequence: u64,
+    ) -> Result<Option<std::path::PathBuf>, ManifestError> {
+        let Some(stage) = self.staging.take() else {
+            // Publication may have moved the file before a later journal error.
+            return Ok(None);
+        };
+        let source = stage.path().to_path_buf();
+        let kept = self
+            .root
+            .join(format!("unpublished-fragment-{sequence:06}.mp4"));
+        match crate::atomic::publish_new_synced(&source, &kept) {
+            Ok(()) => {
+                drop(stage);
+                Ok(Some(kept))
+            }
+            Err(cause) => {
+                // Dropping PrivateStaging would unlink the only copy.
+                std::mem::forget(stage);
+                Err(io(&source, cause))
+            }
+        }
     }
 
     /// Publish an explicitly marked held frame for a WGC span with zero
@@ -123,7 +245,18 @@ impl ManifestOwner {
         media: MediaFacts,
         held_last_frame_ms: Option<u64>,
     ) -> Result<Checkpoint, ManifestError> {
+        self.ensure_writable()?;
         if facts.end_ms <= facts.start_ms
+            || (!self.manifest.pauses.is_empty()
+                && (self.manifest.pauses.open_start_ms().is_some()
+                    || facts.start_ms > MAX_TAKE_MS
+                    || facts.end_ms > MAX_TAKE_MS
+                    || facts.event_offset_ms > MAX_TAKE_MS
+                    || self
+                        .manifest
+                        .pauses
+                        .last_end_ms()
+                        .is_some_and(|end| facts.start_ms < end)))
             || sequence != self.manifest.checkpoints.len() as u64
             || !self
                 .manifest

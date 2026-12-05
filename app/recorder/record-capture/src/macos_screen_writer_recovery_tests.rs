@@ -184,6 +184,11 @@ fn seam_picture_hashes(path: &Path, ffmpeg: &str) -> Vec<String> {
 
 #[test]
 fn native_writer_checkpoints_stitch_without_a_held_picture_at_30_and_60_fps() {
+    if super::run_bounded_native_writer_test(
+        "macos_screen_writer::tests::recovery_tests::native_writer_checkpoints_stitch_without_a_held_picture_at_30_and_60_fps",
+    ) {
+        return;
+    }
     let (ffmpeg, ffprobe) = tools();
     for fps in [30_u32, 60] {
         let dir = tempfile::tempdir().unwrap();
@@ -271,6 +276,11 @@ fn native_writer_checkpoints_stitch_without_a_held_picture_at_30_and_60_fps() {
 }
 #[test]
 fn a_sparse_native_segment_holds_a_short_empty_tail_at_the_recording_cadence() {
+    if super::run_bounded_native_writer_test(
+        "macos_screen_writer::tests::recovery_tests::a_sparse_native_segment_holds_a_short_empty_tail_at_the_recording_cadence",
+    ) {
+        return;
+    }
     for fps in [30_u32, 60] {
         let dir = tempfile::tempdir().unwrap();
         let mut start = CaptureStart::new(format!("sparse-native-{fps}"), 15_000);

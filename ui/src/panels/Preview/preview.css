@@ -121,6 +121,12 @@
    failed): informational, so no accent dot. */
 .pv-chip--note { color: var(--ink-3); }
 .pv-chip--note .pv-chip-dot { background: var(--ink-3); }
+.pv-chip--loading {
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  white-space: nowrap;
+}
 /* Decode-cap note: some overlay layers hidden past MAX_OVERLAYS. Top-LEFT so it
    never collides with the SOURCE / COMPOSED chips at top-right. */
 .pv-chip--warn { left: 8px; right: auto; color: var(--amber); }
@@ -162,6 +168,12 @@
   transform: translateZ(0);
   will-change: transform;
 }
+/* Share the active base video's stack level so the stage's DOM order puts
+   overlays and captions above it and below the exact frame and controls. */
+.pv-overlay,
+.pv-caption {
+  z-index: var(--z-clip);
+}
 /* Overlay layer: absolutely placed by its inline transform box; content
    contained within that box (mirrors the render's conform-then-place). */
 .pv-overlay {
@@ -200,6 +212,11 @@
   padding: var(--space-2);
   overflow: hidden;
   pointer-events: auto;
+}
+.pv-offline--changed {
+  border-color: var(--amber);
+  background: var(--amber-bg);
+  color: var(--amber);
 }
 .pv-offline__copy {
   display: grid;
@@ -421,7 +438,7 @@
    Thirds = thin composition lines; safe areas = classic SMPTE margins
    (action 90%, title 80%). Tokens only; blend-friendly on any footage. */
 .pv-guides {
-  position: absolute; inset: 0; z-index: var(--z-handle);
+  position: absolute; inset: 0; z-index: var(--z-hud);
   pointer-events: none;
 }
 .pv-guides line {

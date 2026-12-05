@@ -131,11 +131,8 @@ pub(crate) fn choose_region_on_foreground_main_thread(
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "the foreground ShellX Cut window is unavailable".to_string())?;
-    if !window.is_focused().unwrap_or(false) {
-        return Err(
-            "Region selection is allowed only from the foreground ShellX Cut window".to_string(),
-        );
-    }
+    // Tauri's focus state can lag the Win32 foreground HWND. Use Win32 as
+    // the authority at the point where the overlay is created.
     let main_hwnd = window
         .hwnd()
         .map_err(|_| "the foreground ShellX Cut window has no native HWND".to_string())?;
@@ -164,7 +161,10 @@ pub(crate) fn choose_region_on_foreground_main_thread(
             .and_then(WindowsRegionSelection::require_current)
             .map(Some),
         CANCELLED => Ok(None),
-        REFUSED => Err("the Region selection lost foreground focus and was refused".to_string()),
+        REFUSED => Err(
+            "The screen or focus changed while choosing the area. Choose the area again."
+                .to_string(),
+        ),
         _ => Err("the native Region picker did not finish successfully".to_string()),
     }
 }
@@ -183,8 +183,8 @@ fn valid_native_selection(
         && selection.parent_height > 0
         && selection.left.is_multiple_of(2)
         && selection.top.is_multiple_of(2)
-        && selection.width >= 2
-        && selection.height >= 2
+        && selection.width >= 32
+        && selection.height >= 32
         && selection.width.is_multiple_of(2)
         && selection.height.is_multiple_of(2)
         && right.is_some_and(|right| right <= selection.parent_width)
@@ -251,6 +251,9 @@ mod tests {
         let mut invalid = selected();
         invalid.width = 801;
         assert!(valid_native_selection(invalid).is_err());
+        let mut too_small = selected();
+        too_small.width = 30;
+        assert!(valid_native_selection(too_small).is_err());
         let mut invalid = selected();
         invalid.topology.digest = [0; TOPOLOGY_DIGEST_BYTES];
         assert!(valid_native_selection(invalid).is_err());

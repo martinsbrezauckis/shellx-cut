@@ -25,6 +25,7 @@ cut-core = { path = "../core" }
 cut-media = { path = "../media" }
 cut-perception = { path = "../perception" }
 cut-native-runtime-context = { path = "../native-runtime-context" }
+cut-connection-auth = { path = "../connection-auth" }
 # NLE interchange serializers (export.xml / export.srt verbs), structurally
 # checked against app/export/tests/fixtures/nle-xml and frame-quantized by
 # construction.
@@ -49,6 +50,7 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { version = "0.7", features = ["io"] }
 axum = { workspace = true }
+futures-util = "0.3"
 tower-http = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
@@ -68,7 +70,7 @@ sha2 = { workspace = true }
 subtle = "2"
 hound = "3"
 hex = "0.4"
-getrandom = "0.3"
+getrandom = { workspace = true }
 # PII pattern matching for edit.redact{ocr_auto} — see the workspace note.
 regex = { workspace = true }
 tempfile = { workspace = true }
@@ -108,6 +110,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Security_Cryptography_Sip",
   "Win32_Security_WinTrust",
   "Win32_Storage_FileSystem",
+  "Win32_System_Console",
   "Win32_System_JobObjects",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Registry",
@@ -123,7 +126,6 @@ cut-media = { path = "../media", features = ["test-toolpath"] }
 flate2 = "1"
 # Integration test drives the REAL WS endpoint (handshake + frames).
 tokio-tungstenite = "0.24"
-futures-util = "0.3"
 http-body-util = "0.1"
 # A narrowly feature-gated fake native mailbox/session for server-owner tests.
 record-capture = { workspace = true, features = ["source-preview-test-support"] }

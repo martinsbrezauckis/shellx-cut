@@ -175,7 +175,7 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
       }
       const grades = (kind === 'add' ? [...base, preset.grade] : base.filter((_, i) => i !== idx)).map(toGradeLayer)
       const r = await callVerb('edit.grade_stack', {
-        clip: selected.id, grades, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
+        clip: selected.id, grades, expected_project_origin_sha256: project?.project_identity?.origin_path_sha256, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
         rationale: kind === 'add' ? `inspector: add grade layer (${preset.label})` : `inspector: remove grade layer ${idx! + 1}`,
       })
       if (!r.ok) throw new Error(failureText(r, 'The grade layers could not be changed. Try again.'))
@@ -237,7 +237,7 @@ export function useInspectorColorControls({ project, sel }: InspectorColorContro
         throw new Error('The windows changed. Wait for the list to refresh, then try again.')
       }
       const r = await callVerb('edit.grade_window', {
-        clip: sel.clip.id, remove_index: idx, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
+        clip: sel.clip.id, remove_index: idx, expected_project_origin_sha256: project?.project_identity?.origin_path_sha256, request_id: `inspector-color-${crypto.randomUUID()}`, expected_revision: revision,
         rationale: `inspector: remove power window ${idx + 1}`,
       })
       if (!r.ok) throw new Error(failureText(r, 'The power window could not be removed. Try again.'))

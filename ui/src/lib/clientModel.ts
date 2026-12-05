@@ -205,7 +205,7 @@ export interface ClipEq {
 
 /** Animatable parameter names (edit.keyframe). scale = animated zoom (multiplier,
  *  1=native, clamped [1,10]) — the eased multi-point generalization of edit.animate. */
-export type KfParam = 'opacity' | 'volume' | 'pos_x' | 'pos_y' | 'scale'
+export type KfParam = 'opacity' | 'volume' | 'pos_x' | 'pos_y' | 'scale' | 'corner_radius'
 
 /** Keyframe interpolation (edit.keyframe). linear/hold OR a Penner ease_* curve
  *  (quad/cubic/expo/back/elastic/bounce × in/out/in_out) — eased motion reads
@@ -439,10 +439,10 @@ export interface Project {
   recordings?: Array<{ camera_clip?: string | null; [key: string]: unknown }>
   schema: string
   name: string
-  /** Latest durable operation id returned by project.state / project sync. */
   project_revision?: string
   /** TRANSIENT (project.state): canonical origin digest; never a raw path. */
   project_identity?: ProjectIdentity
+  out_of_sync?: { video_clip: string; audio_clip: string; offset_ms: number }[]
   settings: ProjectSettings
   assets: Record<string, Asset>
   tracks: Track[]

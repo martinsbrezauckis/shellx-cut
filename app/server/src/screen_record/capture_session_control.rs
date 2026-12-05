@@ -1,8 +1,11 @@
 //! Private lifecycle ownership for one in-process screen capture.
 //!
-//! The coordinator is deliberately observation-only in this slice: it records
-//! preparation, backend start, and terminal stop without exposing pause/resume
-//! controls or claiming that any selected stream can be sealed independently.
+//! The coordinator owns preparation, backend start, pause boundaries and
+//! terminal Stop. Selected native streams acknowledge through its registry;
+//! scene and timer facts use this same take lifecycle.
+
+mod marker;
+pub(crate) use marker::{append_studio_marker, drain_studio_changes};
 
 use super::audio_meters::{AudioMetersStatus, CaptureAudioMeters};
 use record_capture::{
@@ -16,8 +19,19 @@ use record_core::scene_projection::SceneFixtureDescriptor;
 use record_core::{AcceptedStartSnapshot, PresetRevision, SceneEventKind, SceneId};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+mod camera_failure;
+mod late_sound;
+mod pause;
+mod pause_registration;
+mod pause_status;
+pub(super) use pause_status::PauseCommand;
+mod paused_settings_integration;
+pub(super) use paused_settings_integration::{ResumeAdmission, ResumeCandidate};
+mod resume_activation;
 
 /// Read-only internal lifecycle facts for server tests and future wiring.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,11 +45,22 @@ pub(crate) struct CaptureSessionStatus {
 #[derive(Debug)]
 struct CaptureSessionState {
     stop: Arc<AtomicBool>,
+    pause_gate: OnceLock<record_capture::PauseGate>,
+    pause_closer: OnceLock<record_capture::PauseGateCloser>,
+    pause_ready: AtomicBool,
+    #[cfg(target_os = "linux")]
+    paused_portal_picker: AtomicBool,
+    pause_request: Mutex<()>,
+    pause_command: Mutex<Option<record_capture::StreamBoundaryKind>>,
+    resume_candidate: Mutex<Option<(u64, Arc<record_capture::NativeResumeSelection>, bool)>>,
     active_preview: record_capture::active_capture_preview::ActiveCapturePreview,
     readiness: CaptureReadiness,
     controller_placement: CaptureControllerPlacement,
     source_lifecycle: CaptureSourceLifecycle,
     audio_meters: CaptureAudioMeters,
+    camera_notice: OnceLock<&'static str>,
+    late_sound: Mutex<late_sound::LateSoundState>,
+    late_sound_terminal_at: OnceLock<Instant>,
     native_launch: Mutex<NativeLaunch>,
     timeline: Mutex<CaptureSceneTimeline>,
     terminal_scene_error: Mutex<Option<PrivateSceneCoordinatorError>>,
@@ -51,11 +76,16 @@ struct CaptureSessionState {
 #[derive(Debug)]
 struct CaptureSceneTimeline {
     coordinator: PauseStreamCoordinator,
+    pause: pause::PauseControlRegistry,
+    paused_settings: Option<super::paused_settings::PausedSettings>,
+    #[cfg(target_os = "linux")]
+    paused_portal: Option<paused_settings_integration::PausedPortal>,
     scenes: Option<PrivateSceneCoordinator>,
     recording_scenes: Option<RecordingSceneEngine>,
     recording_scenes_camera_admitted: bool,
     backend_clock: Option<CaptureClock>,
     started_at: Option<Instant>,
+    terminal_stop_at: Option<Instant>,
     scene_started: bool,
     completed_scene: Option<PrivateSceneProjection>,
     completed_recording_scene: Option<RecordingSceneProjection>,
@@ -111,6 +141,10 @@ impl Drop for CaptureSessionTerminalGuard {
 }
 
 impl CaptureSessionControl {
+    pub(super) fn camera_notice(&self) -> Option<&'static str> {
+        self.state.camera_notice.get().copied()
+    }
+
     pub(crate) fn new(
         duration_ms: Option<u64>,
         audio: bool,
@@ -133,19 +167,35 @@ impl CaptureSessionControl {
         Self {
             state: Arc::new(CaptureSessionState {
                 stop: Arc::new(AtomicBool::new(false)),
+                pause_gate: OnceLock::new(),
+                pause_closer: OnceLock::new(),
+                pause_ready: AtomicBool::new(false),
+                #[cfg(target_os = "linux")]
+                paused_portal_picker: AtomicBool::new(false),
+                pause_request: Mutex::new(()),
+                pause_command: Mutex::new(None),
+                resume_candidate: Mutex::new(None),
                 active_preview,
                 source_lifecycle: CaptureSourceLifecycle::with_readiness(readiness.clone()),
                 readiness,
                 controller_placement: CaptureControllerPlacement::new(),
                 audio_meters: CaptureAudioMeters::new(audio, system_audio),
+                camera_notice: OnceLock::new(),
+                late_sound: Mutex::new(late_sound::LateSoundState::default()),
+                late_sound_terminal_at: OnceLock::new(),
                 native_launch: Mutex::new(NativeLaunch::Pending),
                 timeline: Mutex::new(CaptureSceneTimeline {
                     coordinator,
+                    pause: pause::PauseControlRegistry::default(),
+                    paused_settings: None,
+                    #[cfg(target_os = "linux")]
+                    paused_portal: None,
                     scenes: None,
                     recording_scenes: None,
                     recording_scenes_camera_admitted: false,
                     backend_clock: None,
                     started_at: None,
+                    terminal_stop_at: None,
                     scene_started: false,
                     completed_scene: None,
                     completed_recording_scene: None,
@@ -283,6 +333,7 @@ impl CaptureSessionControl {
         self.state.active_preview.terminate();
         self.state.readiness.mark_terminal();
         self.state.audio_meters.mark_terminal();
+        self.stop_late_sound(at);
         // Linearize the native handoff first. A worker that has
         // not yet handed off to its native backend must observe `Stopped` and
         // publish the ordinary terminal failure instead of starting devices
@@ -292,7 +343,13 @@ impl CaptureSessionControl {
         // while private journal fsync runs below. A clock already open before
         // `at` is copied under the lifecycle lock and remains eligible for its
         // terminal projection; a later origin is rejected instead.
-        self.state.stop.store(true, Ordering::Release);
+        if let Some(closer) = self.state.pause_closer.get() {
+            closer.close_terminal_and_stop_at(&self.state.stop, at);
+        } else {
+            // No gate was attached (for example a rehearsal). Stop also makes
+            // enable_pause refuse any later attachment to this reservation.
+            self.state.stop.store(true, Ordering::Release);
+        }
         #[cfg(test)]
         self.pause_terminal_after_stop();
         let terminal_scene = {
@@ -328,6 +385,9 @@ impl CaptureSessionControl {
                 } else {
                     let private_logical_media_time_ms =
                         timeline.coordinator.status_at(at).logical_elapsed_ms;
+                    // Retain the first physical Stop fact across later artifact
+                    // finalization. A fast Pause close can precede its generation.
+                    let first_stop_at = *timeline.terminal_stop_at.get_or_insert(at);
                     let stopped_now = timeline.coordinator.stop_at(at).changed();
                     if !timeline.scene_started {
                         Ok(())
@@ -351,12 +411,26 @@ impl CaptureSessionControl {
                         } else if let Some(logical_media_time_ms) =
                             recording_scene_media_duration_ms
                         {
-                            let observed_duration_ms = capture_clock_ms(&timeline, at)?;
+                            let observed_duration_ms = if timeline
+                                .coordinator
+                                .status_at(at)
+                                .latest_generation
+                                .is_some()
+                                || timeline
+                                    .coordinator
+                                    .pause_gate()
+                                    .closed_at()
+                                    .is_some_and(|closed_at| closed_at < first_stop_at)
+                            {
+                                private_logical_media_time_ms
+                            } else {
+                                // Preserve ordinary no-pause encoder shutdown tolerance.
+                                capture_clock_ms(&timeline, at)?
+                            };
                             if logical_media_time_ms > observed_duration_ms {
-                                Err(PrivateSceneCoordinatorError::from_detail(
-                                    "the backend media duration exceeds the shared CaptureClock stop boundary"
-                                        .into(),
-                                ))
+                                Err(PrivateSceneCoordinatorError::from_detail(format!(
+                                    "the backend media duration exceeds the shared recorded-time stop boundary ({logical_media_time_ms} ms versus {observed_duration_ms} ms)",
+                                )))
                             } else {
                                 let scenes = timeline
                                     .recording_scenes
@@ -478,8 +552,20 @@ impl CaptureSessionControl {
         self.state.audio_meters.system_audio_meter()
     }
 
-    pub(crate) fn audio_meters_status(&self) -> AudioMetersStatus {
-        self.state.audio_meters.status()
+    pub(crate) fn audio_meters_status(&self, pause_in_progress: bool) -> AudioMetersStatus {
+        let mut status = self.state.audio_meters.status();
+        // Check the native gate after sampling. Pause can close it before the
+        // coordinator publishes the new phase in the status reply.
+        if pause_in_progress
+            || self
+                .state
+                .pause_gate
+                .get()
+                .is_some_and(|gate| gate.closed_at().is_some() && !gate.is_terminal())
+        {
+            status.mask_paused();
+        }
+        status
     }
 
     /// Whether Stop has already become terminal after native launch was
@@ -530,13 +616,10 @@ impl CaptureSessionControl {
         if self.state.stop.load(Ordering::Acquire) || timeline.coordinator.phase().is_terminal() {
             return Ok(None);
         }
-        let logical_media_time_ms = timeline
-            .coordinator
-            .timestamp_at(at)
-            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
-        let Some(logical_media_time_ms) = logical_media_time_ms else {
+        if timeline.coordinator.phase() == SessionPhase::Preparing {
             return Ok(None);
-        };
+        }
+        let logical_media_time_ms = scene_timestamp_ms(&timeline, at, "scene")?;
         let Some(scenes) = timeline.scenes.as_mut() else {
             return Ok(None);
         };
@@ -545,7 +628,7 @@ impl CaptureSessionControl {
         scenes.append_at(logical_media_time_ms, kind).map(Some)
     }
 
-    /// Activate a public named layout at the current shared CaptureClock time.
+    /// Activate a public named layout at the coordinator's recorded time.
     /// No caller-provided timestamp is accepted, so a late server request
     /// cannot invent wall-time or reorder a durable media timeline.
     pub(crate) fn activate_recording_scene(
@@ -564,7 +647,7 @@ impl CaptureSessionControl {
                 "recording scene capture has not reached its CaptureClock start boundary".into(),
             ));
         }
-        let logical_media_time_ms = capture_clock_ms(&timeline, Instant::now())?;
+        let logical_media_time_ms = scene_timestamp_ms(&timeline, Instant::now(), "scene")?;
         let camera_admitted = timeline.recording_scenes_camera_admitted;
         let scenes = timeline.recording_scenes.as_mut().ok_or_else(|| {
             PrivateSceneCoordinatorError::from_detail(
@@ -587,7 +670,7 @@ impl CaptureSessionControl {
         Ok((logical_media_time_ms, projection))
     }
 
-    /// Apply a public timer action at the CaptureClock boundary while holding
+    /// Apply a public timer action at the recorded-time boundary while holding
     /// the same capture-owner lock as scene activation.
     pub(crate) fn recording_scene_timer_action(
         &self,
@@ -604,7 +687,7 @@ impl CaptureSessionControl {
                 "recording scene capture has not reached its CaptureClock start boundary".into(),
             ));
         }
-        let logical_media_time_ms = capture_clock_ms(&timeline, Instant::now())?;
+        let logical_media_time_ms = scene_timestamp_ms(&timeline, Instant::now(), "timer")?;
         let scenes = timeline.recording_scenes.as_mut().ok_or_else(|| {
             PrivateSceneCoordinatorError::from_detail(
                 "this capture has no admitted public Recording Scenes engine".into(),
@@ -707,7 +790,9 @@ impl CaptureSessionControl {
             if timeline.recording_scenes.is_none() {
                 return Ok(());
             }
-            let logical_media_time_ms = capture_clock_ms(timeline, started_at)?;
+            // The observed backend origin is media zero even when Stop sealed
+            // the gate before this delayed observer could start the journal.
+            let logical_media_time_ms = 0;
             let scenes = timeline
                 .recording_scenes
                 .as_mut()
@@ -732,7 +817,7 @@ impl CaptureSessionControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     fn bind_backend_clock_for_test(&self, clock: CaptureClock) {
         self.bind_backend_clock(clock).unwrap();
     }
@@ -851,6 +936,36 @@ impl CaptureSessionControl {
     }
 }
 
+/// Issue a timestamp and refuse paused changes while the owner lock is held.
+/// Reading status would produce a frozen number even when no event may be saved.
+fn scene_timestamp_ms(
+    timeline: &CaptureSceneTimeline,
+    at: Instant,
+    control: &str,
+) -> Result<u64, PrivateSceneCoordinatorError> {
+    // P2 can close the shared gate at the press before acquiring this timeline
+    // lock. Honor that edge even while coordinator transition work is queued.
+    if timeline.coordinator.pause_gate().is_paused() {
+        return Err(PrivateSceneCoordinatorError::from_detail(format!(
+            "Resume to change the {control}."
+        )));
+    }
+    let elapsed = timeline.coordinator.timestamp_at(at).ok_or_else(|| {
+        let detail = match timeline.coordinator.phase() {
+            SessionPhase::Pausing | SessionPhase::Paused | SessionPhase::Resuming => {
+                format!("Resume to change the {control}.")
+            }
+            _ => "the recording clock is not running".into(),
+        };
+        PrivateSceneCoordinatorError::from_detail(detail)
+    })?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| {
+        PrivateSceneCoordinatorError::from_detail(
+            "the shared recording timestamp exceeds recording scene limits".into(),
+        )
+    })
+}
+
 fn capture_clock_ms(
     timeline: &CaptureSceneTimeline,
     at: Instant,
@@ -874,9 +989,7 @@ fn capture_clock_ms(
 fn recording_scene_error(
     error: record_capture::RecordingSceneEngineError,
 ) -> PrivateSceneCoordinatorError {
-    PrivateSceneCoordinatorError::from_detail(format!(
-        "public Recording Scenes engine rejected the operation: {error}"
-    ))
+    PrivateSceneCoordinatorError::from_recording_scene_error(error)
 }
 
 #[cfg(test)]
@@ -905,6 +1018,69 @@ mod tests {
                 "lifecycle did not reach {expected:?}"
             );
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn paused_capture_status_hides_audio_levels_and_sample_age() {
+        use super::super::{capture_registry, start_handler};
+        use record_capture::{BoundaryRequestResult, StreamAcknowledgement};
+        use serde_json::json;
+
+        let _lock = capture_registry::capture_test_lock().lock().await;
+        let capture_id = "cap_paused_audio_meter";
+        let control = CaptureSessionControl::new(None, true, true, false);
+        control.enable_pause(false).unwrap();
+        let _reservation =
+            capture_registry::reserve_test_capture(capture_id.to_owned(), control.clone());
+        let at = Instant::now();
+        control.backend_started_at(at);
+        control.microphone_meter().unwrap().observe_i16(&[i16::MIN]);
+        if let Some(level) = control.system_audio_meter() {
+            level.observe_i16(&[i16::MIN]);
+        }
+
+        let read_status = || async {
+            start_handler::readiness_status_handler(json!({"capture_id": capture_id}))
+                .await
+                .unwrap()
+                .result
+                .unwrap()
+        };
+        let active = read_status().await;
+        assert_eq!(active["audio_meters"]["microphone"]["peak_dbfs"], 0.0);
+        assert!(active["audio_meters"]["microphone"]["sample_age_ms"].is_number());
+
+        {
+            let mut timeline = control.timeline();
+            let BoundaryRequestResult::Issued(boundary) = timeline.coordinator.request_pause_at(at)
+            else {
+                panic!("expected a Pause boundary");
+            };
+            for &stream in boundary.streams() {
+                timeline.coordinator.acknowledge_at(
+                    StreamAcknowledgement::PauseSealed {
+                        stream,
+                        generation: boundary.generation,
+                    },
+                    at,
+                );
+            }
+        }
+
+        let paused = read_status().await;
+        assert_eq!(paused["pause"]["state"], "paused");
+        for source in ["microphone", "system_audio"] {
+            let meter = &paused["audio_meters"][source];
+            assert_eq!(
+                (&meter["peak_dbfs"], &meter["sample_age_ms"]),
+                (&json!(null), &json!(null)),
+                "{source} levels and sample age must be hidden during Pause"
+            );
+            assert!(meter["rms_dbfs"].is_null());
+            assert!(meter["decayed_peak_dbfs"].is_null());
+            assert_eq!(meter["clipping"], false);
+            assert_eq!(meter["stale"], true);
         }
     }
 
@@ -1135,6 +1311,59 @@ mod tests {
             projection.events().len(),
             2,
             "only start and end are durable"
+        );
+    }
+
+    #[test]
+    fn stop_reports_a_scene_duration_failure_with_safe_recovery_guidance() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        let capture_id = "cap-scene-duration-failure";
+        record_recovery::CaptureRoot::for_project(project)
+            .unwrap()
+            .create_capture_dir(capture_id)
+            .unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            project,
+            capture_id,
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        let clock = CaptureClock::new();
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock);
+        control.backend_started_at(origin);
+        control.terminalize_at(origin, None).unwrap();
+
+        let error = control
+            .terminalize_at(origin + Duration::from_millis(10), Some(11))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("exceeds the shared recorded-time stop boundary"));
+        let error = super::super::scene_terminal_error(error);
+        super::super::capture_terminal::publish_failure(project, capture_id, &error).unwrap();
+        let stored = super::super::capture_terminal::read_failure(project, capture_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.suggested_action.as_deref(),
+            Some("Check Recover recordings for saved parts. Keep the recording folder if recovery is unavailable.")
+        );
+        let reply = super::super::record_err(stored);
+        assert_eq!(reply.message, "The recording could not be finished.");
+        assert_eq!(reply.code, record_core::error_codes::CAPTURE);
+        assert_eq!(reply.cause, reply.message);
+        assert_eq!(
+            reply.suggested_action.as_deref(),
+            Some("Check Recover recordings for saved parts. Keep the recording folder if recovery is unavailable.")
         );
     }
 

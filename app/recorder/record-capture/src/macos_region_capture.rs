@@ -1,22 +1,96 @@
-//! Private ScreenCaptureKit setup for a future macOS display-region stream.
-//!
-//! This is deliberately not wired to a public verb, picker, schema, or UI.
-//! Candidate-private capture transport may reach it only after a later native
-//! picker has supplied an exact display identity and native crop. The server
-//! must keep its one-use selection ticket private until that native picker
-//! exists; window capture cannot create this display-only request.
+//! ScreenCaptureKit setup for an exact macOS display-region stream. Native
+//! picker tickets and public exact geometry both reach this typed crop owner.
 
-#![allow(dead_code)] // Private backend seam; public selection wiring remains deliberately gated.
+#![allow(dead_code)] // Native stream helpers are selected by platform capture routes.
 
+use core_graphics::display::CGDisplay;
 use record_core::{error_codes, RecordError, Result};
 use screencapturekit::{cg::CGRect, prelude::*, shareable_content::SCShareableContentInfo};
+use sha2::{Digest, Sha256};
 
 use crate::{
     macos_region_plan::{completed_region_output_size, MacosRegionCaptureRequest, MacosRegionPlan},
     region_geometry::NativePixelCrop,
     surface_coordinates::CaptureSurface,
-    CaptureConfig, CaptureRegion,
+    CaptureConfig, CaptureRegion, RegionDisplaySource,
 };
+
+/// SCK's actual backing pixels and display-local logical frame form the
+/// native geometry input. `SCDisplay::width` alone is not a Retina crop size.
+pub(crate) fn region_sources() -> Result<Vec<RegionDisplaySource>> {
+    crate::macos::sck_init_cg();
+    let content = SCShareableContent::get()
+        .map_err(|error| cap_err("inspect display region geometry", &format!("{error:?}")))?;
+    let mut sources = Vec::new();
+    for (position, display) in content.displays().iter().enumerate() {
+        let monitor_id = crate::macos_monitor_target::monitor_id(display).ok_or_else(|| {
+            cap_err(
+                "inspect display region geometry",
+                "the display identity is unavailable",
+            )
+        })?;
+        let filter = SCContentFilter::create()
+            .with_display(display)
+            .with_excluding_windows(&[])
+            .build();
+        let (width, height) = SCShareableContentInfo::for_filter(&filter)
+            .map(|info| info.pixel_size())
+            .ok_or_else(|| {
+                cap_err(
+                    "inspect display region geometry",
+                    "native backing pixels are unavailable",
+                )
+            })?;
+        let frame = display.frame();
+        let cg_display = CGDisplay::new(display.display_id());
+        let mode = cg_display.display_mode().ok_or_else(|| {
+            cap_err(
+                "inspect display region geometry",
+                "the current display mode is unavailable",
+            )
+        })?;
+        let mut hash = Sha256::new();
+        hash.update(b"shellx-cut-region-sck-geometry-v1\0");
+        hash.update(display.display_id().to_le_bytes());
+        hash.update(cg_display.serial_number().to_le_bytes());
+        hash.update(cg_display.vendor_number().to_le_bytes());
+        hash.update(cg_display.model_number().to_le_bytes());
+        hash.update(cg_display.unit_number().to_le_bytes());
+        for value in [
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ] {
+            hash.update(value.to_bits().to_le_bytes());
+        }
+        hash.update(width.to_le_bytes());
+        hash.update(height.to_le_bytes());
+        hash.update(cg_display.rotation().to_bits().to_le_bytes());
+        hash.update(mode.mode_id().to_le_bytes());
+        hash.update(mode.width().to_le_bytes());
+        hash.update(mode.height().to_le_bytes());
+        hash.update(mode.pixel_width().to_le_bytes());
+        hash.update(mode.pixel_height().to_le_bytes());
+        hash.update(mode.refresh_rate().to_bits().to_le_bytes());
+        hash.update(mode.pixel_encoding().to_string().as_bytes());
+        let source = RegionDisplaySource::new(
+            monitor_id,
+            format!("Display {}", position + 1),
+            width,
+            height,
+            hash.finalize().into(),
+        )
+        .ok_or_else(|| {
+            cap_err(
+                "inspect display region geometry",
+                "invalid native backing pixels",
+            )
+        })?;
+        sources.push(source);
+    }
+    Ok(sources)
+}
 
 /// Ready-to-start ScreenCaptureKit configuration plus its matching input map.
 ///
@@ -28,6 +102,7 @@ pub(crate) struct MacosRegionCaptureBackend {
     pub(crate) stream_config: SCStreamConfiguration,
     pub(crate) input_surface: CaptureSurface,
     pub(crate) output_size: (u32, u32),
+    pub(crate) mode: crate::macos_region_mode::RegionModeSnapshot,
 }
 
 /// Refresh the exact native display and build a direct region stream.
@@ -40,6 +115,13 @@ pub(crate) fn prepare_region_capture(
     fps: u32,
     capture_cursor: bool,
 ) -> Result<MacosRegionCaptureBackend> {
+    let mode_before = crate::macos_region_mode::RegionModeBracket::begin(request.monitor_id())
+        .ok_or_else(|| {
+            cap_err(
+                "inspect selected display before capture",
+                "the display is unavailable or changed; choose the region again",
+            )
+        })?;
     let display =
         crate::macos_monitor_target::resolve_monitor(request.monitor_id()).ok_or_else(|| {
             cap_err(
@@ -81,12 +163,28 @@ pub(crate) fn prepare_region_capture(
             )
         })?;
     let output_size = plan.output_size();
+    let source_rect = plan.source_rect();
+    let mode = mode_before
+        .finish(
+            display.display_id(),
+            frame,
+            pixels,
+            source_rect,
+            output_size,
+        )
+        .ok_or_else(|| {
+            cap_err(
+                "inspect selected display mode",
+                "the display mode is unavailable; choose the region again",
+            )
+        })?;
     let stream_config = stream_configuration(plan, fps, capture_cursor);
     Ok(MacosRegionCaptureBackend {
         filter,
         stream_config,
         input_surface: plan.input_surface(),
         output_size,
+        mode,
     })
 }
 
@@ -109,6 +207,12 @@ pub(crate) fn prepare_region_capture_from_config(
             "a region requires one native-picker-admitted crop",
         )
     })?;
+    if !crate::region_display_source::region_guard_is_current(monitor_id, region) {
+        return Err(cap_err(
+            "capture selected region",
+            "the selected display changed before ScreenCaptureKit started; choose the region again",
+        ));
+    }
     let crop = NativePixelCrop::from_capture_region(region).ok_or_else(|| {
         cap_err(
             "validate selected region",
@@ -156,23 +260,24 @@ fn stream_configuration(
         .with_source_rect(CGRect::new(source.x, source.y, source.width, source.height))
 }
 
-/// Preserve the configured output fact only when probing is unavailable. Once
-/// a completed file reports dimensions, a region capture must match its exact
-/// selected native crop; reporting a mismatch as a successful region would
-/// corrupt both source dimensions and pointer mapping.
+/// A saved region is successful only when the file's measured dimensions
+/// equal the selected native crop. Configured dimensions alone are not proof.
 pub(crate) fn verified_region_output_size(
     expected: (u32, u32),
     observed: Option<(u32, u32)>,
 ) -> Result<(u32, u32)> {
-    completed_region_output_size(expected, observed).ok_or_else(|| {
-        let actual = observed.expect("completed output mismatch has observed dimensions");
-        cap_err(
+    completed_region_output_size(expected, observed).ok_or_else(|| match observed {
+        Some(actual) => cap_err(
             "verify ScreenCaptureKit region output dimensions",
             &format!(
                 "the recorded region is {}×{}, but the selected native crop was {}×{}",
                 actual.0, actual.1, expected.0, expected.1
             ),
-        )
+        ),
+        None => cap_err(
+            "verify ScreenCaptureKit region output dimensions",
+            "the saved region dimensions could not be measured",
+        ),
     })
 }
 

@@ -12,13 +12,14 @@ use record_core::{
 use record_recovery::CaptureRoot;
 
 use crate::recording_scenes_projection::{terminal_timer, RecordingSceneProjection};
-use crate::scene_journal::SceneJournalOwner;
+use crate::scene_journal::{SceneJournalError, SceneJournalOwner};
 
 pub const RECORDING_SCENE_PROJECTION_SCHEMA: &str = "shellx-record/recording-scene-projection@1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingSceneEngineError {
     detail: String,
+    file_io: bool,
 }
 
 impl fmt::Display for RecordingSceneEngineError {
@@ -33,7 +34,12 @@ impl RecordingSceneEngineError {
     pub(crate) fn invalid(detail: impl Into<String>) -> Self {
         Self {
             detail: detail.into(),
+            file_io: false,
         }
+    }
+
+    pub(crate) fn is_file_io(&self) -> bool {
+        self.file_io
     }
 
     pub(crate) fn scene(error: record_core::SceneError) -> Self {
@@ -86,9 +92,9 @@ impl RecordingSceneEngine {
             return self.project_at(logical_media_time_ms);
         }
         if logical_media_time_ms != 0 {
-            return Err(RecordingSceneEngineError {
-                detail: "recording scene timer must start at CaptureClock origin".into(),
-            });
+            return Err(RecordingSceneEngineError::invalid(
+                "recording scene timer must start at CaptureClock origin",
+            ));
         }
         if matches!(self.timer_config()?, TimerConfig::Off) {
             self.project_at(0)
@@ -123,8 +129,10 @@ impl RecordingSceneEngine {
             .replayed()
             .snapshot()
             .preset(scene_id, preset_revision)
-            .ok_or_else(|| RecordingSceneEngineError {
-                detail: "recording scene id or preset revision is not in the frozen catalog".into(),
+            .ok_or_else(|| {
+                RecordingSceneEngineError::invalid(
+                    "recording scene id or preset revision is not in the frozen catalog",
+                )
             })?;
         Ok(matches!(
             preset.composition(),
@@ -201,9 +209,9 @@ impl RecordingSceneEngine {
     ) -> Result<RecordingSceneProjection, RecordingSceneEngineError> {
         let scene = self.project_at(logical_media_time_ms)?;
         if !terminal_timer(&scene.timer) {
-            return Err(RecordingSceneEngineError {
-                detail: "recording scene projection requires a terminal timer state".into(),
-            });
+            return Err(RecordingSceneEngineError::invalid(
+                "recording scene projection requires a terminal timer state",
+            ));
         }
         Ok(RecordingSceneProjection::from_validated_replay(
             logical_media_time_ms,
@@ -224,8 +232,8 @@ impl RecordingSceneEngine {
             .state()
             .last_sequence()
             .checked_add(1)
-            .ok_or_else(|| RecordingSceneEngineError {
-                detail: "recording scene event sequence is exhausted".into(),
+            .ok_or_else(|| {
+                RecordingSceneEngineError::invalid("recording scene event sequence is exhausted")
             })?;
         let event = SceneEvent {
             sequence,
@@ -255,9 +263,9 @@ pub(crate) fn require_public_snapshot(
         .iter()
         .any(|preset| preset.timer() != timer)
     {
-        return Err(RecordingSceneEngineError {
-            detail: "public recording scenes require one capture-wide timer".into(),
-        });
+        return Err(RecordingSceneEngineError::invalid(
+            "public recording scenes require one capture-wide timer",
+        ));
     }
     if snapshot.presets().iter().any(|preset| {
         !matches!(
@@ -265,21 +273,45 @@ pub(crate) fn require_public_snapshot(
             SceneComposition::ScreenOnly | SceneComposition::PresenterPip(_)
         )
     }) {
-        return Err(RecordingSceneEngineError {
-            detail: "recording scene layout is not representable by the public engine".into(),
-        });
+        return Err(RecordingSceneEngineError::invalid(
+            "recording scene layout is not representable by the public engine",
+        ));
     }
     Ok(())
 }
 
-fn journal(error: impl fmt::Display) -> RecordingSceneEngineError {
+fn journal(error: SceneJournalError) -> RecordingSceneEngineError {
     RecordingSceneEngineError {
         detail: format!("recording scene journal rejected the operation: {error}"),
+        file_io: matches!(error, SceneJournalError::FileIo(_)),
     }
 }
 
 fn scene(error: record_core::SceneError) -> RecordingSceneEngineError {
-    RecordingSceneEngineError {
-        detail: format!("recording scene projection rejected the operation: {error}"),
+    RecordingSceneEngineError::invalid(format!(
+        "recording scene projection rejected the operation: {error}"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene_live_coordinator::PrivateSceneCoordinatorError;
+
+    #[test]
+    fn scene_journal_keeps_real_file_io_through_the_terminal_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing.journal");
+        let failure = std::fs::File::open(&missing).unwrap_err();
+        let file_error = crate::scene_journal_io::io_error(&missing, failure);
+        let invalid = crate::scene_journal_io::invalid("the durable journal has an invalid event");
+        assert!(
+            PrivateSceneCoordinatorError::from_recording_scene_error(journal(file_error))
+                .is_file_io()
+        );
+        assert!(
+            !PrivateSceneCoordinatorError::from_recording_scene_error(journal(invalid))
+                .is_file_io()
+        );
     }
 }

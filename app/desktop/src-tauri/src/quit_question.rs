@@ -99,19 +99,24 @@ pub(crate) fn jobs_from_reply(body: &str) -> Jobs {
     }
 }
 
-pub(crate) fn jobs(addr: &str, read_timeout: Duration) -> Jobs {
+pub(crate) fn jobs(addr: &impl crate::close_guard::EngineEndpoint, read_timeout: Duration) -> Jobs {
     match crate::close_guard::post(addr, "jobs.before_quit", "{}", read_timeout) {
         Ok(body) => jobs_from_reply(&body),
         Err(_) => Jobs::Unknown,
     }
 }
 
-fn settle(addr: &str, exited: impl Fn() -> bool) -> Jobs {
+fn settle(addr: &impl crate::close_guard::EngineEndpoint, exited: impl Fn() -> bool) -> Jobs {
     settle_within(addr, exited, UNKNOWN_LIMIT, Duration::from_secs(3))
 }
 
 /// Ask again while the engine gives no clear answer, up to `limit`.
-fn settle_within(addr: &str, exited: impl Fn() -> bool, limit: Duration, read: Duration) -> Jobs {
+fn settle_within(
+    addr: &impl crate::close_guard::EngineEndpoint,
+    exited: impl Fn() -> bool,
+    limit: Duration,
+    read: Duration,
+) -> Jobs {
     let started = Instant::now();
     loop {
         if exited() {
@@ -274,7 +279,11 @@ fn set_title(app: &AppHandle, title: &str) {
 
 /// Ask the engine and, when work runs, the person. Runs on the guard's own
 /// thread while the close is held.
-pub(crate) fn decide(app: &AppHandle, addr: &str, exited: impl Fn() -> bool + Copy) -> Outcome {
+pub(crate) fn decide(
+    app: &AppHandle,
+    addr: &impl crate::close_guard::EngineEndpoint,
+    exited: impl Fn() -> bool + Copy,
+) -> Outcome {
     set_title(app, "ShellX Cut: checking for running work before closing");
     let answer = settle(addr, exited);
     match plan(&answer) {

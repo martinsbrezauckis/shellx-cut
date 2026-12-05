@@ -1,18 +1,13 @@
-//! Authenticated Windows foreground Region admission for the spawned desktop.
-//!
-//! The private Win32 overlay remains owned by the exact Tauri main HWND. This
-//! child-side route accepts only that shell's fresh secret/epoch/PID/correlation
-//! handoff, turns its physical DisplayConfig target into an opaque identity,
-//! then burns the one-use ticket while re-enumerating the same topology. It is
-//! not a verb or a public capability; the consumed crop can enter only the
-//! ordinary recorder reservation and GPU-only WGC Region path.
+//! The exact-HWND Win32 picker remains foreground-owned. This authenticated
+//! spawned-child route turns DisplayConfig data into a pending selection ticket.
+//! Ordinary public Start consumes it after topology validation.
 
+use super::foreground_region_selection::{self, BeginContext};
 use super::region_selection::{
-    self, NativeMonitorIdentity, NativeRegionCrop, NativeWindowsTopologySnapshot,
-    RegionSelectionTicket, RegionSelectionValue,
+    NativeMonitorIdentity, NativeRegionCrop, NativeWindowsTopologySnapshot, RegionSelectionValue,
 };
+use super::region_target::RegionRect;
 use super::windows_region_parent::current_parent_pid;
-use super::windows_region_start::{self, PrivateWindowsRegionStart};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -21,7 +16,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use cut_core::{error_codes, CutError, VerbResult};
 use serde::Deserialize;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -36,8 +30,12 @@ const DESKTOP_EPOCH_HEADER: &str = "x-shellx-cut-desktop-epoch";
 const CUTD_EPOCH_HEADER: &str = "x-shellx-cut-cutd-epoch";
 const CUTD_PID_HEADER: &str = "x-shellx-cut-cutd-pid";
 const REQUEST_PREFIX: &str = "region_request_";
-const CORRELATION_CAPACITY: usize = 32;
+// One choice uses begin+select and later adjustment/cancel also carry fresh
+// correlated requests. Keep a bounded replay window without blocking normal
+// repeated area changes during its 90-second lifetime.
+const CORRELATION_CAPACITY: usize = 256;
 const CORRELATION_TTL: Duration = Duration::from_secs(90);
+const MAX_REQUEST_BYTES: usize = 65_536;
 
 static BRIDGE_CONFIGURATION: OnceLock<Option<BridgeConfiguration>> = OnceLock::new();
 
@@ -105,6 +103,10 @@ pub(crate) fn initialize_from_child_environment(allow_foreground_bridge: bool) {
     let _ = BRIDGE_CONFIGURATION.set(configuration);
 }
 
+pub(super) fn picker_configured() -> bool {
+    BRIDGE_CONFIGURATION.get().is_some_and(Option::is_some)
+}
+
 fn clear_child_environment() {
     for name in [
         ENV_BRIDGE_SECRET,
@@ -145,8 +147,7 @@ struct BridgeRequest {
     request_id: String,
     desktop_epoch: String,
     cutd_epoch: String,
-    selection: WireRegionSelection,
-    start: WireStart,
+    operation: BridgeOperation,
 }
 
 #[derive(Deserialize)]
@@ -163,22 +164,31 @@ struct WireRegionSelection {
     parent_height: u32,
 }
 
-/// This intentionally mirrors only ordinary non-target start choices. Raw
-/// geometry, monitor identity, ticket, path, and rationale cannot be supplied
-/// by browser content.
+/// The native picker result and browser-entered rectangle are distinct arms.
+/// Only this spawned desktop can submit either arm through the authenticated lane.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireStart {
-    duration_ms: Option<u64>,
-    fps: Option<f64>,
-    quality: Option<record_core::CaptureQualityRequest>,
-    #[serde(default)]
-    audio: bool,
-    #[serde(default)]
-    system_audio: bool,
-    studio: Option<Value>,
-    #[serde(default)]
-    keys: bool,
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum BridgeOperation {
+    Begin {
+        previous_selection_id: Option<String>,
+        picker_claim: String,
+        picker_generation: u64,
+    },
+    Select {
+        context: BeginContext,
+        selection: WireRegionSelection,
+    },
+    Cancel {
+        selection_id: String,
+    },
+    Abort {
+        picker_claim: String,
+        picker_generation: u64,
+    },
+    Adjust {
+        selection_id: String,
+        rect: RegionRect,
+    },
 }
 
 /// Install only for the exact foreground child configuration admitted during
@@ -187,15 +197,15 @@ struct WireStart {
 pub(crate) fn install_route(router: Router<AppState>) -> Router<AppState> {
     if configuration().is_some() {
         router.route(
-            "/private/foreground-region-start",
-            post(start_from_foreground_desktop),
+            "/private/foreground-region-selection",
+            post(select_from_foreground_desktop),
         )
     } else {
         router
     }
 }
 
-async fn start_from_foreground_desktop(
+async fn select_from_foreground_desktop(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
@@ -203,6 +213,9 @@ async fn start_from_foreground_desktop(
     let Some(configuration) = configuration() else {
         return Json(VerbResult::err(bridge_refused()));
     };
+    if body.len() > MAX_REQUEST_BYTES {
+        return Json(VerbResult::err(bridge_refused()));
+    }
     let request = match serde_json::from_slice::<BridgeRequest>(&body) {
         Ok(request) => request,
         Err(_) => return Json(VerbResult::err(bridge_refused())),
@@ -213,31 +226,53 @@ async fn start_from_foreground_desktop(
     if let Err(error) = configuration.reserve_correlation(&request.request_id) {
         return Json(VerbResult::err(error));
     }
-    let ticket = match issue_ticket(request.selection) {
-        Ok(ticket) => ticket,
-        Err(error) => return Json(VerbResult::err(error)),
-    };
-    let start = PrivateWindowsRegionStart {
-        duration_ms: request.start.duration_ms,
-        fps: request.start.fps.unwrap_or(30.0),
-        quality: request.start.quality,
-        audio: request.start.audio,
-        system_audio: request.start.system_audio,
-        studio: request.start.studio,
-        keys: request.start.keys,
-        ticket,
-    };
-    Json(
-        windows_region_start::start_from_foreground_ticket(&state, start)
+    let result = match request.operation {
+        BridgeOperation::Begin {
+            previous_selection_id,
+            picker_claim,
+            picker_generation,
+        } => {
+            foreground_region_selection::begin(
+                &state,
+                previous_selection_id.as_deref(),
+                picker_claim,
+                picker_generation,
+            )
             .await
-            .unwrap_or_else(VerbResult::err),
-    )
+        }
+        BridgeOperation::Select { context, selection } => {
+            match windows_selection_value(selection) {
+                Ok(value) => foreground_region_selection::select(&state, context, value).await,
+                Err(error) => {
+                    let _ = foreground_region_selection::abort(
+                        &state,
+                        &context.picker_claim,
+                        context.picker_generation,
+                    )
+                    .await;
+                    Err(error)
+                }
+            }
+        }
+        BridgeOperation::Cancel { selection_id } => {
+            foreground_region_selection::cancel(&state, &selection_id).await
+        }
+        BridgeOperation::Abort {
+            picker_claim,
+            picker_generation,
+        } => foreground_region_selection::abort(&state, &picker_claim, picker_generation).await,
+        BridgeOperation::Adjust { selection_id, rect } => {
+            foreground_region_selection::adjust(&state, &selection_id, rect).await
+        }
+    };
+    Json(result.unwrap_or_else(VerbResult::err))
 }
 
 /// Replace the raw physical target path with the same opaque identity used by
-/// WGC before storing the one-use ticket. Raw source/target data remains only
-/// in that ticket until the immediate native revalidation at consumption.
-fn issue_ticket(selection: WireRegionSelection) -> Result<RegionSelectionTicket, CutError> {
+/// WGC. The shared selection owner binds project and geometry before storage.
+fn windows_selection_value(
+    selection: WireRegionSelection,
+) -> Result<RegionSelectionValue, CutError> {
     let topology = NativeWindowsTopologySnapshot::new(
         selection.source_gdi,
         selection.target_path,
@@ -257,41 +292,9 @@ fn issue_ticket(selection: WireRegionSelection) -> Result<RegionSelectionTicket,
         selection.parent_height,
     )
     .ok_or_else(bridge_refused)?;
-    region_selection::issue(RegionSelectionValue::with_windows_topology(
+    Ok(RegionSelectionValue::with_windows_topology(
         monitor, crop, topology,
     ))
-    .map_err(|_| bridge_refused())
-}
-
-/// Atomically burn the ticket before any ordinary settings, Doctor, snapshot,
-/// marker, directory, or capture reservation path. Its callback repeats both
-/// exact opaque identity resolution and the full original DisplayConfig digest.
-pub(super) fn consume_ticket(
-    ticket: &RegionSelectionTicket,
-) -> Result<(String, record_capture::CaptureRegion), CutError> {
-    let consumed = region_selection::consume(ticket.as_str(), |selection| {
-        let Some(topology) = selection.windows_topology() else {
-            return false;
-        };
-        let Some(crop) = capture_parameters(selection.crop()) else {
-            return false;
-        };
-        record_capture::private_windows_region_selection_is_current(
-            topology.source_gdi(),
-            topology.target_path(),
-            topology.fingerprint().bytes(),
-            selection.monitor_identity().as_str(),
-            crop,
-        )
-    })
-    .map_err(|_| invalidated_selection())?;
-    let crop = capture_parameters(consumed.crop()).ok_or_else(invalidated_selection)?;
-    Ok((consumed.monitor_identity().as_str().to_owned(), crop))
-}
-
-fn capture_parameters(selection: NativeRegionCrop) -> Option<record_capture::CaptureRegion> {
-    let (left, top, width, height, parent_width, parent_height) = selection.native_parts();
-    record_capture::CaptureRegion::new(left, top, width, height, parent_width, parent_height)
 }
 
 fn configuration() -> Option<&'static BridgeConfiguration> {
@@ -325,15 +328,6 @@ fn bridge_refused() -> CutError {
         error_codes::INVALID_ARGS,
         "Windows Region foreground admission was refused",
         "the request was not bound to this foreground desktop and spawned cutd session",
-    )
-    .with_suggested_action("choose the region again from the foreground ShellX Cut desktop")
-}
-
-fn invalidated_selection() -> CutError {
-    CutError::new(
-        error_codes::INVALID_ARGS,
-        "Windows Region selection is no longer valid",
-        "the one-use selection expired, was replayed, or no longer matches the current physical display and topology",
     )
     .with_suggested_action("choose the region again from the foreground ShellX Cut desktop")
 }

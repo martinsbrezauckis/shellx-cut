@@ -275,7 +275,7 @@ fn notes_this_engine_saved_with_its_take_are_kept() {
     let dir = tempdir().unwrap();
     let take = dir.path().join("source.mp4");
     std::fs::write(&take, b"a take saved with a problem").unwrap();
-    let note = vec!["The saved video has 10 frames, but its parts have 12.".to_string()];
+    let note = vec!["The saved video's frame count differs from its parts.".to_string()];
     let hash = notes::record(dir.path(), &take, "source.mp4", &note).unwrap();
     notes::remember_take(&take, &hash);
     assert_eq!(notes::recorded_for(dir.path(), &take), Some(note));
@@ -288,6 +288,42 @@ fn notes_this_engine_saved_with_its_take_are_kept() {
         notes::recorded_for(&received, &received.join("source.mp4")),
         None
     );
+}
+
+#[test]
+fn legacy_failed_part_note_is_fixed_when_a_saved_take_is_reopened() {
+    let dir = tempdir().unwrap();
+    let take = dir.path().join("source.mp4");
+    std::fs::write(&take, b"a saved take").unwrap();
+    let legacy = "The screen from 0.1 s to 0.2 s could not be read back, so the picture before it is shown for that time (checkpoint I/O at /marker-secret/capture.manifest.jsonl: marker-native-error).";
+    let hash = notes::record(dir.path(), &take, "source.mp4", &[legacy.into()]).unwrap();
+    notes::remember_take(&take, &hash);
+
+    let reopened = notes::recorded_for(dir.path(), &take).unwrap();
+    assert_eq!(
+        reopened,
+        vec!["One screen part could not be read back, so the preceding picture is shown for that time.".to_string()]
+    );
+    assert!(!reopened[0].contains("marker-secret"));
+    assert!(!reopened[0].contains("marker-native-error"));
+}
+
+#[test]
+fn unknown_trusted_note_is_fixed_when_a_saved_take_is_reopened() {
+    let dir = tempdir().unwrap();
+    let take = dir.path().join("source.mp4");
+    std::fs::write(&take, b"a saved take").unwrap();
+    let marker = "Unable to read /marker-secret/clip.mp4: marker-native-error";
+    let hash = notes::record(dir.path(), &take, "source.mp4", &[marker.into()]).unwrap();
+    notes::remember_take(&take, &hash);
+
+    let reopened = notes::recorded_for(dir.path(), &take).unwrap();
+    assert_eq!(
+        reopened,
+        vec!["The saved recording needs review.".to_string()]
+    );
+    assert!(!reopened[0].contains("marker-secret"));
+    assert!(!reopened[0].contains("marker-native-error"));
 }
 
 /// Unit-level Stop timing of an own take whose parts were prepared during the

@@ -667,7 +667,8 @@ fn verify_new_whisperx_vad(python: &Path) -> Result<(), CutError> {
             error_codes::SIDECAR,
             "WhisperX voice detection failed verification",
             "The newly installed voice detector did not match the pinned model.",
-        ))
+        )
+        .with_suggested_action("Check the captions setup details and try Install captions again."))
     }
 }
 

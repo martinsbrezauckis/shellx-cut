@@ -110,6 +110,7 @@ async fn two_linked_clips(state: &AppState) {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/linked.mp4".into(),
                     hash: "sha256:linked".into(),
                     probe: Some(json!({"kind":"video", "duration_ms":8_000, "has_audio":true})),
@@ -297,8 +298,9 @@ pub(super) async fn color_samplers_refuse_a_locked_target_after_decoding_a_real_
                 .record_import(
                     Some("a1".into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: source.display().to_string(),
-                        hash: "sha256:color".into(),
+                        hash: cut_core::hash_file(&source).unwrap(),
                         probe: Some(
                             json!({"kind":"video", "duration_ms":4_000, "width":320, "height":180}),
                         ),

@@ -1,0 +1,34 @@
+[package]
+name = "cut-connection-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Protected local connection credentials and profile policy for ShellX Cut"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+getrandom = "=0.3.4"
+zeroize = "=1.8.2"
+subtle = "=2.6.1"
+fs2 = "=0.4.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.186"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework-sys = "=2.17.0"
+core-foundation-sys = "=0.8.7"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

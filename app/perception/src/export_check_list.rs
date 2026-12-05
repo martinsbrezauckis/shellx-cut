@@ -934,7 +934,15 @@ impl Ctx<'_> {
             };
         }
         if row.pass {
-            return self.checked(def, "The finished export was measured; nothing was found.");
+            let reason = if def.id == "silent_output" {
+                row.details
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The finished export has audible sound.")
+            } else {
+                "The finished export was measured; nothing was found."
+            };
+            return self.checked(def, reason);
         }
         let at_ms = cut_core::fix_action(row).and_then(|f| f.targets.iter().find_map(|t| t.at_ms));
         let reason = row
@@ -1002,7 +1010,13 @@ pub fn build_export_checks(input: &ListInput<'_>) -> ExportChecks {
                     "The timeline has no media clips.",
                 ),
                 "black_or_frozen" => ctx.source_fact(def, "scenes", id),
-                "silent_output" => ctx.source_fact(def, "silence", id),
+                "silent_output" => {
+                    if finished {
+                        ctx.receipt_row(def)
+                    } else {
+                        ctx.after_export(def)
+                    }
+                }
                 "uniform_border" if !finished => ctx.source_fact(def, "scenes", id),
                 "memory" => ctx.resources(def, &input.memory),
                 "disk" => ctx.resources(def, &input.disk),
@@ -1173,13 +1187,13 @@ mod tests {
             vec![asset("a1", ReportEvidence::Missing, vec![])],
             ExportCheckPhase::BeforeExport,
         );
-        let e = entry(&l, "silent_output");
+        let e = entry(&l, "black_or_frozen");
         assert_eq!(e.state, ExportCheckState::Error);
         assert_eq!(e.reason_code, ExportCheckReason::CheckFailed);
         let act = e.action.as_ref().unwrap();
         assert_eq!(act.kind, ExportCheckActionKind::CopyDetails);
         let text = act.text.as_ref().unwrap();
-        assert!(text.contains("silent_output") && text.contains("exited with code 1"));
+        assert!(text.contains("black_or_frozen") && text.contains("exited with code 1"));
         assert!(text.contains("Cut: 0.6.122") && text.contains("linux x86_64"));
         assert!(e.report_details.is_some());
     }
@@ -1208,7 +1222,7 @@ mod tests {
             vec![asset("a1", ReportEvidence::Missing, vec![])],
             ExportCheckPhase::BeforeExport,
         );
-        let e = entry(&l, "silent_output");
+        let e = entry(&l, "black_or_frozen");
         assert_eq!(e.reason_code, ExportCheckReason::NotRunYet);
         let a = e.action.as_ref().unwrap();
         assert_eq!(a.verb.as_deref(), Some("media.perception"));
@@ -1255,7 +1269,10 @@ mod tests {
             entry(&l, "black_or_frozen").state,
             ExportCheckState::Checked
         );
-        assert_eq!(entry(&l, "silent_output").state, ExportCheckState::Checked);
+        assert_eq!(
+            entry(&l, "silent_output").reason_code,
+            ExportCheckReason::AfterExport
+        );
     }
 
     #[test]
@@ -1326,7 +1343,12 @@ mod tests {
             vec![],
             ExportCheckPhase::BeforeExport,
         );
-        for id in ["lufs", "duration_matches_edl", "silence_at_edges"] {
+        for id in [
+            "silent_output",
+            "lufs",
+            "duration_matches_edl",
+            "silence_at_edges",
+        ] {
             assert_eq!(
                 entry(&before, id).reason_code,
                 ExportCheckReason::AfterExport,
@@ -1339,6 +1361,12 @@ mod tests {
                 pass: true,
                 details: json!({}),
                 evidence: json!({}),
+            },
+            CheckResult {
+                name: "silent_output".into(),
+                pass: true,
+                details: json!({"reason": "All audio tracks are muted or soloed out. The export contains silence."}),
+                evidence: json!({"intentional_silence": true}),
             },
             CheckResult {
                 name: "lufs".into(),
@@ -1381,6 +1409,9 @@ mod tests {
             entry(&l, "duration_matches_edl").state,
             ExportCheckState::Checked
         );
+        let sound = entry(&l, "silent_output");
+        assert_eq!(sound.state, ExportCheckState::Checked);
+        assert!(sound.reason.contains("muted or soloed out"));
         assert_eq!(
             entry(&l, "lufs").reason_code,
             ExportCheckReason::OptionalToolMissing

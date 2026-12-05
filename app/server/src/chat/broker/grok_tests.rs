@@ -32,6 +32,7 @@ fn project_config_contains_only_the_live_cut_mcp() {
         "C:\\Program Files\\ShellX Cut\\cutd.exe",
         "127.0.0.1:6161",
         "agent:test:agent.chat",
+        "fixture-channel",
     );
     assert_eq!(config.matches("[mcp_servers.").count(), 2);
     assert!(config.contains("[mcp_servers.cutd]"));

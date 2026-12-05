@@ -13,7 +13,6 @@ use super::{
     fingerprint, lifecycle::no_active_take, VoiceoverCaptureControl, VoiceoverMaterialization,
     VoiceoverPreviewBridgeClaim, VoiceoverTimelineOwner, VoiceoverTimelineStatus,
 };
-
 const PLACEMENT_DOMAIN: &[u8] = b"shellx-cut/voiceover-placement/1";
 const PREVIEW_COMMAND: &str = "preview.voiceover.playback";
 
@@ -233,6 +232,7 @@ fn placement_actor(materialization: &VoiceoverMaterialization, key: &str) -> Act
 }
 fn voiceover_asset(source: &std::path::Path, materialization: &VoiceoverMaterialization) -> Asset {
     Asset {
+        full_file_digest: None,
         path: source.display().to_string(),
         hash: format!("sha256:{}", materialization.artifact.sha256),
         probe: Some(json!({

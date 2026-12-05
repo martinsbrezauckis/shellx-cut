@@ -1,9 +1,10 @@
 import { memo, type KeyboardEvent, type MouseEvent } from 'react'
 import { Icon } from '../../icons'
-import { Button, IconButton } from '../../ds/controls'
+import { Badge, Button, IconButton } from '../../ds/controls'
 import { TRACK_HEIGHT, msToPx, shortDur, type LaidItem } from './layout'
 import WaveformCanvas from './WaveformCanvas'
 import { Hint } from '../../components/Hint'
+import { useMediaUrl } from '../../lib/MediaImage'
 
 /** Height (px) of the slim waveform strip drawn at the bottom of a VIDEO clip. */
 const WAVE_VIDEO_STRIP_H = 18
@@ -25,6 +26,11 @@ function visibleClipMarkers(item: LaidItem, zoom: number): Array<{ id: string; l
     })
 }
 
+function signedOffset(ms: number): string {
+  const magnitude = Math.abs(ms)
+  return `${ms < 0 ? '−' : '+'}${magnitude < 1000 ? `${magnitude} ms` : `${magnitude / 1000} s`}`
+}
+
 interface ClipViewProps {
   item: LaidItem
   zoom: number
@@ -35,6 +41,7 @@ interface ClipViewProps {
   locked?: boolean
   displayName?: string
   offline?: boolean
+  changed?: boolean
   relinking?: boolean
   onClipDown: (e: MouseEvent, item: LaidItem, mode: ClipGestureMode) => void
   onRelinkAsset: (assetId: string) => Promise<boolean>
@@ -49,7 +56,9 @@ interface ClipViewProps {
   windowed?: { url: string; startMs: number; endMs: number }
 }
 
-const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, dragging, locked = false, displayName, offline = false, relinking = false, onClipDown, onRelinkAsset, filmstrip, windowed }: ClipViewProps) {
+const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, dragging, locked = false, displayName, offline = false, changed = false, relinking = false, onClipDown, onRelinkAsset, filmstrip, windowed }: ClipViewProps) {
+  const filmstripUrl = useMediaUrl(filmstrip?.url)
+  const windowedUrl = useMediaUrl(windowed?.url)
   const left = msToPx(item.startMs, zoom)
   const width = Math.max(2, msToPx(item.durMs, zoom))
   const label = displayName ?? item.label
@@ -69,7 +78,12 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
   const pipTitle = item.transform
     ? `PiP ${Math.round(item.transform.scale * 100)}% @ (${item.transform.x.toFixed(2)}, ${item.transform.y.toFixed(2)})`
     : undefined
-  const clipTitle = `${label} · ${shortDur(item.durMs)}${pipTitle ? ` · ${pipTitle}` : ''}${offline ? ' · Source file missing' : ''}`
+  const offsets = item.syncOffsets ?? []
+  const showDuration = wide && (offsets.length === 0 || width >= 112)
+  const syncTip = offsets.length
+    ? ` · Out of sync: ${offsets.map(({ partner, ms }) => `${signedOffset(ms)} with linked clip ${partner}`).join(', ')}`
+    : ''
+  const clipTitle = `${label} · ${shortDur(item.durMs)}${pipTitle ? ` · ${pipTitle}` : ''}${offline ? ' · Source file missing' : changed ? ' · Changed on disk' : ''}${syncTip}`
   const openKeyboardMenu = (event: KeyboardEvent<HTMLDivElement>) => {
     // Enter on the focused clip selects it (Ctrl/Cmd adds, as with the mouse). Space is NOT
     // bound here: it stays Play everywhere. The timeline owns the selection rule and listens.
@@ -101,14 +115,14 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
       <Hint as="div"
         className={['tl-clip', `tl-clip--${item.kind}`, 'tl-clip--subframe', selected ? 'tl-clip--selected' : ''].join(' ')}
         style={{ left }}
-        tip={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). Select it and press Delete to remove it.`}
+        tip={`Clip shorter than one frame: ${item.durMs} ms (one frame is ${frameMs} ms at ${fps} fps). Select it and press Delete to remove it.${syncTip}`}
         data-cut-action="clip"
         data-cut-clip={item.id}
         data-cut-subframe="true"
         data-cut-locked={locked || undefined}
         tabIndex={0}
         role="group"
-        aria-label={`${label}: clip shorter than one frame`}
+        aria-label={`${label}: clip shorter than one frame${syncTip}`}
         onMouseDown={(e) => onClipDown(e, item, 'move')}
         onKeyDown={openKeyboardMenu}
       >
@@ -127,6 +141,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         dragging ? 'tl-clip--dragging' : '',
         locked ? 'tl-clip--locked' : '',
         offline ? 'tl-clip--offline' : '',
+        changed ? 'tl-clip--changed' : '',
       ].join(' ')}
       style={{ left, width }}
       tip={clipTitle}
@@ -134,9 +149,10 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
       data-cut-clip={item.id}
       data-cut-locked={locked || undefined}
       data-cut-offline-asset={offline ? item.asset : undefined}
+      data-cut-changed-asset={changed ? item.asset : undefined}
       tabIndex={0}
       role="group"
-      aria-label={`${label} clip context menu`}
+      aria-label={`${label} clip context menu${syncTip}`}
       aria-keyshortcuts="Shift+F10 ContextMenu"
       onMouseDown={(e) => onClipDown(e, item, 'move')}
       onKeyDown={openKeyboardMenu}
@@ -146,7 +162,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           The strip covers [0, assetDur] linearly, so source ms → strip x is the
           fraction t/assetDur. A dark gradient layers over it for label legibility.
           Video clips only; pointer-events none so clip gestures are unaffected. */}
-      {!offline && item.kind === 'video' && filmstrip && item.srcInMs !== undefined && item.srcOutMs !== undefined && (() => {
+      {!offline && !changed && item.kind === 'video' && filmstrip && filmstripUrl && item.srcInMs !== undefined && item.srcOutMs !== undefined && (() => {
         if (item.isImage) {
           // Still image: tile the single thumbnail across the clip width (no
           // time-slicing) so the picture is visible end-to-end.
@@ -155,7 +171,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
               className="tl-clip-film"
               data-cut-clip-film={item.id}
               style={{
-                backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstrip.url})`,
+                backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstripUrl})`,
                 backgroundSize: `100% 100%, auto 100%`,
                 backgroundPosition: `0 0, left center`,
                 backgroundRepeat: `no-repeat, repeat-x`,
@@ -171,7 +187,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
             className="tl-clip-film"
             data-cut-clip-film={item.id}
             style={{
-              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstrip.url})`,
+              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${filmstripUrl})`,
               backgroundSize: `100% 100%, ${scaledW}px 100%`,
               backgroundPosition: `0 0, ${posX}px 0`,
               backgroundRepeat: 'no-repeat, no-repeat',
@@ -184,7 +200,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           stretching. The tile already IS exactly [windowed.startMs, endMs], so we
           just position it over the matching sub-rect of the clip (source span →
           full width) and stretch it 100%×100%. Off when at overview zoom. */}
-      {!offline && item.kind === 'video' && !item.isImage && windowed && item.srcInMs !== undefined && item.srcOutMs !== undefined && (() => {
+      {!offline && !changed && item.kind === 'video' && !item.isImage && windowed && windowedUrl && item.srcInMs !== undefined && item.srcOutMs !== undefined && (() => {
         const span = Math.max(1, item.srcOutMs - item.srcInMs)
         const leftPx = width * ((windowed.startMs - item.srcInMs) / span)
         const wPx = width * ((windowed.endMs - windowed.startMs) / span)
@@ -196,7 +212,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
             style={{
               left: leftPx,
               width: wPx,
-              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${windowed.url})`,
+              backgroundImage: `linear-gradient(var(--tl-film-shade), var(--tl-film-shade)), url(${windowedUrl})`,
               backgroundSize: `100% 100%, 100% 100%`,
               backgroundPosition: `0 0, 0 0`,
               backgroundRepeat: 'no-repeat, no-repeat',
@@ -211,7 +227,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           peaks arrive (the flat clip body is the loading state) and nothing for
           an asset with no audio (getWaveform resolves null). Display-only,
           pointer-events none — the clip's own gestures are unaffected. */}
-      {!offline && item.kind === 'audio' && item.asset && item.srcInMs !== undefined && item.srcOutMs !== undefined && (
+      {!offline && !changed && item.kind === 'audio' && item.asset && item.srcInMs !== undefined && item.srcOutMs !== undefined && (
         <WaveformCanvas
           asset={item.asset}
           srcInMs={item.srcInMs}
@@ -226,7 +242,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           on — the user saw "no waveform". Draw a slim strip pinned to the clip
           BOTTOM (over the filmstrip). getWaveform returns null for a SILENT clip
           (b-roll), so the strip self-hides via data-wave. Not images. */}
-      {!offline && item.kind === 'video' && !item.isImage && item.asset && item.srcInMs !== undefined && item.srcOutMs !== undefined && (
+      {!offline && !changed && item.kind === 'video' && !item.isImage && item.asset && item.srcInMs !== undefined && item.srcOutMs !== undefined && (
         <WaveformCanvas
           asset={item.asset}
           srcInMs={item.srcInMs}
@@ -276,6 +292,18 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           )}
         </span>
       )}
+      {changed && !offline && item.asset && <span className="tl-clip-offline tl-clip-changed" data-cut-timeline-changed={item.id}>
+        <Icon name="warning" size={14} />
+        {wide && <span className="tl-clip-offline__label">Changed on disk</span>}
+        {wide ? <Button className="tl-clip-offline__relink" variant="secondary" size="sm" busy={relinking}
+          data-cut-action="timeline-relink-offline" data-cut-timeline-relink-changed={item.asset}
+          aria-label={`Relink changed source ${label}`} onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); void onRelinkAsset(item.asset!) }}>Relink</Button>
+          : <IconButton className="tl-clip-offline__relink" size="xs" icon={<Icon name="link" size={14} />}
+            label={`Relink changed source ${label}`} busy={relinking} data-cut-action="timeline-relink-offline"
+            data-cut-timeline-relink-changed={item.asset} onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); void onRelinkAsset(item.asset!) }} />}
+      </span>}
       {/* fade corner triangles (edit.fade): width = ramp length in time-px,
           clamped to the clip (renderer clamps long fades the same way) */}
       {item.fade && item.fade.in_ms > 0 && (
@@ -295,10 +323,15 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
         />
       )}
       {/* still-image clip: photo glyph — distinct from motion video at a glance */}
-      {wide && !offline && item.isImage && (
+      {wide && !offline && !changed && item.isImage && (
         <Icon name="image" size={14} className="tl-photo-icon" />
       )}
-      {wide && !offline && <span className="tl-clip-name">{label}</span>}
+      {offsets.length > 0 && <span className="tl-sync-offset">
+        <Badge status="error" dot={false} data-cut-sync-offset={item.id}>
+          {wide ? signedOffset(offsets[0].ms) : '!'}{wide && offsets.length > 1 ? ' …' : ''}
+        </Badge>
+      </span>}
+      {wide && !offline && !changed && <span className="tl-clip-name">{label}</span>}
       {/* overlay geometry badge (edit.transform) — small, never a status color */}
       {item.transform && (
         <Hint className="tl-pip-badge" data-cut-pip={item.id} tip={pipTitle}>PiP</Hint>
@@ -329,7 +362,7 @@ const ClipView = memo(function ClipView({ item, zoom, fps = 30, selected, draggi
           ◐
         </Hint>
       )}
-      {wide && !offline && <span className="tl-clip-dur">{shortDur(item.durMs)}</span>}
+      {showDuration && !offline && !changed && <span className="tl-clip-dur">{shortDur(item.durMs)}</span>}
       {/* Crossfade overlap wedge (edit.crossfade, xfade_in_ms > 0): a bracket
           at the clip's START showing the dissolve overlap with the LEFT
           neighbour. Width = overlap in time-px; the timeline is SHORTER by

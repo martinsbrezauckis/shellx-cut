@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[cfg(windows)]
 mod eligibility;
+mod retry;
 #[cfg(windows)]
 use eligibility::{has_first_screen_frame, is_ordinary_marker};
 
@@ -138,17 +139,17 @@ async fn settle_stop_job(
         )
         .with_suggested_action("reopen the project and recover the saved recording parts")),
     };
-    let result = match result {
+    match result {
         Ok(reply) if reply.ok => match serde_json::to_value(&reply) {
             Ok(envelope) => {
                 state.jobs.finish(job_id, envelope);
                 Ok(reply)
             }
-            Err(error) => {
+            Err(_) => {
                 let error = CutError::new(
                     error_codes::JOB_FAILED,
                     "recording save result could not be reported",
-                    format!("the finished Stop response could not be stored: {error}"),
+                    "The finished recording result could not be stored.",
                 ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id");
                 state.jobs.fail(job_id, error.clone());
                 Err(error)
@@ -169,8 +170,7 @@ async fn settle_stop_job(
             state.jobs.fail(job_id, error.clone());
             Err(error)
         }
-    };
-    result
+    }
 }
 
 #[cfg(windows)]
@@ -193,11 +193,11 @@ async fn wait_for_saved_job(state: &AppState, job_id: &str) -> Result<VerbResult
                         "the completed save job has no Stop response",
                     ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
                 })?)
-                .map_err(|error| {
+                .map_err(|_| {
                     CutError::new(
                         error_codes::JOB_FAILED,
                         "recording save result is invalid",
-                        format!("the saved Stop response could not be read: {error}"),
+                        "The saved recording result could not be read.",
                     ).with_suggested_action("inspect project.state and jobs.status for the saved take; if screen_record.pending lists a recoverable recording, open its project_path and call screen_record.recover with its capture_id")
                 });
             }
@@ -324,7 +324,7 @@ pub(in crate::dispatch) async fn screen_record_stop(
                 super::screen_record_stop_complete(&inner_state, args, actor).await
             });
             let result = settle_stop_job(&state, &final_job_id, worker).await;
-            mark_finished(&key);
+            retry::finish_stop_entry(&key, result.as_ref().is_ok_and(|reply| reply.ok));
             let _ = completed_tx.send(result);
         });
 

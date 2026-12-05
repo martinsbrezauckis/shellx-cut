@@ -5,7 +5,7 @@
 //! and their probes are awaited. The landing then stages the screen clip (with
 //! its sound and clip markers, placed exactly where the first import or the
 //! explicit insert placed it before), the camera track, clip and look, the take
-//! link and the system sound on one copy of the project under the project write
+//! link and separate sound on one copy of the project under the project write
 //! lock and commits them as one record (`cut_core::RecordingLanding`). One Undo
 //! removes the whole recording, one Redo restores it, a failure commits no step
 //! and no timeline change, and an edit made while the files were prepared stays
@@ -13,6 +13,7 @@
 
 use super::camera_foundation::{self, CameraPlacement};
 use super::*;
+use crate::screen_record::paused_take_guard::CameraTailMic;
 use crate::screen_record::system_audio::{self, SystemAudioPlacement, SystemAudioTiming};
 use crate::screen_record::{clip_markers, take_edit};
 use std::path::Path;
@@ -23,7 +24,6 @@ const SYSTEM_TRACK: &str = "a_system";
 
 pub(super) struct LandingInput<'a> {
     pub(super) source: &'a Path,
-    pub(super) capture_dir: &'a Path,
     pub(super) baked: &'a Path,
     pub(super) plan_path: &'a Path,
     pub(super) raw: bool,
@@ -32,8 +32,12 @@ pub(super) struct LandingInput<'a> {
     pub(super) rationale: Option<String>,
     pub(super) camera: Option<(&'a Path, &'a record_core::CameraArtifact)>,
     pub(super) separate: bool,
+    pub(super) camera_only_tail: bool,
     pub(super) camera_look: Option<&'a cut_core::recording::CameraLook>,
+    /// Pause-free WAV and the duration of its physically verified PCM.
+    pub(super) tail_mic: Option<(&'a Path, CameraTailMic)>,
     pub(super) system_wav: Option<&'a Path>,
+    pub(super) system_timing: Option<SystemAudioTiming>,
 }
 
 pub(super) struct Landed {
@@ -46,18 +50,17 @@ pub(super) struct Landed {
     pub(super) format: Value,
 }
 
-/// Land the recording; a refusal anywhere keeps its code, cause and next
-/// step and says that nothing was added and where the files are.
+/// Land the recording. A refusal keeps its error code and uses fixed text
+/// to tell the person that the original recording remains in the project.
 pub(super) async fn land(
     state: &AppState,
     actor: &Actor,
     dir: &Path,
     input: LandingInput<'_>,
 ) -> Result<Landed, CutError> {
-    let capture_dir = input.capture_dir.to_path_buf();
     land_whole(state, actor, dir, input)
         .await
-        .map_err(|error| not_added(error, &capture_dir))
+        .map_err(not_added)
 }
 
 async fn land_whole(
@@ -78,22 +81,41 @@ async fn land_whole(
     let camera =
         camera_foundation::prepare_camera_artifact(state, actor, input.camera, input.separate)
             .await?;
-    let link = if input.raw {
-        None
-    } else {
-        take_edit::prepare_polished_link(dir, input.source, input.plan_path)?
-    };
     let camera_artifact = input
         .camera
         .map(|(_, artifact)| serde_json::to_value(artifact))
         .transpose()?;
+    let link = if input.raw {
+        None
+    } else {
+        take_edit::prepare_polished_link(
+            dir,
+            input.source,
+            input.plan_path,
+            camera_artifact.as_ref(),
+        )?
+    };
     let mut system_warnings = Vec::new();
     let system = prepare_system_audio(state, actor, &input, &mut system_warnings).await?;
+    let tail_mic = if let Some((path, mic)) = input.tail_mic {
+        let asset = import_unplaced(
+            state,
+            actor,
+            path,
+            "auto: screen_record.polish camera-tail microphone",
+            "Microphone audio",
+        )
+        .await?;
+        Some((asset, mic))
+    } else {
+        None
+    };
 
     // 2. Stage everything on one copy of the project and commit it as one step.
     let staged = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let staged = (|| {
             if store.dir != dir {
                 return Err(CutError::new(
@@ -107,14 +129,33 @@ async fn land_whole(
             }
             let mut landing = cut_core::RecordingLanding::new(&store.project);
             let track = input.track.as_deref().unwrap_or("v1");
-            let (clip_id, first_import) =
-                stage_screen(&mut landing, &store.dir, &asset_id, track, input.at_ms)?;
+            let (clip_id, first_import) = stage_screen(
+                &mut landing,
+                &store.dir,
+                &asset_id,
+                track,
+                input.at_ms,
+                tail_mic.is_none(),
+            )?;
+            let verified_stop_ms = if let Some((mic_asset, mic)) = tail_mic {
+                let (start_ms, _) = camera_foundation::screen_clip_interval_in_project(
+                    landing.project(),
+                    clip_id.as_deref(),
+                    &asset_id,
+                )?;
+                stage_tail_mic(&mut landing, &mic_asset, start_ms, mic.duration_ms)?;
+                mic.reaches_stop.then_some(mic.duration_ms)
+            } else {
+                None
+            };
             let camera = camera_foundation::stage_camera(
                 &mut landing,
                 camera,
                 clip_id.as_deref(),
                 &asset_id,
                 input.camera_look,
+                input.camera_only_tail,
+                verified_stop_ms,
             )?;
             if let Some(link) = link {
                 take_edit::stage_polished_link(
@@ -236,7 +277,10 @@ async fn import_unplaced(
                             "Check that the recording file is readable, then add the recording again.",
                         )
                     });
-                error.message = format!("{what} could not be imported. {}", error.message);
+                error.message = format!("{what} could not be imported.");
+                error.cause = "The recording file could not be imported.".into();
+                error.suggested_action =
+                    Some("Check the recording file, then try adding it again.".into());
                 return Err(error);
             }
             _ => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
@@ -256,7 +300,7 @@ async fn prepare_system_audio(
     let Some(system_wav) = input.system_wav else {
         return Ok(None);
     };
-    let timing = system_audio::read_timing(input.capture_dir)?;
+    let timing = input.system_timing.clone();
     if timing
         .as_ref()
         .is_some_and(|timing| timing.first_packet_offset_ms.is_none())
@@ -289,6 +333,7 @@ fn stage_screen(
     asset_id: &str,
     track: &str,
     at_ms: u64,
+    mirror_audio: bool,
 ) -> Result<(Option<String>, bool), CutError> {
     let project = landing.project();
     let probe = project
@@ -318,10 +363,11 @@ fn stage_screen(
         Vec::new()
     } else {
         let has_video = probe.get("width").is_some_and(|w| !w.is_null());
-        let has_audio = probe
-            .get("has_audio")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let has_audio = mirror_audio
+            && probe
+                .get("has_audio")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let first = |kind: cut_core::TrackKind| {
             project
                 .tracks
@@ -374,6 +420,49 @@ fn stage_screen(
     crate::dispatch::edit_tools::snap_args(landing.project(), &mut insert, &["track"]);
     let clip = clip_markers::stage_insert_with_markers(landing, project_dir, insert)?;
     Ok((Some(clip), false))
+}
+
+/// Place the continuous microphone stem from the actual landed screen start.
+/// A separate track keeps an existing audio edit out of the landing's way.
+fn stage_tail_mic(
+    landing: &mut cut_core::RecordingLanding,
+    asset_id: &str,
+    start_ms: u64,
+    duration_ms: u64,
+) -> Result<(), CutError> {
+    start_ms.checked_add(duration_ms).ok_or_else(|| {
+        CutError::new(
+            error_codes::INVALID_ARGS,
+            "Microphone audio exceeds the project timeline.",
+            "The recording position and verified audio length exceed the supported timeline.",
+        )
+        .with_suggested_action("Move the recording earlier on the timeline and try again.")
+    })?;
+    let empty_audio_track = landing.project().tracks.iter().find(|track| {
+        track.kind == cut_core::TrackKind::Audio
+            && track.clips.is_empty()
+            && cut_core::locked_track::require_unlocked(track).is_ok()
+    });
+    let track = match empty_audio_track {
+        Some(track) => track.id.clone(),
+        None => landing
+            .apply("edit.add_track", json!({"kind": "audio"}))?
+            .iter()
+            .find_map(|effect| effect.detail["added_track"].as_str().map(str::to_owned))
+            .ok_or_else(|| {
+                CutError::new(
+                    error_codes::CONFLICT,
+                    "Microphone audio track could not be created.",
+                    "The recording edit did not return an audio track.",
+                )
+                .with_suggested_action("Add the recording again.")
+            })?,
+    };
+    landing.apply(
+        "edit.insert",
+        json!({"asset": asset_id, "track": track, "at_ms": start_ms, "src_range_ms": [0, duration_ms], "ripple": false}),
+    )?;
+    Ok(())
 }
 
 /// Place the recording's system sound on its own `a_system` track, at the first
@@ -471,16 +560,29 @@ async fn adopt_format(state: &AppState, asset_id: &str) -> Value {
 }
 
 /// A landing that failed committed no timeline change: say what the person
-/// still has. The code, cause and next step stay the refusal's own.
-fn not_added(mut error: CutError, capture_dir: &Path) -> CutError {
-    error.message = format!(
-        "{}. Nothing was added to the timeline; the recording's files stay in {}",
-        error.message.trim_end_matches('.'),
-        capture_dir.display()
-    );
-    if error.suggested_action.is_none() {
-        error.suggested_action =
-            Some("Correct the reported problem, then add the recording again.".into());
+/// still has. Keep the error code for callers that handle specific refusals.
+fn not_added(mut error: CutError) -> CutError {
+    if error.code == error_codes::CONFLICT
+        && error.message == "This edit belongs to a different project."
+    {
+        return error;
     }
+    if take_edit::recording_track_lock_refusal(&mut error) {
+        error.message = "Track is locked. Nothing was added to the timeline; the recording's files stay in the project.".into();
+        return error;
+    }
+    let reason = match error.message.trim_end_matches('.') {
+        "System audio could not be imported" => "System audio could not be imported",
+        "The recording could not be imported" => "The recording could not be imported",
+        "system audio track creation failed" => "system audio track creation failed",
+        "system audio insert failed" => "system audio insert failed",
+        _ => "The recording could not be added to the timeline",
+    };
+    error.message = format!(
+        "{reason}. Nothing was added to the timeline; the recording's files stay in the project."
+    );
+    error.cause = format!("{reason}.");
+    error.suggested_action =
+        Some("Check the recording files, then add the recording again.".into());
     error
 }

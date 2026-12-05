@@ -140,3 +140,26 @@ fn retained_unfinalized_stage_drop_keeps_reserved_leaf() {
     );
     temp.close().unwrap();
 }
+
+#[test]
+fn verified_zero_frame_stage_releases_exact_leaf_for_explicit_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let video = "camera/camera_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_run_000001.mp4".to_owned();
+    let (byte_stream, writer_stream, mut stage) =
+        reserve_windows_no_replace_output(temp.path(), "camera_retry".into(), video.clone())
+            .unwrap();
+    stage.retain_unfinalized();
+    let _ = unsafe { byte_stream.Close() };
+    drop(byte_stream);
+    drop(writer_stream);
+    stage.discard_verified_no_media().unwrap();
+    drop(stage);
+    assert!(!temp.path().join(&video).exists());
+    let (byte_stream, writer_stream, stage) =
+        reserve_windows_no_replace_output(temp.path(), "camera_retry".into(), video).unwrap();
+    let _ = unsafe { byte_stream.Close() };
+    drop(byte_stream);
+    drop(writer_stream);
+    drop(stage);
+    temp.close().unwrap();
+}

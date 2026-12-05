@@ -65,8 +65,21 @@ impl CameraRuntimeAdapter for FixtureAdapter {
 }
 
 impl CameraSessionBackend for FixtureAdapter {
-    fn readiness(&self, _request: &CameraRequest) -> CameraReadiness {
-        self.state.lock().unwrap().readiness.clone()
+    fn set_run_offset(&mut self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn readiness(&self, request: &CameraRequest) -> CameraReadiness {
+        match self.state.lock().unwrap().readiness.clone() {
+            CameraReadiness::Ready { mut device, detail } => {
+                device.id = request.device_id.clone();
+                CameraReadiness::Ready { device, detail }
+            }
+            CameraReadiness::PermissionRequired { mut device, detail } => {
+                device.id = request.device_id.clone();
+                CameraReadiness::PermissionRequired { device, detail }
+            }
+            state => state,
+        }
     }
 
     fn start(&mut self, _intent: &CameraUseIntent, _screen_origin: Instant) -> Result<()> {
@@ -257,6 +270,83 @@ fn explicit_use_owns_start_stop_and_seals_the_exact_camera_prefix() {
         ["start", "stop:Complete"],
         "the matching screen owner performs exactly one Stop"
     );
+}
+
+#[test]
+fn missing_replacement_is_refused_before_sealing_current_camera() {
+    let fixture = FixtureAdapter::new(ready(), CameraStopOutcome::NoMedia);
+    let mut runtime = CameraRuntime::with_adapter(Box::new(fixture.clone()));
+    let clock = CaptureClock::new();
+    clock.start();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        runtime.use_camera(intent("cap_01"), &clock, &stop).unwrap(),
+        CameraUseOutcome::Started
+    );
+    fixture.set_readiness(CameraReadiness::Missing {
+        detail: "new camera disconnected".into(),
+    });
+    let selected = CameraUseIntent::from_explicit_user_action(CameraRequest {
+        capture_id: "cap_01".into(),
+        device_id: "camera_02".into(),
+    })
+    .unwrap();
+    assert!(matches!(
+        runtime
+            .switch_camera_at_cut(selected, &clock, &stop)
+            .unwrap(),
+        CameraUseOutcome::Refused(CameraReadiness::Missing { .. })
+    ));
+    assert_eq!(runtime.active_device_id("cap_01").unwrap(), "camera_01");
+    assert_eq!(fixture.calls(), ["start"]);
+}
+
+#[test]
+fn failed_replacement_keeps_old_prefix_for_explicit_off_and_stop() {
+    let fixture = FixtureAdapter::new(ready(), sealed());
+    let mut runtime = CameraRuntime::with_adapter(Box::new(fixture.clone()));
+    let clock = CaptureClock::new();
+    let origin = clock.start();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        runtime.use_camera(intent("cap_01"), &clock, &stop).unwrap(),
+        CameraUseOutcome::Started
+    );
+    runtime
+        .observe_frame(
+            "cap_01",
+            CameraFrameObservation::new(
+                origin + Duration::from_millis(250),
+                origin + Duration::from_millis(1_250),
+            ),
+        )
+        .unwrap();
+    fixture.fail_start_as(CameraReadiness::PermissionDenied {
+        device: CameraDevice {
+            id: "camera_02".into(),
+            label: "Fixture".into(),
+        },
+        detail: "permission denied".into(),
+    });
+    let selected = CameraUseIntent::from_explicit_user_action(CameraRequest {
+        capture_id: "cap_01".into(),
+        device_id: "camera_02".into(),
+    })
+    .unwrap();
+    assert!(matches!(
+        runtime
+            .switch_camera_at_cut(selected, &clock, &stop)
+            .unwrap(),
+        CameraUseOutcome::Refused(CameraReadiness::PermissionDenied { .. })
+    ));
+    runtime.prepare_end_at_cut("cap_01").unwrap();
+    let runs = runtime
+        .stop_for_screen_owner_runs("cap_01", CameraTerminalState::Complete)
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].clock.first_frame_offset_ms, 250);
+    assert_eq!(runs[0].clock.end_frame_offset_ms, 1_250);
+    assert!(!stop.load(std::sync::atomic::Ordering::Acquire));
 }
 
 #[test]

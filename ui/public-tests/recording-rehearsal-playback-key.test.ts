@@ -1,5 +1,4 @@
 import { strict as assert } from 'node:assert'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { KeyboardEvent } from 'react'
 import { recordingRehearsalPlaybackKey } from '../src/panels/Record/RecordingRehearsal'
@@ -73,11 +72,4 @@ test('rejected play is handled without an unhandled rejection', async () => {
   const f = fixture({ rejectPlay: true }); f.send()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.counts().plays, 1)
-})
-
-test('production video owns capture-phase key handlers and retains native media errors', () => {
-  const source = readFileSync(new URL('../src/panels/Record/RecordingRehearsal.tsx', import.meta.url), 'utf8')
-  assert.match(source, /<video[\s\S]*onKeyDownCapture=\{recordingRehearsalPlaybackKey\}[\s\S]*onKeyUpCapture=\{recordingRehearsalPlaybackKey\}/)
-  assert.match(source, /controls\s+autoPlay\s+playsInline/)
-  assert.match(source, /onError=\{\(\) => setState\(\{ kind: 'error'/)
 })

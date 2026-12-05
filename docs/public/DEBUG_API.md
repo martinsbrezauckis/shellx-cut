@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.202 source; v0.6.202 is the latest published release.
+This reference describes the Debug API in v0.6.203 source; v0.6.202 is the latest published release.
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -132,7 +132,7 @@ All verbs go through one route; the rest are read-side support surfaces.
 | `/api/state` | GET | current project/timeline state snapshot |
 | `/api/verbs` | GET | the live verb registry (generated from `schema/verbs.json`) |
 | `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` may carry a human-facing `display_name`; `kind` remains the stable job filter. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or canceled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
-| `/api/frame?at_ms=[&h=][&compose=1]` | GET | bounded composited/scrub JPEG at a timeline position — `h` defaults to 540 and may not exceed 2160; derived width and pixels are capped at 4K UHD. Use `export.frame` for an explicit full-resolution still. |
+| `/api/frame?at_ms=[&h=][&compose=1]` | GET | bounded composited/scrub JPEG at a timeline position. The requested height `h` defaults to 540 pixels and may not exceed 2160. A composed frame never grows past the project height. Fast scrub frames can scale to `h` within the 4K UHD width and pixel limits. The `X-Cut-Frame-Fast` header identifies the path used. Use `export.frame` for an explicit full-resolution still. |
 | `/api/agent` | GET | `shellx-cut/agent-docs/2`: machine-readable API/docs discovery, exact running executable, MCP proxy/standalone metadata, copyable client config, and self-test contract |
 | `/api/agent-doc/*path` | GET | serves the agent docs (e.g. `skill/shellx-cut/SKILL.md`) over HTTP for installed-app onboarding |
 | `/api/third-party-notices` | GET | the bundled `THIRD-PARTY-NOTICES.txt` (libraries compiled into ShellX Cut with copyright lines and license texts) as plain text; Settings > About shows it |
@@ -171,6 +171,19 @@ the live journal identity. If that validation finds an external change or is
 unavailable, it returns an honest `journal.status:"attention"|"unavailable"`
 report with `media.status:"unavailable"`, zero checked assets, and no
 `project_revision`; close and reopen the project before trying again.
+
+The media page counts changed sources separately as `page.changed_count` and
+marks those rows `source:"changed"` with `cause` and `suggested_action`. A
+present source awaiting its first local verification is not reported as
+changed. `media.check` similarly reports `changed_count` and each row's
+`changed`, `unverified`, `cause`, and `suggested_action`; a changed source must be resolved
+with Relink or an explicitly confirmed Use the new file action in Assets before
+analysis, preview, or export reads it. A UI Relink picker passes optional `expected_origin_path_sha256` from the shown
+`project.state.project_identity`, so a project switch refuses a stale action.
+Use the new file sends `media.relink {asset,use_current_path:true,
+expected_origin_path_sha256}` after confirmation. The server resolves a
+project-relative recorded path inside that bound project; `path` is omitted
+in this mode.
 
 When the journal is current, the first page returns the opaque
 `project_revision`; every continuation must send that same `revision` plus the
@@ -282,6 +295,10 @@ Every live input schema also includes optional mutation controls:
 - `expected_revision` requires `request_id` and must match the latest durable
   op ID exposed as `project_revision`. Cut checks it before work and again at
   the journal append boundary.
+- Live editor actions that advertise `expected_project_origin_sha256` accept
+  the `project_identity.origin_path_sha256` of the project where the action
+  began. Cut refuses a different origin before replaying or committing the
+  edit. This guard can be used without a retry identity.
 - Repeating the same caller/request/payload returns the original envelope and
   op IDs. Reusing the ID with changed input conflicts. If an op committed but
   its response receipt did not, Cut reports the committed op IDs and refuses to
@@ -563,6 +580,30 @@ commands return the normal `ok:false` envelope and retain a bounded
 `result.applied:false` payload with the resulting state and error. A different
 tab, stale request id, wrong frame type, or wrong verb cannot satisfy the
 pending request.
+
+To show a person where a control is, use the connected Cut window. For a
+desktop window that is covered, call `ui.focus_window {}` first. Open the
+Assets tab, then give its returned selector to `ui.highlight`:
+
+```text
+POST /api/verb/ui.open       {"panel":"assets"}
+  result.selector: [data-cut-left-tab="assets"][aria-selected="true"]
+POST /api/verb/ui.highlight  {"selector":"[data-cut-left-tab=\"assets\"][aria-selected=\"true\"]","label":"Assets","description":"Your imported files","duration_ms":8000}
+  {"ok":true,"result":{"applied":true,"verb":"ui.highlight","selector":"[data-cut-left-tab=\"assets\"][aria-selected=\"true\"]", "state":{...}}}
+POST /api/verb/ui.highlight  {"clear":true}
+```
+
+`ui.open` returns `ok:false` with its selector when that surface is already
+open; that selector can still identify the visible tab. For an individual
+control, use its stable `data-cut-*` selector after opening the containing
+panel. `ui.select {"clip_ids":[...]}` changes timeline clip selection only.
+
+For a specific control, read `ui.state` and choose `highlight_targets.items[].selector` by its label. Each item reports `disabled` and `in_view`; offscroll controls can be revealed with the default scrolling of `ui.highlight`. Selectors remain valid while that DOM node is mounted; read state again after changing views. Field values are omitted and path text is redacted. `total` and `truncated` disclose the 400-control and 24 KiB inventory limits. Use `ui.open {panel:"export-menu"}` to reveal Export choices.
+
+For forwarded interface commands, `result.window` is `desktop` or `browser`
+whenever routing selected a window, including on an early refusal. If routing
+had no selected window, the field is omitted. Use it with the error's cause
+and suggested action to tell which window needs attention.
 
 Three more `ui.*` verbs act on the selected window the same way; each reply
 carries `applied`, `changed`, `verb`, `request_id`, `requested` and `state`. The
@@ -886,7 +927,7 @@ separate screen bubble-free. Make a copy carries each take's source, events,
 plans, camera and audio inputs, and counts their bytes in the copy plan.
 If a take's named files are missing or cannot be admitted, the copy keeps its
 rendered clips and lists the take under `recordings_not_carried` in the plan
-and completed job result.
+and completed job result. This includes takes with captured keys or keycast text.
 
 **Recorded camera timeline.** Separate polish retains hold opacity (visible=1/hidden=0), diameter and position keys. A shaped overlay's Scale key multiplies its static transform.scale diameter; unlike rectangular/base zoompan, a multiplier below one shrinks the bubble and its mask. Position is recomputed with each recorded size and clamped as in the recorder. Shape changes cannot be keyed: separate mode keeps the first delivered shape and returns a short `camera_note`; baked mode still renders the recorded shape changes. No note is needed when shape is unchanged.
 
@@ -917,8 +958,65 @@ F9 revalidates that draft rather than the last successful take. An invalid draft
 refuses capture without changing workspace. The UI's live Pause/Resume
 acknowledgement also survives that navigation. Direct API clients own their
 setup and must inspect the actual Pause/Resume replies themselves.
-`screen_record.status` also reports `pause:{enabled,state,reason}`, including
-pending `pausing` and `resuming` states.
+`screen_record.status` accepts an optional `capture_id` and reports
+`pause:{enabled,state,reason,logical_media_time_ms}`, including `idle` with no
+active take and pending `pausing` and `resuming` states. Once the take accepts
+Pause or Resume, the status reports the transition until the command settles,
+including while the recorder is still checking sources. An unknown supplied id
+returns `not_found`; omit the id to inspect the active take or idle state.
+Pause needs no Start option. During an ordinary take it coordinates the selected
+screen, sound, camera and input streams on one recorded-time clock. A rehearsal
+cannot be paused. With no take, Pause and Resume refuse with "Pause works while a
+recording is running. Start one first." and suggest starting a recording first.
+If the native recording source disappears during a pause, status reports
+`state:"paused_source_unavailable"`, `ready:false`, and `terminal:false` with
+"The recording source is unavailable. The take stays paused; Stop saves what
+was recorded." The pause state still shows its actual transition. Stop remains
+available to save the recorded portion.
+When a selected source fails before the first new frame, the recording stays
+at the original Pause. A failure after a frame was admitted waits for the
+actual recovery pause acknowledgements. Stop and source changes stay explicit. The app, Debug API, and
+MCP return the same `ok:false` VerbResult: `error` has `code:"conflict"` and
+plain `message`, `cause`, and `suggested_action`; `result` has
+`{capture_id,action:"resume",state:"paused",generation,resume_refusal}`.
+`resume_refusal` has the same `reason` and `cause` and
+`allowed_choices:["retry","camera_only"?,"stop"]`; status repeats it at
+`pause.resume_refusal`. Retry means an explicit attempt after fixing or
+changing paused settings. Camera only is offered only for a camera selected
+at Start that can continue now. Stop saves what was recorded. Dismissing the
+choice leaves the take paused. Camera-only continuation ends screen and input.
+A separately editable camera continues on its own track. A baked camera fills
+the original picture with its aspect ratio preserved. Status and Doctor report
+the recorded time and reason the screen ended. If the recovery acknowledgements are still
+pending, status reports that transition rather than claiming a settled pause.
+
+While a take is confirmed paused, `screen_record.configure_paused` binds a
+settings patch to that capture and requires the current `settings_revision` from
+`pause.settings.revision` or the last Configure reply. Stage a current display or window identity, a reviewed
+region, a camera device or layout, a microphone input, or system sound. Camera
+must have been selected at Start. Switching it off ends its clip. Microphone
+and system sound can turn on or off at a cut. An explicit Linux portal choice
+uses `source:{kind:"portal",portal_kind:"display"|"window"}`. The operating
+system asks for the source while the take stays paused. Agent Chat cannot stage
+source changes.
+
+Pass the current `settings_revision` to `screen_record.resume` whenever this
+pause has a staged settings draft. Plain Resume can omit it when there is no
+draft. Configure always refuses an omitted revision, and either command refuses
+a stale revision. The conflict says “Use recording settings revision {revision}
+to choose settings again or resume, or Stop and save.” The refusal leaves the
+draft and recording as they were.
+
+If a Pause or Resume reply is missing or unclear, read `screen_record.status`
+with that exact `capture_id` and wait for `pause.state` to confirm `paused` or
+`recording`. In the Record page, source and device controls stay locked while
+Cut checks and while the recording state is unknown.
+
+The first new picture after Resume starts the next part of the same take.
+All recorded streams exclude the time spent waiting for that frame. A replacement
+source fits into the original picture size. Accepted settings are recorded at the
+existing pause edge in the capture journal, allowing recovery to keep the same
+compact timeline and one clip per retained stream.
 
 `screen_record.start` creates a private, project-local checkpoint journal before a
 backend starts. Its output is not an open live MP4: each Linux, Windows, or macOS
@@ -941,9 +1039,11 @@ Automation that must act only after live capture is real uses
 `screen_record.status{capture_id}`. The result becomes `ready:true` only after
 the platform's screen path delivers a real frame to Cut (including encoder
 acceptance on Windows and observable PipeWire/GStreamer delivery on Linux).
-Continue only while `terminal:false`; once the capture terminalizes, readiness
-cannot become true again. Process startup, elapsed time, or output-file growth
-is not equivalent evidence, and inactive captures return `not_found`.
+Use `ready:true, terminal:false` for frame-dependent work. Stop may still save
+a live `paused_source_unavailable` take with `ready:false`; once the capture
+terminalizes, readiness cannot become true again. Process startup, elapsed
+time, or output-file growth is not equivalent evidence, and inactive captures
+return `not_found`.
 `controller_placement.state:"not_excluded"` means the native display source
 allows Cut to appear when unobscured. It does not claim Cut was actually visible
 in any frame; inspect captured pixels for that fact. A selected-window source
@@ -975,7 +1075,13 @@ Source preview is a separate opt-in native lifecycle, not evidence that an
 ordinary recording is active. Read `screen_record.preview_capability {}` first:
 `source_selection:"exact"` accepts only a current opaque Doctor monitor/window
 id, while `"portal"` accepts only `{source:{kind:"portal"}}` and opens a fresh
-Linux system picker. `preview_start` replaces and releases any prior source;
+Linux system picker. Its separate `region_selection` field says whether the
+desktop native picker, a live portal frame, or neither is wired for a human
+region choice. A current Doctor region row may be previewed with
+`{source:{kind:"region",region:{monitor_id,geometry_id,rect}}}`; a pending
+desktop selection uses `{source:{kind:"region",region:{selection_id}}}`.
+Preview borrows a ticket without consuming or renewing it; an expired ticket
+or changed project/display releases that preview. `preview_start` replaces and releases any prior source;
 `preview_status` becomes `ready` only after a real native frame; and
 `preview_frame` returns only the latest generation-bound memory BMP, capped at
 4 MiB before base64. Pause releases native capture but remembers the exact
@@ -987,7 +1093,7 @@ its opaque lowercase-32-hex `lease_nonce`. Pause, Resume, Hide, and Stop each re
 a newer or restarted-server preview. The nonce identifies only the current
 Cut-server owner, changes after that server restarts, and is neither authentication
 nor a native target or ticket. No preview verb accepts a title, ordinal,
-coordinate, file, restore token, or browser-capture fallback. Permission,
+file, restore token, or browser-capture fallback. Permission,
 source loss, recursion, and unavailable states remain explicit and path-free.
 An `unavailable_reason` appears only when the process cannot prove it released
 a prior native preview; it states the required process-restart recovery.
@@ -1372,8 +1478,11 @@ continue and `raw_has_system` remains false.
 ## Sequence Index and quality check status
 
 `project.sequence_index` is the path-light cross-timeline table used by Find →
-Sequence. It searches active and inactive sequences without switching them and
+In timeline. It searches active and inactive sequences without switching them and
 can isolate live media/timeline state without returning source paths:
+Changed-source clip rows report `changed:true`, `offline:false`, and
+`issues:["changed"]`; the issues filter includes them without treating a
+changed source as a missing file.
 
 ```bash
 curl -sS http://127.0.0.1:6161/api/verb/project.sequence_index \
@@ -1724,40 +1833,44 @@ path, and disposition per accepted asset); the ordinary immutable mutation
 request receipt is retained too. Neither verb touches the global Library or
 starts import/proxy/enrichment work, and bulk recovery makes no Ctrl-Z promise.
 
-## B6 portable package
+## Project packages
 
-`project.package_plan {destination, name, b5_receipt?}` is the required dry
-run. It walks every sequence, hashes only referenced source media with complete
-SHA-256, and returns a destination-bound `plan_hash`, byte/file totals, dedupe
-plan, package-relative member names, and any `recordings_not_carried` with
-plain-word reasons. Offline timeline media, symlinks/reparse points,
-unsafe destinations, and Motion-linked provenance refuse. A media file outside
-the project folder that no longer matches the record made when it was added, or
-that has no record Cut can check on this computer, also refuses (`conflict`); the
-refusal names the file and its `suggested_action` says to relink it or add it to
-the project again. A file inside the project folder is not compared. The threat
-model (`shellx-cut-threat-model.md`) says what this check does not notice. It
-never searches for or relinks media. If the current project revision is B5's grouped relink, its
-exact immutable receipt is required; do not reuse that receipt after any later
-project operation. Cut checks its project identity, post-revision, grouped
-journal operation, exact hashes, and chosen paths before retaining only the
-receipt's canonical digest.
+`project.package_plan {destination, name, format?, b5_receipt?}` previews the project media referenced across all sequences. It checks each whole file against a stored receipt and returns a `plan_hash` bound to the project revision, destination and checked content. Files without a complete receipt must be relinked or added again. Offline media and external Motion links require repair before packaging. The preview lists editable recording takes that cannot travel and why. If the current revision is a grouped relink, supply its exact immutable B5 receipt.
 
-`project.package_create {destination, name, plan_hash, b5_receipt?}` recomputes
-that plan, starts a `portable_package` job, copies each unique content digest
-into a private same-parent stage, clears all derived-cache pointers, writes a
-Cut-native replay baseline plus `package.manifest.json`, verifies every listed
-member checksum, and atomically publishes `<name>.cutproj` without replacement.
-Poll `jobs.status`; terminal success includes the destination and manifest
-SHA-256. `published_with_warnings` means publication completed but a
-post-publication parent-directory sync or private-stage cleanup warning was
-retained. The source project's log, cache, asset paths, and media remain intact
-(the normal persisted source-local job record is operational state, not a
-project operation). Linux, macOS, and Windows each publish through a native
-no-replace directory primitive; unknown targets fail closed. In the desktop
-editor, Projects → Make a copy selects a destination through the native folder
-picker, previews counts, dedupe, cache exclusion, and target availability, then
-requires an explicit confirmation. Library “Keep a copy” remains a different
-global-Library action.
+`project.package_create {destination, name, format?, plan_hash, b5_receipt?}` checks the same plan and queues a `portable_package` job. Choose `format: "file"` for a single `.cutpackage` file. Omit `format` or choose `"folder"` for an editable `.cutproj` directory. A file preview reports `estimated_required_bytes` for the working stage and final file, plus `available_bytes` when Cut can read that volume's free space. Cut publishes only a completed, checked copy and refuses an occupied destination. Poll `jobs.status` for progress, the destination and the manifest checksum.
+
+`project.package_unpack {path, destination, name}` queues a `portable_package_unpack` job for a received file. Cut checks the project baseline and every media member before publishing a new editable `.cutproj` directory in the chosen folder. Use the destination from the completed job in `project.open`. This works with no current project. Projects offers the same workflow under **Save project package…** and **Open project package…**. When saving a package, relink or import any external media this computer has never selected. Checked media already inside a received package can travel with the project again.
 
 `edit.insert` refuses an audio-track insert with `invalid_args` when the source probe explicitly says `has_audio:false`; choose a source with audio or a video track. Unknown audio facts are not treated as soundless. Existing projects with such clips can still open.
+
+<!-- generated:region-contract:start -->
+### Record an exact part of a display
+
+Read `screen_record.doctor` and use `region_selection.supported` and its reason on this system. Full Doctor returns current `region_selection.displays` rows; status mode leaves native geometry unchecked.
+
+The coordinates are physical pixels local to one display's top-left. Left, top, width and height must be integers divisible by 2; the minimum is 32 by 32. The area must fit wholly inside that current display. Cut refuses invalid or changed geometry with a sentence, cause and next action; it never rounds, clamps or records the whole display instead.
+
+A connected MCP/Debug agent may send exact geometry directly without a foreground picker:
+
+```json
+{
+  "region": {
+    "monitor_id": "<monitor_id from current Doctor region display row>",
+    "geometry_id": "<geometry_id from that same row>",
+    "rect": {
+      "left": 160,
+      "top": 120,
+      "width": 1280,
+      "height": 720
+    }
+  },
+  "fps": 30
+}
+```
+
+Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. The arms cannot be combined. Either arm excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
+
+A desktop selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once; after refusal, expiry, project change or server restart choose the area again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown.
+
+Windows uses native WGC crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; no full-display fallback is admitted. Linux crops before encoding. Native UI and installed recording qualification are separate release checks.
+<!-- generated:region-contract:end -->

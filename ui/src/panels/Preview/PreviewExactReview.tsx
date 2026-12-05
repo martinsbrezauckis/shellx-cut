@@ -2,11 +2,14 @@ import { useRef } from 'react'
 import { Button } from '../../ds/controls'
 import { timecode } from '../Timeline/layout'
 import { useReleasedMediaRef } from './mediaElementRelease'
+import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
+import { publishUserActionMessage } from '../../lib/userActionFeedback'
 
 export interface PreviewExactReviewState {
   url: string
   path: string
   rangeMs: [number, number]
+  projectOrigin?: string
 }
 
 interface PreviewExactReviewProps {
@@ -26,9 +29,12 @@ export default function PreviewExactReview({
 }: PreviewExactReviewProps) {
   const exactVideoRef = useRef<HTMLVideoElement>(null)
   const releasedExactVideoRef = useReleasedMediaRef(exactVideoRef)
+  const exactSrc = useEditorMediaElement(exactVideoRef, exact.url, message => {
+    publishUserActionMessage(message, { source: 'exact-review', code: 'media_connection_failed' })
+  })
   return (
     <div className="pv-exact" data-cut-exact>
-      <video ref={releasedExactVideoRef} className="pv-exact-video" src={exact.url} controls autoPlay data-cut-exact-video />
+      <video ref={releasedExactVideoRef} className="pv-exact-video" src={exactSrc} controls autoPlay data-cut-exact-video />
       <div className="pv-exact-bar">
         <span className="pv-chip pv-exact-chip" data-cut-exact-chip>
           EXACT · {timecode(exact.rangeMs[0])}–{timecode(exact.rangeMs[1])}

@@ -58,6 +58,7 @@ export async function handleUiOpenCommand({
     reject(requested, pageRefusals.openAlreadyOpen(panel), { surface: panel, selector: definition.selector })
     return
   }
+  document.dispatchEvent(new Event('cut:close-topbar-menus'))
   if (!openSurface(panel)) {
     reject(requested, pageRefusals.openNoOpener(panel), { surface: panel, selector: definition.selector })
     return

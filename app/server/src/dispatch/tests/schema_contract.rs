@@ -118,14 +118,14 @@ async fn nested_required_and_unknown_paths_are_exact() {
 }
 
 #[tokio::test]
-async fn screen_record_readiness_status_requires_an_exact_active_capture_id() {
+async fn screen_record_readiness_status_allows_idle_and_validates_explicit_capture_ids() {
     let state = AppState::new();
-    assert_schema_error(
-        dispatch(&state, "screen_record.status", json!({}), test_actor()).await,
-        "screen_record.status",
-        "/capture_id",
-        "required",
-    );
+    let idle = dispatch(&state, "screen_record.status", json!({}), test_actor()).await;
+    assert!(idle.error.is_none(), "idle status must succeed: {idle:?}");
+    let idle = idle.result.expect("idle status result");
+    assert_eq!(idle["state"], "idle");
+    assert_eq!(idle["ready"], false);
+    assert_eq!(idle["pause"]["state"], "idle");
     assert_schema_error(
         dispatch(
             &state,

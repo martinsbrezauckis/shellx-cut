@@ -24,7 +24,7 @@ assert.equal(loadComposedPreference(null), true)
 assert.equal(shouldUseLivePreviewSurface(true), true)
 assert.equal(composedFrameOnTop(true, 0, true), true, 'paused + composed: exact frame on top')
 assert.equal(composedFrameOnTop(true, 1, true), false, 'playing: the live preview')
-assert.equal(composedFrameOnTop(false, 0, true), false, 'OFF: live preview only')
+assert.equal(composedFrameOnTop(false, 0, true), false, 'OFF does not start an exact frame request')
 assert.ok(COMPOSED_REST_MS >= 100 && COMPOSED_REST_MS <= 250, 'requested once the playhead rests, not per scrub step')
 
 // --- what the live preview leaves out ------------------------------------------
@@ -106,7 +106,10 @@ const poster = readFileSync(new URL('../src/panels/Preview/PreviewPoster.tsx', i
 const controller = readFileSync(new URL('../src/app/useUiCommandController.ts', import.meta.url), 'utf8')
 assert.match(preview, /<ComposedFrameOverlay enabled=\{composedOnTop\}/, 'the exact frame is drawn inside the live stage')
 assert.match(preview, /data-cut-preview-mode=\{composed \? 'composed' : 'live'\}/)
-assert.match(preview, /data-cut-preview-media=\{liveBaseVideo \? \(liveBaseVideo\.kind === 'proxy' \? 'proxy' : 'original'\) : ''\}/, 'ui.state.preview.media says which file the live preview plays')
+assert.match(preview, /const baseKind = playing \? liveBaseVideo\?\.kind : liveBaseVideo && visibleBaseKind/,
+  'a stopped proxy handoff reports the kind of the visible deck')
+assert.match(preview, /data-cut-preview-media=\{baseKind \? \(baseKind === 'proxy' \? 'proxy' : 'original'\) : ''\}/,
+  'ui.state.preview.media says which file the live preview shows')
 assert.match(preview, /data-cut-preview-showing=\{exactOnScreen \? 'composed_frame'/, 'composed_frame is reported only while the exact frame is on screen (not while waited for or failed)')
 assert.doesNotMatch(preview, /useState\(false\)\s*\n\s*\/\/ #193b/, 'COMPOSED is no longer a session flag that starts OFF')
 assert.match(overlay, /<PreviewPoster[\s\S]*\bcomposed\s/, 'the exact frame asks for the composed poster')

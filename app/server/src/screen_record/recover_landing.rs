@@ -50,6 +50,7 @@ pub(super) async fn commit(
         )
         .with_suggested_action("Reopen the recording's project and try again.")
     })?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     if store.dir != dir {
         return Err(CutError::new(
             error_codes::CONFLICT,
@@ -151,8 +152,18 @@ pub(super) async fn commit(
         }
         clips.push(clip);
     }
-    let op =
-        store.commit_recording_landing(landing, actor.clone(), Some("Recording added".into()))?;
+    let op = store
+        .commit_recording_landing(landing, actor.clone(), Some("Recording added".into()))
+        .map_err(|mut error| {
+            if error.code == error_codes::IO {
+                error.message =
+                    "The recovered recording could not be added to the timeline.".into();
+                error.cause = "The project could not save the recording edit.".into();
+            } else if error.message == "The project data or request could not be read" {
+                error.cause = "The recording edit data could not be read.".into();
+            }
+            error
+        })?;
     drop(guard);
     if let Some(op) = op {
         state.events.publish(crate::events::Event::OpApplied { op });

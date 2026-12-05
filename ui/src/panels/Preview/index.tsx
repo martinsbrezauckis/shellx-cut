@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { baseVideoTrackId } from '../../lib/layerStack'
 import { matchesAction } from '../../lib/keymap'
 import { shouldIgnoreGlobalShortcut } from '../../lib/dom'
-import { callVerb, exportUrl, frameUrl, type ClipTransform, type Project } from '../../lib/client'
-import { runUserVerb } from '../../lib/userActionFeedback'
+import { frameUrl, type ClipTransform, type Project } from '../../lib/client'
+import { publishUserActionMessage, runUserVerb } from '../../lib/userActionFeedback'
 import { isFfmpegMissing, type DoctorReport } from '../../lib/doctor'
 import { Button } from '../../ds/controls'
 import { TransformHandles } from './TransformHandles'
@@ -16,11 +16,13 @@ import PreviewMonitorOverlay from './PreviewMonitorOverlay'
 import PreviewTransport, { type Rate } from './PreviewTransport'
 import PreviewContextMenu from './PreviewContextMenu'
 import { monitorAudioResyncTarget, shouldSeekMonitorAudio } from './audioSync'
+import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
 import { activeBaseAssetId, activeVideo, baseTransformStyle, canPlayPreviewVideo, previewFrameMs, RVFC_SUPPORTED, videoFrameCallbacks } from './model'
 import { PreviewFrameError, PreviewOfflineOverlays, PreviewOfflineStage, usePreviewOfflineMedia } from './PreviewOffline'
 import { PreviewPoster, usePreviewToolRevision, type PreviewFrameFailure } from './PreviewPoster'
 import { usePreviewExportActions } from './usePreviewExportActions'
 import { usePreviewAudioMeter } from './usePreviewAudioMeter'
+import { usePreviewMonitorMix } from './usePreviewMonitorMix'
 import { usePreviewViewOptions } from './usePreviewViewOptions'
 import { previewPlaybackCleanupPosition, previewPlaybackClockPosition, useVoiceoverPlayback } from './useVoiceoverPlayback'
 import { GuideOverlay } from './GuideOverlay'
@@ -36,10 +38,12 @@ import { nextPlaybackBoundaryMs, playbackVideoKey, playbackBindingKey, PlaybackS
 import { runFreeRunClock } from './freeRunClock'
 import { posterChip } from './posterChip'
 import { useReleasedMediaRef } from './mediaElementRelease'
+import { useProjectSessionFence } from '../../ds/inputs/ProjectSessionFence'
+import { activeMediaScope } from '../../lib/mediaScope'
 import { BaseVideoDeck } from './BaseVideoDeck'
 import { ComposedFrameOverlay } from './ComposedFrameOverlay'
 import { hiddenInLivePreview, livePreviewNotice } from './livePreviewCoverage'
-import { EMPTY_DECK, nextDeck, upcomingBaseVideo, continuousBaseVideoEnd, type DeckState } from './baseDeckPlan'
+import { EMPTY_DECK, nextDeck, upcomingBaseVideo, continuousBaseVideoEnd } from './baseDeckPlan'
 import { PreviewDecodeNotice, usePreviewDecodeHealth } from './usePreviewDecodeHealth'
 import { useTimeDisplay } from '../../lib/timedisplay'
 import { contentExtentMs, imageAssetIds, timecode } from '../Timeline/layout'
@@ -122,12 +126,14 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   // different project must not inherit the old project's failure, and this clears the
   // stale-source state left over from a project switch (the /api/source transient).
   const projectKey = project?.name ?? null
+  const mediaScope = activeMediaScope()
+  const stageScope = `${useProjectSessionFence()?.rendered ?? ''}|${mediaScope}`
   useEffect(() => {
     setFailedSources(new Set())
-  }, [projectKey])
+  }, [stageScope])
   // A system that cannot decode the H.264 proxies at all is named on the monitor.
-  const { problem: decodeProblem, reporter: decodeReporter } = usePreviewDecodeHealth(doctor?.os, projectKey)
-  // The ON-SCREEN base element (the deck's front; null in a base-track gap).
+  const { problem: decodeProblem, reporter: decodeReporter } = usePreviewDecodeHealth(doctor?.os, stageScope)
+  // The decoder assigned to the playhead (null in a base-track gap).
   const videoRef = useRef<HTMLVideoElement | null>(null)
   // --- timeline audio monitoring --------------------------------------------
   // The base + overlay <video>s are MUTED (a single proxy clip's embedded track
@@ -141,16 +147,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const audioRef = useRef<HTMLAudioElement>(null)
   const releasedAudioRef = useReleasedMediaRef(audioRef)
   const [audioOn, setAudioOn] = useState(true)
-  const [mixUrl, setMixUrl] = useState<string | null>(null)
-  const [mixForOp, setMixForOp] = useState<string | null>(null)
-  const [mixBusy, setMixBusy] = useState(false)
   const lastAudioResyncAt = useRef(0)
-  // Double-buffer the monitor mix across two files. The pre-warm re-renders the
-  // mix as edits land; export.audio writes a FIXED path, so re-rendering the
-  // SAME file the <audio> is mid-fetch races (on Windows the write-lock makes the
-  // in-flight read 404 — caught by console-clean). Alternating scratch slots monitor_a/_b
-  // means a re-render never overwrites the file the element is currently reading.
-  const mixBuf = useRef<'a' | 'b'>('a')
   const { meterAnalyser, setupMeter } = usePreviewAudioMeter(audioRef)
   const ffmpegMissing = isFfmpegMissing(doctor)
   const openVideoToolsSetup = useCallback(openVideoToolsSettings, [])
@@ -325,7 +322,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const timeMode = useTimeDisplay() // shared ms/frames/SMPTE readout (toggle in the timeline)
   const video = useMemo(
     () => activeVideo(project, playheadMs, failedSources),
-    [project, playheadMs, failedSources],
+    [project, playheadMs, failedSources, mediaScope],
   )
   const hasAssets = !!project && Object.keys(project.assets).length > 0
   const monitorRef = useRef<HTMLDivElement>(null)
@@ -363,25 +360,31 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   // responsive; when playback stops, the exact composed poster replaces them.
   const { overlays, dropped: overlaysDropped } = useMemo(
     () => resolveOverlays(project, playheadMs, primaryTrackId, imageAssets),
-    [project, playheadMs, primaryTrackId, imageAssets],
+    [project, playheadMs, primaryTrackId, imageAssets, mediaScope],
   )
-  const { baseOffline, onlineOverlays, offlineOverlays, refresh: refreshOfflineMedia,
-    relinkAsset, relinkingAssetId } = usePreviewOfflineMedia(project, playheadMs, overlays)
+  const { unavailableOnStage, changedInEdit, onlineOverlays, offlineOverlays, refresh: refreshOfflineMedia,
+    relinkAsset, relinkingAssetId, acceptChangedAsset, offlineAssetIds, changedAssetIds } = usePreviewOfflineMedia(project, playheadMs, overlays)
+  const mixProjectKey = project?.project_identity?.origin_path_sha256 ?? projectKey
+  const { usableMixUrl, mixBusy, mixPending, mixProblem } = usePreviewMonitorMix(audioRef, mixProjectKey, headOpId, audioOn, rate, changedInEdit)
+  const mediaMixSrc = useEditorMediaElement(audioRef, usableMixUrl, message => {
+    publishUserActionMessage(message, { source: 'preview-audio', code: 'media_connection_failed' })
+  })
   // The live stage stays mounted, paused or playing (see composite.ts); a gap in
   // the base track is live while playing and while overlay clips show there.
   // The exact composed frame is drawn on top while COMPOSED is on and paused.
   const baseGap = liveBaseGap(hasAssets && !video && activeBaseAssetId(project, playheadMs) === null, rate, overlays.length)
-  const showVideo = !baseOffline && shouldUseLivePreviewSurface((!!video && !imageAssets.has(video.assetId)) || baseGap)
-  const composedOnTop = composedFrameOnTop(composed, rate, showVideo) && hasAssets
+  const showVideo = !unavailableOnStage && shouldUseLivePreviewSurface((!!video && !imageAssets.has(video.assetId)) || baseGap)
+  const composedOnTop = composedFrameOnTop(composed, rate, showVideo) && hasAssets && offlineOverlays.length === 0
   // Whether the exact frame is on screen right now (not while it is waited
   // for or failed): what ui.state reports as shown and what is hidden.
   const [composedShown, setComposedShown] = useState(false)
-  const exactOnScreen = composedOnTop && composedShown
+  const [visibleBaseKind, setVisibleBaseKind] = useState<'source' | 'proxy' | null>(null)
+  const exactOnScreen = showVideo && rate === 0 && composedShown
   // Elements the live picture leaves out at the playhead; said on the picture
   // whenever the live picture is what the person sees.
   // Overlay clips whose element has really shown a picture in this webview.
   const [liveDrawn, setLiveDrawn] = useState<ReadonlySet<string>>(() => new Set())
-  useEffect(() => { setLiveDrawn(new Set()) }, [projectKey]) // clip ids repeat across projects
+  useEffect(() => { setLiveDrawn(new Set()) }, [stageScope]) // clip ids repeat across projects
   const onLiveDrawn = useCallback((clipId: string, drawn: boolean) => setLiveDrawn((current) => {
     if (current.has(clipId) === drawn) return current
     const next = new Set(current)
@@ -392,17 +395,22 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const hiddenLive = useMemo(() => hiddenInLivePreview(project, playheadMs, imageAssets, liveDrawn), [project, playheadMs, imageAssets, liveDrawn])
   const liveBaseVideo = showVideo && !!video && !imageAssets.has(video.assetId) ? video : null
   const upcoming = useMemo(
-    () => (showVideo ? upcomingBaseVideo(project, playheadMs, failedSources) : null),
-    [showVideo, project, playheadMs, failedSources],
+    () => {
+      const next = showVideo ? upcomingBaseVideo(project, playheadMs, failedSources) : null
+      return next && !offlineAssetIds.has(next.assetId) && !changedAssetIds.has(next.assetId) ? next : null
+    },
+    [showVideo, project, playheadMs, failedSources, offlineAssetIds, changedAssetIds, mediaScope],
   )
-  const deckRef = useRef<DeckState>(EMPTY_DECK)
+  const deckRef = useRef({ scope: stageScope, deck: EMPTY_DECK })
   // Pure and idempotent for the same inputs (returns the previous deck when
   // nothing changed), so recomputing it during render is safe.
-  const deck = showVideo ? nextDeck(deckRef.current, liveBaseVideo, upcoming, frameMs) : EMPTY_DECK
-  deckRef.current = deck
+  const previousDeck = deckRef.current.scope === stageScope ? deckRef.current.deck : EMPTY_DECK
+  const deck = showVideo ? nextDeck(previousDeck, liveBaseVideo, upcoming, frameMs, rate === 0) : EMPTY_DECK
+  deckRef.current = { scope: stageScope, deck }
   const upcomingOverlays = useMemo(
-    () => (showVideo ? resolveUpcomingOverlays(project, playheadMs, primaryTrackId, imageAssets, overlays) : []),
-    [showVideo, project, playheadMs, primaryTrackId, imageAssets, overlays],
+    () => (showVideo ? resolveUpcomingOverlays(project, playheadMs, primaryTrackId, imageAssets, overlays)
+      .filter((layer) => !offlineAssetIds.has(layer.assetId) && !changedAssetIds.has(layer.assetId)) : []),
+    [showVideo, project, playheadMs, primaryTrackId, imageAssets, overlays, offlineAssetIds, changedAssetIds],
   )
   const onSourceError = useCallback((id: string) => {
     setFailedSources((s) => (s.has(id) ? s : new Set(s).add(id)))
@@ -506,11 +514,11 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
 
   // --- preview <video> follows the playhead WHEN NOT free-running ------------
   // During forward 1× free-run the element owns currentTime (its own clock);
-  // seeking it here would fight playback. Otherwise (paused scrub, reverse/
-  // shuttle seek path) keep the displayed frame synced to the playhead.
+  // seeking it here would fight playback. The deck handles stopped frames.
+  // This seek path is for running reverse, shuttle, and frozen clips.
   useEffect(() => {
     const v = videoRef.current
-    if (!v || !video || canFreeRun) return
+    if (!v || !video || canFreeRun || rate === 0) return
     const want = video.srcMs / 1000
     const sync = () => {
       if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - want) > frameMs / 2000) {
@@ -520,7 +528,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     sync()
     v.addEventListener('loadedmetadata', sync)
     return () => v.removeEventListener('loadedmetadata', sync)
-  }, [video, frameMs, canFreeRun])
+  }, [video, frameMs, canFreeRun, rate])
 
   // --- poster staleness: dim immediately, spinner only past 150ms ------
   // Cache-bust the poster with the head op id so it refreshes after any
@@ -549,7 +557,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const posterToolRevision = usePreviewToolRevision(doctor)
   useEffect(() => { setPosterFailed(null) }, [posterMs, headOpId, composed, posterToolRevision, projectKey])
   const posterRequestMs = previewFrameMs(posterMs, durationMs, frameMs)
-  const posterSrc = !baseOffline && !showVideo && hasAssets ? `${frameUrl(posterRequestMs, headOpId, composed)}&t=${posterToolRevision}` : null
+  const posterSrc = !unavailableOnStage && !showVideo && offlineOverlays.length === 0 && hasAssets ? `${frameUrl(posterRequestMs, headOpId, composed)}&t=${posterToolRevision}` : null
   const onPosterError = (failure: PreviewFrameFailure) => {
     setPosterFailed(failure)
     console.warn('[cut] preview frame failed', failure)
@@ -579,80 +587,10 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
     return () => { clearSpinnerTimer(); setShowSpinner(false) }
   }, [posterSrc])
 
-  // --- timeline audio mix ---------------------------------------------------
-  // Render (or reuse) the timeline-audio mix for the current edit. Lazy: only
-  // when monitoring is on and the cached mix is stale for the head op id.
-  // export.audio is synchronous (ffmpeg) → a short build on the first play after
-  // an edit; during continuous play with no edits it never re-renders. A timeline
-  // with no audio just yields no usable mix → the preview stays silent (no error).
-  const ensureMix = useCallback(async () => {
-    if (!audioOn || mixBusy) return
-    if (mixForOp === (headOpId ?? '0')) return // already RESOLVED for this edit (built OR confirmed no audio)
-    setMixBusy(true)
-    try {
-      // Render to the OTHER buffer than the one the <audio> is currently reading,
-      // then flip — so an edit-driven re-render never overwrites the live file.
-      const buf = mixBuf.current === 'a' ? 'b' : 'a'
-      // Private working audio, not a delivery: never in exports/ (item 98).
-      const r = await callVerb('export.audio', {
-        format: 'mp3',
-        scratch: `monitor_${buf}`,
-        rationale: 'timeline audio monitor',
-      })
-      const path = r.ok ? (r.result as { path?: string })?.path : undefined
-      if (path) {
-        mixBuf.current = buf
-        const base = exportUrl(path)
-        setMixUrl(`${base}${base.includes('?') ? '&' : '?'}v=${encodeURIComponent(headOpId ?? '0')}`)
-      }
-    } finally {
-      // Mark this edit's mix resolved regardless of outcome (built / no-audio /
-      // failed) so the pre-warm effect fires at most ONCE per edit. Before this, a project with
-      // NO usable audio never set mixUrl → the freshness guard never tripped → the pre-warm
-      // re-scheduled ensureMix every 700ms FOREVER; each pass pulsed mixBusy true→false, flipping
-      // the Audio button label 'Audio'⇄'…' → its width changed → the bar's right group reflowed =
-      // the transport-bar wiggle. (Edit-driven rebuilds still fire: a new headOpId restales mixForOp.)
-      setMixForOp(headOpId ?? '0')
-      setMixBusy(false)
-    }
-  }, [audioOn, mixBusy, mixForOp, headOpId])
-
-  // Kick a mix render when 1× playback starts (or monitoring is toggled on) and
-  // the cached mix is stale for the current edit.
   useEffect(() => {
-    if (audioOn && rate === 1) void ensureMix()
-  }, [rate, audioOn, headOpId, ensureMix])
-
-  // Pre-warm the mix when an edit SETTLES, even while paused, so the FIRST play
-  // after a new clip/recording already has audio. The previous race produced
-  // "plays on the second replay, not the first" — the mix used to build only on play,
-  // so the first play raced ahead of the ffmpeg export.audio render and was
-  // silent; the 2nd play found the cached mix. Debounced 700ms so rapid edits
-  // don't hammer export.audio; the freshness + mixBusy guards in ensureMix make
-  // a redundant fire a no-op. preload="auto" on the <audio> then buffers it so
-  // the first transport play is immediate.
-  useEffect(() => {
-    if (!audioOn) return
-    if (mixForOp === (headOpId ?? '0')) return // already resolved for this edit (keyed on mixForOp, not mixUrl)
-    const t = setTimeout(() => { void ensureMix() }, 700)
-    return () => clearTimeout(t)
-  }, [audioOn, headOpId, mixForOp, ensureMix])
-
-  // On project switch, drop the monitor mix immediately. mixUrl points at the OLD
-  // project's scratch monitor_*.mp3, removed when that project closed → a
-  // console 404 on the stale file until the new mix renders.
-  // Imperatively abort the <audio> first (pause + remove src + load) so an
-  // in-flight fetch is cancelled cleanly rather than completing as a late 404,
-  // then clear state; the pre-warm above rebuilds the mix for the new project.
-  useEffect(() => {
-    const a = audioRef.current
-    if (a) {
-      try { a.pause(); a.removeAttribute('src'); a.load() } catch { /* element gone */ }
-    }
+    if (changedInEdit) setRate(0)
     lastAudioResyncAt.current = 0
-    setMixUrl(null)
-    setMixForOp(null)
-  }, [projectKey])
+  }, [mixProjectKey, changedInEdit])
 
   const syncAudioToClock = useCallback((a: HTMLAudioElement, snap: boolean, now = performance.now()) => {
     lastAudioSeekRevision.current = cfg.current.seekRevision
@@ -670,31 +608,32 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
-    if (audioOn && mixUrl && rate === 1) {
+    if (audioOn && usableMixUrl && rate === 1) {
       syncAudioToClock(a, true)
       void a.play().catch(() => {})
     } else {
       a.pause()
     }
-  }, [rate, mixUrl, audioOn, syncAudioToClock])
+  }, [rate, usableMixUrl, audioOn, syncAudioToClock])
 
   // Snap audio on explicit user seeks during 1× play and nudge real drift.
   useEffect(() => {
     const a = audioRef.current
-    if (!a || !audioOn || !mixUrl || rate !== 1 || a.readyState < 1) return
+    if (!a || !audioOn || !usableMixUrl || rate !== 1 || a.readyState < 1) return
     syncAudioToClock(a, seekRevision !== lastAudioSeekRevision.current)
-  }, [playheadMs, seekRevision, rate, audioOn, mixUrl, syncAudioToClock])
+  }, [playheadMs, seekRevision, rate, audioOn, usableMixUrl, syncAudioToClock])
 
   // --- transport actions ------------------------------------------------------
-  const playPause = useCallback(() => setRate((r) => (r === 0 ? 1 : 0)), [])
+  const playPause = useCallback(() => { if (!changedInEdit) setRate((r) => (r === 0 ? 1 : 0)) }, [changedInEdit])
   /** J/L shuttle ladder: repeat presses double the rate up to 4×. */
   const shuttle = useCallback((dir: -1 | 1) => {
+    if (changedInEdit) return
     setRate((r) => {
       const sameDir = Math.sign(r) === dir
       const mag = sameDir ? Math.min(4, Math.abs(r) * 2) : 1
       return (dir * mag) as Rate
     })
-  }, [])
+  }, [changedInEdit])
   const nudge = useCallback((frames: number) => {
     const c = cfg.current
     setRate(0)
@@ -775,24 +714,27 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   )
 
   const playing = rate !== 0
+  const baseKind = playing ? liveBaseVideo?.kind : liveBaseVideo && visibleBaseKind
+  const liveOnScreen = showVideo && (liveBaseVideo === null || visibleBaseKind !== null)
+  const waitingForBase = !playing && !!liveBaseVideo && !liveOnScreen && !exactOnScreen && !decodeProblem
   return (
     <section ref={rootRef} tabIndex={-1} className="panel pv-root" data-panel="preview" data-cut-panel="preview" data-cut-playing={playing ? 'true' : 'false'} data-cut-voiceover-playback={voiceoverPlayback ? `${voiceoverPlayback.requestId}:${voiceoverPlayback.bridgeEpoch}` : undefined} data-cut-fullscreen={isFullscreen ? 'true' : 'false'}
       data-cut-preview-mode={composed ? 'composed' : 'live'}
-      data-cut-preview-showing={exactOnScreen ? 'composed_frame' : showVideo ? 'live_preview' : posterSrc ? (composed ? 'composed_frame' : 'source_frame') : 'none'}
-      data-cut-preview-hidden={showVideo && !exactOnScreen ? hiddenLive.join(' ') : ''}
-      data-cut-preview-media={liveBaseVideo ? (liveBaseVideo.kind === 'proxy' ? 'proxy' : 'original') : ''}>
+      data-cut-preview-showing={exactOnScreen ? 'composed_frame' : liveOnScreen ? 'live_preview' : posterSrc ? (composed ? 'composed_frame' : 'source_frame') : 'none'}
+      data-cut-preview-hidden={liveOnScreen && !exactOnScreen ? hiddenLive.join(' ') : ''}
+      data-cut-preview-media={baseKind ? (baseKind === 'proxy' ? 'proxy' : 'original') : ''}>
       {/* Hidden timeline-audio element: the sole sound source — the preview
           <video>s are muted, so this plays the full mix synced to the playhead. */}
       <audio
         ref={releasedAudioRef}
-        src={mixUrl ?? undefined}
+        src={mediaMixSrc}
         preload="auto"
         data-cut-timeline-audio
         style={{ display: 'none' }}
         onPlay={setupMeter}
         onLoadedMetadata={() => {
           const a = audioRef.current
-          if (a && audioOn && cfg.current.rate === 1) {
+          if (a && audioOn && !changedInEdit && cfg.current.rate === 1) {
             syncAudioToClock(a, true)
             void a.play().catch(() => {})
           }
@@ -835,14 +777,15 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
           </div>
         )}
         {decodeProblem && showVideo && <PreviewDecodeNotice problem={decodeProblem} />}
-        {baseOffline ? (
-          <PreviewOfflineStage stageRef={stageRef} stageBox={stageBox} asset={baseOffline}
-            relinking={relinkingAssetId === baseOffline.id} onRelink={relinkAsset} />
-        ) : showVideo || posterSrc ? (
+        {unavailableOnStage ? (
+          <PreviewOfflineStage stageRef={stageRef} stageBox={stageBox} asset={unavailableOnStage}
+            relinking={relinkingAssetId === unavailableOnStage.id} onRelink={relinkAsset} onUseNew={acceptChangedAsset} />
+        ) : showVideo || posterSrc || offlineOverlays.length > 0 ? (
           // Composite STAGE: an explicit letterboxed box at the project aspect.
           // Overlays + captions position in normalized stage coords so PiP /
           // vertical-shorts geometry lands exactly in the live composite.
           <div
+            key={stageScope}
             ref={stageRef}
             className="pv-stage"
             data-cut-stage
@@ -857,6 +800,8 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                 {/* Base track: on-screen element + the next clip parked behind it. */}
                 <BaseVideoDeck
                   deck={deck}
+                  pausedAtMs={rate === 0 ? liveBaseVideo?.srcMs : undefined}
+                  onVisibleBaseKind={setVisibleBaseKind}
                   upcomingKey={upcoming ? playbackVideoKey(upcoming) : null}
                   frontRef={videoRef}
                   frameMs={frameMs}
@@ -881,15 +826,24 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
                   />
                 ))}
                 <PreviewOfflineOverlays entries={offlineOverlays}
-                  relinkingAssetId={relinkingAssetId} onRelink={relinkAsset} />
+                  relinkingAssetId={relinkingAssetId} onRelink={relinkAsset} onUseNew={acceptChangedAsset} />
                 {/* Live caption text. */}
                 {captions.map((c) => (
                   <CaptionText key={c.id} cap={c} projectHeight={projectHeight} />
                 ))}
                 {/* Exact composed frame over the paused live preview. */}
                 <ComposedFrameOverlay enabled={composedOnTop} playheadMs={playheadMs} headOpId={headOpId}
+                  holdUntilLive={rate === 0 && !!liveBaseVideo && !visibleBaseKind}
                   durationMs={durationMs} frameMs={frameMs} toolRevision={posterToolRevision} onShownChange={setComposedShown} />
+                {waitingForBase && (
+                  <div className="pv-chip pv-chip--loading" role="status" data-cut-preview-loading>
+                    Loading preview frame…
+                  </div>
+                )}
               </>
+            ) : offlineOverlays.length > 0 ? (
+              <PreviewOfflineOverlays entries={offlineOverlays}
+                relinkingAssetId={relinkingAssetId} onRelink={relinkAsset} onUseNew={acceptChangedAsset} />
             ) : (
               <>
               <PreviewPoster
@@ -1035,10 +989,13 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
         snapNote={snapNote}
         snapBusy={snapBusy}
         hasProject={!!project}
+        changedMedia={changedInEdit}
         exactBusy={exactBusy}
         hasSection={hasSection}
         audioOn={audioOn}
         mixBusy={mixBusy}
+        mixPending={mixPending}
+        mixProblem={mixProblem}
         meterAnalyser={meterAnalyser}
         composed={composed}
         video={video}

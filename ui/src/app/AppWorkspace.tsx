@@ -60,6 +60,7 @@ interface AppWorkspaceProps {
   onCollapseComments: () => void
   onReopenProject: () => void
   onLibraryAddedToProject: () => void
+  onSequenceChanged: () => void | Promise<void>
   onRecordClipAdded: () => void
   onOpenOutputSettings: () => void
   /** App-shell guard state reported by the mounted focused recorder. */
@@ -106,6 +107,7 @@ export default function AppWorkspace({
   onCollapseComments,
   onReopenProject,
   onLibraryAddedToProject,
+  onSequenceChanged,
   onRecordClipAdded,
   onOpenOutputSettings,
   onRecordWorkspaceAdmission,
@@ -190,6 +192,7 @@ export default function AppWorkspace({
                   onGenerateTab={onGenerateTab}
                   onReopenProject={onReopenProject}
                   onProjectChanged={onLibraryAddedToProject}
+                  onSequenceChanged={onSequenceChanged}
                   sourceNavigation={sourceNavigation?.destination === 'project' ? sourceNavigation : null}
                   onCollapse={() => setLayout((l) => ({ ...l, leftCollapsed: true }))}
                   stockImportCoordinator={stockImportCoordinator}

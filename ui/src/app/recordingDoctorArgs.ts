@@ -13,7 +13,7 @@ export function recordingDoctorArgs(target: RecordingDoctorTarget): {
   const args: { fps: number; monitor?: number; monitor_id?: string; window?: string } = { fps: target.fps }
   if (target.sourceKind === 'window') {
     if (target.windowId) args.window = target.windowId
-  } else {
+  } else if (target.sourceKind === 'display') {
     if (target.monitor !== null) args.monitor = target.monitor
     if (target.monitorId) args.monitor_id = target.monitorId
   }

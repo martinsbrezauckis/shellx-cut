@@ -88,7 +88,7 @@
       {
         "id": "silent_output",
         "name": "Sound",
-        "when": "before_export",
+        "when": "finished_file",
         "mode": "automatic",
         "state": "error",
         "reason_code": "check_failed",

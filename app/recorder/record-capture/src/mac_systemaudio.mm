@@ -11,7 +11,7 @@
 //
 // Exposed to the Rust recorder (macos.rs) via a tiny C ABI:
 //   void*  sxc_sysaudio_start(void)                          -> opaque ctx (NULL on failure)
-//   int    sxc_sysaudio_stop(ctx, &samples,&n,&channels,&rate) -> 0 ok; mallocs interleaved f32
+//   int    sxc_sysaudio_stop(ctx, &samples,&n,&channels,&rate,&first) -> 0 ok; mallocs interleaved f32
 //   int    sxc_sysaudio_copy_new(ctx, &samples,&n,&channels,&rate,&first) -> 0 ok; mallocs the samples
 //          that arrived since the previous call (a crash-safe copy is written while recording)
 //   void   sxc_sysaudio_free(samples)
@@ -21,6 +21,7 @@
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h> // AudioHardwareCreate/DestroyProcessTap
 #import <CoreAudio/CATapDescription.h>
+#include <algorithm>
 #include <vector>
 #include <mutex>
 #include <cstring>
@@ -30,6 +31,9 @@
 #include <limits>
 
 namespace {
+
+using PauseRead = size_t (*)(const void*, uint64_t, size_t, uint32_t, uint64_t, uint64_t*, size_t*);
+constexpr int kTeardownFailed = -5; // Shared with macos_system_tap.rs.
 
 struct TapCtx {
     AudioObjectID tapID = kAudioObjectUnknown;
@@ -41,7 +45,15 @@ struct TapCtx {
     double rate = 48000.0;
     std::chrono::steady_clock::time_point started;
     uint64_t first_packet_ms = std::numeric_limits<uint64_t>::max();
+    PauseRead pause_read = nullptr;
+    void (*pause_end)(const void*) = nullptr;
+    const void* pause_context = nullptr; // Rust retains this until IOProc retirement is confirmed.
+    bool abandoned = false; // Protected by mtx, like samples.
+    bool maintenance_failed = false; // The mid-take close could not retire its IOProc.
     size_t copied = 0; // samples already handed out by sxc_sysaudio_copy_new
+    decltype(&AudioDeviceStop) stop_device = AudioDeviceStop;
+    decltype(&AudioDeviceDestroyIOProcID) destroy_ioproc = AudioDeviceDestroyIOProcID;
+    decltype(&AudioHardwareDestroyAggregateDevice) destroy_aggregate = AudioHardwareDestroyAggregateDevice;
 };
 
 // IOProc: drains the tap's audio into the accumulator. Runs on a Core Audio thread; the
@@ -50,40 +62,69 @@ OSStatus tap_ioproc(AudioObjectID inDevice, const AudioTimeStamp* inNow,
                     const AudioBufferList* inInputData, const AudioTimeStamp* inInputTime,
                     AudioBufferList* outOutputData, const AudioTimeStamp* inOutputTime,
                     void* inClientData) {
-    (void)inDevice; (void)inNow; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+    (void)inDevice; (void)inNow; (void)outOutputData; (void)inOutputTime;
     TapCtx* c = static_cast<TapCtx*>(inClientData);
     if (!c || !inInputData || inInputData->mNumberBuffers == 0) return noErr;
     std::lock_guard<std::mutex> lk(c->mtx);
-    const AudioBufferList* bl = inInputData;
-    if (bl->mNumberBuffers >= 2 && bl->mBuffers[0].mNumberChannels == 1) {
-        // Planar (one mono buffer per channel) — interleave L/R.
-        const float* L = static_cast<const float*>(bl->mBuffers[0].mData);
-        const float* R = static_cast<const float*>(bl->mBuffers[1].mData);
-        if (L && R) {
-            size_t frames = bl->mBuffers[0].mDataByteSize / sizeof(float);
-            if (frames && c->first_packet_ms == std::numeric_limits<uint64_t>::max()) {
-                c->first_packet_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - c->started).count());
-            }
-            c->channels = 2;
-            c->samples.reserve(c->samples.size() + frames * 2);
-            for (size_t f = 0; f < frames; f++) { c->samples.push_back(L[f]); c->samples.push_back(R[f]); }
+    if (c->abandoned) return noErr;
+    const AudioBuffer* input = inInputData->mBuffers;
+    const bool planar = inInputData->mNumberBuffers >= 2 && input[0].mNumberChannels == 1;
+    const uint32_t channels = planar ? 2 : input[0].mNumberChannels;
+    if (!channels || !input[0].mData || (planar && !input[1].mData)) return noErr;
+    const size_t frame_bytes = sizeof(float) * (planar ? 1 : channels);
+    const size_t bytes = planar
+        ? std::min(input[0].mDataByteSize, input[1].mDataByteSize)
+        : input[0].mDataByteSize;
+    const size_t frames = bytes / frame_bytes;
+    if (!frames) return noErr;
+
+    size_t skip = 0, gap = 0;
+    const uint64_t missing = std::numeric_limits<uint64_t>::max();
+    if (c->pause_read) {
+        const uint64_t stamp = inInputTime && (inInputTime->mFlags & kAudioTimeStampHostTimeValid)
+            ? AudioConvertHostTimeToNanos(inInputTime->mHostTime)
+            : missing;
+        skip = c->pause_read(c->pause_context, stamp, frames, static_cast<uint32_t>(c->rate),
+                            c->samples.size() / channels, &c->first_packet_ms, &gap);
+    }
+    struct EndPacket {
+        TapCtx* context;
+        ~EndPacket() { if (context->pause_end) context->pause_end(context->pause_context); }
+    } end_packet{c};
+    if (skip >= frames) return noErr;
+    if (c->first_packet_ms == missing) {
+        c->first_packet_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - c->started).count());
+    }
+    c->channels = channels;
+    c->samples.insert(c->samples.end(), gap * channels, 0.0f);
+    const float* left = static_cast<const float*>(input[0].mData);
+    if (planar) {
+        const float* right = static_cast<const float*>(input[1].mData);
+        c->samples.reserve(c->samples.size() + (frames - skip) * channels);
+        for (size_t frame = skip; frame < frames; frame++) {
+            c->samples.push_back(left[frame]);
+            c->samples.push_back(right[frame]);
         }
     } else {
-        // Single buffer — already interleaved (mNumberChannels wide) or true mono.
-        const AudioBuffer* b = &bl->mBuffers[0];
-        if (b->mData) {
-            if (b->mNumberChannels) c->channels = b->mNumberChannels;
-            const float* d = static_cast<const float*>(b->mData);
-            size_t n = b->mDataByteSize / sizeof(float);
-            if (n && c->first_packet_ms == std::numeric_limits<uint64_t>::max()) {
-                c->first_packet_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - c->started).count());
-            }
-            c->samples.insert(c->samples.end(), d, d + n);
-        }
+        c->samples.insert(c->samples.end(), left + skip * channels, left + frames * channels);
     }
     return noErr;
+}
+
+bool retire_ioproc(TapCtx* c, bool keep_prefix = false) {
+    const OSStatus stopped = c->stop_device(c->aggID, c->procID);
+    const OSStatus removed = c->destroy_ioproc(c->aggID, c->procID);
+    if (stopped == noErr && removed == noErr) return true;
+
+    // A callback may still hold this address. Keep the context and seal it.
+    // A mid-take close retains the verified prefix for the final file.
+    {
+        std::lock_guard<std::mutex> lk(c->mtx);
+        c->abandoned = true;
+        if (!keep_prefix) std::vector<float>().swap(c->samples);
+    }
+    return false;
 }
 
 // UID (CFString, caller releases) of the default system OUTPUT device — the aggregate
@@ -130,11 +171,8 @@ bool attach_tap_to_aggregate(AudioObjectID tapID, AudioObjectID aggID) {
 
 } // namespace
 
-extern "C" void* sxc_sysaudio_start(void) {
+bool start_device(TapCtx* c, bool* retirement_failed) {
     @autoreleasepool {
-        TapCtx* c = new TapCtx();
-        c->started = std::chrono::steady_clock::now();
-
         // 1) Stereo GLOBAL tap excluding NO processes = capture ALL system audio. Don't mute
         //    the output (the user still hears the audio while it's tapped).
         CATapDescription* desc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
@@ -144,7 +182,7 @@ extern "C" void* sxc_sysaudio_start(void) {
 
         AudioObjectID tapID = kAudioObjectUnknown;
         OSStatus st = AudioHardwareCreateProcessTap(desc, &tapID);
-        if (st != noErr || tapID == kAudioObjectUnknown) { delete c; return NULL; }
+        if (st != noErr || tapID == kAudioObjectUnknown) { return false; }
         c->tapID = tapID;
 
         // 2) Tap stream format (rate/channels) — best-effort; keep the 48 kHz stereo default.
@@ -152,9 +190,30 @@ extern "C" void* sxc_sysaudio_start(void) {
         UInt32 fsz = sizeof(asbd);
         AudioObjectPropertyAddress fmt = { kAudioTapPropertyFormat,
                                            kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-        if (AudioObjectGetPropertyData(tapID, &fmt, 0, NULL, &fsz, &asbd) == noErr && asbd.mSampleRate > 0) {
-            c->rate = asbd.mSampleRate;
-            if (asbd.mChannelsPerFrame > 0) c->channels = asbd.mChannelsPerFrame;
+        double next_rate = c->rate;
+        uint32_t next_channels = c->channels;
+        const bool got_format = AudioObjectGetPropertyData(tapID, &fmt, 0, NULL, &fsz, &asbd) == noErr;
+        if (got_format && asbd.mSampleRate > 0) {
+            next_rate = asbd.mSampleRate;
+            if (asbd.mChannelsPerFrame > 0) next_channels = asbd.mChannelsPerFrame;
+        }
+        // One WAV has one format. A replacement tap that differs cannot be
+        // appended to PCM already captured in this take.
+        const bool known_format = got_format && asbd.mSampleRate > 0 && asbd.mChannelsPerFrame > 0;
+        bool keep_prefix, same_format;
+        {
+            std::lock_guard<std::mutex> lk(c->mtx);
+            keep_prefix = !c->samples.empty();
+            same_format = !keep_prefix || (known_format && next_rate == c->rate && next_channels == c->channels);
+            if (same_format) {
+                c->rate = next_rate;
+                c->channels = next_channels;
+            }
+        }
+        if (!same_format) {
+            AudioHardwareDestroyProcessTap(tapID);
+            c->tapID = kAudioObjectUnknown;
+            return false;
         }
 
         // 3) Private aggregate device that contains the tap (the only way to read a tap's audio).
@@ -181,33 +240,88 @@ extern "C" void* sxc_sysaudio_start(void) {
         if (outUID) CFRelease(outUID);
         if (st != noErr || aggID == kAudioObjectUnknown) {
             AudioHardwareDestroyProcessTap(tapID);
-            delete c; return NULL;
+            c->tapID = kAudioObjectUnknown;
+            return false;
         }
         c->aggID = aggID;
 
         if (!attach_tap_to_aggregate(tapID, aggID)) {
             AudioHardwareDestroyAggregateDevice(aggID);
             AudioHardwareDestroyProcessTap(tapID);
-            delete c; return NULL;
+            c->procID = nullptr;
+            c->aggID = kAudioObjectUnknown;
+            c->tapID = kAudioObjectUnknown;
+            return false;
         }
 
         // 4) IOProc + start. The aggregate auto-starts the tap (TapAutoStart) and the IOProc
         //    receives the tap's audio in its input buffer list.
         st = AudioDeviceCreateIOProcID(aggID, tap_ioproc, c, &c->procID);
-        if (st != noErr || !c->procID) {
+        if (st != noErr || !c->procID || AudioDeviceStart(aggID, c->procID) != noErr) {
+            if (c->procID && !retire_ioproc(c, keep_prefix)) {
+                c->maintenance_failed = keep_prefix;
+                *retirement_failed = true;
+                return false;
+            }
             AudioHardwareDestroyAggregateDevice(aggID);
             AudioHardwareDestroyProcessTap(tapID);
-            delete c; return NULL;
+            c->procID = nullptr;
+            c->aggID = kAudioObjectUnknown;
+            c->tapID = kAudioObjectUnknown;
+            return false;
         }
-        st = AudioDeviceStart(aggID, c->procID);
-        if (st != noErr) {
-            AudioDeviceDestroyIOProcID(aggID, c->procID);
-            AudioHardwareDestroyAggregateDevice(aggID);
-            AudioHardwareDestroyProcessTap(tapID);
-            delete c; return NULL;
-        }
-        return c;
+        return true;
     }
+}
+
+extern "C" void* sxc_sysaudio_start_gated(PauseRead pause_read, void (*pause_end)(const void*),
+                                           const void* pause_context, bool* retirement_failed) {
+    *retirement_failed = false;
+    TapCtx* c = new TapCtx();
+    c->pause_read = pause_read;
+    c->pause_end = pause_end;
+    c->pause_context = pause_context;
+    c->started = std::chrono::steady_clock::now();
+    if (!start_device(c, retirement_failed)) {
+        if (!*retirement_failed) delete c;
+        return NULL;
+    }
+    return c;
+}
+
+// The sound worker keeps this source sealed until a new IOProc is running.
+// Retained PCM and the spool cursor stay on this context for the whole take.
+extern "C" int sxc_sysaudio_retire(void* h) {
+    if (!h) return -1;
+    TapCtx* c = static_cast<TapCtx*>(h);
+    if (c->procID && !retire_ioproc(c, true)) {
+        c->maintenance_failed = true;
+        return kTeardownFailed;
+    }
+    c->procID = nullptr;
+    if (c->aggID != kAudioObjectUnknown) {
+        if (c->destroy_aggregate(c->aggID) != noErr) return -1;
+        c->aggID = kAudioObjectUnknown;
+    }
+    if (c->tapID != kAudioObjectUnknown) {
+        if (AudioHardwareDestroyProcessTap(c->tapID) != noErr) return -1;
+        c->tapID = kAudioObjectUnknown;
+    }
+    return 0;
+}
+
+extern "C" int sxc_sysaudio_reopen(void* h) {
+    if (!h) return -1;
+    TapCtx* c = static_cast<TapCtx*>(h);
+    if (c->abandoned || c->procID || c->aggID != kAudioObjectUnknown) return -1;
+    bool retirement_failed = false;
+    if (!start_device(c, &retirement_failed)) return retirement_failed ? kTeardownFailed : -1;
+    return 0;
+}
+
+extern "C" void* sxc_sysaudio_start(void) {
+    bool retirement_failed;
+    return sxc_sysaudio_start_gated(nullptr, nullptr, nullptr, &retirement_failed);
 }
 
 extern "C" int sxc_sysaudio_stop(void* h, float** out_samples, uint64_t* out_count,
@@ -219,11 +333,28 @@ extern "C" int sxc_sysaudio_stop(void* h, float** out_samples, uint64_t* out_cou
     if (out_first_packet_ms) *out_first_packet_ms = std::numeric_limits<uint64_t>::max();
     if (!h) return -1;
     TapCtx* c = static_cast<TapCtx*>(h);
-    if (c->aggID != kAudioObjectUnknown && c->procID) {
-        AudioDeviceStop(c->aggID, c->procID);
-        AudioDeviceDestroyIOProcID(c->aggID, c->procID);
+    if (c->procID && !retire_ioproc(c, c->maintenance_failed)) {
+        // A failed mid-take retirement has already sealed this context. Keep
+        // it alive for the borrowed callback, but hand the earlier PCM to Cut.
+        if (c->maintenance_failed) {
+            std::lock_guard<std::mutex> lk(c->mtx);
+            const size_t n = c->samples.size();
+            if (out_samples && out_count && out_channels && out_rate && n && n <= SIZE_MAX / sizeof(float)) {
+                float* prefix = static_cast<float*>(std::malloc(n * sizeof(float)));
+                if (prefix) {
+                    std::memcpy(prefix, c->samples.data(), n * sizeof(float));
+                    *out_samples = prefix;
+                    *out_count = static_cast<uint64_t>(n);
+                    *out_channels = c->channels;
+                    *out_rate = c->rate;
+                    if (out_first_packet_ms) *out_first_packet_ms = c->first_packet_ms;
+                }
+            }
+            std::vector<float>().swap(c->samples);
+        }
+        return kTeardownFailed;
     }
-    if (c->aggID != kAudioObjectUnknown) AudioHardwareDestroyAggregateDevice(c->aggID);
+    if (c->aggID != kAudioObjectUnknown) c->destroy_aggregate(c->aggID);
     if (c->tapID != kAudioObjectUnknown) AudioHardwareDestroyProcessTap(c->tapID);
 
     std::vector<float> samples;
@@ -289,3 +420,72 @@ extern "C" int sxc_sysaudio_copy_new(void* h, float** out_samples, uint64_t* out
 }
 
 extern "C" void sxc_sysaudio_free(float* p) { if (p) std::free(p); }
+
+// These hidden entry points are callable only inside the linked process. The
+// stop test overrides calls only on its synthetic context. Real taps always
+// use the system defaults, and neither test entry point opens a device.
+namespace {
+thread_local OSStatus test_stop_status = noErr;
+thread_local OSStatus test_destroy_status = noErr;
+}
+
+extern "C" __attribute__((visibility("hidden")))
+int sxc_test_sysaudio_stop_status(OSStatus stop, OSStatus destroy) {
+    auto* c = new TapCtx();
+    c->aggID = 1;
+    c->procID = tap_ioproc;
+    test_stop_status = stop;
+    test_destroy_status = destroy;
+    c->stop_device = [](AudioDeviceID, AudioDeviceIOProcID) { return test_stop_status; };
+    c->destroy_ioproc = [](AudioDeviceID, AudioDeviceIOProcID) { return test_destroy_status; };
+    c->destroy_aggregate = [](AudioObjectID) -> OSStatus { return noErr; };
+    const int status = sxc_sysaudio_stop(c, nullptr, nullptr, nullptr, nullptr, nullptr);
+    // An unconfirmed retirement retains the real callback context. This
+    // synthetic context has no running callback and can be freed immediately.
+    if (status == kTeardownFailed) delete c;
+    return status;
+}
+
+extern "C" __attribute__((visibility("hidden")))
+int sxc_test_sysaudio_failed_maintenance_prefix(float* output, uint64_t* count,
+                                                uint64_t* first_ms, int* final_status) {
+    auto* c = new TapCtx();
+    c->aggID = 1;
+    c->procID = tap_ioproc;
+    c->stop_device = [](AudioDeviceID, AudioDeviceIOProcID) -> OSStatus { return -1; };
+    c->destroy_ioproc = [](AudioDeviceID, AudioDeviceIOProcID) -> OSStatus { return -1; };
+    c->first_packet_ms = 12;
+    c->samples = {0.25f, -0.5f};
+    const int retired = sxc_sysaudio_retire(c);
+    float* samples = nullptr;
+    uint32_t channels = 0;
+    double rate = 0;
+    *final_status = sxc_sysaudio_stop(c, &samples, count, &channels, &rate, first_ms);
+    if (samples && *count == 2) std::copy(samples, samples + *count, output);
+    sxc_sysaudio_free(samples);
+    if (*final_status == kTeardownFailed) delete c;
+    return retired;
+}
+
+extern "C" __attribute__((visibility("hidden")))
+size_t sxc_test_sysaudio_packet(PauseRead paused, void (*end)(const void*), const void* gate,
+                                          const float* input, size_t count,
+                                          bool planar, uint64_t age_ns, float* output) {
+    TapCtx c;
+    c.pause_read = paused;
+    c.pause_context = gate;
+    c.pause_end = end;
+    c.started = std::chrono::steady_clock::now();
+    struct StereoBuffers { UInt32 count; AudioBuffer buffers[2]; } data;
+    data.count = planar ? 2 : 1;
+    data.buffers[0] = {planar ? 1u : 2u, static_cast<UInt32>(count * sizeof(float)), const_cast<float*>(input)};
+    data.buffers[1] = {1, static_cast<UInt32>(count * sizeof(float)), const_cast<float*>(input)};
+    AudioTimeStamp stamp{};
+    if (age_ns != UINT64_MAX) {
+        stamp.mFlags = kAudioTimeStampHostTimeValid;
+        stamp.mHostTime = AudioGetCurrentHostTime() - AudioConvertNanosToHostTime(age_ns);
+    }
+    tap_ioproc(0, nullptr, reinterpret_cast<AudioBufferList*>(&data), &stamp, nullptr, nullptr, &c);
+    std::copy(c.samples.begin(), c.samples.end(), output);
+    return c.samples.size();
+}

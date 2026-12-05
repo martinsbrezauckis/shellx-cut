@@ -2,5 +2,5 @@
 # public feature surface; runtime grants it only to the selected engine origin.
 [[permission]]
 identifier = "allow-macos-region-foreground"
-description = "Allows the selected local ShellX Cut engine UI to request one foreground-owned macOS Region picker admission."
-commands.allow = ["start_macos_region_capture"]
+description = "Allows the selected local ShellX Cut engine UI to request one foreground-owned macOS Region selection without starting capture."
+commands.allow = ["choose_region_selection", "adjust_region_selection", "cancel_region_selection"]

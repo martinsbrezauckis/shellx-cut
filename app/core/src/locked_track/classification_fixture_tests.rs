@@ -11,6 +11,7 @@ fn fixture() -> Project {
         .record_import(
             None,
             Asset {
+                full_file_digest: None,
                 path: "/testdata/clip.mp4".into(),
                 hash: "sha256:test".into(),
                 probe: Some(json!({"duration_ms":10000,"width":1920,"height":1080})),
@@ -77,7 +78,7 @@ fn cases(name: &str, class: &str, project: &Project) -> Vec<(Value, &'static str
     let ripple = class == "GUARDED-RIPPLE";
     let one = match name {
         "edit.split" => (json!({"track":"v1","at_ms":5000}), "v1"),
-        "edit.ripple_delete" => (json!({"range_ms":[1000,2000]}), "v1"),
+        "edit.ripple_delete" => (json!({"range_ms":[500,2000]}), "v1"),
         "edit.trim" => (json!({"clip":"c1","src_in_ms":100}), "v1"),
         "edit.speed" => (json!({"clip":"c1","factor":1.5}), "v1"),
         "edit.speed_ramp" => (json!({"clip":"c1","points":[]}), "v1"),
@@ -207,7 +208,7 @@ fn public_required_fields(name: &str, args: &Value, schema: &Value) {
 }
 
 #[test]
-fn every_live_guarded_verb_refuses_a_locked_project() {
+fn every_live_guarded_verb_preserves_locked_tracks() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let schema: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("schema/verbs.json")).unwrap())
@@ -233,7 +234,30 @@ fn every_live_guarded_verb_refuses_a_locked_project() {
             let mut project = base.clone();
             project.track_mut(target).unwrap().locked = true;
             let before = serde_json::to_vec(&project).unwrap();
-            let error = match apply_edit_verb(&mut project, name, &args) {
+            let skips_locked_sibling = name == "edit._ripple_open_gap"
+                || (name == "edit.ripple_delete" && args["track"].is_null())
+                || args["ripple"].as_bool() == Some(true);
+            let result = apply_edit_verb(&mut project, name, &args);
+            if skips_locked_sibling {
+                let effects =
+                    result.unwrap_or_else(|error| panic!("{name}: ripple failed: {error}"));
+                let mut expected = base.track(target).unwrap().clone();
+                expected.locked = true;
+                assert_eq!(
+                    project.track(target),
+                    Some(&expected),
+                    "{name}: changed locked track"
+                );
+                assert!(
+                    effects
+                        .iter()
+                        .any(|effect| effect.detail.get("locked_tracks_unchanged")
+                            == Some(&json!([target]))),
+                    "{name}: locked track was not named"
+                );
+                continue;
+            }
+            let error = match result {
                 Err(error) => error,
                 Ok(_) => panic!("{name}: edit changed locked track {target}"),
             };

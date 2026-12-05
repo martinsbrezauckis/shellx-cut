@@ -61,11 +61,9 @@ impl NativeInputListener for FakeNative {
 
 fn test_listener(native: FakeNative) -> InputListener<FakeNative> {
     InputListener {
-        state: Arc::new(Mutex::new(InputState {
-            accepting: true,
-            input: Input::default(),
-        })),
-        native: Some(native),
+        state: Arc::new(Mutex::new(InputState::new())),
+        native: Some(SharedNative::new(native)),
+        clock: InputClock::Immediate(Instant::now()),
     }
 }
 
@@ -76,8 +74,8 @@ fn seal_closes_gate_before_stop_and_observed_exit() {
     native.calls = calls.clone();
     let listener = test_listener(native);
     let state = listener.state.clone();
-    assert!(append_if_accepting(&state, |input| {
-        input.cursor.push(CursorSample {
+    assert!(append_if_accepting(&state, |state| {
+        state.input.cursor.push(CursorSample {
             t_ms: 4,
             x: 1.0,
             y: 2.0,
@@ -237,11 +235,9 @@ fn dropping_unsealed_listener_is_non_blocking_and_retires_it() {
 #[test]
 fn unavailable_listener_seals_an_empty_input_sidecar() {
     let listener = InputListener::<FakeNative> {
-        state: Arc::new(Mutex::new(InputState {
-            accepting: true,
-            input: Input::default(),
-        })),
+        state: Arc::new(Mutex::new(InputState::new())),
         native: None,
+        clock: InputClock::Immediate(Instant::now()),
     };
     let observation = listener.startup_observation(true);
     assert_eq!(observation.state, crate::InputHookStartupState::Unavailable);

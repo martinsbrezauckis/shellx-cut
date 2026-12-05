@@ -161,6 +161,11 @@ impl OpRecord {
     /// names an unknown verb fails closed: core must never turn a future or
     /// malformed record into an implicit timeline mutation.
     pub fn mutation_class(&self) -> Result<crate::MutationClass, CutError> {
+        // A background media check writes this internal journal effect. It is
+        // never a dispatchable verb, so it has no public schema entry.
+        if self.verb == "media.full_file_digest" {
+            return Ok(crate::MutationClass::AssetMetadata);
+        }
         crate::contract_for_verb(&self.verb)
             .map(|contract| contract.mutation_class)
             .ok_or_else(|| {
@@ -272,19 +277,22 @@ impl OpLog {
         }
         let revision = revision_for_next_sequence(index.next_seq);
         index.requests.validate_append(op, revision.as_deref())?;
-        let mut f = crate::journal::open_plain_journal(&self.path, true, true, None)?;
+        let append_error = |error: CutError| error.with_journal_op_id(|| op.op_id.clone());
+        let mut f = crate::journal::open_plain_journal(&self.path, true, true, None)
+            .map_err(append_error)?;
         if f.metadata()?.len() != current_len {
             return Err(CutError::new(
                 crate::error::codes::CONFLICT,
                 "Project history changed before the edit was saved",
-                format!("the file at {} changed size", self.path.display()),
+                "The project history file changed size",
             )
             .with_suggested_action(
                 "Close other copies of this project, reopen it, and retry the change.",
             ));
         }
-        f.write_all(&line)?;
-        f.sync_data()?;
+        f.write_all(&line)
+            .and_then(|_| f.sync_data())
+            .map_err(|error| append_error(error.into()))?;
         // Post-sync index updates are infallible; identity degradation is status, never Err.
         index.next_seq += 1;
         index.record_durable_append(op.clone(), &encoded);

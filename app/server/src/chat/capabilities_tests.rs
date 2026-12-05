@@ -1,21 +1,20 @@
 use super::*;
 
 #[test]
-fn restricted_mcp_marker_requires_the_agent_chat_actor() {
-    let marker = Some(RESTRICTED_MCP_MARKER_VALUE);
+fn any_chat_launch_hint_requires_the_private_mcp_route() {
+    assert!(!restricted_mcp_environment(false, None, false));
+    assert!(restricted_mcp_environment(true, None, false));
+    assert!(restricted_mcp_environment(false, None, true));
     assert!(restricted_mcp_environment(
-        marker,
-        Some("agent:turn-7:agent.chat")
+        false,
+        Some("agent:turn-7:agent.chat"),
+        false,
     ));
+    assert!(restricted_mcp_environment(true, Some("human:forged"), true));
     assert!(!restricted_mcp_environment(
-        None,
-        Some("agent:turn-7:agent.chat")
-    ));
-    assert!(!restricted_mcp_environment(marker, None));
-    assert!(!restricted_mcp_environment(marker, Some("human:turn-7")));
-    assert!(!restricted_mcp_environment(
-        marker,
-        Some("agent:turn-7:judge")
+        false,
+        Some("agent:turn-7:judge"),
+        false,
     ));
 }
 

@@ -7,14 +7,10 @@ import { Disclosure } from '../../ds/containers'
 import { nextRowIndex } from '../../ds/containers/List'
 import { Dialog } from '../../ds/overlays'
 import { Loading } from '../../ds/feedback'
-import { releaseMediaElement } from '../../lib/mediaElementRelease'
 import GenerationTake from './GenerationTake'
 import { Hint } from '../../components/Hint'
-
-const releaseVideoRef = (node: HTMLVideoElement | null) => {
-  if (!node) return
-  return () => releaseMediaElement(node)
-}
+import { MediaImage } from '../../lib/MediaImage'
+import { MediaVideo } from '../../lib/MediaVideo'
 
 export const MAX_REFERENCES = 4
 
@@ -337,9 +333,9 @@ export default function GenerationHistory({
             <article className="gen-compare__take" key={item.asset_id} data-cut-generated-compare-take={item.asset_id}>
               <div className="gen-compare__media">
                 {item.kind === 'video' ? (
-                  <video ref={releaseVideoRef} src={sourceUrl(item.asset_id)} controls muted preload="metadata" aria-label="Generated video take" />
+                  <MediaVideo src={sourceUrl(item.asset_id)} controls muted preload="metadata" aria-label="Generated video take" />
                 ) : (
-                  <img src={sourceUrl(item.asset_id)} alt="" />
+                  <MediaImage src={sourceUrl(item.asset_id)} alt="" />
                 )}
               </div>
               <div className="gen-compare__details">

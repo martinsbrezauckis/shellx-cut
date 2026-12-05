@@ -20,6 +20,7 @@ pub(super) async fn linked_source(state: &AppState, clip: &str) -> Result<Linked
     let (link, generation, project_dir) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let (link, generation) =
             current_motion_link_from_ops(store.log.read_all()?.as_slice(), &store.project, clip)?;
         (link, generation, store.dir.clone())
@@ -110,6 +111,7 @@ pub(super) async fn attach_candidate(
     let op = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         if store.dir != source.project_dir {
             return Err(CutError::new(
                 error_codes::CONFLICT,

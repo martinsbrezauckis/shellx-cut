@@ -18,6 +18,18 @@ fn initialize_advertises_resources_and_summary_instructions() {
     assert!(reply["result"]["instructions"]
         .as_str()
         .is_some_and(|text| text.contains("shellx-cut://verbs")));
+    assert!(reply["result"]["instructions"]
+        .as_str()
+        .is_some_and(|text| text.contains("ui.open")
+            && text.contains("ui.highlight")
+            && text.contains("ui.select")));
+
+    let restricted = handle_sync_method(&state, McpMode::Proxy, &msg, true)
+        .expect("restricted initialize returns a JSON-RPC reply");
+    assert!(!restricted["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("ui.highlight"));
 }
 
 #[test]

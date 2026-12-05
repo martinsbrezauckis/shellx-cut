@@ -152,6 +152,7 @@ fn ramp_render_uses_the_same_frame_and_sample_timebase_as_its_edl() {
         project.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: source.display().to_string(),
                 hash: "sha256:test".into(),
                 probe: None,
@@ -211,6 +212,7 @@ fn format_regrid_reopens_and_renders_on_the_new_frame_grid() {
         .record_import(
             Some("a1".into()),
             cut_core::Asset {
+                full_file_digest: None,
                 path: source.display().to_string(),
                 hash: "sha256:test".into(),
                 probe: None,

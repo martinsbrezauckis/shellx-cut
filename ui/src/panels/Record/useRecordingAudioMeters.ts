@@ -15,6 +15,7 @@ interface RecordingAudioMetersState {
   meters: ScreenRecordStatusResult['audio_meters'] | null
   sourceLifecycle: ScreenRecordStatusResult['source_lifecycle'] | null
   controllerPlacement: ScreenRecordStatusResult['controller_placement'] | null
+  cameraNotice: string | null
   statusError: string | null
   captureEndDetail: string | null
 }
@@ -23,6 +24,7 @@ export interface RecordingAudioMetersProjection {
   meters: ScreenRecordStatusResult['audio_meters'] | null
   sourceLifecycle: ScreenRecordStatusResult['source_lifecycle'] | null
   controllerPlacement: ScreenRecordStatusResult['controller_placement'] | null
+  cameraNotice: string | null
   statusError: string | null
   captureEndDetail: string | null
 }
@@ -32,6 +34,7 @@ const EMPTY_AUDIO_METERS: RecordingAudioMetersState = {
   meters: null,
   sourceLifecycle: null,
   controllerPlacement: null,
+  cameraNotice: null,
   statusError: null,
   captureEndDetail: null,
 }
@@ -40,6 +43,7 @@ const EMPTY_PROJECTION: RecordingAudioMetersProjection = {
   meters: null,
   sourceLifecycle: null,
   controllerPlacement: null,
+  cameraNotice: null,
   statusError: null,
   captureEndDetail: null,
 }
@@ -66,8 +70,16 @@ export function useRecordingAudioMeters(captureId: string | null, active: boolea
       timer = null
     }
     const stillCurrent = () => pollGuard.current.isCurrent(token)
-    const reset = (next: Omit<RecordingAudioMetersState, 'captureId'>) => {
-      if (stillCurrent()) setState({ captureId, ...next })
+    const reset = (
+      next: Omit<RecordingAudioMetersState, 'captureId' | 'cameraNotice'>,
+      cameraNotice?: string | null,
+    ) => {
+      if (!stillCurrent()) return
+      setState((previous) => ({
+        captureId,
+        ...next,
+        cameraNotice: cameraNotice ?? (previous.captureId === captureId ? previous.cameraNotice : null),
+      }))
     }
 
     const poll = async () => {
@@ -99,7 +111,7 @@ export function useRecordingAudioMeters(captureId: string | null, active: boolea
           controllerPlacement: status.controller_placement,
           statusError: null,
           captureEndDetail,
-        })
+        }, status.camera_notice)
         if (recordingAudioMeterStatusIsTerminal(status)) stopPolling()
       } catch (error) {
         if (stillCurrent()) {
@@ -131,6 +143,7 @@ export function useRecordingAudioMeters(captureId: string | null, active: boolea
     meters: state.meters,
     sourceLifecycle: state.sourceLifecycle,
     controllerPlacement: state.controllerPlacement,
+    cameraNotice: state.cameraNotice,
     statusError: state.statusError,
     captureEndDetail: state.captureEndDetail,
   }

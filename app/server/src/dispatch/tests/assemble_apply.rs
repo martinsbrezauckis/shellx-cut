@@ -27,6 +27,7 @@ async fn assembled_state(name: &str, width: u32, height: u32) -> (tempfile::Temp
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/assemble.mp4".into(),
                     hash: "sha256:assemble".into(),
                     probe: Some(json!({

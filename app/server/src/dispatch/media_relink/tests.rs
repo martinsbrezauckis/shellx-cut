@@ -173,6 +173,7 @@ async fn request_guarded_apply_writes_one_receipt_and_reopens_without_jobs() {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: root
                         .path()
                         .join("offline.bin")
@@ -356,6 +357,7 @@ async fn relink_apply_pins_a_project_through_commit_before_project_open() {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: missing_path.clone(),
                     hash: expected_hash.clone(),
                     probe: None,
@@ -524,6 +526,7 @@ async fn apply_reports_locked_nested_matte_background() {
             .record_import(
                 Some("background".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: root
                         .path()
                         .join("missing.bin")

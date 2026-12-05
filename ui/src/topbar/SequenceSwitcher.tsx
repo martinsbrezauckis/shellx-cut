@@ -125,6 +125,7 @@ export default function SequenceSwitcher({ project, onProjectChanged, onSequence
     )) return
     await run(() => callVerb('project.sequence_delete', {
       id: sequence.id,
+      expected_project_origin_sha256: project.project_identity?.origin_path_sha256,
       rationale: 'user: delete sequence',
     }))
   }

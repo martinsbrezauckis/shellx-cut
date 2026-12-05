@@ -4,15 +4,17 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use record_core::{error_codes, CameraTerminalState, RecordError, Result};
+use record_core::{error_codes, CameraArtifact, CameraTerminalState, RecordError, Result};
 use sha2::{Digest, Sha256};
 
 use crate::camera_runtime::{CameraRuntime, CameraRuntimeAdapter};
 use crate::camera_session::{CameraSessionBackend, CameraStopOutcome};
 use crate::macos_camera_native::{authorization, devices, NativeCameraDevice, NativeCameraRun};
+use crate::macos_camera_paused_native::NativePausedCameraRun;
 use crate::{
     CameraDevice, CameraFrameObservation, CameraReadiness, CameraRequest, CameraUseIntent,
 };
+use crate::{PauseGate, StreamAcknowledgement, StreamBoundary, StreamBoundaryKind};
 
 pub(crate) fn private_runtime(capture_directory: &Path) -> Result<CameraRuntime> {
     if capture_directory.as_os_str().is_empty() {
@@ -24,6 +26,9 @@ pub(crate) fn private_runtime(capture_directory: &Path) -> Result<CameraRuntime>
     Ok(CameraRuntime::with_adapter(Box::new(MacosCameraAdapter {
         capture_directory: capture_directory.to_path_buf(),
         active: None,
+        pause_gate: None,
+        completed_runs: Vec::new(),
+        run_offset: 0,
         pending_observations: Vec::new(),
         device_lost: false,
         refusal: Mutex::new(None),
@@ -64,10 +69,18 @@ pub(crate) fn private_readiness(device_id: &str) -> CameraReadiness {
 
 struct MacosCameraAdapter {
     capture_directory: std::path::PathBuf,
-    active: Option<NativeCameraRun>,
+    active: Option<NativeCameraOwner>,
+    pause_gate: Option<PauseGate>,
+    completed_runs: Vec<CameraArtifact>,
+    run_offset: u32,
     pending_observations: Vec<CameraFrameObservation>,
     device_lost: bool,
     refusal: Mutex<Option<CameraReadiness>>,
+}
+
+enum NativeCameraOwner {
+    Legacy(NativeCameraRun),
+    Gated(NativePausedCameraRun),
 }
 
 impl CameraRuntimeAdapter for MacosCameraAdapter {
@@ -77,6 +90,16 @@ impl CameraRuntimeAdapter for MacosCameraAdapter {
 }
 
 impl CameraSessionBackend for MacosCameraAdapter {
+    fn set_run_offset(&mut self, index: u32) -> Result<()> {
+        if self.active.is_some() || index >= 16 {
+            return Err(camera_error(
+                "replace macOS camera",
+                "camera run is active or limit reached",
+            ));
+        }
+        self.run_offset = index;
+        Ok(())
+    }
     fn readiness(&self, request: &CameraRequest) -> CameraReadiness {
         if let Some(refusal) = self
             .refusal
@@ -90,6 +113,41 @@ impl CameraSessionBackend for MacosCameraAdapter {
         private_readiness(&request.device_id)
     }
 
+    fn set_pause_gate(&mut self, gate: PauseGate) -> Result<()> {
+        if self.active.is_some() {
+            return Err(camera_error(
+                "set macOS camera pause gate",
+                "camera capture has started",
+            ));
+        }
+        // A refused replacement retains the same take gate for the person's
+        // next explicit choice. Rebinding that owner does not open a device.
+        if self.pause_gate.is_some() {
+            return Ok(());
+        }
+        self.pause_gate = Some(gate);
+        Ok(())
+    }
+
+    fn request_pause_boundary(
+        &mut self,
+        boundary: &StreamBoundary,
+        at: Instant,
+    ) -> Result<StreamAcknowledgement> {
+        match self.active.as_mut() {
+            Some(NativeCameraOwner::Gated(run)) => match boundary.kind {
+                StreamBoundaryKind::Pause => run.pause(boundary, at),
+                // Preserve the actual native RecordError. The P2 sidecar owns
+                // capture diagnostics, terminal stop_runs, and ResumeRefused.
+                StreamBoundaryKind::Resume => run.resume(boundary),
+            },
+            _ => Err(camera_error(
+                "pause macOS camera",
+                "no gated camera writer is active",
+            )),
+        }
+    }
+
     fn start(&mut self, intent: &CameraUseIntent, screen_origin: Instant) -> Result<()> {
         if self.active.is_some() {
             return Err(camera_error(
@@ -98,6 +156,7 @@ impl CameraSessionBackend for MacosCameraAdapter {
             ));
         }
         self.pending_observations.clear();
+        self.completed_runs.clear();
         self.device_lost = false;
         let selected = find_device(&intent.request().device_id)?.ok_or_else(|| {
             camera_error(
@@ -105,12 +164,24 @@ impl CameraSessionBackend for MacosCameraAdapter {
                 "the selected camera is no longer connected",
             )
         })?;
-        match NativeCameraRun::start(
-            &self.capture_directory,
-            &intent.request().capture_id,
-            &selected.uid,
-            screen_origin,
-        ) {
+        let started = match self.pause_gate.as_ref() {
+            Some(gate) => NativePausedCameraRun::start_at(
+                &self.capture_directory,
+                &intent.request().capture_id,
+                &selected.uid,
+                gate.clone(),
+                self.run_offset,
+            )
+            .map(NativeCameraOwner::Gated),
+            None => NativeCameraRun::start(
+                &self.capture_directory,
+                &intent.request().capture_id,
+                &selected.uid,
+                screen_origin,
+            )
+            .map(NativeCameraOwner::Legacy),
+        };
+        match started {
             Ok(run) => {
                 *self
                     .refusal
@@ -152,10 +223,30 @@ impl CameraSessionBackend for MacosCameraAdapter {
                 "the adapter has no active camera run",
             )
         })?;
-        let stopped = run.stop()?;
-        self.pending_observations = stopped.observations;
-        self.device_lost = stopped.device_lost;
-        Ok(CameraStopOutcome::Sealed(stopped.seal))
+        // This backend can be retained for a later explicit request. Its old
+        // take gate must never attach to that later request by accident.
+        self.pause_gate = None;
+        match run {
+            NativeCameraOwner::Legacy(run) => {
+                let stopped = run.stop()?;
+                self.pending_observations = stopped.observations;
+                self.device_lost = stopped.device_lost;
+                Ok(CameraStopOutcome::Sealed(stopped.seal))
+            }
+            NativeCameraOwner::Gated(run) => {
+                let stopped = run.stop()?;
+                self.completed_runs = stopped.artifacts;
+                self.device_lost = stopped.device_lost;
+                // Every gated run, including a sole run, is already a validated
+                // CameraArtifact on P1's compact clock. The shared session must
+                // not recalculate it as physical screen-origin observations.
+                Ok(CameraStopOutcome::NoMedia)
+            }
+        }
+    }
+
+    fn take_completed_runs(&mut self) -> Vec<CameraArtifact> {
+        std::mem::take(&mut self.completed_runs)
     }
 
     fn take_frame_observations(&mut self) -> Result<Vec<CameraFrameObservation>> {

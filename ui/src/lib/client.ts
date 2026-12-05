@@ -9,7 +9,10 @@
 export type * from './exportChecks'
 
 import { API_BASE } from './clientUrls'
+import { editorFetch } from './editorSession'
 import { deliveryFeedbackSession, isHumanDeliveryVerb, reportExportRefusal } from '../topbar/exportRefusal'
+import { activeMediaScope } from './mediaScope'
+import { VERB_BEHAVIOR } from './generatedVerbBehavior'
 
 export { API_BASE, sourceUrl, exportUrl, frameUrl } from './clientUrls'
 export { getWaveform, getWindowThumbs } from './clientMedia'
@@ -45,6 +48,7 @@ import type {
   RecordingSceneTimerArgs,
 } from '../panels/Record/recordingScenes'
 import type { RecordingSourcePreviewSelection } from '../panels/Record/recordingNativeSourcePreview'
+import type { RecordingPausedSettingsPatch, RecordingResumeMode } from '../panels/Record/recordingResumeSettings'
 
 export type {
   AnimState,
@@ -152,8 +156,9 @@ export interface VerbArgs {
   'project.create': { name: string; settings?: Partial<ProjectSettings>; dir?: string; starter?: 'first-edit'; cancel_running_jobs?: boolean }
   'project.open': { path: string; cancel_running_jobs?: boolean }
   'project.save': Record<string, never>
-  'project.package_plan': { destination: string; name: string; b5_receipt?: PortableB5RelinkReceipt }
-  'project.package_create': { destination: string; name: string; plan_hash: string; b5_receipt?: PortableB5RelinkReceipt }
+  'project.package_plan': { destination: string; name: string; format?: 'file'; b5_receipt?: PortableB5RelinkReceipt }
+  'project.package_create': { destination: string; name: string; plan_hash: string; format?: 'file'; b5_receipt?: PortableB5RelinkReceipt }
+  'project.package_unpack': { path: string; destination: string; name: string }
   'project.state': { since_revision?: string; limit?: number }
   'project.health': { cursor?: string; revision?: string; limit?: number }
   'project.cache_preview': Record<string, never>
@@ -178,8 +183,8 @@ export interface VerbArgs {
   'project.set_output_dir': { dir?: string; only_if_empty?: boolean; rationale?: string }
   'project.get_output_dir': Record<string, never>
   'project.revert': { to: string; if_tip?: string; rationale?: string }
-  'project.undo': Record<string, never>
-  'project.redo': Record<string, never>
+  'project.undo': Record<never, never>
+  'project.redo': Record<never, never>
   'project.diff': { from: string; to: string }
   'project.close': { cancel_running_jobs?: boolean }
   // Projects index (discovery): list recent projects + forget one (forget != delete).
@@ -220,7 +225,7 @@ export interface VerbArgs {
   // Repoint an asset at a new source path (offline-media recovery). Same content
   // hash = pure repath (derived kept); new hash = derived cleared + import chain
   // rerun (result.job_id). Refuses kind mismatch; warns if shorter than used.
-  'media.relink': { asset: string; path: string; rationale?: string }
+  'media.relink': { asset: string; path?: string; use_current_path?: boolean; expected_origin_path_sha256?: string; rationale?: string }
   // B5 grouped recovery: preview is path-light in the UI; apply is guarded by
   // request_id + expected_revision and emits one immutable project receipt.
   'media.relink_preview': { root: string }
@@ -284,7 +289,7 @@ export interface VerbArgs {
   // left, captions/markers/duck-windows remap); false = LIFT (leave a gap of
   // equal length, nothing downstream moves). Omitting it replays as close-gap.
   'edit.ripple_delete': { track?: string; range_ms: [number, number]; ripple?: boolean; rationale?: string; group_id?: string }
-  'edit.trim': { clip: string; src_in_ms?: number; src_out_ms?: number; linked?: boolean; rationale?: string }
+  'edit.trim': { clip: string; src_in_ms?: number; src_out_ms?: number; linked?: boolean; ripple?: boolean; rationale?: string }
   // Per-clip retime (slow-mo / speed-up): factor 0.25–4, 1 clears. Pitch is
   // always preserved (no varispeed option; an old preserve_pitch:false is refused).
   'edit.speed': { clip: string; factor: number; rationale?: string }
@@ -501,7 +506,7 @@ export interface VerbArgs {
   // the slot remainder padded with a gap (gap_ms in the receipt). A muxed video
   // clip's linked audio sibling is replaced too (link_audio default true; in-place
   // equal-duration swaps — no ripple, grouped for undo). Replay-safe (no new id).
-  'edit.replace': { target_clip: string; asset?: string; source_clip?: string; source_in_ms?: number; source_out_ms?: number; link_audio?: boolean; group_id?: string; rationale?: string }
+  'edit.replace': { target_clip: string; asset?: string; source_clip?: string; source_in_ms?: number; source_out_ms?: number; fill_still_slot?: boolean; link_audio?: boolean; group_id?: string; rationale?: string }
   // FIT TO FILL: drop source (asset OR source_clip) into an EMPTY slot/gap
   // and SPEED-ADJUST it (speed = source_span/slot) so it fills the slot exactly with
   // NO downstream shift. duration_ms omitted = fill the gap at at_ms. The fit speed
@@ -566,9 +571,9 @@ export interface VerbArgs {
   // Pro trim trio: slip = shift a clip's source window
   // (source ms); roll = move the cut between two adjacent clips (timeline ms);
   // slide_edit = move a clip between its media neighbors (timeline ms).
-  'edit.slip': { clip: string; by_ms: number; rationale?: string }
-  'edit.roll': { track: string; at_ms: number; by_ms: number; rationale?: string }
-  'edit.slide_edit': { clip: string; by_ms: number; rationale?: string }
+  'edit.slip': { clip: string; by_ms: number; linked?: boolean; rationale?: string }
+  'edit.roll': { track: string; at_ms: number; by_ms: number; linked?: boolean; rationale?: string }
+  'edit.slide_edit': { clip: string; by_ms: number; linked?: boolean; rationale?: string }
   // Linear fades, clip-local ms (0 clears a side). Exactly one of clip|track;
   // track form resolves NOW to its first (in) / last (out) media clip.
   'edit.fade': { clip?: string; track?: string; in_ms?: number; out_ms?: number; kind?: 'audio' | 'video' | 'both'; rationale?: string }
@@ -744,7 +749,7 @@ export interface VerbArgs {
   // Memory-only native source preview. Exact source identities come from the
   // current recorder enumeration; Portal is Linux's user-consented selection.
   'screen_record.preview_capability': Record<string, never>
-  'screen_record.preview_start': { source: RecordingSourcePreviewSelection }
+  'screen_record.preview_start': { source: RecordingSourcePreviewSelection; region_selection?: boolean }
   'screen_record.preview_status': Record<string, never>
   'screen_record.preview_frame': Record<string, never>
   'screen_record.preview_pause': { expected_generation: number; expected_lease_nonce: string }
@@ -756,7 +761,7 @@ export interface VerbArgs {
   // finalized project.json then surfaces the events track (+ optional autoedit).
   // `monitor_id`, when supplied from Doctor, is revalidated as the exact native
   // target. `monitor` remains the legacy ordinal compatibility path.
-  'screen_record.start': { duration_ms?: number; fps?: number; quality?: { output_size: 'source' | '1080p' | '720p'; profile: 'standard' | 'high' }; audio?: boolean; system_audio?: boolean; camera_id?: string; studio?: unknown; scenes?: RecordingSceneStartConfig; pause?: { mode: 'enabled' }; keys?: boolean; monitor?: number; monitor_id?: string; expected_project_identity?: ProjectIdentity; window?: string }
+  'screen_record.start': { duration_ms?: number; fps?: number; quality?: { output_size: 'source' | '1080p' | '720p'; profile: 'standard' | 'high' }; audio?: boolean; system_audio?: boolean; camera_id?: string; camera_presentation?: 'separate' | 'baked'; studio?: unknown; scenes?: RecordingSceneStartConfig; pause?: { mode: 'enabled' }; keys?: boolean; monitor?: number; monitor_id?: string; expected_project_identity?: ProjectIdentity; window?: string; region?: { selection_id: string } | { monitor_id: string; geometry_id: string; rect: { left: number; top: number; width: number; height: number } } }
   // A 3–5 second native video test take. It is process-local disposable media,
   // not a project recording; playback is an opaque server capability only.
   'screen_record.rehearsal_start': { duration_ms?: number; fps?: number; monitor?: number; monitor_id?: string; window?: string }
@@ -774,7 +779,8 @@ export interface VerbArgs {
   'screen_record.scene_activate': RecordingSceneActivateArgs
   'screen_record.scene_timer': RecordingSceneTimerArgs
   'screen_record.pause': { capture_id: string }
-  'screen_record.resume': { capture_id: string }
+  'screen_record.configure_paused': { capture_id: string; settings_revision: number; settings: RecordingPausedSettingsPatch }
+  'screen_record.resume': { capture_id: string; mode?: RecordingResumeMode; settings_revision?: number }
   'screen_record.stop': { capture_id: string; autoedit?: boolean; mux_raw?: boolean; raw_path?: string; rationale?: string; reason?: 'app_exit' }
   'screen_record.copy_raw': { source: string; path?: string; expected_origin_path_sha256?: string }
   'screen_record.studio_event': {
@@ -1137,6 +1143,7 @@ export type VerbName = keyof VerbArgs
 export interface MutationControls {
   request_id?: string
   expected_revision?: string
+  expected_project_origin_sha256?: string
 }
 export type ControlledVerbArgs<N extends VerbName> = VerbArgs[N] & MutationControls
 type VerbResultPayload<N extends VerbName> = N extends keyof VerbResults ? VerbResults[N] : unknown
@@ -1175,21 +1182,50 @@ export function uiActorHeader(): string {
   return `human:ui-${uiActorId()}:ui`
 }
 
+let editorProjectOrigin: string | undefined
+
+/** The editor supplies the origin of the project currently presented to the person. */
+export function setEditorProjectOrigin(origin: string | undefined): void {
+  editorProjectOrigin = origin && /^sha256:[a-f0-9]{64}$/.test(origin) ? origin : undefined
+}
+
+/** Capture this before an edit waits for another action. */
+export function currentEditorProjectOrigin(): string | undefined {
+  return editorProjectOrigin
+}
+
+const editorOriginActions = new Set([
+  'agent.chat', 'assets.fetch', 'assets.generate', 'autopilot.run',
+  'media.diarize', 'media.perception', 'media.probe', 'media.transcribe',
+  'motion.link.edit', 'motion.link.tracking.request', 'project.save', 'project.set_output_dir', 'recipe.run',
+  'screen_record.start', 'transcript.translate', 'voiceover.start',
+])
+
 export async function callVerb<N extends VerbName>(
   name: N,
   args: ControlledVerbArgs<N>,
   signal?: AbortSignal,
 ): Promise<VerbResult<VerbResultPayload<N>>> {
+  const behavior = VERB_BEHAVIOR[name]
+  const addsExportAsset = name === 'export.audio'
+    ? 'to_asset' in args && args.to_asset === true
+    : (name === 'export.frame' || name === 'export.range' || name === 'export.gif')
+      && (!('to_asset' in args) || args.to_asset !== false)
+  const guardsOrigin = addsExportAsset || editorOriginActions.has(name)
+    || (behavior && behavior.project_state !== 'none'
+      && ['timeline', 'project_metadata', 'asset_metadata', 'navigation'].includes(behavior.mutation_class))
+  const origin = args.expected_project_origin_sha256 ?? (guardsOrigin ? editorProjectOrigin : undefined)
   const owner = deliveryFeedbackSession()
+  const mediaScope = activeMediaScope()
   const notifyDelivery = isHumanDeliveryVerb(name) && !('dry_run' in args && args.dry_run)
     && !('scratch' in args && args.scratch)
-  const res = await fetch(`${API_BASE}/api/verb/${name}`, {
+  const res = await editorFetch(`${API_BASE}/api/verb/${name}`, {
     method: 'POST',
     // x-cut-actor: this client is the human's working surface — ops from UI
     // gestures must be attributed HUMAN in the op log.
     // Agents calling REST directly omit the header → agent/rest default.
     headers: { 'content-type': 'application/json', 'x-cut-actor': uiActorHeader() },
-    body: JSON.stringify(args ?? {}),
+    body: JSON.stringify(origin ? { ...args, expected_project_origin_sha256: origin } : args ?? {}),
     signal,
   }).catch((error: unknown) => {
     if (!signal?.aborted && notifyDelivery && owner === deliveryFeedbackSession()) {
@@ -1198,10 +1234,22 @@ export async function callVerb<N extends VerbName>(
     throw error
   })
   const result = (await res.json()) as VerbResult<VerbResultPayload<N>>
+  const rippleNotice = (result.result as { ripple_notice?: unknown } | undefined)?.ripple_notice
+  if (result.ok && typeof rippleNotice === 'string' && typeof document !== 'undefined') {
+    document.dispatchEvent(new CustomEvent('cut:user-action-feedback', {
+      detail: { message: rippleNotice, source: name, tone: 'info' },
+    }))
+  }
   // An export refused at an odd project size, from whichever surface: the
   // odd-size notice shows the engine's sentence with its one fix button.
   if (!result.ok && result.error?.code === 'odd_project_size' && typeof document !== 'undefined') {
     document.dispatchEvent(new CustomEvent('cut:odd-project-size', { detail: result.error }))
+  }
+  if (!result.ok && result.error?.code === 'conflict' && result.error.message === 'This media file changed since it was added to this project' && mediaScope === activeMediaScope() && typeof document !== 'undefined') {
+    const asset = 'asset' in args && typeof args.asset === 'string' ? args.asset : undefined
+    document.dispatchEvent(new CustomEvent('cut:media-changed-conflict', { detail: {
+      asset, cause: result.error.cause, suggested_action: result.error.suggested_action, mediaScope,
+    } }))
   }
   // The engine rebuilt a damaged project list: the person sees its one notice
   // whichever surface listed, created, or loaded startup state (USER_ACTION_FEEDBACK_EVENT).

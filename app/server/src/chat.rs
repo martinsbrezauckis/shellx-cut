@@ -29,12 +29,19 @@ pub(crate) mod broker;
 pub(crate) mod capabilities;
 #[path = "chat/conversations.rs"]
 pub(crate) mod conversations;
+#[path = "chat/grant_channel.rs"]
+pub(crate) mod grant_channel;
+#[cfg(windows)]
+#[path = "chat/grant_channel_windows.rs"]
+mod grant_channel_windows;
 #[path = "chat/redact.rs"]
 pub(crate) mod redact;
 #[path = "chat/timeline_target.rs"]
 pub(crate) mod timeline_target;
 #[path = "chat/timeline_target_admission.rs"]
 pub(crate) mod timeline_target_admission;
+#[path = "chat/turn_connection.rs"]
+pub(crate) mod turn_connection;
 
 /// The agents the chat box can route to, in preference order. Detection (is the
 /// CLI on PATH) is shared with the gen.rs / doctor providers.
@@ -96,10 +103,20 @@ pub fn pick_agent(requested: Option<&str>) -> Option<&'static str> {
 /// `cutd_exe` is the absolute path of the running binary (std::env::current_exe)
 /// so the spawned CLI launches the SAME build's `cutd mcp` (which proxies to the
 /// running serve). Serialized to a temp file the CLI is pointed at.
-pub fn mcp_config(cutd_exe: &str) -> serde_json::Value {
+pub fn mcp_config(
+    cutd_exe: &str,
+    proxy_addr: &str,
+    proxy_actor: &str,
+    grant_channel: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "mcpServers": {
-            "cutd": { "type": "stdio", "command": cutd_exe, "args": ["mcp"] }
+            "cutd": { "type": "stdio", "command": cutd_exe, "args": ["mcp"], "env": {
+                "CUTD_PROXY_ADDR": proxy_addr,
+                "CUTD_PROXY_ACTOR": proxy_actor,
+                "SHELLX_CUT_AGENT_CONTAINED": crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE,
+                "SHELLX_CUT_CHAT_GRANT_CHANNEL": grant_channel,
+            } }
         }
     })
 }
@@ -125,6 +142,7 @@ pub fn build_command(
     cutd_exe: &str,
     proxy_addr: &str,
     proxy_actor: &str,
+    grant_channel: &str,
     model: Option<&str>,
 ) -> Option<ChatCommand> {
     match agent {
@@ -136,7 +154,7 @@ pub fn build_command(
         }),
         "codex" => Some(ChatCommand {
             cmd: agent_path.into(),
-            args: broker::codex_args(cutd_exe, proxy_addr, proxy_actor, model),
+            args: broker::codex_args(cutd_exe, proxy_addr, proxy_actor, grant_channel, model),
             via_stdin: true,
             config_files: vec![],
         }),
@@ -149,7 +167,7 @@ pub fn build_command(
                 via_stdin: false,
                 config_files: vec![(
                     ".grok/config.toml".into(),
-                    broker::grok_project_config(cutd_exe, proxy_addr, proxy_actor),
+                    broker::grok_project_config(cutd_exe, proxy_addr, proxy_actor, grant_channel),
                 )],
             })
         }
@@ -167,7 +185,12 @@ pub fn build_command(
                     ),
                     (
                         ".agents/plugins/shellx-cut/mcp_config.json".into(),
-                        broker::antigravity_project_config(cutd_exe, proxy_addr, proxy_actor),
+                        broker::antigravity_project_config(
+                            cutd_exe,
+                            proxy_addr,
+                            proxy_actor,
+                            grant_channel,
+                        ),
                     ),
                 ],
             })
@@ -310,30 +333,18 @@ pub fn security_posture(agent: &str) -> Option<&'static str> {
     broker::security_posture(agent)
 }
 
-/// Last `n` chars of `s`, trimmed, prefixed with `…` when truncated — for
-/// surfacing a CLI error tail in a chat reason without dumping the whole stream.
-fn tail(s: &str, n: usize) -> String {
-    let s = s.trim();
-    let count = s.chars().count();
-    if count <= n {
-        return s.to_string();
-    }
-    format!("…{}", s.chars().skip(count - n).collect::<String>())
-}
-
 /// Classify WHY a chat turn produced NO timeline edit, into a structured
 /// `(error_kind, human reason)` the UI renders inline. PURE + unit-tested — the
 /// error-transparency contract: `agent.chat` must never fail silently. The
-/// dispatcher calls this
-/// ONLY when the op-log tail is EMPTY (an edit that LANDED is success, returned
-/// untouched — the proven byte-identical path). Precedence, most specific first:
+/// dispatcher calls this when the turn failed or did not land an edit.
+/// Precedence, most specific first:
 ///   1. `blocked`   — a CLI cancelled the MCP tool call at its approval gate
 ///                    (the literal "user cancelled MCP tool call") → surface the
 ///                    cancellation instead of pretending an edit landed.
 ///   2. `quota`     — usage/rate/weekly limit markers → try another agent or wait.
 ///   3. `auth`      — login / unauthorized / expired-session markers (grok's token
 ///                    expiry especially) → "X not authenticated — run `X login`".
-///   4. `cli_error` — non-zero exit with no edit → surface the real stderr tail.
+///   4. `cli_error` — non-zero exit → give a fixed reason and next step.
 ///   5. `no_change` — ran cleanly but changed nothing → "the agent ran but made no
 ///                    change" + the agent's OWN final message (so the user sees why:
 ///                    a refusal, "couldn't find a clip at 2s", an answer to a question…).
@@ -385,16 +396,10 @@ pub fn classify_failure(
         "exceeded your current",
     ];
     if QUOTA_MARKERS.iter().any(|m| hay.contains(m)) {
-        let own = agent_reply.trim();
-        let reset = if own.is_empty() {
-            String::new()
-        } else {
-            format!(" The CLI said: {own}")
-        };
         return (
             "quota",
             format!(
-                "{agent} is temporarily unavailable because its usage limit was hit.{reset} \
+                "{agent} is temporarily unavailable because its usage limit was hit. \
                  Select another ready agent, or retry after the limit resets."
             ),
         );
@@ -432,25 +437,16 @@ pub fn classify_failure(
     if AUTH_MARKERS.iter().any(|m| hay.contains(m)) {
         return (
             "auth",
-            format!(
-                "{agent} is not authenticated (or its session expired). Run `{login_cmd}` to sign in \
-                 again, then retry — grok tokens in particular expire while the auth file stays put."
-            ),
+            format!("Sign in to {agent} by running `{login_cmd}`, then try again."),
         );
     }
-    // 4. Non-zero exit with no edit — surface the real CLI error (stderr, else stdout).
+    // 4. Use child output to classify the failure, never as the diagnosis shown by Cut.
     if !exit_ok {
-        let mut detail = tail(stderr, 320);
-        if detail.is_empty() {
-            detail = tail(stdout, 320);
-        }
         return (
             "cli_error",
-            if detail.is_empty() {
-                format!("the {agent} CLI exited with an error but produced no diagnostic output.")
-            } else {
-                format!("the {agent} CLI exited with an error: {detail}")
-            },
+            format!(
+                "The {agent} CLI exited with an error. Try again or choose another ready agent."
+            ),
         );
     }
     // 5. Ran cleanly but changed nothing — carry the agent's OWN final words so the
@@ -639,6 +635,7 @@ mod tests {
             &cutd_path,
             "127.0.0.1:6161",
             "agent:chat-test:agent.chat",
+            "fixture-channel",
             Some("claude-opus-4-8"),
         )
         .unwrap();
@@ -704,6 +701,7 @@ mod tests {
             "C:\\Program Files\\ShellX Cut\\cutd.exe",
             "127.0.0.1:6161",
             "agent:chat-test:agent.chat",
+            "fixture-channel",
             Some("gpt-5.6-codex"),
         )
         .unwrap();
@@ -749,6 +747,7 @@ mod tests {
             "/opt/shellx/cutd",
             "127.0.0.1:6161",
             "agent:chat-test:agent.chat",
+            "fixture-channel",
             Some("grok-code-fast-1"),
         )
         .unwrap();
@@ -778,6 +777,7 @@ mod tests {
             "/opt/shellx/cutd",
             "127.0.0.1:6161",
             "agent:chat-test:agent.chat",
+            "fixture-channel",
             Some("Gemini 3.5 Flash"),
         )
         .unwrap();
@@ -808,6 +808,7 @@ mod tests {
             "/cutd",
             "127.0.0.1:6161",
             "agent:chat-test:agent.chat",
+            "fixture-channel",
             None,
         )
         .is_none());
@@ -815,10 +816,19 @@ mod tests {
 
     #[test]
     fn mcp_config_points_at_cutd_mcp() {
-        let cfg = mcp_config("/usr/local/bin/cutd");
+        let cfg = mcp_config(
+            "/usr/local/bin/cutd",
+            "127.0.0.1:6161",
+            "agent:test:agent.chat",
+            "fixture-channel",
+        );
         assert_eq!(cfg["mcpServers"]["cutd"]["type"], "stdio");
         assert_eq!(cfg["mcpServers"]["cutd"]["command"], "/usr/local/bin/cutd");
         assert_eq!(cfg["mcpServers"]["cutd"]["args"][0], "mcp");
+        assert_eq!(
+            cfg["mcpServers"]["cutd"]["env"]["SHELLX_CUT_CHAT_GRANT_CHANNEL"],
+            "fixture-channel"
+        );
     }
 
     #[test]
@@ -1023,15 +1033,32 @@ mod tests {
         let (k2, r2) = classify_failure("claude", "not logged in", "", false, "");
         assert_eq!(k2, "auth");
         assert!(r2.contains("claude auth login"));
+        for (provider, command) in [
+            ("claude", "claude auth login"),
+            ("codex", "codex login"),
+            ("grok", "grok login"),
+            ("antigravity", "agy"),
+        ] {
+            let (kind, reason) = classify_failure(provider, "", "Login required", false, "");
+            assert_eq!(kind, "auth");
+            assert_eq!(
+                reason,
+                format!("Sign in to {provider} by running `{command}`, then try again."),
+                "the sign-in result names only the selected provider"
+            );
+        }
     }
 
     #[test]
-    fn classify_failure_surfaces_cli_error_tail_on_nonzero_exit() {
-        // Non-zero exit, no auth/blocked marker → cli_error carrying the stderr tail.
-        let (kind, reason) =
-            classify_failure("codex", "", "thread 'main' panicked at 'boom'", false, "");
-        assert_eq!(kind, "cli_error");
-        assert!(reason.contains("boom"));
+    fn classify_failure_uses_cut_text_on_nonzero_exit() {
+        for (stdout, stderr) in [("", "stderr fixture"), ("stdout fixture", "")] {
+            let (kind, reason) = classify_failure("codex", stdout, stderr, false, "");
+            assert_eq!(kind, "cli_error");
+            assert_eq!(
+                reason,
+                "The codex CLI exited with an error. Try again or choose another ready agent."
+            );
+        }
     }
 
     #[test]

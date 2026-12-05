@@ -36,7 +36,12 @@ use pw::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Id, SpaTypes};
 use pw::{properties::properties, spa};
 
 use crate::cursor_correlation::{CaptureSegment, CursorMetadataSample, PipewireCursorCapture};
+use crate::linux_region::validate_region_format;
 use crate::source_preview_bitmap::SourcePreviewPixelFormat;
+
+mod encoder;
+pub(crate) use encoder::PreparedEncoder;
+mod pixels;
 
 fn preview_format(format: VideoFormat) -> SourcePreviewPixelFormat {
     match format {
@@ -128,6 +133,7 @@ fn bytes_per_pixel(fmt: VideoFormat) -> usize {
 /// Returns false (writing nothing) if the geometry doesn't fit in `data` — the caller
 /// drops the frame rather than reading out of bounds. `stride == 0` means "packed".
 /// Pure + bounds-checked so it can be unit-tested without a live PipeWire stream.
+#[cfg(test)]
 fn write_depadded<W: std::io::Write>(
     out: &mut W,
     data: &[u8],
@@ -137,54 +143,11 @@ fn write_depadded<W: std::io::Write>(
     stride: usize,
     offset: usize,
 ) -> bool {
-    let row_bytes = match width.checked_mul(bpp) {
-        Some(v) if v > 0 => v,
-        _ => return false,
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return false;
     };
-    if height == 0 {
-        return false;
-    }
-    let eff_stride = if stride == 0 { row_bytes } else { stride };
-    if eff_stride < row_bytes {
-        return false;
-    }
-    // The final row end must fit in data. Every step stays checked so malformed
-    // producer geometry cannot wrap before the range validation.
-    let span = match (height - 1)
-        .checked_mul(eff_stride)
-        .and_then(|v| v.checked_add(row_bytes))
-        .and_then(|v| v.checked_add(offset))
-    {
-        Some(v) => v,
-        None => return false,
-    };
-    if span > data.len() {
-        return false;
-    }
-    if eff_stride == row_bytes && offset == 0 {
-        if out.write_all(&data[..span]).is_err() {
-            return false;
-        }
-    } else {
-        for row in 0..height {
-            let Some(start) = row
-                .checked_mul(eff_stride)
-                .and_then(|value| value.checked_add(offset))
-            else {
-                return false;
-            };
-            let Some(end) = start.checked_add(row_bytes) else {
-                return false;
-            };
-            let Some(bytes) = data.get(start..end) else {
-                return false;
-            };
-            if out.write_all(bytes).is_err() {
-                return false;
-            }
-        }
-    }
-    true
+    crate::linux_region::region_frame_layout(None, (width, height), bpp, stride, offset, data.len())
+        .is_some_and(|layout| layout.write(out, data))
 }
 
 /// Bound a PipeWire producer's initialized chunk before either encoder or
@@ -227,6 +190,10 @@ struct State {
     start: Instant,
     raw_path: String,
     ff_bin: String,
+    output_canvas: Option<(u32, u32)>,
+    window_content_size: Option<(u32, u32)>,
+    window_crop: Option<(u32, u32, u32, u32)>,
+    ff_pixel_format: &'static str,
     width: u32,
     height: u32,
     /// Bytes per pixel of the negotiated format (de-pad scanlines by stride).
@@ -247,7 +214,11 @@ struct State {
     /// Server-owned readiness proof. It is set only after a real pixel frame
     /// has been written into ffmpeg's active encoder input.
     readiness: Option<crate::CaptureReadiness>,
+    pause: Option<crate::linux::pause::SegmentGate>,
     spawn_failed: bool,
+    region: Option<crate::CaptureRegion>,
+    negotiated_format: Option<(u32, u32, u32)>,
+    region_failure: Option<String>,
 }
 
 /// Spawn ffmpeg to encode raw frames piped on stdin → `raw_path` (an .mp4). We use
@@ -255,23 +226,50 @@ struct State {
 /// damage-driven / variable-rate); the caller's CFR-normalize pass then produces a
 /// constant-fps, exact-duration source video, exactly as for the gst path.
 fn spawn_ffmpeg(st: &mut State, pix_fmt: &str) {
-    let size = format!("{}x{}", st.width, st.height);
+    if encoder::adopt_preflight(st) {
+        return;
+    }
+    let (width, height) = st
+        .region
+        .map(|region| {
+            let (_, _, width, height, _, _) = region.native_parts();
+            (width, height)
+        })
+        .unwrap_or((st.width, st.height));
+    let size = format!("{width}x{height}");
+    let fit_filter = if let Some(canvas) = st.output_canvas {
+        match encoder::recording_fit_filter((width, height), canvas, st.window_crop) {
+            Some(filter) => Some(filter),
+            None => {
+                st.region_failure = Some("The selected window size does not fit its shared picture. Choose the source again.".into());
+                st.spawn_failed = true;
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let mut command = Command::new(&st.ff_bin);
+    command.args([
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        pix_fmt,
+        "-s",
+        &size,
+        "-use_wallclock_as_timestamps",
+        "1",
+        "-i",
+        "-",
+    ]);
+    if let Some(filter) = fit_filter.as_deref() {
+        command.args(["-vf", filter]);
+    }
     command
         .args([
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            pix_fmt,
-            "-s",
-            &size,
-            "-use_wallclock_as_timestamps",
-            "1",
-            "-i",
-            "-",
             "-c:v",
             "libx264",
             "-preset",
@@ -286,16 +284,28 @@ fn spawn_ffmpeg(st: &mut State, pix_fmt: &str) {
             "passthrough",
             &st.raw_path,
         ])
-        .stdin(Stdio::piped());
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null());
     // A just-written program can be briefly busy (cut_media::process_start).
     match cut_media::process_start::retry_busy_start(|| command.spawn()) {
         Ok(mut child) => {
             st.ff_stdin = child.stdin.take();
+            if st.pause.is_some()
+                && st
+                    .ff_stdin
+                    .as_ref()
+                    .is_some_and(|stdin| encoder::nonblocking(stdin).is_err())
+            {
+                st.ff_stdin.take();
+                let _ = child.kill();
+                let _ = child.wait();
+                st.spawn_failed = true;
+                return;
+            }
             st.ff_child = Some(child);
         }
-        Err(e) => {
+        Err(_) => {
             st.spawn_failed = true;
-            eprintln!("wayland_pw: failed to spawn ffmpeg: {e}");
         }
     }
 }
@@ -304,13 +314,23 @@ fn spawn_ffmpeg(st: &mut State, pix_fmt: &str) {
 pub struct PipewireCaptureRequest {
     pub pw_fd: Option<OwnedFd>,
     pub node: u32,
+    /// Stable serial discovered on the granted portal remote during Region review.
+    pub source_serial: Option<u64>,
     pub dur_ms: u64,
     pub start: Instant,
     pub stop: Arc<AtomicBool>,
+    /// Seals the take's shared pause gate before any native terminal Stop.
+    pub clock: crate::CaptureClock,
     pub raw_path: String,
     pub ff_bin: String,
+    pub output_canvas: Option<(u32, u32)>,
+    /// Portal Window size; negotiated PipeWire caps may still be display-sized.
+    pub window_content_size: Option<(u32, u32)>,
     pub readiness: Option<crate::CaptureReadiness>,
     pub active_preview: Option<(crate::active_capture_preview::ActiveCapturePreview, u64)>,
+    pub region: Option<crate::CaptureRegion>,
+    pub region_validity: Option<crate::LinuxRegionValidity>,
+    pub(crate) pause: Option<crate::linux::pause::SegmentGate>,
 }
 
 /// Capture `dur_ms` of the granted PipeWire `node` over the portal remote `pw_fd`:
@@ -318,18 +338,65 @@ pub struct PipewireCaptureRequest {
 /// cursor metadata plus the negotiated physical frame size. Both metadata callbacks and
 /// evdev clicks stamp the shared `start` clock. Stops early if `stop` is set.
 ///
-pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture, String> {
+pub struct PipewireCaptureOutput {
+    pub captured: PipewireCursorCapture,
+    pub stopped_reason: Option<String>,
+}
+
+/// A pending Pause or a Resume without a new retained picture belongs to the
+/// shared pause worker. It must report the source failure without ending the
+/// take. Once running with a real picture, source loss ends the ordinary take.
+fn region_failure_ends_take(pause: Option<&crate::linux::pause::SegmentGate>) -> bool {
+    pause.is_none_or(|gate| {
+        !gate.control.gate.is_paused()
+            && !gate
+                .control
+                .command()
+                .is_some_and(|command| command.kind == crate::StreamBoundaryKind::Pause)
+            && (gate.resume_generation.is_none() || gate.accepted_frames() > 0)
+    })
+}
+
+pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCaptureOutput, String> {
     let PipewireCaptureRequest {
         pw_fd,
         node,
+        source_serial,
         dur_ms,
         start,
         stop,
+        clock,
         raw_path,
         ff_bin,
+        output_canvas,
+        window_content_size,
         readiness,
         active_preview,
+        region,
+        region_validity,
+        pause,
     } = request;
+    if output_canvas.is_some_and(|(width, height)| {
+        [width, height]
+            .into_iter()
+            .any(|side| !(2..=16_384).contains(&side) || side % 2 != 0)
+    }) {
+        return Err("The original recording canvas is not a supported picture size.".into());
+    }
+    if let Some(region) = region {
+        crate::linux_region::validate_region(region).map_err(|error| error.to_string())?;
+    }
+    let region_requested = region.is_some();
+    if region_requested && (pw_fd.is_none() || source_serial.is_none()) {
+        return Err("Region capture requires its consented portal remote and source serial".into());
+    }
+    if region_requested
+        && !region_validity
+            .as_ref()
+            .is_some_and(crate::LinuxRegionValidity::is_live)
+    {
+        return Err("The shared display closed. Choose another source before resuming.".into());
+    }
     // NOTE: PipeWire callbacks are extern "C", so a panic inside one aborts the process
     // (non-unwinding) rather than propagating — the default panic hook still prints the
     // message+location to stderr before the abort, which is enough to diagnose. (An
@@ -354,6 +421,10 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
         start,
         raw_path,
         ff_bin,
+        output_canvas,
+        window_content_size,
+        window_crop: None,
+        ff_pixel_format: "bgr0",
         width: 0,
         height: 0,
         bpp: 4,
@@ -367,24 +438,59 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
         pixel_frames: 0,
         capture_start_ms: None,
         readiness,
+        pause: pause.clone(),
         spawn_failed: false,
+        region,
+        negotiated_format: None,
+        region_failure: None,
     }));
 
-    let stream = pw::stream::StreamBox::new(
-        &core,
-        "shellx-record",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Video",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_ROLE => "Screen",
-        },
-    )
-    .map_err(|e| format!("pw stream: {e}"))?;
+    let mut stream_props = properties! {
+        *pw::keys::MEDIA_TYPE => "Video",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Screen",
+    };
+    if let Some(serial) = source_serial {
+        if serial == 0 || !region_requested || region_validity.is_none() {
+            return Err("Region source serial requires a live cropped portal grant".into());
+        }
+        stream_props.insert("target.object", serial.to_string());
+        stream_props.insert("node.dont-fallback", "true");
+        stream_props.insert("node.dont-reconnect", "true");
+        stream_props.insert("node.dont-move", "true");
+    } else if region_requested {
+        return Err("Region capture requires a stable PipeWire source serial".into());
+    }
+    let stream = pw::stream::StreamBox::new(&core, "shellx-record", stream_props)
+        .map_err(|e| format!("pw stream: {e}"))?;
 
     let s_param = state.clone();
     let s_proc = state.clone();
+    let s_event = state.clone();
+    let stop_event = stop.clone();
+    let stop_param = stop.clone();
+    let clock_event = clock.clone();
+    let clock_param = clock.clone();
+    let quit_event = mainloop.downgrade();
+    let quit_param = mainloop.downgrade();
+    let quit_process = mainloop.downgrade();
+    let stop_process = stop.clone();
+    let clock_process = clock.clone();
+    let pause_process = pause.clone();
+    let region_validity_process = region_validity.clone();
     let _listener = stream
         .add_local_listener_with_user_data(())
+        .state_changed(move |_, _, _, current| {
+            let Ok(mut st) = s_event.try_borrow_mut() else { return };
+            if st.region.is_some() && (matches!(current, pw::stream::StreamState::Error(_))
+                || (st.negotiated_format.is_some() && matches!(current, pw::stream::StreamState::Unconnected))) {
+                st.region_failure.get_or_insert_with(|| "The shared display disconnected. Keep the saved part and choose the area again.".into());
+                if region_failure_ends_take(st.pause.as_ref()) {
+                    clock_event.stop_capture_at(&stop_event, Instant::now());
+                }
+                if let Some(mainloop) = quit_event.upgrade() { mainloop.quit(); }
+            }
+        })
         .param_changed(move |stream, _, id, param| {
             let Some(param) = param else { return };
             if id != ParamType::Format.as_raw() {
@@ -399,25 +505,55 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
             // borrow_mut while this one is held would panic (→ abort in the C trampoline).
             {
                 let mut st = s_param.borrow_mut();
-                if st.ff_stdin.is_some() || st.spawn_failed {
-                    return; // already negotiated
+                if st.region.is_some() && !matches!(info.format(), VideoFormat::BGRx | VideoFormat::BGRA | VideoFormat::RGBx | VideoFormat::RGBA | VideoFormat::RGB | VideoFormat::BGR) {
+                    st.region_failure.get_or_insert_with(|| "The shared display uses an unsupported pixel format. Choose the area again.".into());
+                    if region_failure_ends_take(st.pause.as_ref()) {
+                        clock_param.stop_capture_at(&stop_param, Instant::now());
+                    }
+                    if let Some(mainloop) = quit_param.upgrade() { mainloop.quit(); }
+                    return;
                 }
+                let format = (info.size().width, info.size().height, info.format().as_raw());
+                if validate_region_format(st.region, st.negotiated_format, format).is_err() {
+                    st.region_failure.get_or_insert_with(|| "The shared display closed or changed. The cropped part was saved. Choose the area again.".into());
+                    if region_failure_ends_take(st.pause.as_ref()) {
+                        clock_param.stop_capture_at(&stop_param, Instant::now());
+                    }
+                    if let Some(mainloop) = quit_param.upgrade() { mainloop.quit(); }
+                    return;
+                }
+                if st.region_failure.is_some() || st.ff_stdin.is_some() || st.spawn_failed {
+                    return; // already negotiated, or permanently invalidated
+                }
+                st.negotiated_format = Some(format);
                 st.width = info.size().width;
                 st.height = info.size().height;
                 st.bpp = bytes_per_pixel(info.format());
                 st.preview_format = preview_format(info.format());
                 let pf = ff_pix_fmt(info.format());
-                spawn_ffmpeg(&mut st, pf);
+                st.ff_pixel_format = pf;
+                if st.window_content_size.is_none() {
+                    spawn_ffmpeg(&mut st, pf);
+                }
             }
             // Declare the cursor meta so mutter attaches SPA_META_Cursor to buffers.
             let bytes = cursor_meta_param_bytes();
             if let Some(meta_pod) = Pod::from_bytes(&bytes) {
-                if let Err(e) = stream.update_params(&mut [meta_pod]) {
-                    eprintln!("wayland_pw: update_params(cursor meta) failed: {e:?}");
-                }
+                let _ = stream.update_params(&mut [meta_pod]);
             }
         })
         .process(move |stream, _| {
+            if region_validity_process.as_ref().is_some_and(|grant| !grant.is_live()) {
+                if let Ok(mut state) = s_proc.try_borrow_mut() {
+                    state.region_failure.get_or_insert_with(||
+                        "The shared display closed. Keep the saved part and choose the area again.".into());
+                }
+                if region_failure_ends_take(pause_process.as_ref()) {
+                    clock_process.stop_capture_at(&stop_process, Instant::now());
+                }
+                if let Some(mainloop) = quit_process.upgrade() { mainloop.quit(); }
+                return;
+            }
             // The safe Buffer guard ties the dequeued buffer to this stream and
             // automatically requeues it on every return path.
             let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -429,79 +565,79 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
             let Ok(mut st) = s_proc.try_borrow_mut() else {
                 return;
             };
+            if st.region_failure.is_some() { return; }
             // This is the SPA callback time. Encoding can block for tens of
             // milliseconds and must not make cursor metadata appear later.
-            let callback_ms = u64::try_from(st.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let callback_at = Instant::now();
+            let callback_ms =
+                u64::try_from(callback_at.saturating_duration_since(st.start).as_millis())
+                    .unwrap_or(u64::MAX);
             st.frames = st.frames.saturating_add(1);
 
-            // Frame pixels to ffmpeg. A zero-size chunk is a cursor-only update,
-            // and offset + size defines the producer-initialized part of the map.
-            {
-                let (w, h, bpp) = (
-                    usize::try_from(st.width).ok(),
-                    usize::try_from(st.height).ok(),
-                    st.bpp,
-                );
-                if let (Some(w), Some(h), Some(data)) = (w, h, buffer.datas_mut().first_mut()) {
-                    if !data.as_raw().chunk.is_null() {
-                        let chunk = data.chunk();
-                        let size = usize::try_from(chunk.size()).ok();
-                        let offset = usize::try_from(chunk.offset()).ok();
-                        let stride = usize::try_from(chunk.stride().max(0)).ok();
-                        if let (Some(size), Some(offset), Some(stride), Some(mapped)) =
-                            (size, offset, stride, data.data())
-                        {
-                            if let Some(valid) = valid_chunk_data(mapped, offset, size) {
-                                let wrote = {
-                                    let State {
-                                        start,
-                                        capture_start_ms,
-                                        ff_stdin,
-                                        ..
-                                    } = &mut *st;
-                                    deliver_pixel_frame(
-                                        *start,
-                                        callback_ms,
-                                        capture_start_ms,
-                                        || {
-                                            ff_stdin.as_mut().is_some_and(|stdin| {
-                                                write_depadded(
-                                                    stdin, valid, w, h, bpp, stride, offset,
-                                                )
-                                            })
-                                        },
-                                    )
-                                };
-                                if wrote {
-                                    st.pixel_frames = st.pixel_frames.saturating_add(1);
-                                    if let Some(readiness) = st.readiness.as_ref() {
-                                        readiness.mark_first_screen_frame_delivered();
-                                    }
-                                    if let Some((preview, generation)) = st.active_preview.as_ref()
-                                    {
-                                        let sampled_at = Instant::now();
-                                        if preview.claim_sample(*generation, sampled_at) {
-                                            preview.publish_native(
-                                                *generation,
-                                                u64::try_from(st.start.elapsed().as_millis())
-                                                    .unwrap_or(u64::MAX),
-                                                crate::active_capture_preview::NativePreviewPixels {
-                                                    width: st.width,
-                                                    height: st.height,
-                                                    stride,
-                                                    offset,
-                                                    format: st.preview_format,
-                                                    pixels: valid,
-                                                },
-                                            );
-                                            preview.record_sample_cost(
-                                                *generation,
-                                                sampled_at.elapsed(),
-                                            );
-                                        }
-                                    }
+            // A zero-size chunk is cursor-only; validate the initialized map
+            // before the shared pixel writer applies the pause gate.
+            if let Some(data) = buffer.datas_mut().first_mut() {
+                if !data.as_raw().chunk.is_null() {
+                    let chunk = data.chunk();
+                    let layout = (
+                        usize::try_from(chunk.size()),
+                        usize::try_from(chunk.offset()),
+                        usize::try_from(chunk.stride()),
+                    );
+                    if let (Ok(size), Ok(offset), Ok(stride), Some(mapped)) =
+                        (layout.0, layout.1, layout.2, data.data())
+                    {
+                        if let Some(valid) = valid_chunk_data(mapped, offset, size) {
+                            if st.window_content_size.is_some()
+                                && st.ff_stdin.is_none()
+                                && !st.spawn_failed
+                            {
+                                // A short producer chunk is not a first window
+                                // picture. Wait for one complete mapped frame
+                                // before deciding that its alpha has no bounds.
+                                if crate::linux_region::region_frame_layout(
+                                    None,
+                                    (st.width, st.height),
+                                    st.bpp,
+                                    stride,
+                                    offset,
+                                    valid.len(),
+                                )
+                                .is_none()
+                                {
+                                    return;
                                 }
+                                let crop = encoder::window_alpha_crop(
+                                    valid,
+                                    (st.width, st.height),
+                                    st.bpp,
+                                    stride,
+                                    offset,
+                                ).or_else(|| {
+                                    st.window_content_size.and_then(|(width, height)| {
+                                        (width < st.width || height < st.height)
+                                            .then_some((0, 0, width, height))
+                                    })
+                                });
+                                let Some(crop) = crop else {
+                                    st.region_failure = Some("The selected window supplied no usable picture bounds. Choose another source before resuming.".into());
+                                    st.spawn_failed = true;
+                                    if let Some(mainloop) = quit_process.upgrade() {
+                                        mainloop.quit();
+                                    }
+                                    return;
+                                };
+                                st.window_crop = Some(crop);
+                                let pf = st.ff_pixel_format;
+                                spawn_ffmpeg(&mut st, pf);
                             }
+                            pixels::write_captured_frame(
+                                &mut st,
+                                callback_at,
+                                valid,
+                                stride,
+                                offset,
+                            );
                         }
                     }
                 }
@@ -509,6 +645,13 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
 
             // Typed metadata lookup validates the SPA meta type and minimum struct
             // size before exposing the cursor wrapper.
+            if st
+                .pause
+                .as_ref()
+                .is_some_and(|gate| gate.frame_time(callback_at).is_none() || callback_ms >= gate.deadline_ms())
+            {
+                return;
+            }
             if let Some(cursor) = buffer.find_meta::<spa::buffer::meta::MetaCursor>() {
                 if cursor.id() != 0 {
                     let position = cursor.position();
@@ -595,7 +738,11 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
     stream
         .connect(
             spa::utils::Direction::Input,
-            Some(node),
+            if source_serial.is_some() {
+                None
+            } else {
+                Some(node)
+            },
             pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
             &mut params,
         )
@@ -603,10 +750,70 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
 
     // Quit when the duration elapses OR the caller signals stop. Poll on a timer.
     let deadline = start.checked_add(Duration::from_millis(dur_ms));
+    let timer_pause = pause.clone();
+    let timer_stop = stop.clone();
+    let preparing_since = Instant::now();
+    let timer_state = state.clone();
     let weak = mainloop.downgrade();
     let _timer = mainloop.loop_().add_timer(move |_| {
-        if stop.load(Ordering::Relaxed)
-            || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        let region_invalid = region_validity
+            .as_ref()
+            .is_some_and(|validity| !validity.is_live());
+        if region_invalid {
+            if let Ok(mut state) = timer_state.try_borrow_mut() {
+                state.region_failure.get_or_insert_with(|| {
+                    "The shared display closed. Keep the saved part and choose the area again."
+                        .into()
+                });
+            }
+            if region_failure_ends_take(timer_pause.as_ref()) {
+                clock.stop_capture_at(&timer_stop, Instant::now());
+            }
+        }
+        let now = Instant::now();
+        let paused = timer_pause.as_ref().is_some_and(|gate| {
+            gate.cancelled()
+                || gate.probe_complete()
+                || gate.recording_closed()
+                || gate
+                    .control
+                    .command()
+                    .is_some_and(|command| command.kind == crate::StreamBoundaryKind::Pause)
+        });
+        let expired = timer_pause.as_ref().map_or_else(
+            || deadline.is_some_and(|deadline| now >= deadline),
+            |gate| {
+                u64::try_from(now.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
+                    >= gate.deadline_ms()
+            },
+        );
+        let failed_start = timer_pause.is_some()
+            && preparing_since.elapsed() >= Duration::from_secs(5)
+            && timer_state
+                .try_borrow()
+                .is_ok_and(|state| state.pixel_frames == 0)
+            && timer_pause
+                .as_ref()
+                .is_some_and(|gate| gate.waiting_for_picture());
+        let encoder_failed = timer_pause.is_some()
+            && timer_state.try_borrow_mut().is_ok_and(|mut state| {
+                let failed = state
+                    .ff_child
+                    .as_mut()
+                    .is_some_and(|child| !matches!(child.try_wait(), Ok(None)));
+                state.spawn_failed |= failed;
+                state.spawn_failed
+            });
+        if region_invalid
+            || timer_stop.load(Ordering::Relaxed)
+            || paused
+            || expired
+            || failed_start
+            || encoder_failed
+            || timer_pause.is_some()
+                && timer_state
+                    .try_borrow()
+                    .is_ok_and(|state| state.spawn_failed)
         {
             if let Some(ml) = weak.upgrade() {
                 ml.quit();
@@ -614,25 +821,39 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
         }
     });
     let _ = _timer.update_timer(
-        Some(Duration::from_millis(100)),
-        Some(Duration::from_millis(100)),
+        Some(Duration::from_millis(if pause.is_some() {
+            10
+        } else {
+            100
+        })),
+        Some(Duration::from_millis(if pause.is_some() {
+            10
+        } else {
+            100
+        })),
     );
 
     mainloop.run();
-    let capture_end_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let capture_end_ms = pause.as_ref().map_or_else(
+        || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        |gate| gate.end_ms(start, Instant::now()),
+    );
 
     // Finalize: close ffmpeg's stdin (EOF) and wait so the mp4 is flushed/moov-written.
     let (
         stdin,
         child,
-        cursor_metadata,
+        mut cursor_metadata,
         cursor_invalidations,
         pixel_frames,
         frame_width,
         frame_height,
+        window_crop,
         capture_start_ms,
+        encoder_failed,
     ) = {
         let mut st = state.borrow_mut();
+        encoder::park_preflight(&mut st);
         (
             st.ff_stdin.take(),
             st.ff_child.take(),
@@ -641,32 +862,103 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
             st.pixel_frames,
             st.width,
             st.height,
+            st.window_crop,
             st.capture_start_ms,
+            st.spawn_failed,
         )
     };
     drop(stdin); // EOF to ffmpeg
-    if let Some(mut child) = child {
-        let _ = child.wait();
+    if let Some(child) = child {
+        let finished = encoder::finish(child, pause.is_some());
+        if pixel_frames > 0 {
+            finished?;
+        }
+    }
+    if pause.is_some() && encoder_failed && pixel_frames > 0 {
+        return Err(
+            "The screen encoder stopped accepting pictures. Earlier parts were kept.".into(),
+        );
     }
     // Gate on REAL pixel frames written, not dequeued buffers: a stream that only
     // delivered cursor-only buffers would pass a `frames`-based guard with an empty
     // mp4 (the oversized-buffer regression).
-    if pixel_frames == 0 {
-        return Err("no video frames captured from PipeWire node".to_string());
+    let region_failure = state.borrow().region_failure.clone();
+    if pixel_frames == 0 && pause.is_none() {
+        return Err(region_failure
+            .unwrap_or_else(|| "no video frames captured from PipeWire node".to_string()));
     }
-    let capture_start_ms = capture_start_ms
-        .ok_or_else(|| "no encoder-start timestamp from PipeWire frames".to_string())?;
-    Ok(PipewireCursorCapture {
-        metadata: cursor_metadata,
-        invalidations: cursor_invalidations,
-        segments: vec![CaptureSegment {
-            start_ms: capture_start_ms,
-            end_ms: capture_end_ms,
-        }],
-        frame_width,
-        frame_height,
-        capture_start_ms,
-        capture_end_ms,
+    if pixel_frames == 0
+        && pause
+            .as_ref()
+            .is_some_and(|gate| gate.resume_generation.is_some())
+        && !stop.load(Ordering::Acquire)
+    {
+        if let Some(reason) = region_failure {
+            return Err(reason);
+        }
+    }
+    if pixel_frames == 0
+        && !stop.load(Ordering::Acquire)
+        && pause.as_ref().is_some_and(|gate| {
+            !gate.probe_complete()
+                && !gate.cancelled()
+                && !gate.recording_closed()
+                && !gate
+                    .control
+                    .command()
+                    .is_some_and(|command| command.kind == crate::StreamBoundaryKind::Pause)
+        })
+    {
+        return Err(
+            region_failure.unwrap_or_else(|| "The shared screen supplied no picture.".to_string())
+        );
+    }
+    let (frame_width, frame_height) = if let Some(canvas) = output_canvas {
+        let (crop_left, crop_top, source_width, source_height) =
+            region.map_or((0, 0, frame_width, frame_height), |crop| {
+                let (left, top, width, height, _, _) = crop.native_parts();
+                (left, top, width, height)
+            });
+        let (crop_left, crop_top, source_width, source_height) =
+            window_crop.unwrap_or((crop_left, crop_top, source_width, source_height));
+        let (fit_left, fit_top, fit_width, fit_height) =
+            encoder::recording_fit_geometry((source_width, source_height), canvas)
+                .ok_or("The selected screen cannot fit the recording picture.")?;
+        cursor_metadata.retain_mut(|sample| {
+            let x = sample.x - f64::from(crop_left);
+            let y = sample.y - f64::from(crop_top);
+            if !(0.0..f64::from(source_width)).contains(&x)
+                || !(0.0..f64::from(source_height)).contains(&y)
+            {
+                return false;
+            }
+            sample.x = f64::from(fit_left) + x * f64::from(fit_width) / f64::from(source_width);
+            sample.y = f64::from(fit_top) + y * f64::from(fit_height) / f64::from(source_height);
+            true
+        });
+        canvas
+    } else {
+        (frame_width, frame_height)
+    };
+    let capture_start_ms = capture_start_ms.unwrap_or(capture_end_ms);
+    Ok(PipewireCaptureOutput {
+        stopped_reason: region_failure,
+        captured: PipewireCursorCapture {
+            metadata: cursor_metadata,
+            invalidations: cursor_invalidations,
+            segments: if pixel_frames == 0 {
+                Vec::new()
+            } else {
+                vec![CaptureSegment {
+                    start_ms: capture_start_ms,
+                    end_ms: capture_end_ms,
+                }]
+            },
+            frame_width,
+            frame_height,
+            capture_start_ms,
+            capture_end_ms,
+        },
     })
 }
 
@@ -674,6 +966,7 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCursorCapture,
 mod tests {
     use super::{deliver_pixel_frame, preview_format, valid_chunk_data, write_depadded};
     use crate::source_preview_bitmap::SourcePreviewPixelFormat;
+
     use pipewire::spa::param::video::VideoFormat;
 
     #[test]
@@ -938,6 +1231,10 @@ mod tests {
             start,
             raw_path: path.to_str().unwrap().to_owned(),
             ff_bin: "ffmpeg".to_owned(),
+            output_canvas: None,
+            window_content_size: None,
+            window_crop: None,
+            ff_pixel_format: "bgr0",
             width: 128,
             height: 128,
             bpp: 4,
@@ -951,7 +1248,11 @@ mod tests {
             pixel_frames: 0,
             capture_start_ms: None,
             readiness: None,
+            pause: None,
             spawn_failed: false,
+            region: None,
+            negotiated_format: None,
+            region_failure: None,
         };
         super::spawn_ffmpeg(&mut state, "bgr0");
         let mut stdin = state.ff_stdin.take().expect("installed ffmpeg input");

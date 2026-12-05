@@ -151,7 +151,10 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
     const path = await pickSubtitle()
     if (!path) return
     setCapNote('Importing captions…')
-    const r = await callVerb('captions.import', { path, rationale: 'inspector: import subtitle file' })
+    const r = await callVerb('captions.import', {
+      path, rationale: 'inspector: import subtitle file',
+      expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
+    })
     if (r.ok) {
       const n = (r.result as { caption_count?: number } | undefined)?.caption_count
       setCapNote(typeof n === 'number' ? `Imported ${n} captions.` : 'Captions imported.')

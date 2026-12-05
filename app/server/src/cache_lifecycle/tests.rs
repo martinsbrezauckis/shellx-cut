@@ -147,6 +147,7 @@ async fn media_remove_waits_for_an_active_cache_producer_before_committing_its_p
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/outside/source.mov".into(),
                     hash: "sha256:old".into(),
                     probe: None,
@@ -237,6 +238,7 @@ async fn media_remove_retires_only_its_exact_cache_outputs_and_keeps_preview_val
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/outside/source.mov".into(),
                     hash: "sha256:old".into(),
                     probe: None,
@@ -328,6 +330,7 @@ async fn changed_hash_relink_retires_cache_entries_without_touching_other_output
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/offline/original.png".into(),
                     hash: "sha256:old".into(),
                     probe: Some(json!({"kind": "image"})),
@@ -614,6 +617,7 @@ async fn relink_reports_locked_nested_matte_background() {
             .record_import(
                 Some("background".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/offline/background.png".into(),
                     hash: "sha256:old".into(),
                     probe: Some(json!({"kind":"image"})),

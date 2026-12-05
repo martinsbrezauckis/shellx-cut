@@ -117,6 +117,7 @@ async fn modified_assets_or_extra_journal_entry_stops_rollback_and_keeps_project
     pj.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: "/media/clip.mp4".into(),
             hash: "sha256:00".into(),
             probe: None,
@@ -344,13 +345,16 @@ fn running_take_reply_carries_capture_id_and_is_path_free() {
 }
 
 #[test]
-fn path_free_error_keeps_code_and_clean_text_and_always_has_a_next_step() {
+fn path_free_error_keeps_code_and_uses_fixed_text() {
     let clean = CutError::new(error_codes::CONFLICT, "portal cancelled", "user said no")
         .with_suggested_action("try again");
-    assert_eq!(path_free_error(&clean), clean);
+    assert_eq!(path_free_error(&clean).code, clean.code);
     let dirty = CutError::new(error_codes::IO, "cannot open /var/x", "~/y failed");
     let out = path_free_error(&dirty);
     assert_eq!(out.code, error_codes::IO);
     assert!(!out.message.contains('/') && !out.cause.contains('/'));
     assert!(out.suggested_action.is_some());
+    assert!(!serde_json::to_string(&out)
+        .unwrap()
+        .contains("portal cancelled"));
 }

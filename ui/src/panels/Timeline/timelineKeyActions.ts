@@ -1,6 +1,7 @@
 // Key routes of the timeline that were long enough to leave index.tsx (its size is locked).
 // Each says why in words when it cannot act (never a silent key); see timelineSentences.ts.
 
+import { runLinkedTrim } from './linkedTrimFeedback'
 import { useEffect, type RefObject } from 'react'
 import { runUserVerb } from '../../lib/userActionFeedback'
 import { resolveClipPointerDownIntent } from './TimelineSurfaceMenuModel'
@@ -77,7 +78,8 @@ export function slipSelectedByKey(e: KeyboardEvent, c: KeyConfig, isLocked: (tra
   if (isLocked(only.trackId)) { onLocked(only.trackId); return }
   const frame = Math.max(1, Math.round(1000 / (c.fps || 30)))
   const frames = (e.shiftKey ? 10 : 1) * (e.key === 'ArrowRight' ? 1 : -1)
-  void runUserVerb('edit.slip', {
+  void runLinkedTrim('edit.slip', {
+    linked: true,
     clip: only.id,
     by_ms: frames * frame,
     rationale: `user slip ${only.id} ${frames > 0 ? '+' : ''}${frames}f (Alt+arrow)`,

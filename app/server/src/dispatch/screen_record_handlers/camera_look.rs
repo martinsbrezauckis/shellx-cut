@@ -10,6 +10,10 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[path = "camera_look/cuts.rs"]
+mod cuts;
+use cuts::project_camera_cuts;
+
 // The recorder admits at most 50,000 Studio events. A camera timeline cannot
 // legitimately contain more independent changes than that recording budget.
 const MAX_CAMERA_TIMELINE_KEYS: usize = 50_000;
@@ -22,9 +26,9 @@ pub(crate) fn validate_camera_timeline(plan: &EditPlan) -> Result<(), CutError> 
     {
         return Err(crate::screen_record::take_edit::bad("camera timeline has too many changes (limit: 50000)", "the camera timeline exceeds the recording event limit", "Remove some camera changes, or keep the camera drawn into the video without an editable camera track."));
     }
-    plan.validate().map_err(|error| {
+    plan.validate().map_err(|_| {
         crate::screen_record::take_edit::bad(
-            &error.to_string(),
+            "The recording camera plan did not pass its checks.",
             "the recording camera plan did not pass its checks",
             "Restore a valid camera plan, or keep using the existing video as-is.",
         )
@@ -170,13 +174,21 @@ mod tests {
 }
 
 pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook>, CutError> {
+    recorded_look(plan, offset, false)
+}
+
+fn recorded_look(
+    plan: &EditPlan,
+    offset: u64,
+    cut_shapes: bool,
+) -> Result<Option<CameraLook>, CutError> {
     let Some(webcam) = &plan.webcam else {
         return Ok(None);
     };
     validate_camera_timeline(plan)?;
-    let (w, h) = plan.checked_output_size().map_err(|e| {
+    let (w, h) = plan.checked_output_size().map_err(|_| {
         crate::screen_record::take_edit::bad(
-            &e.to_string(),
+            "The recording camera plan did not pass its checks.",
             "the recording camera plan did not pass its checks",
             "Restore a valid camera plan, or keep using the existing video as-is.",
         )
@@ -192,7 +204,7 @@ pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook
             Some((radius / diameter).clamp(0.0, 0.5)),
         ),
     };
-    let transform = ClipTransform {
+    let mut transform = ClipTransform {
         x,
         y,
         scale: diameter / w as f64,
@@ -204,13 +216,20 @@ pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook
             colour: "#ffffffe6".into(),
         }),
     };
+    let shape_radius = |shape, diameter: f64| match shape {
+        record_core::WebcamShape::Circle => 0.5,
+        record_core::WebcamShape::RoundedRect { radius } => (radius / diameter).clamp(0.0, 0.5),
+    };
+    let initial_radius = shape_radius(placement.shape, diameter);
     let params = [
         KfParam::PosX,
         KfParam::PosY,
         KfParam::Opacity,
         KfParam::Scale,
+        KfParam::CornerRadius,
     ];
-    let mut channels = [x, y, transform.opacity, 1.0].map(|value| vec![KfPoint { t_ms: 0, value }]);
+    let mut channels = [x, y, transform.opacity, 1.0, initial_radius]
+        .map(|value| vec![KfPoint { t_ms: 0, value }]);
     let mut current = placement;
     let mut keys = webcam
         .timeline
@@ -249,6 +268,11 @@ pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook
             current.y.clamp(0.0, (1.0 - d / h as f64).max(0.0)),
             if current.visible { 1.0 } else { 0.0 },
             d / diameter,
+            if cut_shapes {
+                shape_radius(current.shape, d)
+            } else {
+                initial_radius
+            },
         ];
         for (points, value) in channels.iter_mut().zip(values) {
             if points.last().is_some_and(|last| last.value != value) {
@@ -269,6 +293,10 @@ pub(crate) fn recorded(plan: &EditPlan, offset: u64) -> Result<Option<CameraLook
                 }
             }
         }
+    }
+    if channels[4].len() > 1 {
+        transform.shape = OverlayShape::Rounded;
+        transform.radius = Some(initial_radius);
     }
     let keyframes = params
         .into_iter()
@@ -296,20 +324,68 @@ type CameraBake = (
     Option<String>,
 );
 
+pub(crate) struct CameraInputs<'a> {
+    pub(crate) mode: Option<&'a str>,
+    pub(crate) artifact: Option<(&'a record_core::CameraArtifact, &'a Path)>,
+    pub(crate) cuts: &'a crate::screen_record::paused_take_guard::RecordedCameraCuts,
+}
+
 pub(crate) fn prepare(
     dir: &Path,
     project: &cut_core::Project,
     cache: &Path,
     path: PathBuf,
     raw: bool,
-    mode: Option<&str>,
-    camera: Option<(&record_core::CameraArtifact, &Path)>,
+    inputs: CameraInputs<'_>,
 ) -> Result<CameraBake, CutError> {
+    let CameraInputs {
+        mode,
+        artifact: camera,
+        cuts,
+    } = inputs;
     if raw {
         return Ok((None, path, None, false, None));
     }
     let mut plan = crate::screen_record::plan_inputs::load(dir, project, &path)?;
     let separate = camera.is_some() && mode != Some("baked");
+    if let Some((artifact, video)) = camera.filter(|_| {
+        cuts.cuts
+            .iter()
+            .any(|cut| cut.camera_layout.is_some() || cut.camera_ended || cut.screen_end.is_some())
+    }) {
+        // The contained camera file must cover the clock before the separate
+        // projection can outlast the scene journal.
+        let camera_end_ms = crate::screen_record::verified_camera_end(video, artifact)?;
+        if plan.webcam.is_none() {
+            crate::screen_record_studio::apply_studio_events_to_plan(
+                &mut plan,
+                Some(video.display().to_string()),
+                Some(artifact.clock),
+                &crate::screen_record_studio::StudioEventLog::default(),
+            )?;
+        }
+        validate_camera_timeline(&plan)?;
+        let presentation = cuts.start_presentation.unwrap_or(if separate {
+            record_recovery::RecordedCameraPresentation::Separate
+        } else {
+            record_recovery::RecordedCameraPresentation::Baked
+        });
+        let projection = project_camera_cuts(plan, &cuts.cuts, presentation, camera_end_ms);
+        let look = projection
+            .editable
+            .as_ref()
+            .map(|camera| recorded_look(camera, artifact.clock.first_frame_offset_ms, true))
+            .transpose()?
+            .flatten();
+        let path = cache_plan(cache, &projection.picture)?;
+        return Ok((
+            Some(projection.picture),
+            path,
+            look,
+            projection.editable.is_some(),
+            None,
+        ));
+    }
     if separate {
         validate_camera_timeline(&plan)?;
     }
@@ -358,8 +434,43 @@ pub(crate) fn prepare(
     Ok((Some(plan), path, look, separate, note))
 }
 
+/// The published baked source already contains the full-frame camera after
+/// the committed screen-end cut. Keep the export's inset only before that cut.
+pub(crate) fn end_export_inset_at_baked_tail(
+    plan: &mut EditPlan,
+    cuts: &[record_recovery::SettingsCut],
+) -> Result<(), CutError> {
+    let Some(cut) = cuts.iter().find(|cut| {
+        cut.screen_end.is_some()
+            && cut.camera_presentation == Some(record_recovery::RecordedCameraPresentation::Baked)
+    }) else {
+        return Ok(());
+    };
+    // Validate the supplied timeline before truncation can discard bad keys.
+    plan.validate().map_err(crate::screen_record::record_err)?;
+    if let Some(webcam) = plan
+        .webcam
+        .as_mut()
+        .filter(|_| cut.recorded_ms < plan.duration_ms)
+    {
+        let before_cut = webcam
+            .timeline
+            .partition_point(|key| key.t_ms < cut.recorded_ms);
+        webcam.timeline.truncate(before_cut);
+        webcam.timeline.push(record_core::WebcamKeyframe {
+            t_ms: cut.recorded_ms,
+            visible: Some(false),
+            x: None,
+            y: None,
+            size: None,
+            shape: None,
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_to_bake(take: &RecordingTake, mut plan: EditPlan) -> EditPlan {
-    if take.camera_look.is_some() {
+    if take.camera_look.is_some() && !plan.baked_camera_cuts {
         remove_baked_camera(&mut plan);
     }
     plan
@@ -369,6 +480,7 @@ pub(crate) fn plan_to_bake(take: &RecordingTake, mut plan: EditPlan) -> EditPlan
 /// Keep screen identities and timer replay, but no camera-only scene state.
 fn remove_baked_camera(plan: &mut EditPlan) {
     plan.webcam = None;
+    plan.baked_camera_cuts = false;
     if let Some(scene) = &mut plan.scene_timeline {
         for span in &mut scene.camera {
             span.presenter = None;
@@ -389,7 +501,11 @@ pub(crate) fn screen_plan(
     if screen == *plan {
         return Ok(original.to_owned());
     }
-    let bytes = serde_json::to_vec_pretty(&screen)?;
+    cache_plan(cache, &screen)
+}
+
+fn cache_plan(cache: &Path, plan: &EditPlan) -> Result<PathBuf, CutError> {
+    let bytes = serde_json::to_vec_pretty(plan)?;
     use sha2::{Digest, Sha256};
     let path = cache.join(format!("plan-{:x}.json", Sha256::digest(&bytes)));
     if crate::screen_record::cache_output::cache_hit(&path)? {
@@ -425,6 +541,7 @@ pub(crate) async fn reset(
         .ok_or_else(|| crate::screen_record::take_edit::bad("camera clip is required", "the clip argument is missing", "Pass the camera clip id in clip to screen_record.camera_reset; use project.state to find it."))?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     // Enrich refusals only; the core remains the authority on valid camera slices.
     let look = cut_core::recording::camera_look_for_clip(&store.project, clip)
         .map_err(|error| reset_error(&store.project, clip, error))?;

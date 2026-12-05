@@ -21,6 +21,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_event_mask;
 #[cfg(target_os = "windows")]
 #[allow(dead_code)]
 mod windows;
@@ -153,13 +155,37 @@ impl Drop for OwnedListener {
 
 /// Start a passive owned listener. Only one such listener may be live in the
 /// process; a second start fails rather than replacing a callback global.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn listen_owned<T>(callback: T) -> Result<OwnedListener, OwnedListenerStartError>
 where
     T: FnMut(Event) + Send + 'static,
 {
+    start_owned(|| PlatformOwnedListener::start(callback))
+}
+
+/// Start passive macOS input capture limited to the requested input types.
+/// Pointer-only capture samples session state without opening an event tap.
+/// If neither input type is requested, there is no native listener to start.
+#[cfg(target_os = "macos")]
+pub fn listen_owned_macos<T>(
+    pointer: bool,
+    keys: bool,
+    callback: T,
+) -> Result<Option<OwnedListener>, OwnedListenerStartError>
+where
+    T: FnMut(Event) + Send + 'static,
+{
+    macos_event_mask::capture_route(pointer, keys)
+        .map(|route| start_owned(|| PlatformOwnedListener::start(route, callback)))
+        .transpose()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn start_owned(
+    start: impl FnOnce() -> Result<PlatformOwnedListener, ListenError>,
+) -> Result<OwnedListener, OwnedListenerStartError> {
     let active = OwnedListenerActive::acquire()?;
-    let inner = PlatformOwnedListener::start(callback).map_err(OwnedListenerStartError::Listen)?;
+    let inner = start().map_err(OwnedListenerStartError::Listen)?;
     Ok(OwnedListener {
         inner: Some(inner),
         active,
@@ -236,7 +262,7 @@ pub use crate::linux::ListenError;
 #[cfg(target_os = "windows")]
 pub use crate::windows::ListenError;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn keyboard_only() -> bool {
     !std::env::var("KEYBOARD_ONLY")
         .unwrap_or_default()

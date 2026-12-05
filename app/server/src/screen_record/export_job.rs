@@ -163,8 +163,15 @@ fn resolve_export_inputs(
         "EditPlan",
         "run screen_record.autoedit first and pass the returned plan path",
     )?;
-    let capture_audio = crate::screen_record::export_audio_for_source(dir, &source)?;
-    let admitted = crate::screen_record::plan_inputs::load(dir, project, &plan)?;
+    let (capture_audio, pause_proof) =
+        super::export_audio::for_source_with_pause_proof(dir, &source)?;
+    let mut admitted = crate::screen_record::plan_inputs::load(dir, project, &plan)?;
+    if let Some(manifest) = pause_proof.as_ref() {
+        super::camera_look::end_export_inset_at_baked_tail(
+            &mut admitted,
+            manifest.settings_cuts(),
+        )?;
+    }
     Ok((source, plan, capture_audio, admitted))
 }
 

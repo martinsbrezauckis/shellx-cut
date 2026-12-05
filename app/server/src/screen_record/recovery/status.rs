@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use cut_core::{error_codes, CutError};
-use record_recovery::{is_plain_dir, recovery_status, CaptureRecoveryStatus};
+use record_recovery::{is_plain_dir, recovery_status, CaptureRecoveryState, CaptureRecoveryStatus};
 use serde::Serialize;
 
-use super::{is_capture_candidate, validate_capture_id};
+use super::{is_capture_candidate, ownership::has_sealed_normal_project, validate_capture_id};
 
 pub(super) fn for_project(
     project_dir: &Path,
@@ -37,6 +37,12 @@ pub(crate) struct RecoveryStatusItem {
     /// (sealed video, unsealed checkpoints, or sound). Read from file names and
     /// sizes only.
     pub recoverable: bool,
+    /// An older recovery placed the take while leaving its camera original.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_kept_after_recovery: Option<bool>,
+    /// Refusal for a recording whose times cannot be represented safely yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<&'static str>,
 }
 
 /// Enumerate the capture-cache status without calling a media tool or changing
@@ -100,12 +106,35 @@ pub(crate) fn status_page(
     let more = page.len() > limit;
     let selected = page.iter().take(limit);
     let captures: Vec<_> = selected
-        .map(|capture_id| RecoveryStatusItem {
-            capture_id: capture_id.clone(),
-            status: recovery_status(&cache.join(capture_id)),
-            recoverable: super::super::pending_recordings::has_recoverable_media(
-                &cache.join(capture_id),
-            ),
+        .map(|capture_id| {
+            let root = cache.join(capture_id);
+            let mut status = recovery_status(&root);
+            let message = if status.state == CaptureRecoveryState::Complete
+                && has_sealed_normal_project(&root)
+            {
+                super::super::paused_take_guard::completed_project_refusal(&root)
+            } else {
+                super::super::paused_take_guard::project_recovery_refusal(&root)
+            };
+            if message.is_some() {
+                status.receipt = None;
+                status.held_last_frame_ms = None;
+                status.camera_files.clear();
+            }
+            let camera_kept_after_recovery = message.is_none()
+                && super::super::recover_camera::kept_after_legacy_recovery(
+                    &root,
+                    Some(&status.camera_files),
+                );
+            RecoveryStatusItem {
+                capture_id: capture_id.clone(),
+                status,
+                recoverable: message.is_none()
+                    && !camera_kept_after_recovery
+                    && super::super::pending_recordings::has_recoverable_media(&root),
+                camera_kept_after_recovery: camera_kept_after_recovery.then_some(true),
+                message,
+            }
         })
         .collect();
     let next_cursor = more
@@ -116,6 +145,10 @@ pub(crate) fn status_page(
         next_cursor,
     })
 }
+
+#[cfg(test)]
+#[path = "status_pause_tests.rs"]
+mod pause_tests;
 
 #[cfg(test)]
 mod paging_tests {

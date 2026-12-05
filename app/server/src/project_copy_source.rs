@@ -1,112 +1,275 @@
-//! Admit a project-named file before it can become a portable or shared copy.
+//! A project-named file may be copied only when its saved whole-file digest
+//! matches the bytes that are about to be copied.
 
 use cut_core::{error_codes, CutError};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Basis {
-    InsideProject,
-    FullDigest,
-    LocalLargeImport,
-}
+#[path = "project_source_choice.rs"]
+mod source_choice;
+pub(crate) use source_choice::{remember_local_source, ProjectSourceChoices};
 
-/// A canonical source whose provenance has been admitted. Callers still check
-/// its current bytes before returning a plan or making a copy.
 #[derive(Debug)]
 pub(crate) struct Admission {
     pub(crate) canonical: PathBuf,
-    recorded_path: String,
-    recorded_hash: String,
-    basis: Basis,
-    retry_action: String,
+    pub(crate) package_member: bool,
+    expected_digest: String,
+    name: String,
 }
 
 impl Admission {
-    pub(crate) fn full_digest(&self) -> Result<String, CutError> {
-        full_file_digest_named(&self.canonical, &self.recorded_path)
-    }
-
     pub(crate) fn verify_with_full_digest(&self, full_hex: &str) -> Result<(), CutError> {
-        let matches = match self.basis {
-            Basis::InsideProject => true,
-            Basis::FullDigest => self.recorded_hash == format!("sha256:{full_hex}"),
-            Basis::LocalLargeImport => cut_core::hash_file(&self.canonical)
-                .is_ok_and(|current| current == self.recorded_hash),
-        };
-        if matches {
+        if self.expected_digest == format!("sha256:{full_hex}") {
             Ok(())
         } else {
-            Err(refused(
-                &self.recorded_path,
-                &format!(
-                    "{} has changed since it was added to this project.",
-                    file_name(&self.recorded_path)
-                ),
-                &format!(
-                    "{} no longer matches the media added to this project, so it cannot be copied",
-                    self.recorded_path
-                ),
-                &self.retry_action,
+            Err(named_refusal(
+                &format!("{} has changed since it was added.", self.name),
+                &self.name,
+                "has changed since it was added, so it cannot be copied.",
+                "Relink the file or add it again, then try copying it.",
             ))
         }
     }
 }
 
-/// The complete digest used to check copied bytes, including the middle of a
-/// large source. Sampled import identities are never used as copy digests.
-pub(crate) fn full_file_digest(path: &Path) -> Result<String, CutError> {
-    full_file_digest_named(path, &path.to_string_lossy())
+fn refused(message: &str, cause: &str, action: &str) -> CutError {
+    CutError::new(error_codes::CONFLICT, message, cause).with_suggested_action(action)
 }
 
-fn full_file_digest_named(path: &Path, recorded_path: &str) -> Result<String, CutError> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| unreadable(path, recorded_path, &error.to_string()))?;
-    let before = file
-        .metadata()
-        .map_err(|error| unreadable(path, recorded_path, &error.to_string()))?;
-    if !before.is_file() {
+fn named_refusal(message: &str, name: &str, reason: &str, action: &str) -> CutError {
+    CutError::new(error_codes::CONFLICT, message, format!("{name} {reason}"))
+        .with_suggested_action(action)
+}
+
+fn file_name(recorded_path: &str) -> &str {
+    recorded_path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control))
+        .unwrap_or("This media file")
+}
+
+fn read_failed() -> CutError {
+    CutError::new(
+        error_codes::IO,
+        "The media file could not be checked",
+        "Cut could not read the media file for a complete check.",
+    )
+    .with_suggested_action("Check access to the media file, then try copying it again.")
+}
+
+/// The comparison is always against the entire source. A sampled cache key
+/// is never a copy identity, even for a source inside the project folder.
+pub(crate) fn admit(
+    project_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+    large_file_digest: Option<&str>,
+    checking_now: bool,
+) -> Result<Admission, CutError> {
+    admit_source(
+        project_dir,
+        recorded_path,
+        recorded_hash,
+        large_file_digest,
+        checking_now,
+        false,
+        None,
+    )
+}
+
+pub(crate) fn admit_for_package(
+    choices: &ProjectSourceChoices,
+    project_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+    large_file_digest: Option<&str>,
+    checking_now: bool,
+) -> Result<Admission, CutError> {
+    admit_source(
+        project_dir,
+        recorded_path,
+        recorded_hash,
+        large_file_digest,
+        checking_now,
+        false,
+        Some(choices),
+    )
+}
+
+pub(crate) fn admit_for_library(
+    choices: &ProjectSourceChoices,
+    project_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+    large_file_digest: Option<&str>,
+    checking_now: bool,
+) -> Result<Admission, CutError> {
+    admit_source(
+        project_dir,
+        recorded_path,
+        recorded_hash,
+        large_file_digest,
+        checking_now,
+        true,
+        Some(choices),
+    )
+}
+
+fn admit_source(
+    project_dir: &Path,
+    recorded_path: &str,
+    recorded_hash: &str,
+    large_file_digest: Option<&str>,
+    checking_now: bool,
+    for_library: bool,
+    choices: Option<&ProjectSourceChoices>,
+) -> Result<Admission, CutError> {
+    let name = file_name(recorded_path);
+    let claim = if cut_core::store::is_exact_sha256(recorded_hash) {
+        Some(recorded_hash)
+    } else if cut_core::store::is_usable_asset_hash(recorded_hash) {
+        large_file_digest.filter(|value| cut_core::store::is_exact_sha256(value))
+    } else {
+        None
+    };
+    let expected_digest = claim.ok_or_else(|| {
+        if checking_now {
+            refused(
+                "Cut is still checking this media file",
+                "Cut is still checking the media file, so it cannot be copied yet.",
+                "Make the copy again when the check in the status bar has finished.",
+            )
+        } else {
+            named_refusal(
+                "This media file has no checkable copy record",
+                name,
+                "has no whole-file record Cut can check, so it cannot be copied.",
+                "Relink the file or add it again, then try copying it.",
+            )
+        }
+    })?;
+    let path = Path::new(recorded_path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project_dir.join(path)
+    };
+    let canonical = path.canonicalize().map_err(|_| {
+        CutError::new(
+            error_codes::NOT_FOUND,
+            "Media used by this project is offline",
+            format!("{name} could not be opened for copying."),
+        )
+        .with_suggested_action(format!(
+            "Restore access to {name}, or relink it if it moved, then try copying again."
+        ))
+    })?;
+    match crate::userdata::state_home_contains(&canonical) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(named_refusal(
+                "Cut's private data cannot be copied from a project",
+                name,
+                "is in Cut's private data folder.",
+                "Relink it to a media file outside Cut's data folder, then try again.",
+            ));
+        }
+        Err(_) => {
+            return Err(refused(
+                "The media file location could not be checked",
+                "Cut could not check the media file location for copying.",
+                "Restore access to the file, then try again.",
+            ));
+        }
+    }
+    if canonical.to_str().is_none() {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("{} is not a file.", file_name(recorded_path)),
-            format!("{} is not a regular file", path.display()),
+            "The media file name cannot be used in a portable copy",
+            "The media file has a name Cut cannot show exactly.",
         )
-        .with_suggested_action("Choose a media file, then try copying again."));
+        .with_suggested_action(
+            "Move the file to a plainly named folder, relink it, then try copying again.",
+        ));
     }
-    let digest = full_reader_digest(&mut file)
-        .map_err(|error| unreadable(path, recorded_path, &error.cause))?;
-    let after = file
-        .metadata()
-        .map_err(|error| unreadable(path, recorded_path, &error.to_string()))?;
+    let package_member = choices
+        .is_some_and(|choices| choices.portable_member(recorded_path, &canonical, expected_digest));
+    if for_library {
+        open_library_source(&path, package_member)?;
+    } else {
+        cut_core::store::open_plain_file(&path).map_err(|_| not_plain())?;
+    }
+    if choices.is_some()
+        && !package_member
+        && !source_choice::chosen_here(&canonical, expected_digest)
+    {
+        return Err(refused(
+            "This media was not chosen on this computer.",
+            "Cut has no local import or relink for this source.",
+            "Relink or import the media, then try again.",
+        ));
+    }
+    Ok(Admission {
+        canonical,
+        package_member,
+        expected_digest: expected_digest.to_owned(),
+        name: name.to_owned(),
+    })
+}
+
+fn not_plain() -> CutError {
+    refused(
+        "This source is not a plain file",
+        "The media source is a link or is not a normal file, so it cannot be copied.",
+        "Relink it to a normal media file, then try again.",
+    )
+}
+
+pub(crate) fn open_library_source(
+    path: &Path,
+    package_member: bool,
+) -> Result<std::fs::File, CutError> {
+    // Only a local source choice can authorize a file with more than one name.
+    let source = if package_member {
+        cut_core::store::open_plain_file(path)
+    } else {
+        cut_core::store::open_library_media(path)
+    };
+    source.map_err(|_| not_plain())
+}
+
+pub(crate) fn full_file_digest(path: &Path) -> Result<String, CutError> {
+    digest_file(cut_core::store::open_plain_file(path).map_err(|_| not_plain())?)
+}
+
+pub(crate) fn full_library_source_digest(
+    path: &Path,
+    package_member: bool,
+) -> Result<String, CutError> {
+    digest_file(open_library_source(path, package_member)?)
+}
+
+fn digest_file(mut file: std::fs::File) -> Result<String, CutError> {
+    let before = file.metadata().map_err(|_| read_failed())?;
+    let digest = full_reader_digest(&mut file)?;
+    let after = file.metadata().map_err(|_| read_failed())?;
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            format!(
-                "{} changed while it was being checked.",
-                file_name(recorded_path)
-            ),
-            format!("{} changed during the copy check", path.display()),
-        )
-        .with_suggested_action("Wait for the file to finish changing, then copy it again."));
+        return Err(refused(
+            "The media file changed while it was being checked",
+            "The media file changed during the complete check.",
+            "Wait for the file to finish changing, then copy it again.",
+        ));
     }
     Ok(digest)
 }
 
-fn unreadable(path: &Path, recorded_path: &str, reason: &str) -> CutError {
-    CutError::new(
-        error_codes::IO,
-        format!("{} cannot be read.", file_name(recorded_path)),
-        format!("{} could not be read: {reason}", path.display()),
-    )
-    .with_suggested_action("Check access to this file, then try again.")
-}
-
 pub(crate) fn full_reader_digest(reader: &mut impl Read) -> Result<String, CutError> {
     let mut digest = Sha256::new();
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
-        let count = reader.read(&mut buffer)?;
+        let count = reader.read(&mut buffer).map_err(|_| read_failed())?;
         if count == 0 {
             break;
         }
@@ -115,225 +278,134 @@ pub(crate) fn full_reader_digest(reader: &mut impl Read) -> Result<String, CutEr
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn file_name(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("This file")
-}
-
-fn refused(_path: &str, message: &str, cause: &str, action: &str) -> CutError {
-    CutError::new(error_codes::CONFLICT, message, cause).with_suggested_action(action)
-}
-
-/// Canonical containment is the same boundary used by package recordings.
-/// No size, digest, or media probe is read before a large outside source has
-/// a valid local attestation for this exact canonical path and recorded value.
-pub(crate) fn admit(
-    project_dir: &Path,
-    recorded_path: &str,
-    recorded_hash: &str,
-    retry_action: &str,
-) -> Result<Admission, CutError> {
-    let path = Path::new(recorded_path);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        project_dir.join(path)
-    };
-    let canonical = path.canonicalize().map_err(|error| {
-        CutError::new(
-            error_codes::NOT_FOUND,
-            if error.kind() == std::io::ErrorKind::NotFound {
-                format!("{} is not where it was.", file_name(recorded_path))
-            } else {
-                format!("{} cannot be read.", file_name(recorded_path))
-            },
-            format!("{recorded_path} could not be opened for copying"),
-        )
-        .with_suggested_action(format!(
-            "Restore access to {recorded_path}, then try again. If it moved, relink it or add it to the project again."
-        ))
-    })?;
-    match crate::userdata::state_home_contains(&canonical) {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(refused(
-                recorded_path,
-                &format!(
-                    "{} is in Cut's private data folder and cannot be copied.",
-                    file_name(recorded_path)
-                ),
-                &format!("{recorded_path} is in Cut's private data folder"),
-                retry_action,
-            ));
-        }
-        Err(_) => {
-            return Err(refused(
-                recorded_path,
-                &format!(
-                    "{} cannot be checked for copying.",
-                    file_name(recorded_path)
-                ),
-                &format!("{recorded_path} could not be checked for copying"),
-                retry_action,
-            ));
-        }
-    }
-    let project_root = project_dir.canonicalize().map_err(|_| {
-        refused(
-            recorded_path,
-            "The project folder could not be checked",
-            &format!("{recorded_path} could not be checked against this project folder"),
-            retry_action,
-        )
-    })?;
-    let basis = if canonical.starts_with(&project_root) {
-        Basis::InsideProject
-    } else if cut_core::store::is_exact_sha256(recorded_hash) {
-        Basis::FullDigest
-    } else if !cut_core::store::is_usable_asset_hash(recorded_hash) {
-        return Err(refused(
-            recorded_path,
-            &format!(
-                "{} has no import record that can be checked.",
-                file_name(recorded_path)
-            ),
-            &format!(
-                "{recorded_path} has no import record that can be checked, so it cannot be copied"
-            ),
-            retry_action,
-        ));
-    } else {
-        use crate::source_attestation::AttestationState;
-        match crate::source_attestation::check(project_dir, &canonical, recorded_hash) {
-            AttestationState::Verified => Basis::LocalLargeImport,
-            AttestationState::KeyUnavailable => {
-                return Err(refused(
-                    recorded_path,
-                    &format!("{} cannot be checked for copying.", file_name(recorded_path)),
-                    &format!(
-                        "{recorded_path} is a large file outside this project, and Cut's own data folder cannot be used to check when it was added"
-                    ),
-                    "Make Cut's own data folder writable and repair its key if needed, then relink this file or add it again before copying.",
-                ));
-            }
-            AttestationState::DamagedStore => {
-                return Err(refused(
-                    recorded_path,
-                    &format!("The copy approval for {} is damaged.", file_name(recorded_path)),
-                    &format!(
-                        "{recorded_path} is a large file outside this project, and its earlier approval cannot be checked"
-                    ),
-                    "Move the damaged copy approval file out of this project, then relink the file and try copying again.",
-                ));
-            }
-            AttestationState::UnverifiablePath => {
-                return Err(refused(
-                    recorded_path,
-                    &format!("The location of {} cannot be checked.", file_name(recorded_path)),
-                    &format!("{recorded_path} has a location Cut cannot use to check its earlier approval"),
-                    "Move the file to a plainly named folder, then relink it and try copying again.",
-                ));
-            }
-            AttestationState::Missing => {
-                return Err(refused(
-                    recorded_path,
-                    &format!("Cut cannot confirm {} was added on this computer.", file_name(recorded_path)),
-                    &format!(
-                        "{recorded_path} is a large file outside this project with no import or relink approval Cut can check on this computer, so it cannot be copied"
-                    ),
-                    retry_action,
-                ));
-            }
-        }
-    };
-    Ok(Admission {
-        canonical,
-        recorded_path: recorded_path.to_owned(),
-        recorded_hash: recorded_hash.to_owned(),
-        basis,
-        retry_action: retry_action.to_owned(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn changed_source_names_the_recorded_file() {
-        let admission = Admission {
-            canonical: PathBuf::from("/tmp/clip.mp4"),
-            recorded_path: "/somewhere/clip.mp4".into(),
-            recorded_hash: format!("sha256:{}", "a".repeat(64)),
-            basis: Basis::FullDigest,
-            retry_action: "Relink it.".into(),
-        };
-        let error = admission
-            .verify_with_full_digest(&"b".repeat(64))
-            .unwrap_err();
-        assert!(error.message.contains("clip.mp4"), "{error:?}");
-    }
-
-    #[test]
-    fn unreadable_admitted_source_names_the_recorded_alias() {
+    fn project_folder_and_planted_approval_cannot_replace_a_digest() {
         let root = tempfile::tempdir().unwrap();
-        let admission = Admission {
-            canonical: root.path().join("target.mp4"),
-            recorded_path: "alias.mp4".into(),
-            recorded_hash: String::new(),
-            basis: Basis::FullDigest,
-            retry_action: "Relink it.".into(),
-        };
-        let error = admission.full_digest().unwrap_err();
-        assert!(error.message.contains("alias.mp4"), "{error:?}");
-    }
-
-    #[test]
-    fn unreadable_source_names_the_file_and_next_action() {
-        let root = tempfile::tempdir().unwrap();
-        let missing = root.path().join("missing.mp4");
-        let error = full_file_digest(&missing).unwrap_err();
-        assert!(error.message.contains("missing.mp4"), "{error:?}");
-        assert!(error.suggested_action.is_some(), "{error:?}");
-    }
-
-    #[test]
-    fn damaged_installation_key_refuses_large_outside_source_without_reading_it() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("state");
-        let project = root.path().join("project.cutproj");
-        std::fs::create_dir(&home).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let project = root.path(); // deliberately broad, as in a received project
+        let source = project.join("private.wav");
+        std::fs::write(&source, b"private middle").unwrap();
+        std::fs::write(project.join(".cut-source-attestations-v1"), b"planted").unwrap();
+        let path = source.to_str().unwrap();
+        for hash in [
+            "",
+            "sha256s:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            let error = admit(project, path, hash, None, false).unwrap_err();
+            assert!(!error.cause.contains(path));
+            assert!(error.cause.contains("no whole-file record"));
+            assert!(error.suggested_action.unwrap().contains("Relink"));
         }
-        std::fs::create_dir(&project).unwrap();
-        let damaged_key = home.join("job-temporary-key");
-        std::fs::write(&damaged_key, b"person's unrelated data").unwrap();
-        let outside = root.path().join("outside.wav");
-        std::fs::write(&outside, b"private contents").unwrap();
-        let outside_name = outside.to_str().unwrap();
-        crate::jobs::with_test_installation_home(&home, || {
-            let error = admit(
-                &project,
-                outside_name,
-                &format!("sha256s:{}", "a".repeat(64)),
-                "Relink this file before copying.",
-            )
+    }
+
+    #[test]
+    fn pending_check_and_changed_whole_file_have_distinct_actions() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.wav");
+        std::fs::write(&source, b"before").unwrap();
+        let path = source.to_str().unwrap();
+        let sampled = format!("sha256s:{}", "a".repeat(64));
+        let pending = admit(root.path(), path, &sampled, None, true).unwrap_err();
+        assert!(pending.cause.contains("still checking"));
+        assert!(pending.suggested_action.unwrap().contains("status bar"));
+        let old = format!("sha256:{:x}", Sha256::digest(b"before"));
+        let admitted = admit(root.path(), path, &old, None, false).unwrap();
+        std::fs::write(&source, b"after").unwrap();
+        let error = admitted
+            .verify_with_full_digest(&full_file_digest(&source).unwrap())
             .unwrap_err();
-            assert!(error.cause.contains("data folder"), "{error:?}");
-            assert!(error.suggested_action.unwrap().contains("writable"));
-        });
-        assert_eq!(
-            std::fs::read(&damaged_key).unwrap(),
-            b"person's unrelated data"
+        assert!(error.cause.contains("has changed"));
+        assert!(error.suggested_action.unwrap().contains("Relink"));
+    }
+
+    #[test]
+    fn matching_whole_digest_accepts_a_large_record_claim_only_after_comparison() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.wav");
+        std::fs::write(&source, b"known bytes").unwrap();
+        let digest = format!("sha256:{:x}", Sha256::digest(b"known bytes"));
+        let sampled = format!("sha256s:{}", "a".repeat(64));
+        let admitted = admit(
+            root.path(),
+            source.to_str().unwrap(),
+            &sampled,
+            Some(&digest),
+            false,
+        )
+        .unwrap();
+        admitted
+            .verify_with_full_digest(&full_file_digest(&source).unwrap())
+            .unwrap();
+        let forged = format!("sha256:{}", "0".repeat(64));
+        let admitted = admit(
+            root.path(),
+            source.to_str().unwrap(),
+            &sampled,
+            Some(&forged),
+            false,
+        )
+        .unwrap();
+        assert!(admitted
+            .verify_with_full_digest(&full_file_digest(&source).unwrap())
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn opening_a_received_large_record_never_starts_a_digest_job() {
+        use crate::dispatch::dispatch;
+        let root = tempfile::tempdir().unwrap();
+        let mut store = cut_core::ProjectStore::create(root.path(), "received", None).unwrap();
+        let private = root.path().join("private.mp4");
+        std::fs::write(&private, b"private bytes").unwrap();
+        let asset: cut_core::Asset = serde_json::from_value(serde_json::json!({
+            "path": private, "hash": format!("sha256s:{}", "a".repeat(64))
+        }))
+        .unwrap();
+        store
+            .record_import(None, asset, cut_core::Actor::system(), None)
+            .unwrap();
+        let dir = store.dir.clone();
+        drop(store);
+        let state = crate::state::AppState::new();
+        let opened = dispatch(
+            &state,
+            "project.open",
+            serde_json::json!({"path":dir}),
+            cut_core::Actor::system(),
+        )
+        .await;
+        assert!(opened.ok, "{:?}", opened.error);
+        assert!(!state
+            .jobs
+            .list()
+            .iter()
+            .any(|job| job.kind == "media_digest"));
+        assert!(
+            state.project.read().await.as_ref().unwrap().project.assets["a1"]
+                .full_file_digest
+                .is_none()
         );
-        assert!(!project
-            .join(crate::source_attestation::SIDECAR_FILE)
-            .exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_devices_are_never_copy_sources() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.wav");
+        std::fs::write(&source, b"known bytes").unwrap();
+        let digest = format!("sha256:{:x}", Sha256::digest(b"known bytes"));
+        let link = root.path().join("link.wav");
+        symlink(&source, &link).unwrap();
+        assert!(admit(root.path(), link.to_str().unwrap(), &digest, None, false).is_err());
+        std::fs::remove_file(&link).unwrap();
+        std::fs::hard_link(&source, &link).unwrap();
+        assert!(admit(root.path(), link.to_str().unwrap(), &digest, None, false).is_err());
+        assert!(admit(root.path(), source.to_str().unwrap(), &digest, None, false).is_err());
+        let device = Path::new("/dev/null");
+        assert!(admit(root.path(), device.to_str().unwrap(), &digest, None, false).is_err());
     }
 }

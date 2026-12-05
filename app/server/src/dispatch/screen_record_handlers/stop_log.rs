@@ -1,17 +1,16 @@
 //! A bounded diagnostic read, never a general imported-file read.
+#[cfg(test)]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+#[cfg(test)]
 const MAX_TAIL_BYTES: u64 = 64 * 1024;
 
-pub(super) fn diagnostic(dir: &Path) -> String {
-    match tail(dir) {
-        Some(tail) if tail.is_empty() => "record.log is empty — the capture likely blocked before any output (most often an unanswered ScreenCast consent dialog)".into(),
-        Some(tail) => format!("record.log tail: …{tail}"),
-        None => "record.log diagnostic unavailable".into(),
-    }
+pub(super) fn diagnostic(_dir: &Path) -> String {
+    "The recorder has not finished saving this take. Check recording status and try again.".into()
 }
 
+#[cfg(test)]
 fn tail(dir: &Path) -> Option<String> {
     cut_core::matte_cache::require_plain_directory(dir).ok()?;
     let path = dir.join("record.log");

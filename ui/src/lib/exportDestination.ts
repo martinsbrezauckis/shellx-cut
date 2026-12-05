@@ -101,6 +101,19 @@ export function refreshOutputFolder(): Promise<OutputFolderStatus | null> {
   return refreshing
 }
 
+/** A project change invalidates any older read and its project-specific path. */
+export async function refreshOutputFolderAfterEvent(kind?: 'project_changed'): Promise<OutputFolderStatus | null> {
+  if (kind === 'project_changed') {
+    statusRevision += 1
+    if (engineStatus?.destination === 'project_exports' && engineStatus.resolved_dir) {
+      engineStatus = { ...engineStatus, resolved_dir: null }
+      for (const listener of statusListeners) listener()
+    }
+  }
+  if (refreshing) await refreshing
+  return refreshOutputFolder()
+}
+
 async function readOutputFolder(): Promise<OutputFolderStatus | null> {
   const revision = statusRevision
   try {

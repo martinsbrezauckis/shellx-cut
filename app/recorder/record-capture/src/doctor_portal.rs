@@ -2,7 +2,6 @@
 
 pub(crate) const LINUX_PORTAL_BACKEND_DETAIL: &str =
     "XDG ScreenCast portal + GStreamer (cursor hidden, CFR normalize)";
-#[cfg(any(all(target_os = "linux", feature = "capture-linux"), test))]
 pub(crate) const LINUX_PORTAL_PROMPT_DEFERRED_REASON: &str =
     "the XDG ScreenCast portal would need source selection; doctor will not open its picker or request consent";
 pub const LINUX_PORTAL_PROMPT_DEFERRED_DETAIL: &str =

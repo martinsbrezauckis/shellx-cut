@@ -12,9 +12,10 @@ export interface ManualFeatureTarget {
   fallbackWhileLoading?: string
   precision: 'exact' | 'surface'
   unavailable?: string
+  embeddedUnavailable?: string
   /** Select the first clip of the open project before revealing: the control is greyed or absent without a selection. */
   selectDemoClip?: boolean
-  /** A passive opener (a menu button) pressed only when the target is not visible yet: the control sits in an overflow menu. */
+  /** A passive opener for the menu or tab that contains the requested control or its opener. */
   overflowOpenSelector?: string
 }
 
@@ -50,6 +51,19 @@ function inToolbarMore(target: ManualFeatureTarget): ManualFeatureTarget {
   return { ...target, overflowOpenSelector: '[data-cut-action="timeline-more"]' }
 }
 
+const AUTOMATE_OPENER = '[data-cut-action="timeline-automate"][aria-expanded]'
+
+function inAutomate(featureId: string, selector: string): ManualFeatureTarget {
+  return withFallback(inToolbarMore(exact(featureId, selector, 'timeline', AUTOMATE_OPENER)), AUTOMATE_OPENER, 'requirement')
+}
+
+const CAMERA_TOGGLE = '[data-cut-rec-camera-toggle]'
+const CAMERA_TAB = '[data-cut-rec-settings-tab="camera"]'
+
+function cameraSetting(featureId: string, selector: string): ManualFeatureTarget {
+  return { ...withFallback(exact(featureId, selector, 'record', CAMERA_TOGGLE), CAMERA_TAB, 'requirement'), overflowOpenSelector: CAMERA_TAB }
+}
+
 /** Point to a real prerequisite when the exact control is absent in this state. */
 function withFallback(target: ManualFeatureTarget, fallbackSelector: string, fallbackGuidance?: 'requirement' | 'description', fallbackHint?: string, fallbackWhileLoading?: string): ManualFeatureTarget {
   return { ...target, fallbackSelector, fallbackGuidance, fallbackHint, fallbackWhileLoading }
@@ -70,12 +84,14 @@ function unavailable(featureId: string, reason: string): ManualFeatureTarget {
   return { featureId, precision: 'surface', unavailable: reason }
 }
 
+const RECIPE_CARDS = 'Recipe cards appear after Recipes loads its catalog.'
+
 const TARGETS: ManualFeatureTarget[] = [
   // Setup
-  exact('cut.setup.ffmpeg', '[data-cut-env-card="ffmpeg"]', 'settings-video-performance'),
+  withFallback(exact('cut.setup.ffmpeg', '[data-cut-env-card="ffmpeg"]', 'settings-video-performance'), '[data-cut-settings-category="video-performance"]', undefined, 'The Video processing card appears after Cut checks its tools.'),
   exact('cut.setup.doctor', '[data-cut-environment-refresh]', 'environment'),
-  exact('cut.setup.ffmpeg_path', '[data-cut-env-ffmpeg-change]', 'settings-video-performance'),
-  exact('cut.setup.captions', '[data-cut-env-setup-perception="perception"]', 'settings-ai-transcription'),
+  withFallback(exact('cut.setup.ffmpeg_path', '[data-cut-env-ffmpeg-change]', 'settings-video-performance'), '[data-cut-settings-category="video-performance"]', undefined, 'Choose tool appears in the desktop app when no custom video tool is selected or the selected tool is missing.'),
+  withFallback(exact('cut.setup.captions', '[data-cut-env-setup-perception="perception"]', 'settings-ai-transcription'), '[data-cut-settings-category="ai-transcription"]', undefined, 'Install captions or Download model appears in AI & transcription when caption tools need setup.'),
   unavailable('cut.setup.cli_install', 'CLI installation is unavailable in Cut: it is an external provider setup, not an editor control.'),
   exact('cut.setup.cli_connect', '[data-cut-agent-control-copy-mcp]', 'settings-agent-control'),
 
@@ -84,7 +100,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.top.projects', '[data-cut-left-tab="projects"][aria-selected="true"]', 'projects'),
   exact('cut.top.library', '[data-cut-panel="library"]', 'library'),
   exact('cut.top.settings', '[data-cut-settings-body="overview"]', 'environment'),
-  exact('cut.top.manual', '[data-cut-manual-link]'),
+  { ...exact('cut.top.manual', '[data-cut-manual-link]'), embeddedUnavailable: 'The bundled Manual opens from the top bar in the desktop app.' },
 
   // Header tools and their real drawers
   exact('cut.header.title', '[data-cut-title-open="true"]', 'title'),
@@ -101,7 +117,7 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.gpu', '[data-cut-gpu-toggle]'),
 
   exact('cut.header.title.add', '[data-cut-title-apply]', 'title'),
-  withFallback(exact('cut.header.title.templates', '[data-cut-title-template]', 'title'), '[data-cut-title-mode="animated"]', undefined, 'Choose Animated'),
+  withFallback(exact('cut.header.title.templates', '[data-cut-title-template]', 'title'), '[data-cut-title-mode="animated"]', undefined, 'Templates appear when you choose Animated in the Title drawer.'),
   exact('cut.header.title.lower_third', '[data-cut-title-preset]', 'title'),
   exact('cut.header.shape.rectangle', '[data-cut-shape-kind-opt="rect"]', 'shape'),
   exact('cut.header.shape.circle', '[data-cut-shape-kind-opt="ellipse"]', 'shape'),
@@ -117,24 +133,24 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.mixer.gain', '[data-cut-mixer-fader]', 'audio'),
   exact('cut.header.mixer.pan', '[data-cut-mixer-pan]', 'audio'),
   exact('cut.header.mixer.mute_solo', '[data-cut-mixer-mute], [data-cut-mixer-solo]', 'audio'),
-  exact('cut.header.mixer.eq', '[data-cut-inspector-eq]', 'properties'),
-  exact('cut.header.mixer.cleanup', '[data-cut-inspector-cleanup]', 'properties'),
+  withFallback(exact('cut.header.mixer.eq', '[data-cut-inspector-eq]', 'properties'), '[data-cut-right-tab="properties"][aria-selected="true"]', undefined, 'EQ appears when you select an audio clip and expand Audio effects & EQ in Properties.'),
+  withFallback(exact('cut.header.mixer.cleanup', '[data-cut-inspector-cleanup]', 'properties'), '[data-cut-right-tab="properties"][aria-selected="true"]', undefined, 'Voice cleanup appears in Properties after you select an audio clip.'),
   withFallback(exact('cut.header.repurpose.highlights', '[data-cut-clips-list]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
   withFallback(exact('cut.header.repurpose.vertical', '[data-cut-clips-platform="9:16"]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
   withFallback(exact('cut.header.repurpose.variants', '[data-cut-clips-platforms]', 'clips'), '[data-cut-clips-open="true"] .ds-drawer__title', undefined, undefined, '[data-cut-clips-loading]'),
   exact('cut.header.autopilot.plan', '[data-cut-autopilot-run]', 'autopilot'),
-  withFallback(exact('cut.header.autopilot.apply', '[data-cut-autopilot-apply]', 'autopilot'), '[data-cut-autopilot-run]', 'requirement'),
+  withFallback(exact('cut.header.autopilot.apply', '[data-cut-autopilot-apply]', 'autopilot'), '[data-cut-autopilot-run]', undefined, 'Apply fixes appears after Preview finds an automatic fix.'),
   exact('cut.header.recipes.browse', '[data-cut-recipes-list]', 'recipes'),
-  withFallback(exact('cut.header.recipes.edit_for_clarity', '[data-cut-recipe="edit-for-clarity"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.describe', '[data-cut-recipe]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.run', '[data-cut-recipe-run]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.phone_cleanup', '[data-cut-recipe="phone-clip-cleanup"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.social_bundle', '[data-cut-recipe="social-short-bundle"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.privacy_mask', '[data-cut-recipe="area-privacy-mask"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.captions', '[data-cut-recipe="add-captions"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.youtube_export', '[data-cut-recipe="youtube-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.recipes.tiktok_export', '[data-cut-recipe="tiktok-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title'),
-  withFallback(exact('cut.header.assemble.prompt', '[data-cut-assemble-prompt]', 'assemble'), '[data-cut-assemble-mode-opt="repurpose"]', 'description'),
+  withFallback(exact('cut.header.recipes.edit_for_clarity', '[data-cut-recipe="edit-for-clarity"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.describe', '[data-cut-recipe]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.run', '[data-cut-recipe-run]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, 'Run recipe appears when you open a recipe card and its steps load.'),
+  withFallback(exact('cut.header.recipes.phone_cleanup', '[data-cut-recipe="phone-clip-cleanup"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.social_bundle', '[data-cut-recipe="social-short-bundle"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.privacy_mask', '[data-cut-recipe="area-privacy-mask"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.captions', '[data-cut-recipe="add-captions"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.youtube_export', '[data-cut-recipe="youtube-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.recipes.tiktok_export', '[data-cut-recipe="tiktok-export"]', 'recipes'), '[data-cut-recipes-open="true"] .ds-drawer__title', undefined, RECIPE_CARDS),
+  withFallback(exact('cut.header.assemble.prompt', '[data-cut-assemble-prompt]', 'assemble'), '[data-cut-assemble-mode-opt="repurpose"]', undefined, 'Theme / keywords appears in Repurpose when the project has source media.'),
   exact('cut.header.assemble.sources', '[data-cut-assemble-asset]', 'assemble'),
   exact('cut.header.assemble.draft', '[data-cut-assemble-run]', 'assemble'),
   // Storyboard planning is the Generate > Storyboard surface; the header
@@ -144,8 +160,8 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.header.storyboard.preview', '[data-cut-generate-storyboard-preview]', 'generate-storyboard'),
   exact('cut.header.storyboard.insert', '[data-cut-generate-storyboard-insert]', 'generate-storyboard'),
   exact('cut.header.comments.add', '[data-cut-comment-input]', 'comments'),
-  exact('cut.header.comments.make_changes', '[data-cut-action="comment-make-changes"]', 'comments'),
-  exact('cut.header.comments.resolve', '[data-cut-action="comment-done"]', 'comments'),
+  withFallback(exact('cut.header.comments.make_changes', '[data-cut-action="comment-make-changes"]', 'comments'), '[data-cut-comment-input]', undefined, 'Make changes appears when you expand an existing comment.'),
+  withFallback(exact('cut.header.comments.resolve', '[data-cut-action="comment-done"]', 'comments'), '[data-cut-comment-input]', undefined, 'Done appears when you expand a comment that is still open.'),
 
   // Render and export. Only the two menu toggles are passive bridge openers.
   exact('cut.top.render', '[data-cut-render-opts]', undefined, '[data-cut-render-opts]'),
@@ -154,14 +170,14 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.top.projects.create', '[data-cut-projects-create]', 'projects'),
   // The copy dialog opens from a project's menu, which exists only for a listed project: the Projects panel is its truthful place.
   surface('cut.top.projects.portable_copy', 'projects'),
-  exact('cut.top.library.saved', '[data-cut-library-grid]', 'library'),
-  exact('cut.top.library.add', '[data-cut-library-toproject]', 'library'),
+  withFallback(exact('cut.top.library.saved', '[data-cut-library-grid]', 'library'), '[data-cut-panel="library"]', undefined, 'Saved items appear after you add media to the Library.'),
+  withFallback(exact('cut.top.library.add', '[data-cut-library-toproject]', 'library'), '[data-cut-panel="library"]', undefined, 'Add to project appears on saved Library items when a project is open.'),
   exact('cut.top.render.preview', '[data-cut-render-preset]', undefined, '[data-cut-render-opts]'),
   exact('cut.top.render.full', '[data-cut-render-btn]'),
   exact('cut.top.render.range', '[data-cut-action="render-section"]', 'preview'),
   exact('cut.top.export.video', '[data-cut-export-option="video"]', undefined, '[data-cut-export-btn]'),
   exact('cut.top.export.bundle', '[data-cut-export-group="publish"]', undefined, '[data-cut-export-btn]'),
-  unavailable('cut.top.export.archive', 'Project archive export is unavailable in this release. For a portable project copy, open Projects and choose Make a copy.'),
+  surface('cut.top.export.archive', 'projects'),
   unavailable('cut.export.preflight', 'Preflight warnings are unavailable until a render or export request finds a risk; the manual does not start output jobs.'),
   unavailable('cut.export.preflight.black_tail', 'This conditional preflight warning is unavailable until an output check finds a black ending; the manual does not start output jobs.'),
   unavailable('cut.export.preflight.dead_frames', 'This conditional preflight warning is unavailable until an output check finds black or frozen footage; the manual does not start output jobs.'),
@@ -177,14 +193,14 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.left.asset_needs_action', '[data-cut-asset-attention-filter]', 'assets', '[data-cut-asset-filter-choice]'),
   exact('cut.left.media_health', '[data-cut-media-health]', 'assets'),
   exact('cut.left.proxies', '[data-cut-proxy-toggle]', 'assets'),
-  exact('cut.left.import', '[data-cut-import-cta]', 'assets'),
+  withFallback(exact('cut.left.import', '[data-cut-action="import-asset"], [data-cut-import-cta]', 'assets'), '[data-cut-left-tab="assets"][aria-selected="true"]', undefined, 'Import appears in the Assets panel of the desktop app.'),
   exact('cut.left.add_at_playhead', '[data-cut-action="insert-asset"]', 'assets'),
   exact('cut.left.generate', '[data-cut-generate-tab="templates"][aria-selected="true"]', 'generate'),
   exact('cut.left.generated_history', '[data-cut-generate-history]', 'generate-media'),
   exact('cut.left.generated_references', '[data-cut-generate-references]', 'generate-media'),
-  exact('cut.left.motion_edit', '[data-cut-motion-edit]', 'properties'),
-  exact('cut.left.motion_refresh', '[data-cut-motion-refresh]', 'properties'),
-  exact('cut.left.motion_tracking', '[data-cut-motion-tracking]', 'properties'),
+  withFallback(exact('cut.left.motion_edit', '[data-cut-motion-edit]', 'properties'), '[data-cut-right-tab="properties"][aria-selected="true"]', undefined, 'Edit in Motion appears in Properties when you select a Motion-linked clip.'),
+  withFallback(exact('cut.left.motion_refresh', '[data-cut-motion-refresh]', 'properties'), '[data-cut-right-tab="properties"][aria-selected="true"]', undefined, 'Refresh render appears in Properties when you select a Motion-linked clip.'),
+  withFallback(exact('cut.left.motion_tracking', '[data-cut-motion-tracking]', 'properties'), '[data-cut-right-tab="properties"][aria-selected="true"]', undefined, 'Track & stabilize appears in Properties when you select a Motion-linked clip with an editable source.'),
   exact('cut.left.find', '[data-cut-left-tab="find"][aria-selected="true"]', 'find-media'),
   exact('cut.left.find.media', '[data-cut-find-tab="find-media"][aria-selected="true"]', 'find-media'),
   exact('cut.left.find.moment', '[data-cut-find-tab="find-moment"][aria-selected="true"]', 'find-moment'),
@@ -192,7 +208,7 @@ const TARGETS: ManualFeatureTarget[] = [
 
   // Preview
   exact('cut.preview.monitor', '[data-cut-panel="preview"]', 'preview'),
-  exact('cut.preview.ffmpeg_setup', '[data-cut-preview-ffmpeg-setup]', 'preview'),
+  withFallback(exact('cut.preview.ffmpeg_setup', '[data-cut-preview-ffmpeg-setup]', 'preview'), '[data-cut-panel="preview"]', undefined, 'The setup notice appears when Cut confirms FFmpeg is missing.'),
   exact('cut.preview.transport', '[data-cut-transport]', 'preview'),
   exact('cut.preview.frame', '[data-cut-action="snapshot-frame"]', 'preview'),
   exact('cut.preview.render_selection', '[data-cut-action="render-section"]', 'preview'),
@@ -210,13 +226,13 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.timeline.ripple', '[data-cut-tool="ripple-del"]', 'timeline'),
   withClip(inToolbarMore(exact('cut.timeline.lift', '[data-cut-tool="lift-del"]', 'timeline'))),
   withClip(inToolbarMore(exact('cut.timeline.speed', '[data-cut-speed-control], [data-cut-action="timeline-speed"]', 'timeline'))),
-  exact('cut.timeline.sync', '[data-cut-action="sync-by-audio"]', 'timeline'),
-  exact('cut.timeline.multicam', '[data-cut-action="multicam-switch"]', 'timeline'),
-  exact('cut.timeline.beat', '[data-cut-action="cut-to-beat"]', 'timeline'),
+  inAutomate('cut.timeline.sync', '[data-cut-action="sync-by-audio"]'),
+  inAutomate('cut.timeline.multicam', '[data-cut-action="multicam-switch"]'),
+  inAutomate('cut.timeline.beat', '[data-cut-action="cut-to-beat"]'),
   inToolbarMore(exact('cut.timeline.cleanup_tools', '[data-cut-timeline-automation-trigger], [data-cut-action="timeline-automate"]', 'timeline')),
-  exact('cut.timeline.trim_dead_air', '[data-cut-tool="trim_edges"]', 'timeline'),
-  exact('cut.timeline.split_scenes', '[data-cut-tool="split_scenes"]', 'timeline'),
-  exact('cut.timeline.mark_scenes', '[data-cut-tool="mark_scenes"]', 'timeline'),
+  inAutomate('cut.timeline.trim_dead_air', '[data-cut-tool="trim_edges"]'),
+  inAutomate('cut.timeline.split_scenes', '[data-cut-tool="split_scenes"]'),
+  inAutomate('cut.timeline.mark_scenes', '[data-cut-tool="mark_scenes"]'),
   withClip(inToolbarMore(exact('cut.timeline.grade', '[data-cut-action="open-grade"]', 'timeline'))),
   inToolbarMore(exact('cut.timeline.ask_agent', '[data-cut-action="timeline-ask-agent"]', 'timeline')),
   exact('cut.timeline.track_controls', '[data-cut-track-header]', 'timeline'),
@@ -240,6 +256,7 @@ const TARGETS: ManualFeatureTarget[] = [
   surface('cut.context.projects', 'projects'),
   surface('cut.context.preview', 'preview'),
   surface('cut.context.timeline_clip', 'timeline'),
+  withFallback(exact('cut.context.timeline_clip.duplicate', '[data-cut-action="clip-menu-duplicate"]', 'timeline'), '[data-cut-clip]', 'requirement'),
   surface('cut.context.timeline_surface', 'timeline'),
   surface('cut.context.timeline_track', 'timeline'),
   surface('cut.context.timeline_marker', 'timeline'),
@@ -250,8 +267,8 @@ const TARGETS: ManualFeatureTarget[] = [
   exact('cut.inspector.audio', '[data-cut-right-tab="audio"][aria-selected="true"]', 'audio'),
   exact('cut.inspector.chat', '[data-cut-right-tab="chat"][aria-selected="true"]', 'chat'),
   exact('cut.inspector.chat_assets', '[data-cut-chat-attach]', 'chat'),
-  exact('cut.inspector.chat_change', '[data-cut-chat-review]', 'chat'),
-  exact('cut.inspector.chat_clear_target', '[data-cut-action="chat-clear-timeline-target"]', 'chat'),
+  withFallback(exact('cut.inspector.chat_change', '[data-cut-chat-review]', 'chat'), '[data-cut-right-tab="chat"][aria-selected="true"]', undefined, 'The review controls appear after an agent turn applies an edit.'),
+  withFallback(exact('cut.inspector.chat_clear_target', '[data-cut-action="chat-clear-timeline-target"]', 'chat'), '[data-cut-right-tab="chat"][aria-selected="true"]', undefined, 'Clear appears after you attach a timeline target in Chat.'),
   surface('cut.inspector.tools_overlay', 'properties'),
   exact('cut.inspector.pin', '[data-cut-rail-pin]', 'properties'),
   surface('cut.inspector.fades', 'properties'),
@@ -262,16 +279,17 @@ const TARGETS: ManualFeatureTarget[] = [
 
   // Record workspace. Camera capture stays explicit and keeps its own editable take.
   exact('cut.record.studio', '[data-cut-studio-preview]', 'record'),
+  withFallback(exact('cut.record.screen_permission', '[data-cut-rec-permission-settings="screen"]', 'record'), '[data-cut-rec-readiness]', 'requirement'),
   exact('cut.record.scenes', '[data-cut-rec-settings-tab="camera"]', 'record'),
   exact('cut.record.scene_timer', '[data-cut-rec-settings-tab="timer"]', 'record'),
   exact('cut.record.pause_resume', '[data-cut-rec-settings-tab="timing"]', 'record'),
   exact('cut.record.camera_enable', '[data-cut-rec-camera-toggle]', 'record'),
-  exact('cut.record.camera_visible', '[data-cut-rec-camera-layout-preview]', 'record'),
-  withFallback(exact('cut.record.camera_position', '[data-cut-rec-camera-layout]', 'record', '[data-cut-rec-camera-toggle]'), '[data-cut-rec-settings-tab="camera"]', 'requirement'),
-  exact('cut.record.camera_size', '[data-cut-rec-camera-size]', 'record'),
-  exact('cut.record.camera_shape', '[data-cut-rec-camera-shape]', 'record'),
-  exact('cut.record.background', '[data-cut-studio-background-select]', 'record'),
-  exact('cut.record.raw_streams', '[data-cut-rec-recording-details]', 'record'),
+  cameraSetting('cut.record.camera_visible', '[data-cut-rec-camera-layout-preview]'),
+  cameraSetting('cut.record.camera_position', '[data-cut-rec-camera-layout]'),
+  cameraSetting('cut.record.camera_size', '[data-cut-rec-camera-size]'),
+  cameraSetting('cut.record.camera_shape', '[data-cut-rec-camera-shape]'),
+  exact('cut.record.background', '[data-cut-studio-background-select]', 'record', '[data-cut-rec-settings-tab="background"]'),
+  withFallback(exact('cut.record.raw_streams', '[data-cut-rec-recording-details]', 'record'), '[data-cut-studio-preview]', undefined, 'Recording details appear after a take finishes saving.'),
   exact('cut.record.hotkeys', '[data-cut-action="record-start"]', 'record'),
   exact('cut.record.raw_mode', '[data-cut-rec-mode="raw"]', 'record'),
   exact('cut.record.autoedit', '[data-cut-rec-mode="auto"]', 'record'),
@@ -299,6 +317,9 @@ const TARGETS: ManualFeatureTarget[] = [
   unavailable('cut.api.events', 'WebSocket events are unavailable as one editor control; they document Cut’s local interface.'),
   unavailable('cut.api.mcp', 'MCP server is unavailable as one editor control; it documents Cut’s local interface.'),
   unavailable('cut.api.motion_jobs', 'Motion job observation is unavailable as one editor control; it is API and MCP integration.'),
+  unavailable('cut.api.point_at_control', 'This agent action is unavailable in the walkthrough. A connected agent can point to a control in Cut.'),
+  unavailable('cut.api.focus_window', 'This action is unavailable in the walkthrough. A connected agent can bring the desktop app forward.'),
+  unavailable('cut.api.configure_paused', 'This action is unavailable in the walkthrough. A connected agent can stage source changes when a recording is paused.'),
   unavailable('cut.api.catalog', 'Verb catalog is unavailable as one editor control; it documents Cut’s local interface.'),
 ]
 

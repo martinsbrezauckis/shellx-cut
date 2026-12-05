@@ -28,6 +28,8 @@ const SUPPORTED_INPUT_KEYWORDS: &[&str] = &[
     "minLength",
     "minProperties",
     "minimum",
+    "multipleOf",
+    "not",
     "oneOf",
     "pattern",
     "properties",
@@ -96,7 +98,7 @@ fn collect_schema_keywords(schema: &Value, keywords: &mut BTreeSet<String>) {
                     collect_schema_keywords(property_schema, keywords);
                 }
             }
-            "items" => collect_schema_keywords(value, keywords),
+            "items" | "not" => collect_schema_keywords(value, keywords),
             "oneOf" | "anyOf" | "allOf" => {
                 for branch in value.as_array().into_iter().flatten() {
                     collect_schema_keywords(branch, keywords);
@@ -330,6 +332,12 @@ fn enforces_every_keyword_used_by_the_committed_registry() {
         (json!({"const":"a"}), json!("b"), "const"),
         (json!({"minimum":1}), json!(0), "minimum"),
         (json!({"maximum":1}), json!(2), "maximum"),
+        (
+            json!({"type":"integer","multipleOf":2}),
+            json!(3),
+            "multipleOf",
+        ),
+        (json!({"not":{"type":"integer"}}), json!(1), "not"),
         (json!({"exclusiveMinimum":1}), json!(1), "exclusiveMinimum"),
         (json!({"exclusiveMaximum":1}), json!(1), "exclusiveMaximum"),
         (json!({"minLength":2}), json!("a"), "minLength"),
@@ -344,6 +352,11 @@ fn enforces_every_keyword_used_by_the_committed_registry() {
         (json!({"maxItems":1}), json!([1, 2]), "maxItems"),
         (json!({"uniqueItems":true}), json!([1, 1]), "uniqueItems"),
         (json!({"minProperties":1}), json!({}), "minProperties"),
+        (
+            json!({"type":"object","not":{"required":["forbidden"]}}),
+            json!({"forbidden":true}),
+            "not",
+        ),
     ];
     for (schema, instance, expected) in cases {
         assert_eq!(
@@ -351,6 +364,40 @@ fn enforces_every_keyword_used_by_the_committed_registry() {
             expected,
             "keyword fixture {expected}"
         );
+    }
+}
+
+#[test]
+fn relink_target_modes_use_not_to_refuse_both_targets() {
+    let registry = VerbRegistry::load();
+    let relink = registry
+        .verbs
+        .iter()
+        .find(|spec| spec.name == "media.relink")
+        .expect("committed media.relink contract");
+    let origin = format!("sha256:{}", "0".repeat(64));
+
+    for valid in [
+        json!({"asset":"a1","path":"/tmp/source.mp4"}),
+        json!({"asset":"a1","path":"/tmp/source.mp4","use_current_path":false}),
+        json!({"asset":"a1","use_current_path":true,"expected_origin_path_sha256":origin}),
+    ] {
+        registry
+            .validate_args(relink, &valid)
+            .unwrap_or_else(|error| panic!("valid relink mode {valid} rejected: {error:?}"));
+    }
+
+    for invalid in [
+        json!({"asset":"a1","path":"/tmp/source.mp4","use_current_path":true,"expected_origin_path_sha256":origin}),
+        json!({"asset":"a1","use_current_path":true}),
+        json!({"asset":"a1"}),
+    ] {
+        let error = registry
+            .validate_args(relink, &invalid)
+            .expect_err("relink target modes must be exclusive and complete");
+        assert_eq!(error.code, error_codes::INVALID_ARGS);
+        assert!(error.message.contains("media.relink"), "{error:?}");
+        assert!(error.suggested_action.is_some(), "{error:?}");
     }
 }
 

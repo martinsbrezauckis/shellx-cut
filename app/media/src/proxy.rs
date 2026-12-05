@@ -47,6 +47,10 @@ fn proxy_ffmpeg_args(src: &Path, out: &Path, tone_map: &str) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-i".into(),
         src.display().to_string(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0?".into(),
         "-vf".into(),
         // `tone_map` (an HDR source's SDR conversion, leading comma) runs first so
         // the preview shows the picture the export will have. Empty for SDR, so

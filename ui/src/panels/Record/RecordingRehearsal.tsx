@@ -1,5 +1,5 @@
 import { engineMediaUrl } from '../../lib/mediaUrl'
-import { releaseMediaElement } from '../../lib/mediaElementRelease'
+import { MediaVideo } from '../../lib/MediaVideo'
 import { recordingNotice } from './recordingUiModel'
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
@@ -30,11 +30,6 @@ interface RecordingRehearsalProps {
   windowId: string | null
   /** Refreshes Doctor after the native take returns or is cleaned up. */
   onRefresh: () => void
-}
-
-const releaseRehearsalVideo = (node: HTMLVideoElement | null) => {
-  if (!node) return
-  return () => releaseMediaElement(node)
 }
 
 /** Every disposable take is bound to this exact current recorder selection. */
@@ -84,7 +79,7 @@ export function RecordingRehearsal({
   onRefresh,
 }: RecordingRehearsalProps) {
   const [state, setState] = useState<RehearsalState>({ kind: 'idle' })
-  const availability = useControl('record-rehearse', conditions)
+  const availability = useControl('record-rehearse', { ...conditions, 'record.region-rehearsal': sourceKind === 'region' })
   const requestId = useRef(0)
   const activeHandle = useRef<string | null>(null)
   const configKey = recordingRehearsalConfigKey({ sourceKind, fps, monitor, monitorId, windowId })
@@ -122,6 +117,10 @@ export function RecordingRehearsal({
   }, [configKey, discard])
 
   const rehearse = useCallback(async () => {
+    if (sourceKind === 'region') {
+      setState({ kind: 'error', detail: 'Use the area preview, or record a short take with Start.' })
+      return
+    }
     const id = ++requestId.current
     await discard()
     if (id !== requestId.current) return
@@ -205,8 +204,7 @@ export function RecordingRehearsal({
       </Disclosure>
       {state.kind === 'ready' && (
         <div className="rec-rehearsal__playback" data-cut-rec-rehearsal-playback>
-          <video
-            ref={releaseRehearsalVideo}
+          <MediaVideo
             data-cut-rec-rehearsal-video
             src={engineMediaUrl(`${API_BASE}${state.take.playback_url}`)}
             controls

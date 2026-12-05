@@ -34,6 +34,7 @@ import { Drawer } from '../../ds/overlays'
 import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { MediaDownloadLink } from '../../lib/MediaDownloadLink'
 import { stepFor } from '../drawers/StartState'
 import '../drawers/drawers.css'
 import './clips.css'
@@ -215,7 +216,7 @@ export default function ClipsDrawer({ project, onClose }: ClipsDrawerProps) {
               {candidates.map((c) => (
                 <CandidateCard
                   key={c.at_ms} c={c} done={bundleOf[c.at_ms]} isBundling={bundling === c.at_ms} anyBundling={bundling !== null}
-                  label={`Make bundle → ${selectedPlatforms.join(' · ')}`} onMake={() => void makeBundle(c)}
+                  label={`Make bundle → ${selectedPlatforms.join(' · ')}`} onMake={() => void makeBundle(c)} onError={setErr}
                 />
               ))}
             </div>
@@ -245,13 +246,14 @@ function FormatChip({ format, on, last, onToggle }: { format: (typeof PLATFORMS)
   )
 }
 
-function CandidateCard({ c, done, isBundling, anyBundling, label, onMake }: {
+function CandidateCard({ c, done, isBundling, anyBundling, label, onMake, onError }: {
   c: ClipCandidate
   done: BundleResult | undefined
   isBundling: boolean
   anyBundling: boolean
   label: string
   onMake: () => void
+  onError: (message: string) => void
 }) {
   const answer = useControl('clip-make', { 'operation.running': anyBundling && !isBundling })
   return (
@@ -277,7 +279,7 @@ function CandidateCard({ c, done, isBundling, anyBundling, label, onMake }: {
               {isBundling ? 'Rendering pack…' : label}
             </Button>
           ) : (
-            <BundleResultView result={done} />
+            <BundleResultView result={done} onError={onError} />
           )}
         </div>
       </div>
@@ -296,7 +298,7 @@ function bundleFileUrl(path: string | null | undefined): string | null {
 
 /** The clean per-bundle result: one row per platform with a pass badge + the
  *  files. The full receipt lives in the Inspect rail, not here. */
-function BundleResultView({ result }: { result: BundleResult }) {
+function BundleResultView({ result, onError }: { result: BundleResult; onError: (message: string) => void }) {
   const status = result.status ?? (result.platforms.every((platform) => platform.pass === true) ? 'ready' : 'needs_review')
   const statusLabel = status === 'ready' ? 'Package ready' : status === 'blocked' ? 'Package blocked' : 'Package needs review'
   return (
@@ -317,22 +319,22 @@ function BundleResultView({ result }: { result: BundleResult }) {
           </Hint>
           <span className="clip-bundle-files">
             {bundleFileUrl(p.path) && (
-              <a href={bundleFileUrl(p.path)!} target="_blank" rel="noreferrer" data-cut-bundle-file="mp4">mp4</a>
+              <MediaDownloadLink resource={bundleFileUrl(p.path)!} onFailure={onError} target="_blank" rel="noreferrer" data-cut-bundle-file="mp4">mp4</MediaDownloadLink>
             )}
             {p.caption_count > 0 && bundleFileUrl(p.caption_path) && (
-              <a href={bundleFileUrl(p.caption_path)!} target="_blank" rel="noreferrer" data-cut-bundle-file="srt">srt</a>
+              <MediaDownloadLink resource={bundleFileUrl(p.caption_path)!} onFailure={onError} target="_blank" rel="noreferrer" data-cut-bundle-file="srt">srt</MediaDownloadLink>
             )}
             {p.caption_count > 0 && bundleFileUrl(p.vtt_path) && (
-              <a href={bundleFileUrl(p.vtt_path)!} target="_blank" rel="noreferrer" data-cut-bundle-file="vtt">vtt</a>
+              <MediaDownloadLink resource={bundleFileUrl(p.vtt_path)!} onFailure={onError} target="_blank" rel="noreferrer" data-cut-bundle-file="vtt">vtt</MediaDownloadLink>
             )}
           </span>
         </div>
       ))}
       <div className="clip-bundle-manifest">
         {bundleFileUrl(result.manifest_path) ? (
-          <a href={bundleFileUrl(result.manifest_path)!} target="_blank" rel="noreferrer" data-cut-bundle-manifest>
+          <MediaDownloadLink resource={bundleFileUrl(result.manifest_path)!} onFailure={onError} target="_blank" rel="noreferrer" data-cut-bundle-manifest>
             manifest.json
-          </a>
+          </MediaDownloadLink>
         ) : <span>manifest unavailable</span>}
         {result.manifest_hash && <Hint tip={result.manifest_hash}>hashed manifest</Hint>}
       </div>

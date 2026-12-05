@@ -175,7 +175,7 @@ pub fn stream_square_with_control(
         .stdout(Stdio::piped());
     let child = ManagedChild::spawn(&mut command, control.clone(), "webcam decode spawn")?;
     let stdout = child.take_stdout()?;
-    let stderr = process::read_capped(child.take_stderr()?);
+    let stderr = process::read_stderr_tail(child.take_stderr()?);
     Ok(CameraFrameStream {
         child,
         stdout: Some(stdout),

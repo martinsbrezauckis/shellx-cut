@@ -9,9 +9,9 @@ pub(super) fn app_exit(reason: Option<&str>) -> Result<bool, CutError> {
     match reason {
         None => Ok(false),
         Some("app_exit") => Ok(true),
-        Some(other) => Err(CutError::new(
+        Some(_) => Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("unknown stop reason {other:?}"),
+            "Unknown stop reason.",
             "reason accepts only \"app_exit\"",
         )
         .with_suggested_action("omit reason, or pass \"app_exit\" when the app is closing")),
@@ -21,10 +21,9 @@ pub(super) fn app_exit(reason: Option<&str>) -> Result<bool, CutError> {
 /// A raw copy that could not be written does not lose the recording: say so,
 /// and how to get the copy once the destination is fixed.
 pub(super) fn take_kept_in_project(mut error: CutError) -> CutError {
-    error.cause = format!(
-        "{}; the recording itself is saved in the project and nothing was lost",
-        error.cause
-    );
+    error.message =
+        "The recording was saved in the project, but its copy could not be made.".into();
+    error.cause = "The recording itself is saved in the project and nothing was lost.".into();
     if error.suggested_action.is_none() {
         error.suggested_action = Some(
             "choose a folder you can write to, then run Stop again for this capture_id with that raw_path"
@@ -36,12 +35,12 @@ pub(super) fn take_kept_in_project(mut error: CutError) -> CutError {
 
 /// Stop's wait ended while the recorder is still saving the take. Nothing is
 /// lost and nothing about permissions is wrong: say that, and how to follow it.
-pub(super) fn still_saving(capture_id: &str, waited_ms: u64, detail: String) -> CutError {
+pub(super) fn still_saving(capture_id: &str, waited_ms: u64, _detail: String) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
         "the recording is still being saved",
         format!(
-            "Stop waited {} s for capture '{capture_id}' and the recorder is still finishing the file; {detail}",
+            "Stop waited {} s for capture '{capture_id}' and the recorder is still finishing the file.",
             waited_ms / 1000
         ),
     )
@@ -89,7 +88,7 @@ mod tests {
             dir.path().join(record_capture::CAPTURE_NOTES_FILE),
             serde_json::to_vec(&serde_json::json!({
                 "schema": record_capture::CAPTURE_NOTES_SCHEMA,
-                "notes": ["The screen from 15.0 s to 30.0 s could not be saved."],
+                "notes": ["The screen from 15.0 s to 30.0 s could not be saved. /private/MARKER_RECORD_ROOT MARKER_RECORD_DETAIL"],
             }))
             .unwrap(),
         )
@@ -98,6 +97,8 @@ mod tests {
         assert_eq!(notes.len(), 1);
         let warnings = super::super::stop_files::notes_as_warnings(&notes);
         assert_eq!(warnings[0].code, "recording_saved_with_problem");
+        assert!(!notes[0].contains("MARKER_RECORD"));
+        assert!(!warnings[0].message.contains("MARKER_RECORD"));
         std::fs::write(
             dir.path().join(record_capture::CAPTURE_NOTES_FILE),
             br#"{"schema":"other","notes":["x"]}"#,

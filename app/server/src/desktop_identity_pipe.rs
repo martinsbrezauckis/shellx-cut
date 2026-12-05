@@ -27,6 +27,7 @@ pub fn read_identity() -> Option<String> {
     let mut pipe = {
         use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+        use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_INPUT_HANDLE};
         let raw = descriptor?.parse::<usize>().ok()?;
         if raw == 0 || raw == usize::MAX {
             return None;
@@ -35,8 +36,18 @@ pub fn read_identity() -> Option<String> {
         if unsafe { GetFileType(handle) } != FILE_TYPE_PIPE {
             return None;
         }
-        // SAFETY: this child owns the one-use standard input pipe handle.
-        unsafe { std::fs::File::from_raw_handle(handle) }
+        // SAFETY: the launcher transfers ownership of this validated pipe.
+        let pipe = unsafe { std::fs::File::from_raw_handle(handle) };
+        // The Windows launcher uses stdin for this one-use pipe. Closing an
+        // owned handle does not clear the standard-handle slot. Detach it
+        // before closing it so child spawns cannot inherit a stale handle.
+        // SAFETY: startup has no workers yet, and we only clear this pipe.
+        if unsafe { GetStdHandle(STD_INPUT_HANDLE) } == handle
+            && unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) } == 0
+        {
+            return None;
+        }
+        pipe
     };
     read_deadline::read_payload(&mut pipe)
 }

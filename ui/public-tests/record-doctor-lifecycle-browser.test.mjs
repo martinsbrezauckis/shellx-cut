@@ -50,7 +50,8 @@ test('mounted Record keeps failed explicit setup closed against stale Doctor adv
     window.__recordUnhandled = []
     window.addEventListener('unhandledrejection', event => window.__recordUnhandled.push(String(event.reason)))
     window.__TAURI__ = {
-      core: { invoke: command => command === 'get_record_hotkey_capability'
+      core: { invoke: command => command === 'editor_session' ? Promise.resolve(null)
+        : command === 'get_record_hotkey_capability'
         ? new Promise(resolve => { window.__resolveInitialHotkey = resolve }) : Promise.resolve({}) },
       event: { listen: async (name, callback) => {
         if (name === 'cut:record-hotkey-capability') window.__hotkeyEvent = callback
@@ -207,7 +208,7 @@ test('Record shows readiness without a screen capture check until the person ask
   page.on('pageerror', error => errors.push(String(error)))
   await page.addInitScript(() => {
     window.__TAURI__ = {
-      core: { invoke: () => Promise.resolve({}) },
+      core: { invoke: async command => command === 'editor_session' ? null : {} },
       event: { listen: async () => () => {} },
     }
     const setIntervalReal = window.setInterval.bind(window)

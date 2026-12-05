@@ -94,7 +94,7 @@ fn write_note(note: &Note) {
         });
     if let Err(error) = result {
         // The recording itself is unaffected; only the next-start notice is.
-        tracing::warn!(capture_id = %note.capture_id, error = %error, "could not write the pending-recording note");
+        tracing::warn!(capture_id = %note.capture_id, failure_kind = ?error.kind());
     }
 }
 
@@ -189,19 +189,30 @@ pub(crate) const NOTHING_RECORDED_MARKER: &str = "nothing-recorded.json";
 /// marker could not be saved: without it a restart may list the empty recording
 /// again as one to recover.
 pub(crate) fn mark_nothing_recorded(capture_dir: &Path) -> Option<String> {
+    if super::paused_take_guard::check(capture_dir).is_err() {
+        return Some(super::paused_take_guard::MESSAGE.into());
+    }
     record_recovery::replace_synced(
         &capture_dir.join(NOTHING_RECORDED_MARKER),
         br#"{"reason":"stop came before the first screen frame"}"#,
     )
     .err()
-    .map(|error| {
-        format!(
-            "The note that nothing was recorded could not be saved in the recording folder ({error}), so after a restart this empty recording may be listed as one to recover. Dismiss it with screen_record.pending_dismiss (Settings > Health & recovery); check that the project folder has free space and is not read-only."
-        )
-    })
+    .map(|_| "The note that nothing was recorded could not be saved in the recording folder, so after a restart this empty recording may be listed as one to recover. Dismiss it with screen_record.pending_dismiss (Settings > Health & recovery); check that the project folder has free space and is not read-only.".into())
 }
 
 pub(crate) fn has_recoverable_media(capture_dir: &Path) -> bool {
+    let Ok(paused) = super::paused_take_guard::recoverable_pause_manifest(capture_dir) else {
+        return false;
+    };
+    if paused.as_ref().is_some_and(|manifest| {
+        super::paused_audio::InterruptedSound::admit(capture_dir, manifest).is_err()
+    }) {
+        return false;
+    }
+    has_saved_files(capture_dir)
+}
+
+fn has_saved_files(capture_dir: &Path) -> bool {
     let marked = |name: &str| {
         cut_core::store::plain_file_state(&capture_dir.join(name))
             == cut_core::store::PlainFileState::Plain
@@ -274,9 +285,24 @@ fn describe(note: &Note) -> Option<Value> {
     }
     let project = project_name(&note.project_dir);
     let folder = capture_dir_for(note);
+    let Ok(paused) = super::paused_take_guard::recoverable_pause_manifest(&folder) else {
+        return Some(super::paused_take_guard::pending_row(
+            note, &project, &folder,
+        ));
+    };
+    if !note.added_to_timeline
+        && paused.as_ref().is_some_and(|manifest| {
+            super::paused_audio::InterruptedSound::admit(&folder, manifest).is_err()
+        })
+    {
+        let mut row = super::paused_take_guard::pending_row(note, &project, &folder);
+        row["message"] = json!(super::paused_audio::RECOVERY_MESSAGE);
+        row["suggested_action"] = json!(super::paused_audio::RECOVERY_ACTION);
+        return Some(row);
+    }
     let files_exist = folder.is_dir();
     let status = files_exist.then(|| record_recovery::recovery_status(&folder));
-    let can_recover = files_exist && has_recoverable_media(&folder);
+    let can_recover = files_exist && has_saved_files(&folder);
     let finished = status
         .as_ref()
         .and_then(|status| status.receipt.as_ref())
@@ -321,7 +347,10 @@ fn describe(note: &Note) -> Option<Value> {
     // How much of the recording can be saved, said before recover is pressed.
     let can_recover_now =
         can_recover && !(note.outcome == Outcome::SavedOnClose && note.added_to_timeline);
-    let extent = can_recover_now
+    // The raw sound may still include time from the open pause. Recovery
+    // measures the kept sound after removing it.
+    let open_pause = paused.is_some_and(|manifest| manifest.open_pause_start_ms().is_some());
+    let extent = (can_recover_now && !open_pause)
         .then(|| extent_before_recover(&folder))
         .flatten();
     let extent_sentence = extent
@@ -347,7 +376,7 @@ fn describe(note: &Note) -> Option<Value> {
     } else {
         Vec::new()
     };
-    let camera_notice = super::recover_camera::pending_camera_notice(&folder, &camera_files);
+    let camera_notice = super::recover_camera::pending_camera_notice(&camera_files);
     let message = if camera_notice.is_empty() {
         message
     } else {

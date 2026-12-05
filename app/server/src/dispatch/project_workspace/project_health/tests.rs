@@ -3,8 +3,9 @@ use crate::state::AppState;
 
 fn asset(path: &Path, kind: &str, proxy: Option<&str>, filmstrip: Option<&str>) -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
-        hash: "sha256:test".into(),
+        hash: cut_core::hash_file(path).unwrap_or_else(|_| format!("sha256:{}", "0".repeat(64))),
         probe: Some(json!({"kind": kind})),
         transcript: None,
         perception: None,

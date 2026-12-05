@@ -92,6 +92,7 @@ export type SlotIndex = 0 | 1
 export interface DeckState {
   slots: readonly [DeckSlot | null, DeckSlot | null]
   front: SlotIndex | null
+  retained?: { index: SlotIndex; atMs: number }
 }
 
 export const EMPTY_DECK: DeckState = { slots: [null, null], front: null }
@@ -106,10 +107,13 @@ function slotFor(video: ActiveVideo): DeckSlot {
  * starts next (`upcoming`). Stable: a clip keeps the element that already
  * holds it, and the on-screen element keeps playing across a cut that
  * continues in place, exactly like the single element did before. */
-export function nextDeck(previous: DeckState, active: ActiveVideo | null, upcoming: ActiveVideo | null, frameMs: number): DeckState {
+export function nextDeck(
+  previous: DeckState, active: ActiveVideo | null, upcoming: ActiveVideo | null, frameMs: number, paused = false,
+): DeckState {
   const slots: [DeckSlot | null, DeckSlot | null] = [previous.slots[0], previous.slots[1]]
   const holding = (key: string): SlotIndex | null => (slots[0]?.key === key ? 0 : slots[1]?.key === key ? 1 : null)
   let front: SlotIndex | null = null
+  let retained: DeckState['retained']
   if (active) {
     const entry = slotFor(active)
     const upcomingKey = upcoming ? playbackVideoKey(upcoming) : null
@@ -121,11 +125,24 @@ export function nextDeck(previous: DeckState, active: ActiveVideo | null, upcomi
     front = holding(entry.key)
       ?? previous.front
       ?? (slots[0] && slots[0].key === upcomingKey ? 1 : 0)
+    const oldFront = previous.front
+    const oldVideo = oldFront === null ? null : slots[oldFront]?.video
+    // Keep the original decoder alive while a proxy for this same stopped
+    // clip loads on the other element. The caller resets the deck on scope changes.
+    if (paused && oldFront !== null && oldVideo?.kind === 'source' && active.kind === 'proxy'
+        && oldVideo.assetId === active.assetId && oldVideo.trackId === active.trackId
+        && playbackVideoKey({ ...oldVideo, src: active.src }) === entry.key
+        && oldVideo.reverse === active.reverse && oldVideo.freezeAtMs === active.freezeAtMs) {
+      front = other(oldFront)
+      retained = { index: oldFront, atMs: active.srcMs }
+    } else if (paused && previous.retained?.atMs === active.srcMs && slots[front]?.key === entry.key) {
+      retained = previous.retained
+    }
     // Same key = same file and placement; keep the entry so an unchanged deck
     // stays the same object (srcMs of `active` moves with the playhead).
     if (slots[front]?.key !== entry.key) slots[front] = entry
   }
-  if (upcoming && !(active && continuesInPlace(active, upcoming, frameMs))) {
+  if (!retained && upcoming && !(active && continuesInPlace(active, upcoming, frameMs))) {
     const entry = slotFor(upcoming)
     const held = holding(entry.key)
     if (held === null || held === front) {
@@ -133,6 +150,6 @@ export function nextDeck(previous: DeckState, active: ActiveVideo | null, upcomi
       slots[target] = entry
     }
   }
-  if (slots[0] === previous.slots[0] && slots[1] === previous.slots[1] && front === previous.front) return previous
-  return { slots, front }
+  if (slots[0] === previous.slots[0] && slots[1] === previous.slots[1] && front === previous.front && retained === previous.retained) return previous
+  return retained ? { slots, front, retained } : { slots, front }
 }

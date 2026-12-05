@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 pub(crate) mod camera;
 pub use camera::camera_look_for_clip;
 
@@ -42,6 +43,10 @@ pub struct RecordingTake {
     pub events: String,
     pub pending_plan: String,
     pub applied_plan: String,
+    /// Complete file checks for recording members. Each key is the member
+    /// path named by the take or its plan; copying verifies the claim again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_sha256: BTreeMap<String, String>,
     pub clip_ids: Vec<String>,
     pub asset: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,6 +340,12 @@ fn apply_inner(
                 .ok_or_else(|| bad("take is missing"))?;
             take.segments = segments;
             take.pending_plan = plan.into();
+            if let Some(digest) = args["pending_plan_sha256"].as_str() {
+                if !crate::store::is_exact_sha256(digest) {
+                    return Err(bad("pending plan has no complete file check"));
+                }
+                take.member_sha256.insert(plan.into(), digest.into());
+            }
         }
         "screen_record.take_refresh" => {
             let id = args["take"]

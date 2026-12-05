@@ -75,12 +75,7 @@ impl Refresh {
         let source_dir = source
             .parent()
             .ok_or_else(|| take_edit::bad("source has no capture folder", "the source recording path has no parent capture folder", "Restore the source inside its recording capture folder, then call screen_record.take_refresh."))?;
-        let audio = super::optional_plain_file_in_dir(
-            source_dir,
-            "mic.wav",
-            "microphone audio",
-            "repair the recording capture folder",
-        )?;
+        let audio = super::paused_take_guard::completed_bake_sound(source_dir, &source, false)?.mic;
         let tag = super::plan_cache_tag(&plan_path)?;
         let hash = cut_core::hash_file(&source)?;
         let name = format!(
@@ -216,6 +211,19 @@ async fn bake_and_probe(
                     check_duration(reference, new_duration, fps)?;
                     let clean_output = super::strip_verbatim_prefix(&output);
                     let hash = cut_core::hash_file(&output)?;
+                    let full_file_digest = if !cached && hash.starts_with("sha256s:") {
+                        jobs.progress(
+                            &progress_id,
+                            0.96,
+                            Some("Checking the updated video for project copies".into()),
+                        );
+                        Some(format!(
+                            "sha256:{}",
+                            crate::project_copy_source::full_file_digest(&output)?
+                        ))
+                    } else {
+                        None
+                    };
                     let markers_notice = if !cached
                         || super::clip_markers::read_baked_sidecar(&clean_output, &hash).is_none()
                     {
@@ -237,6 +245,7 @@ async fn bake_and_probe(
                             // the project-visible path of a refreshed take.
                             path: clean_output.display().to_string(),
                             hash,
+                            full_file_digest,
                             probe: Some(serde_json::to_value(probe)?),
                             transcript: None,
                             perception: None,
@@ -260,6 +269,7 @@ async fn checked_swap(
     let _transition = state.project_transition.lock().await;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     if store.dir != refresh.dir {
         return Err(take_edit::bad(
             "project changed while Update video was running; no clips changed",
@@ -296,6 +306,14 @@ async fn checked_swap(
             "asset": asset, "applied_plan": take.pending_plan
         });
         let op = store.apply("screen_record.take_refresh", args, actor, None)?;
+        if !refresh.cached
+            && !crate::project_copy_source::remember_local_source(
+                Path::new(&asset.path),
+                asset.full_file_digest.as_deref().unwrap_or(&asset.hash),
+            )
+        {
+            tracing::warn!("Cut could not save the local recording source choice");
+        }
         state.events.publish(Event::OpApplied { op });
     }
     // Update video never deletes the earlier render: Undo must bring the earlier
@@ -343,6 +361,10 @@ pub(crate) async fn start(
         })?
         .to_owned();
     let (project, _, dir, _) = crate::dispatch::snapshot(state).await?;
+    {
+        let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
+    }
     let refresh = Refresh::prepare(&project, dir, clip)?;
     let job_id = state.jobs.create("screen_record_take_refresh").job_id;
     let reply = refresh.result(&job_id, None);

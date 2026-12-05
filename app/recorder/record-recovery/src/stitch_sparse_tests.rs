@@ -240,10 +240,9 @@ fn real_ffmpeg_a_part_that_cannot_be_made_keeps_the_take_and_names_the_gap() {
         stitch_complete_with_media(dir.path(), &segments, &ffmpeg, "ffprobe", "source.mp4")
             .unwrap();
     assert_eq!(stitched.notes.len(), 1, "{:?}", stitched.notes);
-    assert!(
-        stitched.notes[0].contains("from 16.9 s to 30.9 s"),
-        "{:?}",
-        stitched.notes
+    assert_eq!(
+        stitched.notes[0],
+        "One screen part could not be read back, so the preceding picture is shown for that time."
     );
     // Still the whole recording, with segment 0's picture over the lost part.
     assert!(stitched.media.duration_ms.abs_diff(32_100) <= 34);

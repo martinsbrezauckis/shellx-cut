@@ -22,10 +22,26 @@ pub(super) struct MacCameraStage {
     video: String,
     published: bool,
     retain_failed: bool,
+    expected_frames: Option<u64>,
 }
 
 impl MacCameraStage {
     pub(super) fn prepare(capture_dir: &Path, capture_id: &str) -> Result<Self> {
+        Self::prepare_run(capture_dir, capture_id, 0)
+    }
+
+    pub(super) fn prepare_run(
+        capture_dir: &Path,
+        capture_id: &str,
+        run_index: u32,
+    ) -> Result<Self> {
+        if run_index >= 16 {
+            return Err(error(
+                "reserve macOS camera output",
+                "This camera recording has reached its limit of 16 runs.",
+            )
+            .with_action("Stop this take and start another to keep recording the camera."));
+        }
         if !record_recovery::is_plain_dir(capture_dir).unwrap_or(false) {
             return Err(error(
                 "reserve macOS camera output",
@@ -34,7 +50,12 @@ impl MacCameraStage {
         }
         let camera_dir = ensure_child_dir(capture_dir, "camera")?;
         let staging_dir = ensure_child_dir(capture_dir, ".camera-staging")?;
-        let artifact_id = artifact_id(capture_id);
+        let stem = artifact_id(capture_id);
+        let artifact_id = if run_index == 0 {
+            stem
+        } else {
+            format!("{stem}_run_{run_index:06}")
+        };
         let leaf = format!("{artifact_id}.mp4");
         let stage_path = staging_dir.join(&leaf);
         let final_path = camera_dir.join(&leaf);
@@ -52,6 +73,7 @@ impl MacCameraStage {
             video: format!("camera/{leaf}"),
             published: false,
             retain_failed: false,
+            expected_frames: None,
         })
     }
 
@@ -61,6 +83,10 @@ impl MacCameraStage {
 
     pub(super) fn retain_on_failure(&mut self) {
         self.retain_failed = true;
+    }
+
+    pub(super) fn expect_accepted_frames(&mut self, count: u64) {
+        self.expected_frames = Some(count);
     }
 
     pub(super) fn finalize<T>(
@@ -77,6 +103,15 @@ impl MacCameraStage {
         let ffprobe = std::env::var("SHELLX_RECORD_FFPROBE").unwrap_or_else(|_| "ffprobe".into());
         let facts = record_recovery::verify_media(&ffmpeg, &ffprobe, &self.stage_path)
             .map_err(|cause| error("verify macOS camera output", &cause.to_string()))?;
+        if self
+            .expected_frames
+            .is_some_and(|count| count == 0 || count != facts.decoded_video_frames)
+        {
+            return Err(error(
+                "verify macOS camera output",
+                "decoded camera frames disagree with the writer's successful append count",
+            ));
+        }
         if facts.has_audio {
             return Err(error(
                 "verify macOS camera output",

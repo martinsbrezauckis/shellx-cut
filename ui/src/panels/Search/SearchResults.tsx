@@ -73,14 +73,16 @@ function HitRow({ hit, index, count, active, project, playheadMs, checked, onAct
   onMove: (next: number) => void
   onToggle: () => void
 }) {
-  const { offlineAssetIds, healthKnown } = useOfflineMedia()
-  const available = healthKnown && project?.assets[hit.asset_id] ? !offlineAssetIds.has(hit.asset_id) : hit.available
+  const { offlineAssetIds, changedAssetIds, healthKnown } = useOfflineMedia()
+  const changed = changedAssetIds.has(hit.asset_id)
+  const offline = offlineAssetIds.has(hit.asset_id)
+  const available = healthKnown && project?.assets[hit.asset_id] ? !offline && !changed : hit.available && !changed
   const presentation = KIND_PRESENTATION[hit.kind]
   const occurrence = nearestActiveOccurrence(hit, project, playheadMs)
   const title = assetLabel(project, hit.asset_id)
   const timelineNote = occurrence ? `Timeline ${formatEvidenceTime(occurrence.timeline_start_ms)}` : hit.occurrence_count > 0 ? 'Used in another sequence' : 'Not on a timeline'
   // One answer per kind of button; the rows repeat the id, the row's identity stays in its own attribute.
-  const previewAnswer = useControl('intelligence-preview', { 'source.offline': !available })
+  const previewAnswer = useControl('intelligence-preview', { 'source.offline': !available && !changed, 'source.changed': changed })
   const timelineAnswer = useControl('intelligence-timeline', { 'drawers.not-in-sequence': !occurrence })
   const preview = () => {
     if (!available) return
@@ -119,7 +121,7 @@ function HitRow({ hit, index, count, active, project, playheadMs, checked, onAct
           />
         </div>
         <p>{hit.speaker ? <b>{hit.speaker}: </b> : null}{hit.excerpt}</p>
-        <div className="mi-hit__meta"><span>{presentation.label}</span><span>{matchLabel(hit)}</span><span>{timelineNote}{hit.occurrence_count > 1 ? ` · ${hit.occurrence_count} uses` : ''}</span>{!available && <span className="mi-hit__offline">Source offline</span>}</div>
+        <div className="mi-hit__meta"><span>{presentation.label}</span><span>{matchLabel(hit)}</span><span>{timelineNote}{hit.occurrence_count > 1 ? ` · ${hit.occurrence_count} uses` : ''}</span>{changed ? <span className="mi-hit__offline" data-cut-search-changed={hit.asset_id}>Source changed</span> : !available && <span className="mi-hit__offline">Source offline</span>}</div>
       </div>
       <div className="mi-hit__actions">
         <Button size="sm" icon={<Icon name="screenPlay" size={14} />} availability={previewAnswer} tooltip={`Preview ${title} at source time`} onClick={preview} data-cut-intelligence-preview={hit.evidence_id} data-cut-action="intelligence-preview">Preview</Button>

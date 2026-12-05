@@ -45,6 +45,7 @@ export function useAppSurfaceEvents({
   claimAgentChatPrefill,
 }: AppSurfaceEventsArgs) {
   const pendingFocus = useRef<string | null>(null)
+  const pendingExport = useRef(false)
   // A frame can run before React commits the workspace switch. Focus the
   // synchronous Edit panel only once that switch has mounted its DOM.
   useLayoutEffect(() => {
@@ -54,6 +55,13 @@ export function useAppSurfaceEvents({
     const element = document.querySelector<HTMLElement>(selector)
     element?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     element?.focus()
+  })
+  // TopBar mounts when returning from Record. Its menu listener must exist
+  // before the open event is sent (child effects run before this effect).
+  useEffect(() => {
+    if (!pendingExport.current) return
+    pendingExport.current = false
+    document.dispatchEvent(new Event('cut:open-export-menu'))
   })
 
   const openSurface = useCallback((id: string): boolean => {
@@ -72,6 +80,10 @@ export function useAppSurfaceEvents({
     // drawer keeps its place beside them.
     const leaveMaskDrawer = () => setActiveDrawer((drawer) => (drawer === 'mask' ? null : drawer))
     switch (action.kind) {
+      case 'menu':
+        if (!showEditor()) return false
+        pendingExport.current = true
+        return true
       case 'focus':
         if (!showEditor()) return false
         pendingFocus.current = entry.selector

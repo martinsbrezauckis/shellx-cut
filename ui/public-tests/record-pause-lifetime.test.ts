@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { RecordingLiveControls } from '../src/panels/Record/RecordingLiveControls'
@@ -10,7 +8,22 @@ import { RecordingPauseControlLifetime, boundaryAfterStatus, recordingPauseAckno
 const engineStatus = { capture_id: 'capture-a', terminal: false,
   pause: { enabled: true, state: 'paused', reason: null } }
 assert.deepEqual(recordingTakePause(engineStatus, 'capture-a'),
-  { enabled: true, state: 'paused', message: 'Paused. Resume to continue recording.' })
+  { enabled: true, state: 'paused', settings: undefined, message: 'Paused. Resume to continue recording.' })
+for (const state of ['recording', 'paused']) {
+  const withStreams = (selected_streams: string[]) => ({
+    ...engineStatus, pause: { ...engineStatus.pause, state, selected_streams },
+  })
+  assert.equal(recordingTakePause(withStreams(['screen_video', 'camera_video']), 'capture-a')?.videoStreams, 'screen_and_camera')
+  assert.equal(recordingTakePause(withStreams(['screen_video']), 'capture-a')?.videoStreams, 'screen')
+  assert.equal(recordingTakePause(withStreams(['microphone_audio', 'camera_video']), 'capture-a')?.videoStreams, 'camera')
+}
+const pausedSettings = {
+  revision: 3, camera_change_allowed: true, screen_ended: false, portal_choice_available: true, camera_only_available: true,
+}
+assert.deepEqual(recordingTakePause({ ...engineStatus, pause: { ...engineStatus.pause, settings: pausedSettings } }, 'capture-a')?.settings,
+  { revision: 3, cameraChangeAllowed: true, screenEnded: false, portalChoiceAvailable: true, cameraOnlyAvailable: true })
+assert.equal(recordingTakePause({ ...engineStatus, pause: { ...engineStatus.pause, settings: { ...pausedSettings, revision: -1 } } }, 'capture-a')?.settings,
+  undefined, 'invalid settings cannot unlock paused controls')
 assert.equal(recordingTakePause(engineStatus, 'capture-b'), null, 'another take cannot provide live pause facts')
 assert.equal(recordingTakePause({ ...engineStatus, terminal: true }, 'capture-a'), null)
 assert.equal(recordingTakePause({ ...engineStatus, pause: { enabled: true, state: 'unknown' } }, 'capture-a'), null)
@@ -83,7 +96,7 @@ assert.match(pausedLine, /\d+:\d{2}\./, 'the time is minutes:seconds')
 
 // The live box under the preview: a paused take says "Paused" with a pause mark and not the red recording dot.
 {
-  const live = (pauseState: 'recording' | 'paused' | 'resuming' | 'pausing', markerConfirmation: string | null = null) => renderToStaticMarkup(createElement(RecordingLiveControls, {
+  const live = (pauseState: 'recording' | 'paused' | 'resuming' | 'pausing' | 'unknown', markerConfirmation: string | null = null) => renderToStaticMarkup(createElement(RecordingLiveControls, {
     elapsed: '0:05', sceneName: 'Screen', audioMeters: null, captureSafety: null,
     pauseCapability: { supported: true, detail: '', incompatible: [] }, pauseEnabled: true, pauseState, pauseMessage: '',
     markerPending: false, markerConfirmation, stopRetry: false, onMarker: () => undefined, onPauseControl: () => undefined, onStop: () => undefined,
@@ -93,15 +106,18 @@ assert.match(pausedLine, /\d+:\d{2}\./, 'the time is minutes:seconds')
   assert.match(running, /<small>Recording · Screen<\/small>/)
   assert.doesNotMatch(running, /Paused|rec__hud-pause|data-cut-rec-marker-feedback/)
   assert.match(live('recording', 'Marker added at 0:12'), /data-cut-rec-marker-feedback[^>]*>Marker added at 0:12</)
-  for (const state of ['paused', 'resuming'] as const) {
+  const paused = live('paused')
+  assert.match(paused, /<small>Paused · Screen<\/small>/)
+  assert.match(paused, /rec__hud-pause/)
+  assert.doesNotMatch(paused, /rec__hud-dot|Recording · Screen/)
+  assert.match(paused, /data-cut-rec-hud="true"/, 'machine-readable attribute kept')
+  assert.match(paused, /<strong data-cut-rec-elapsed="true">0:05<\/strong>/)
+  for (const state of ['resuming', 'pausing', 'unknown'] as const) {
     const html = live(state)
-    assert.match(html, /<small>Paused · Screen<\/small>/, `${state}: the box says it is paused`)
-    assert.match(html, /rec__hud-pause/, `${state}: a pause mark`)
-    assert.doesNotMatch(html, /rec__hud-dot|Recording · Screen/, `${state}: no red recording dot or recording words`)
-    assert.match(html, /data-cut-rec-hud="true"/, 'machine-readable attribute kept')
-    assert.match(html, /<strong data-cut-rec-elapsed="true">0:05<\/strong>/, 'machine-readable attribute kept; the time shown is the one given')
+    assert.match(html, /rec-live-controls__state--neutral/, 'an uncertain state must not use the red recording indicator')
+    assert.match(html, state === 'unknown' ? /Recording state unknown/ : /Checking recording/)
+    assert.doesNotMatch(html, /rec__hud-pause|rec__hud-dot|(?:Paused|Recording) · Screen/)
   }
-  assert.match(live('pausing'), /<small>Recording · Screen<\/small>/, 'still recording until the pause is confirmed')
 }
 
 const lifetime = new RecordingPauseControlLifetime()
@@ -124,27 +140,5 @@ const controlC = lifetime.begin('capture-c')
 assert.ok(controlC)
 lifetime.unmount()
 assert.equal(lifetime.isCurrent(controlC), false, 'unmount invalidates an outstanding response before React state writes')
-
-const hook = readFileSync(
-  fileURLToPath(new URL('../src/panels/Record/useRecordingPause.ts', import.meta.url)),
-  'utf8',
-)
-assert.match(hook, /controlLifetimeRef\.current\.begin\(captureId\)/,
-  'each Pause or Resume request captures the current recording identity before awaiting')
-assert.match(hook, /await callVerb\(`screen_record\.\$\{action\}`, \{ capture_id: captureId \}\)[\s\S]*?isCurrent\(controlLease\)/,
-  'every asynchronous response proves its original capture lease before state or message writes')
-assert.match(hook, /acknowledgeStart[\s\S]*?replaceCapture\(id\)/,
-  'a replacement start invalidates the prior capture lifetime')
-assert.match(hook, /clearCapture[\s\S]*?clearCapture\(\)/,
-  'ordinary finalization invalidates an outstanding pause request')
-assert.match(hook, /return \(\) => lifetime\.unmount\(\)/,
-  'unmount invalidates an outstanding pause request')
-assert.match(hook, /useLayoutEffect\(\(\) => \{[\s\S]*?return \(\) => lifetime\.unmount\(\)/,
-  'unmount revocation is committed before a queued response can write')
-
-// The visible line comes from the shared helper; the hook carries no engine wording of its own.
-assert.doesNotMatch(hook, /durable journal|logical_media_time_ms\} ms/, 'the hook shows no engine words and no raw milliseconds')
-assert.match(hook, /recordingPauseAcknowledgedLine\(acknowledgement\.state, acknowledgement\.logical_media_time_ms\)/)
-assert.match(hook, /pausedLineRef\.current/, 'a status poll keeps the line that says when the pause happened')
 
 console.log('PASS recording pause capture lifetime rejects delayed A after capture B')

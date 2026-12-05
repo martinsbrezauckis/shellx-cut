@@ -1,13 +1,11 @@
 //! In-process native source-preview session and latest-frame mailbox.
 
-use std::sync::{Arc, Mutex};
-
 use record_core::{error_codes, RecordError, Result};
 use serde::Serialize;
 
-use crate::source_preview::{SourcePreviewFrame, SourcePreviewRequest};
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
-use crate::source_preview_bitmap::SourcePreviewPixelFormat;
+pub use crate::linux_region_preview::start_linux_region_preview;
+use crate::source_preview::{SourcePreviewFrame, SourcePreviewRequest};
 use crate::CaptureRegion;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,7 +21,6 @@ pub enum SourcePreviewCapability {
     },
 }
 
-/// A capability fact, not a browser or host-platform inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourcePreviewSelectionMode {
@@ -31,163 +28,18 @@ pub enum SourcePreviewSelectionMode {
     Portal,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct SourcePreviewMailbox(Arc<Mutex<SourcePreviewMailboxState>>);
-
-#[derive(Clone, Debug, Default)]
-struct SourcePreviewMailboxState {
-    frame: Option<SourcePreviewFrame>,
-    terminal: Option<SourcePreviewMailboxTerminal>,
-}
-
-/// Native adapters may report only an observed source closure or an adapter
-/// failure. A platform's explicit denial remains distinct from either one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourcePreviewMailboxTerminal {
-    SourceLost,
-    Unavailable,
-    PermissionDenied,
-}
-
+#[path = "source_preview_native_mailbox.rs"]
+mod mailbox;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
-pub(crate) struct NativeSourcePreviewPixels<'a> {
-    pub captured_at_ms: u64,
-    pub width: u32,
-    pub height: u32,
-    pub format: SourcePreviewPixelFormat,
-    pub stride: usize,
-    pub pixels: &'a [u8],
-    pub offset: usize,
-}
-
-impl SourcePreviewMailbox {
-    #[cfg_attr(
-        all(target_os = "linux", not(feature = "source-preview-test-support")),
-        allow(
-            dead_code,
-            reason = "PipeWire uses the generic pixel path; BGRA callbacks belong to Windows/macOS adapters"
-        )
-    )]
-    pub(crate) fn publish_bgra(
-        &self,
-        captured_at_ms: u64,
-        width: u32,
-        height: u32,
-        stride: usize,
-        pixels: &[u8],
-        region: Option<CaptureRegion>,
-    ) -> Result<()> {
-        let frame = SourcePreviewFrame::new(
-            captured_at_ms,
-            crate::source_preview_bitmap::bgra_bmp(width, height, stride, pixels, region)?,
-        )?;
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .frame = Some(frame);
-        Ok(())
-    }
-
-    #[cfg(all(target_os = "linux", feature = "capture-linux"))]
-    pub(crate) fn publish_native_pixels(
-        &self,
-        pixels: NativeSourcePreviewPixels<'_>,
-    ) -> Result<()> {
-        let frame = SourcePreviewFrame::new(
-            pixels.captured_at_ms,
-            crate::source_preview_bitmap::native_bmp(
-                pixels.width,
-                pixels.height,
-                pixels.format,
-                pixels.stride,
-                pixels.pixels,
-                pixels.offset,
-                None,
-            )?,
-        )?;
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .frame = Some(frame);
-        Ok(())
-    }
-
-    pub fn latest(&self) -> Option<SourcePreviewFrame> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .frame
-            .clone()
-    }
-
-    #[cfg_attr(
-        target_os = "linux",
-        allow(
-            dead_code,
-            reason = "only Windows/macOS adapters report a formerly admitted source closing"
-        )
-    )]
-    pub(crate) fn mark_source_lost(&self) {
-        self.mark_terminal(SourcePreviewMailboxTerminal::SourceLost);
-    }
-
-    #[cfg(any(
-        test,
-        all(windows, feature = "capture-windows"),
-        all(unix, any(feature = "capture-macos", feature = "capture-linux"))
-    ))]
-    pub(crate) fn mark_unavailable(&self) {
-        self.mark_terminal(SourcePreviewMailboxTerminal::Unavailable);
-    }
-
-    #[cfg(any(
-        test,
-        feature = "source-preview-test-support",
-        all(target_os = "macos", feature = "capture-macos")
-    ))]
-    pub(crate) fn mark_permission_denied(&self) {
-        self.mark_terminal(SourcePreviewMailboxTerminal::PermissionDenied);
-    }
-
-    fn mark_terminal(&self, terminal: SourcePreviewMailboxTerminal) {
-        let mut state = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.terminal.get_or_insert(terminal);
-    }
-
-    pub fn terminal(&self) -> Option<SourcePreviewMailboxTerminal> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .terminal
-    }
-
-    pub fn source_lost(&self) -> bool {
-        self.terminal() == Some(SourcePreviewMailboxTerminal::SourceLost)
-    }
-
-    pub fn unavailable(&self) -> bool {
-        self.terminal() == Some(SourcePreviewMailboxTerminal::Unavailable)
-    }
-
-    pub fn permission_denied(&self) -> bool {
-        self.terminal() == Some(SourcePreviewMailboxTerminal::PermissionDenied)
-    }
-
-    pub(crate) fn clear(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .frame = None;
-    }
-}
+pub(crate) use mailbox::NativeSourcePreviewPixels;
+pub use mailbox::{SourcePreviewMailbox, SourcePreviewMailboxTerminal};
 
 pub struct NativeSourcePreviewSession {
     pub generation: u64,
-    mailbox: SourcePreviewMailbox,
+    pub(super) mailbox: SourcePreviewMailbox,
     stop: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
+    #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+    pub(super) region: Option<crate::linux_region_preview::LinuxRegionPreviewOwner>,
 }
 
 impl NativeSourcePreviewSession {
@@ -206,6 +58,8 @@ impl NativeSourcePreviewSession {
             generation,
             mailbox,
             stop: Some(Box::new(stop)),
+            #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+            region: None,
         }
     }
 
@@ -223,6 +77,10 @@ impl NativeSourcePreviewSession {
 
     pub fn terminal(&self) -> Option<SourcePreviewMailboxTerminal> {
         self.mailbox.terminal()
+    }
+
+    pub fn terminal_reason(&self) -> Option<String> {
+        self.mailbox.terminal_reason()
     }
 
     pub fn permission_denied(&self) -> bool {
@@ -246,9 +104,6 @@ impl Drop for NativeSourcePreviewSession {
     }
 }
 
-/// Cross-crate server test injector. It cannot open native capture or write a
-/// path; its bounded fake mailbox exists only with the explicit test-support
-/// feature.
 #[cfg(feature = "source-preview-test-support")]
 #[doc(hidden)]
 pub mod test_support {

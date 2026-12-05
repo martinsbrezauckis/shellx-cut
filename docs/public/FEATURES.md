@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,13 +9,13 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.202 published
+## v0.6.203 candidate
 
 v0.6.202 remains the latest published release.
 
 - One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
 - Duplicate a clip: in the clip menu or with Ctrl+D.
-- A locked track is locked for everything: agents and the command palette can no longer change its clips, and a ripple that would move a locked track is refused with the reason.
+- Locked tracks stay in place during ripples elsewhere. Cut names the tracks it left in place and shows a signed offset on linked clips that fall out of sync.
 - A recording with a camera is one Undo step.
 - Portable copy and copying a project asset into the Library check a media file outside the project folder against the record made when it was added. When they differ, the file is not copied and Cut asks to relink it or add it again. The threat model says what this check does not notice.
 - For agents: commands to read and set keyboard shortcuts and the theme, and to read whether an update is available; every refusal gives its cause and the next step; the reference describes commands and the schema gives their contract; the editing guides can be read through MCP.
@@ -200,11 +200,14 @@ This section preserves v0.6.113 feature history.
 - Recording Studio adds separate **Display** and **Window** choices, a
   cancellable 3- or 5-second start countdown, an independently configurable
   on-video timer, and a separate retained camera take when Doctor lists a current
-  device on Windows or macOS. The camera track is hidden, and its bubble is baked
-  into the polished clip; editing the retained take does not update that bubble.
+  device. The default places the camera on its own editable track. The optional
+  baked choice draws the camera into the picture and retains a hidden camera track;
+  editing that retained take does not update the baked picture.
   With no connected camera or unavailable discovery, Camera stays disabled
-  while screen recording remains available. Supported macOS builds also offer durable **Pause & resume**
-  for compatible display recordings.
+  while screen recording remains available. **Pause & resume** acts on every
+  stream of an active take together on Windows, macOS, and Linux. The camera
+  stays switched on while paused, but its picture is not saved; it remains
+  aligned with the screen on its own track or when drawn into the picture.
 - Timeline Voiceover records into an unlocked audio track after a visible
   count-in, follows the playhead or selected In-Out range, supports Stop and
   Cancel, and places the sealed take as one Undoable edit.
@@ -300,6 +303,7 @@ route to the same surface registry.
   `settings-storage-privacy`, `settings-health-recovery`, and `settings-about`.
 - Editing drawers: `music`, `title`, `kinetic`, `layer`, `clips`, `autopilot`,
   `assemble`, `recipes`, `matte`, `shape`, and `mask`.
+- Export menu: `export-menu`.
 - Compatibility aliases: `stock` opens `find-media`; `search` opens
   `find-moment`.
 - Storage & privacy includes a plain-language Network activity section. The
@@ -322,10 +326,11 @@ route to the same surface registry.
   Only files are imported by a drop: folders and files of an unsupported type are
   named in a notice that says why they were left out (open the folder and drop the
   files inside it).
-- Sequence Index: search clip and marker metadata across every active or inactive
-  timeline from Find → Sequence, filter by sequence/result/track kind or live
+- In timeline (Sequence Index): search clip and marker metadata across every active or inactive
+  timeline from Find → In timeline, filter by sequence/result/track kind or live
   status (issues, offline, gaps, effects, hidden, locked, muted), then open the
-  correct sequence at the result time. Result rows expose basenames, stable ids,
+  correct sequence at the result time by opening the result row. A clip from a changed source has
+  `changed:true` and an issue while remaining distinct from offline media. Result rows expose basenames, stable ids,
   effect names and track state without disclosing source paths; the currently
   shown bounded rows can be copied as escaped, spreadsheet-safe CSV for quality-check
   handoff.
@@ -452,6 +457,11 @@ route to the same surface registry.
   (computed live, never a stored flag), the Assets tray badges offline clips,
   and `media.relink` repoints an asset — same-content relinks keep proxies and
   transcripts, changed content re-derives them.
+- When an imported file changes on disk, Assets, Timeline, and Preview show a
+  separate amber Changed state. Preview, analysis, and export stop until it is
+  resolved. Relink… selects a source; Use the new file confirms acceptance at
+  the current path, clears old derived media, and warns if the replacement is
+  shorter than timeline clips use. Missing media remains a separate red state.
 - Assets → Recover missing media handles several moved sources through one
   bounded folder review. `media.relink_preview` permits only uniquely exact
   full-file hashes to be selected; `media.relink_apply` rechecks those choices
@@ -544,8 +554,9 @@ route to the same surface registry.
   index from analysis the project already owns—transcript words and speakers,
   existing visual embeddings, scenes, beats, markers, and media metadata. It
   does not silently run missing transcription, perception, or visual analysis.
-  Coverage says what is ready, missing, or stale; stale evidence is excluded.
-  Search supports evidence-kind and current-sequence scope, returns source-time
+  Coverage says what is ready, missing, or stale; index entries stale
+  against project metadata are excluded. Citations from a source changed on
+  disk remain visible with a changed reason but cannot be previewed. Search supports evidence-kind and current-sequence scope, returns source-time
   excerpts with exact provenance, previews online sources, and jumps only to a
   real occurrence in the active sequence. Selected citations become visible,
   index-bound Agent Chat attachments as well as an editable draft. Cut resolves

@@ -21,6 +21,7 @@ async fn locked_edit_fixture(lock_track: &str, title_track: bool) -> (tempfile::
                 .record_import(
                     Some(id.into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: format!("/fixture/{id}.mp4"),
                         hash: format!("sha256:{id}"),
                         probe: Some(json!({"kind":kind, "duration_ms":8_000, "has_audio":true})),
@@ -282,5 +283,85 @@ async fn media_remove_refuses_nested_only_media_uses() {
     assert_eq!(
         before,
         serde_json::to_vec(&state.project.read().await.as_ref().unwrap().project).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn ripple_delete_reports_locked_track_and_signed_sync_offset() {
+    let (_root, state) = locked_edit_fixture("a1t", false).await;
+    for (verb, args) in [
+        ("edit.add_track", json!({"kind":"audio","id":"a2t"})),
+        (
+            "edit.insert",
+            json!({"asset":"a1","track":"a2t","at_ms":2000,"src_range_ms":[2000,4000],"ripple":false}),
+        ),
+        ("edit.track_lock", json!({"track":"a2t","on":true})),
+    ] {
+        let response = dispatch(&state, verb, args, test_actor()).await;
+        assert!(response.ok, "fixture {verb}: {:?}", response.error);
+    }
+    let reply = dispatch(
+        &state,
+        "edit.ripple_delete",
+        json!({"range_ms":[0,2000]}),
+        test_actor(),
+    )
+    .await;
+    assert!(reply.ok, "ripple should proceed: {:?}", reply.error);
+    let result = reply.result.unwrap();
+    assert_eq!(result["locked_tracks_unchanged"], json!(["a1t", "a2t"]));
+    assert_eq!(
+        result["out_of_sync"],
+        json!([{"video_clip":"c2","audio_clip":"c4","offset_ms":-2000}])
+    );
+    assert_eq!(
+        result["ripple_notice"],
+        "Locked tracks stayed in place: A1, A2."
+    );
+    let project = dispatch(&state, "project.state", json!({}), test_actor()).await;
+    assert_eq!(
+        project.result.unwrap()["out_of_sync"],
+        result["out_of_sync"]
+    );
+}
+
+#[tokio::test]
+async fn ripple_trim_leaves_the_locked_linked_partner_in_place() {
+    let (_root, state) = locked_edit_fixture("a1t", false).await;
+    for (verb, args) in [
+        ("edit.add_track", json!({"kind":"audio","id":"a2t"})),
+        (
+            "edit.insert",
+            json!({"asset":"a1","track":"a2t","at_ms":2000,"src_range_ms":[2000,4000],"ripple":false}),
+        ),
+        ("edit.track_lock", json!({"track":"a2t","on":true})),
+    ] {
+        let response = dispatch(&state, verb, args, test_actor()).await;
+        assert!(response.ok, "fixture {verb}: {:?}", response.error);
+    }
+
+    let ordinary = dispatch(
+        &state,
+        "edit.trim",
+        json!({"clip":"c2","src_in_ms":3000}),
+        test_actor(),
+    )
+    .await;
+    assert!(!ordinary.ok, "ordinary trim still honors the linked lock");
+
+    let ripple = dispatch(
+        &state,
+        "edit.trim",
+        json!({"clip":"c2","src_in_ms":3000,"ripple":true}),
+        test_actor(),
+    )
+    .await;
+    assert!(ripple.ok, "ripple trim should proceed: {:?}", ripple.error);
+    let result = ripple.result.unwrap();
+    assert_eq!(result["linked"], false);
+    assert_eq!(result["locked_tracks_unchanged"], json!(["a1t", "a2t"]));
+    assert_eq!(
+        result["out_of_sync"],
+        json!([{"video_clip":"c2","audio_clip":"c4","offset_ms":-1000}])
     );
 }

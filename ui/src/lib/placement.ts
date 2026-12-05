@@ -19,7 +19,7 @@
 // Each call resolves fresh track ids from project.state (no stale closure) and
 // emits real verbs (every mutation stays one op in the review rail).
 
-import { callVerb, type Project, type TrackKind, type VerbArgs, type VerbResult } from './client'
+import { callVerb, currentEditorProjectOrigin, type CutError, type Project, type TrackKind, type VerbArgs } from './client'
 
 type InsertArgs = VerbArgs['edit.insert']
 
@@ -82,6 +82,7 @@ export interface PlaceOptions {
   rationale?: string
   /** Pre-fetched project state (skip the round-trip); fetched if omitted. */
   project?: Project | null
+  expectedProjectOrigin?: string
 }
 
 export interface TimelineDropTarget {
@@ -100,7 +101,7 @@ export interface PlaceResult {
   audioLinked: boolean
   videoTrack?: string
   audioTrack?: string
-  error?: string
+  error?: CutError
 }
 
 /** Editable video/audio destinations offered by the compact Source Monitor
@@ -290,11 +291,6 @@ export function planTimelineAssetDrop(opts: {
   return base
 }
 
-async function addTrack(kind: 'video' | 'audio', rationale: string): Promise<string | undefined> {
-  const r = await callVerb('edit.add_track', { kind, rationale })
-  return r.ok ? (r.result as { track_id?: string } | null)?.track_id ?? undefined : undefined
-}
-
 /**
  * Place `asset` on the timeline as a LINKED audio/video pair (the fix for the
  * silent-second-clip bug). Mirrors the engine's first-import auto-place:
@@ -309,6 +305,7 @@ async function addTrack(kind: 'video' | 'audio', rationale: string): Promise<str
  */
 export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
   let project = opts.project ?? null
+  const origin = opts.expectedProjectOrigin ?? project?.project_identity?.origin_path_sha256 ?? currentEditorProjectOrigin()
   if (!project) {
     const sr = await callVerb('project.state', {})
     project = sr.ok ? (sr.result as Project) : null
@@ -317,6 +314,7 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
   if (opts.placement === 'overwrite') {
     const targets = resolvePlacementTargets(project, opts)
     const r = await callVerb('edit.overwrite', {
+      expected_project_origin_sha256: origin,
       asset: opts.asset, at_ms: opts.at_ms,
       ...(targets.videoTrack ? { video_track: targets.videoTrack } : {}),
       ...(targets.audioTrack ? { audio_track: targets.audioTrack } : {}),
@@ -326,17 +324,23 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
       ...(opts.duration_ms ? { duration_ms: opts.duration_ms } : {}),
       rationale,
     })
-    return { ok: r.ok, videoOk: r.ok, audioLinked: r.ok && opts.kind === 'video' && assetHasAudio(project, opts.asset), ...targets, error: errOf(r) }
+    return { ok: r.ok, videoOk: r.ok, audioLinked: r.ok && opts.kind === 'video' && assetHasAudio(project, opts.asset), ...targets, error: r.error }
   }
 
   // Audio-only asset → straight onto an audio track.
   if (opts.kind === 'audio') {
-    const track = opts.audioTrack ?? firstTrackId(project, 'audio') ?? (await addTrack('audio', 'audio for a placed clip')) ?? 'a1t'
+    let track = opts.audioTrack ?? firstTrackId(project, 'audio')
+    if (!track) {
+      const added = await callVerb('edit.add_track', { kind: 'audio', rationale: 'audio for a placed clip', expected_project_origin_sha256: origin })
+      if (!added.ok) return { ok: false, videoOk: false, audioLinked: false, error: added.error }
+      track = (added.result as { track_id?: string } | undefined)?.track_id ?? 'a1t'
+    }
     const r = await callVerb('edit.insert', {
+      expected_project_origin_sha256: origin,
       asset: opts.asset, track, at_ms: opts.at_ms, src_range_ms: opts.src_range_ms,
       ripple: opts.ripple ?? true, rationale,
     })
-    return { ok: r.ok, videoOk: r.ok, audioLinked: false, audioTrack: track, error: errOf(r) }
+    return { ok: r.ok, videoOk: r.ok, audioLinked: false, audioTrack: track, error: r.error }
   }
 
   // Muxed video is a single engine transaction. It validates BOTH target legs
@@ -347,6 +351,7 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
     const createVideoTrack = opts.newVideoTrack || !targets.videoTrack
     const createAudioTrack = opts.newAudioTrack || !targets.audioTrack
     const r = await callVerb('edit.insert_linked', {
+      expected_project_origin_sha256: origin,
       asset: opts.asset,
       at_ms: opts.at_ms,
       ...(targets.videoTrack ? { video_track: targets.videoTrack } : {}),
@@ -364,7 +369,7 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
         audioLinked: false,
         videoTrack: targets.videoTrack,
         audioTrack: targets.audioTrack,
-        error: errOf(r),
+        error: r.error,
       }
     }
     const receipt = r.result
@@ -375,7 +380,12 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
         audioLinked: false,
         videoTrack: targets.videoTrack,
         audioTrack: targets.audioTrack,
-        error: 'The linked insertion committed without a receipt. Refresh the project before making another edit.',
+        error: {
+          code: 'missing_receipt',
+          message: 'The linked insertion committed without a receipt. Refresh the project before making another edit.',
+          cause: 'Cut could not confirm the linked placement.',
+          suggested_action: 'Refresh the project before making another edit.',
+        },
       }
     }
     return {
@@ -395,12 +405,8 @@ export async function placeLinkedAV(opts: PlaceOptions): Promise<PlaceResult> {
     src_range_ms: opts.src_range_ms, ripple: primaryRipple, rationale,
   }
   if (opts.kind === 'image' && opts.duration_ms) vArgs.duration_ms = opts.duration_ms
-  const vr = await callVerb('edit.insert', vArgs)
-  if (!vr.ok) return { ok: false, videoOk: false, audioLinked: false, videoTrack: vTrack, error: errOf(vr) }
+  const vr = await callVerb('edit.insert', { ...vArgs, expected_project_origin_sha256: origin })
+  if (!vr.ok) return { ok: false, videoOk: false, audioLinked: false, videoTrack: vTrack, error: vr.error }
 
   return { ok: true, videoOk: true, audioLinked: false, videoTrack: vTrack }
-}
-
-function errOf(r: VerbResult): string | undefined {
-  return r.ok ? undefined : (r.error?.message ?? r.error?.code ?? 'error')
 }

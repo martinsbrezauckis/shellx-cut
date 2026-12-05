@@ -10,6 +10,7 @@ use serde_json::json;
 async fn import_stub_media(state: &AppState, path: &std::path::Path) -> String {
     let name = path.file_name().unwrap().to_string_lossy();
     let asset = cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: format!("sha256:fixture-{name}"),
         probe: None,

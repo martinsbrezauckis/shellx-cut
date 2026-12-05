@@ -29,13 +29,26 @@ assert.equal(acceptRecordingLiveFrame(shown, awaitingRecordingLiveFrame('capture
 // While the take is paused the preview says so instead of waiting for a frame; the machine-readable state is untouched.
 const waitingFrame = recordingLiveFramePresentation('capture-A', { ...ready, state: 'awaiting_frame', frame: null })
 assert.equal(waitingFrame.detail, 'Waiting for the first recorded frame.')
-const live = recordingLivePreviewWords({ presentation: waitingFrame, hasCapture: true, hasFrame: false, paused: false })
-assert.equal(live.label, 'Waiting for recording preview')
-assert.equal(live.detail, 'Waiting for the first recorded frame.')
-assert.equal(live.heading, 'Recording source · live')
+const active = { presentation: waitingFrame, hasCapture: true, hasFrame: false, paused: false, microphoneRecording: true }
+assert.deepEqual(recordingLivePreviewWords({ ...active, cameraOnly: true }), {
+  heading: 'Recording source · camera only',
+  headingNote: 'The screen part has ended',
+  label: 'Camera only',
+  detail: 'The camera and microphone are still recording.',
+})
+assert.equal(
+  recordingLivePreviewWords({ ...active, cameraOnly: true, microphoneRecording: false }).detail,
+  'The camera is still recording.',
+)
+assert.deepEqual(recordingLivePreviewWords({ ...active, cameraOnly: false }), {
+  heading: 'Recording source · live',
+  headingNote: 'Live source pixels from this capture',
+  label: 'Waiting for recording preview',
+  detail: 'Waiting for the first recorded frame.',
+})
 for (const presentation of [waitingFrame, awaitingRecordingLiveFrame('capture-A'),
   recordingLiveFramePresentation('capture-A', { ...ready, state: 'stale', frame: null }), shown, null]) {
-  const paused = recordingLivePreviewWords({ presentation, hasCapture: true, hasFrame: presentation?.frameUrl != null, paused: true })
+  const paused = recordingLivePreviewWords({ ...active, presentation, hasFrame: presentation?.frameUrl != null, paused: true, cameraOnly: true })
   assert.deepEqual(paused, {
     heading: 'Recording source · paused', headingNote: 'Nothing is recorded until you resume',
     label: 'Recording paused', detail: 'Resume to continue recording.',
@@ -43,7 +56,7 @@ for (const presentation of [waitingFrame, awaitingRecordingLiveFrame('capture-A'
   assert.doesNotMatch(Object.values(paused).join(' '), /Waiting|stale|first recorded frame/)
 }
 assert.equal(waitingFrame.state, 'awaiting_frame', 'the words never rewrite the machine-readable preview state')
-assert.equal(recordingLivePreviewWords({ presentation: shown, hasCapture: true, hasFrame: true, paused: false }).label, 'Recording source · live')
-assert.equal(recordingLivePreviewWords({ presentation: null, hasCapture: false, hasFrame: false, paused: false }).detail, 'Waiting for a confirmed recording capture.')
+assert.equal(recordingLivePreviewWords({ ...active, presentation: shown, hasFrame: true, cameraOnly: false }).label, 'Recording source · live')
+assert.equal(recordingLivePreviewWords({ ...active, presentation: null, hasCapture: false, cameraOnly: false }).detail, 'Waiting for a confirmed recording capture.')
 
 console.log('record live frame presentation: passed')

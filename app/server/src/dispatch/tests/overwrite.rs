@@ -2,6 +2,7 @@ use super::*;
 
 fn media_asset(path: &str, hash: &str) -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: path.into(),
         hash: hash.into(),
         probe: Some(json!({"duration_ms": 6_000, "kind": "video", "has_audio": true})),

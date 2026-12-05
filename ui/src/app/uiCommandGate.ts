@@ -20,7 +20,7 @@ export function leavesRecord(action: UiSurfaceAction | undefined): boolean {
   if (!action) return false
   if (action.kind === 'workspace') return action.workspace !== 'record'
   return action.kind === 'focus' || action.kind === 'left' || action.kind === 'find' || action.kind === 'generate'
-    || action.kind === 'right' || action.kind === 'review' || action.kind === 'drawer'
+    || action.kind === 'right' || action.kind === 'review' || action.kind === 'drawer' || action.kind === 'menu'
 }
 
 export interface UiCommandControl {
@@ -32,6 +32,7 @@ export interface UiCommandControl {
 }
 
 export const UI_COMMAND_CONTROLS: readonly UiCommandControl[] = [
+  { verb: 'ui.open', control: 'export-btn', applies: (args) => args.panel === 'export-menu' },
   // Record's Edit tab (topbar/WorkspaceModeTabs.tsx) is greyed while a capture
   // must not be left; ui.open of an Edit or Library surface is the same move.
   {

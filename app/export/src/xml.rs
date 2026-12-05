@@ -4,7 +4,7 @@
 //! import shapes in examples/ (2-space indent, ` />` self-close, single-quote
 //! declaration) with zero new dependencies. Correctness lives in [`esc`].
 
-/// Escape XML-special characters for both attribute and text content.
+/// Escape markup and omit characters forbidden in XML 1.0 attribute and text content.
 /// One escaper for both contexts — over-escaping text with &quot;/&apos; is
 /// harmless and removes a whole class of context-confusion bugs.
 pub fn esc(s: &str) -> String {
@@ -16,6 +16,7 @@ pub fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {}
             _ => out.push(c),
         }
     }

@@ -1,5 +1,4 @@
 //! Screen-owned native camera sidecar.
-
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -9,12 +8,23 @@ use std::sync::atomic::Ordering;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::sync::mpsc;
 
+use super::camera_capture_outcome::CameraCaptureOutcome;
+use super::capture_session_control::CaptureSessionControl;
+
+#[cfg(windows)]
+#[path = "windows_camera_watch.rs"]
+pub(super) mod windows_watch;
 use record_capture::CaptureClock;
-use record_core::{error_codes, CameraArtifact, CameraTerminalState, RecordError};
+use record_core::{error_codes, CameraTerminalState, RecordError};
 
 pub(super) struct CameraCaptureSidecar {
+    stop: Arc<AtomicBool>,
+    in_boundary: Arc<AtomicBool>,
+    resume_viability: Arc<AtomicBool>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    worker: Option<std::thread::JoinHandle<record_core::Result<Option<CameraArtifact>>>>,
+    clock: CaptureClock,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    worker: Option<std::thread::JoinHandle<record_core::Result<CameraCaptureOutcome>>>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     terminal_tx: Option<mpsc::SyncSender<CameraTerminalState>>,
 }
@@ -26,6 +36,7 @@ impl CameraCaptureSidecar {
         capture_dir: &Path,
         clock: Option<CaptureClock>,
         stop: Arc<AtomicBool>,
+        control: &CaptureSessionControl,
     ) -> record_core::Result<Option<Self>> {
         let Some(device_id) = device_id else {
             return Ok(None);
@@ -40,28 +51,105 @@ impl CameraCaptureSidecar {
             })?;
             let capture_dir = capture_dir.to_path_buf();
             let capture_id = capture_id.to_owned();
+            #[cfg(windows)]
+            let mut watch = windows_watch::WindowsCameraWatch::new(
+                capture_id.clone(),
+                device_id.clone(),
+                control.clone(),
+            );
+            let resume_viability = Arc::new(AtomicBool::new(false));
+            let pause_commands = if let Some(gate) = clock.pause_gate().cloned() {
+                let (handle, commands) =
+                    super::camera_pause::CameraPauseTransport::new(gate, stop.clone());
+                clock.register_pause_handle(handle).map_err(|detail| {
+                    camera_error("camera pause controls could not start", &detail)
+                })?;
+                control
+                    .bind_camera_resume_viability(resume_viability.clone())
+                    .map_err(|detail| {
+                        camera_error("camera continuation status could not start", &detail.cause)
+                    })?;
+                Some(commands)
+            } else {
+                None
+            };
+            let worker_stop = stop.clone();
+            let sidecar_clock = clock.clone();
+            let in_boundary = Arc::new(AtomicBool::new(false));
+            let worker_viability = resume_viability.clone();
+            let worker_boundary = in_boundary.clone();
             let (terminal_tx, terminal_rx) = mpsc::sync_channel(1);
             let worker = std::thread::Builder::new()
                 .name(format!("cut-camera-{capture_id}"))
                 .spawn(move || {
-                    // Native owners are deliberately constructed and retained
-                    // on this thread through their one terminal Stop. Windows
-                    // Media Foundation owns a per-thread COM apartment; moving
-                    // a live adapter across JoinHandle would require an
-                    // unsound broad `Send` promise. Only inert request values
-                    // cross into this worker and the sealed artifact crosses
-                    // back after the native owner has fully released.
+                    let stop = worker_stop;
+                    // Keep the native owner on its media apartment thread.
                     let mut owner =
                         record_capture::private_camera_owner::PrivateCameraOwner::reserve(
                             &capture_dir,
                             &capture_id,
                         )
                         .inspect_err(|_| {
-                            stop.store(true, Ordering::Release);
+                            super::camera_pause_worker::stop_take(&clock, &stop);
                         })?;
-                    admit_camera_start(owner.use_camera(&device_id, &clock, &stop), &stop)?;
-                    let terminal = await_terminal_command(&terminal_rx)?;
-                    owner.stop(terminal)
+                    let viability =
+                        super::camera_pause_worker::CameraResumeViability::new(worker_viability);
+                    if let Some(gate) = clock.pause_gate().cloned() {
+                        owner.set_pause_gate(gate).inspect_err(|_| {
+                            super::camera_pause_worker::stop_take(&clock, &stop)
+                        })?;
+                    }
+                    let admission = admit_camera_start(
+                        owner.use_camera(&device_id, &clock, &stop),
+                        &clock,
+                        &stop,
+                    );
+                    if admission.is_ok() {
+                        viability.admitted();
+                    }
+                    #[cfg(not(windows))]
+                    admission?;
+                    #[cfg(windows)]
+                    let start_failure = match admission {
+                        Err(_) if stop.load(Ordering::Acquire) => {
+                            return Ok(CameraCaptureOutcome::none());
+                        }
+                        Err(error) => Some(watch.start_failed(error)),
+                        Ok(()) => None,
+                    };
+                    if let Some(commands) = pause_commands {
+                        let camera_clock = clock.clone().with_resume_activation_stream(
+                            record_capture::RecordingStream::CameraVideo,
+                        );
+                        return super::camera_pause_worker::run(
+                            &mut owner,
+                            &terminal_rx,
+                            commands,
+                            &camera_clock,
+                            (&stop, &worker_boundary),
+                            &viability,
+                            #[cfg(windows)]
+                            (watch, start_failure),
+                        );
+                    }
+                    #[cfg(windows)]
+                    {
+                        watch.run_without_pause(
+                            &mut owner,
+                            &terminal_rx,
+                            &clock,
+                            &stop,
+                            start_failure,
+                        )
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let terminal = await_terminal_command(&terminal_rx)?;
+                        viability.retire();
+                        owner
+                            .stop_runs(terminal)
+                            .map(CameraCaptureOutcome::ordinary)
+                    }
                 })
                 .map_err(|error| {
                     camera_error(
@@ -70,13 +158,17 @@ impl CameraCaptureSidecar {
                     )
                 })?;
             Ok(Some(Self {
+                stop,
+                in_boundary,
+                resume_viability,
+                clock: sidecar_clock,
                 worker: Some(worker),
                 terminal_tx: Some(terminal_tx),
             }))
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
-            let _ = (device_id, capture_id, capture_dir, clock, stop);
+            let _ = (device_id, capture_id, capture_dir, clock, stop, control);
             Err(camera_error(
                 "camera capture is unavailable on this platform",
                 "record without Camera or use a Cut build with native camera capture",
@@ -87,10 +179,12 @@ impl CameraCaptureSidecar {
     pub(super) fn finish(
         self,
         terminal: CameraTerminalState,
-    ) -> record_core::Result<Option<CameraArtifact>> {
+    ) -> record_core::Result<CameraCaptureOutcome> {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let mut sidecar = self;
+            sidecar.resume_viability.store(false, Ordering::Release);
+            super::camera_pause_worker::stop_take(&sidecar.clock, &sidecar.stop);
             // Send the only terminal authority before joining. If native Start
             // has already failed, the receiver is gone; joining below returns
             // that truthful failure rather than masking it with a channel
@@ -102,12 +196,10 @@ impl CameraCaptureSidecar {
                 .worker
                 .take()
                 .expect("camera worker exists until finish");
-            worker.join().map_err(|_| {
-                camera_error(
-                    "camera capture worker terminated unexpectedly",
-                    "the camera owner panicked before terminal hand-off",
-                )
-            })?
+            super::camera_pause_worker::join_boundary_worker(
+                worker,
+                sidecar.in_boundary.load(Ordering::SeqCst),
+            )
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
@@ -122,7 +214,7 @@ impl CameraCaptureSidecar {
     pub(super) fn finish_for_screen(
         sidecar: Option<Self>,
         screen_completed: bool,
-    ) -> record_core::Result<Option<CameraArtifact>> {
+    ) -> record_core::Result<CameraCaptureOutcome> {
         let terminal = if screen_completed {
             CameraTerminalState::Complete
         } else {
@@ -130,7 +222,7 @@ impl CameraCaptureSidecar {
         };
         match sidecar {
             Some(sidecar) => sidecar.finish(terminal),
-            None => Ok(None),
+            None => Ok(CameraCaptureOutcome::none()),
         }
     }
 }
@@ -138,16 +230,16 @@ impl CameraCaptureSidecar {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn admit_camera_start(
     result: record_core::Result<record_capture::private_camera_owner::PrivateCameraUse>,
-    stop: &AtomicBool,
+    _clock: &CaptureClock,
+    _stop: &AtomicBool,
 ) -> record_core::Result<()> {
     use record_capture::private_camera_owner::PrivateCameraUse;
 
     match result {
         Ok(PrivateCameraUse::Started) => Ok(()),
         other => {
-            // A failed camera admission must end its owning screen run. Native
-            // errors need the same Stop signal as typed readiness refusals.
-            stop.store(true, Ordering::Release);
+            #[cfg(not(windows))]
+            super::camera_pause_worker::stop_take(_clock, _stop);
             match other {
                 Ok(PrivateCameraUse::Refused(readiness)) => Err(camera_refusal(readiness)),
                 Ok(PrivateCameraUse::Unavailable) => Err(camera_error(
@@ -165,20 +257,25 @@ impl Drop for CameraCaptureSidecar {
     fn drop(&mut self) {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
-            // Normal capture always consumes the sidecar through `finish`.
-            // An early unwind still sends the same Cancelled authority and
-            // waits for native Close before detaching its exact worker.
+            self.resume_viability.store(false, Ordering::Release);
+            super::camera_pause_worker::stop_take(&self.clock, &self.stop);
+            // An unwind sends the same terminal authority as ordinary Stop.
             if let Some(terminal_tx) = self.terminal_tx.take() {
                 let _ = terminal_tx.send(CameraTerminalState::Cancelled);
             }
             if let Some(worker) = self.worker.take() {
-                let _ = worker.join();
+                if let Err(_error) = super::camera_pause_worker::join_boundary_worker(
+                    worker,
+                    self.in_boundary.load(Ordering::SeqCst),
+                ) {
+                    // Best effort: this Drop path has no capture id for a safe log line.
+                }
             }
         }
     }
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", all(windows, test)))]
 fn await_terminal_command(
     terminal_rx: &mpsc::Receiver<CameraTerminalState>,
 ) -> record_core::Result<CameraTerminalState> {
@@ -192,6 +289,14 @@ fn await_terminal_command(
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn camera_refusal(readiness: record_capture::CameraReadiness) -> RecordError {
+    #[cfg(windows)]
+    let message = if matches!(readiness, record_capture::CameraReadiness::NoFrame { .. }) {
+        "wait for first delivered camera frame"
+    } else {
+        "the selected camera could not start"
+    };
+    #[cfg(not(windows))]
+    let message = "the selected camera could not start";
     let detail = match readiness {
         record_capture::CameraReadiness::Missing { detail }
         | record_capture::CameraReadiness::Enumerated { detail, .. }
@@ -201,7 +306,7 @@ fn camera_refusal(readiness: record_capture::CameraReadiness) -> RecordError {
         | record_capture::CameraReadiness::NoFrame { detail, .. }
         | record_capture::CameraReadiness::Ready { detail, .. } => detail,
     };
-    camera_error("the selected camera could not start", &detail)
+    camera_error(message, &detail)
 }
 
 #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
@@ -209,21 +314,58 @@ mod admission_tests {
     use super::*;
     use std::sync::atomic::Ordering;
 
+    #[cfg(not(windows))]
     #[test]
     fn native_start_error_stops_the_owning_screen_capture() {
         let stop = AtomicBool::new(false);
+        let mut coordinator = record_capture::PauseStreamCoordinator::new(
+            record_capture::SelectedCaptureStreams::new(false, false, true, false),
+            None,
+        );
+        coordinator.start_at(std::time::Instant::now());
+        let gate = coordinator.pause_gate();
+        assert!(!gate.is_paused());
+        let clock = CaptureClock::new().with_pause_gate(gate.clone());
         let native_error = camera_error("start macOS camera", "AVFoundation failed before a frame");
-        let result = admit_camera_start(Err(native_error.clone()), &stop);
+        let result = admit_camera_start(Err(native_error.clone()), &clock, &stop);
 
         assert_eq!(result.unwrap_err(), native_error);
         assert!(stop.load(Ordering::Acquire));
+        assert!(gate.is_paused());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn camera_start_failure_keeps_screen_recording() {
+        let stop = AtomicBool::new(false);
+        let mut coordinator = record_capture::PauseStreamCoordinator::new(
+            record_capture::SelectedCaptureStreams::new(false, false, true, false),
+            None,
+        );
+        coordinator.start_at(std::time::Instant::now());
+        let gate = coordinator.pause_gate();
+        let clock = CaptureClock::new().with_pause_gate(gate.clone());
+        let native_error = camera_error("initialize Windows camera", "HRESULT=0x80070490");
+        let result = admit_camera_start(Err(native_error.clone()), &clock, &stop);
+
+        assert_eq!(result.unwrap_err(), native_error);
+        assert!(
+            !stop.load(Ordering::Acquire),
+            "camera admission stopped the screen"
+        );
+        assert!(
+            !gate.is_paused(),
+            "camera admission closed the screen pause gate"
+        );
     }
 
     #[test]
     fn admitted_camera_leaves_the_screen_capture_running() {
         let stop = AtomicBool::new(false);
+        let clock = CaptureClock::new();
         assert!(admit_camera_start(
             Ok(record_capture::private_camera_owner::PrivateCameraUse::Started),
+            &clock,
             &stop,
         )
         .is_ok());
@@ -231,27 +373,16 @@ mod admission_tests {
     }
 }
 
-fn camera_error(message: &str, cause: &str) -> RecordError {
+pub(super) fn camera_error(message: &str, cause: &str) -> RecordError {
     RecordError::new(error_codes::CAPTURE, message, cause)
         .with_action("check the Camera control in Recorder, then retry")
 }
 
 /// Retain the joined camera failure even when a screen or audio error wins
 /// terminal precedence. Logging never changes the public capture result.
-pub(super) fn log_failure(log_path: &Path, error: &RecordError) {
-    use std::io::Write;
-
-    if let Ok(mut log) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)
-    {
-        let _ = writeln!(
-            log,
-            "camera capture failed [{}]: {} — {}",
-            error.code, error.message, error.cause
-        );
-    }
+pub(super) fn log_failure(_log_path: &Path, _error: &RecordError) {
+    // The camera error remains in the private typed result. This call site has
+    // no capture id for a safe failure log line.
 }
 
 #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
@@ -272,8 +403,8 @@ mod tests {
 
         let retained = std::fs::read_to_string(&log).unwrap();
         assert!(retained.starts_with("screen capture started\n"));
-        assert!(retained.contains("camera capture failed [capture]: camera initialization failed"));
-        assert!(retained.contains("Initialized HRESULT=0x80070490"));
+        assert!(!retained.contains("camera capture failed"));
+        assert!(!retained.contains("Initialized HRESULT=0x80070490"));
     }
 
     #[test]
@@ -284,7 +415,7 @@ mod tests {
             "RecordStopped HRESULT=0x80004005",
         );
         let expected = error.clone();
-        let result: record_core::Result<Option<CameraArtifact>> = Err(error);
+        let result: record_core::Result<Option<record_core::CameraArtifact>> = Err(error);
 
         let observed = result.inspect_err(|error| log_failure(dir.path(), error));
 

@@ -202,11 +202,11 @@ async fn handle(args: Value, action: PauseAction) -> Result<VerbResult, CutError
     let capture_id = args.capture_id.clone();
     let receipt = tokio::task::spawn_blocking(move || request(&capture_id, action))
         .await
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "Pause or Resume failed",
-                error.to_string(),
+                "The recording could not change pause state.",
             )
             .with_suggested_action("Call screen_record.status for this recording before choosing Pause or Resume again.")
         })??;

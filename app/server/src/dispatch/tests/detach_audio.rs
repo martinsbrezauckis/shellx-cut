@@ -2,6 +2,7 @@ use super::*;
 
 fn audio_asset(path: &str, hash: &str) -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: path.into(),
         hash: hash.into(),
         probe: Some(json!({"duration_ms": 10_000, "has_audio": true})),

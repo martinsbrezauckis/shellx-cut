@@ -345,7 +345,7 @@ fn output_is_capped_while_the_process_is_drained() {
     .unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout.len(), OUTPUT_CAP_BYTES);
-    assert_eq!(output.stderr.len(), OUTPUT_CAP_BYTES);
+    assert_eq!(output.stderr.len(), STDERR_TAIL_BYTES);
 }
 
 #[cfg(windows)]
@@ -526,4 +526,20 @@ fn multi_threaded_record_render_spawns_never_call_fork() {
         forks, 0,
         "multi-threaded record-render spawns called fork() {forks} times"
     );
+}
+
+#[test]
+fn stderr_reader_keeps_the_end_after_draining_more_than_its_limit() {
+    let mut input = vec![b'x'; 3 * STDERR_TAIL_BYTES];
+    let last_lines = b"\ninput open failed\nconversion failed\n";
+    input.extend(last_lines);
+    let reader = read_stderr_tail(std::io::Cursor::new(input));
+    let tail = reader
+        .done
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    reader.handle.unwrap().join().unwrap();
+    assert_eq!(tail.len(), STDERR_TAIL_BYTES);
+    assert!(tail.ends_with(last_lines));
 }

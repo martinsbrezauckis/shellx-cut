@@ -8,6 +8,9 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const PROJECT_ORIGIN = `sha256:${'a'.repeat(64)}`
+const PROJECT_REVISION = 'op_000001'
+
 async function openFixture(t, { reattach = null } = {}) {
   const cacheDir = mkdtempSync(join(tmpdir(), 'cut-voiceover-doctor-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
@@ -38,6 +41,15 @@ async function openFixture(t, { reattach = null } = {}) {
     window.addEventListener('unhandledrejection', event => window.__unhandled.push(String(event.reason)))
     if (identity) window.sessionStorage.setItem('shellx-cut/voiceover-reattach/1', JSON.stringify(identity))
   }, reattach)
+  await page.route('**/api/verb/project.state', route => route.fulfill({ json: { ok: true, result: {
+    name: 'Voiceover fixture',
+    project_revision: PROJECT_REVISION,
+    project_identity: {
+      schema: 'shellx-cut/project-identity/1',
+      origin_path_sha256: PROJECT_ORIGIN,
+      project_name: 'Voiceover fixture',
+    },
+  } } }))
   const doctors = []
   await page.route('**/api/verb/screen_record.doctor', route => { doctors.push(route) })
   const next = async count => {
@@ -82,14 +94,14 @@ test('voiceover control reads Doctor only when the person opens it', async t => 
 test('voiceover reads only the microphone and names a missing permission', async t => {
   const { page, errors, doctors, next } = await openFixture(t)
   const refusal = {
-    code: 'not_found',
+    code: 'voiceover_start_retry_rejected',
     message: 'microphone permission is needed to record voiceover',
     cause: 'macOS has not given ShellX Cut access to the microphone',
     suggested_action: 'Turn on ShellX Cut in System Settings > Privacy & Security > Microphone, then press Record voiceover again',
   }
-  let starts = 0
+  const starts = []
   await page.route('**/api/verb/voiceover.start', route => {
-    starts += 1
+    starts.push(route.request().postDataJSON())
     void route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: refusal }) })
   })
   const readiness = (startAllowed, blocked) => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result: {
@@ -107,7 +119,9 @@ test('voiceover reads only the microphone and names a missing permission', async
   const shown = await page.locator('[data-cut-voiceover-status]').textContent()
   assert.match(shown, /Microphone permission is needed to record voiceover/)
   assert.match(shown, /Privacy & Security > Microphone/)
-  assert.equal(starts, 1)
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].expected_project_origin_sha256, PROJECT_ORIGIN)
+  assert.equal(starts[0].expected_revision, PROJECT_REVISION)
   assert.equal(doctors.length, 1, 'starting a take reads no screen capture state')
 
   await page.evaluate(() => window.voiceoverDoctorUnmount())
@@ -124,7 +138,10 @@ test('voiceover reads only the microphone and names a missing permission', async
 
 test('a pending voiceover reattach still reads Doctor on mount', async t => {
   const { page, errors, next } = await openFixture(t, {
-    reattach: { request_id: 'voiceover-reattach', expected_revision: 'revision-1', audio_track: 'audio-1', start_ms: 0, out_ms: null },
+    reattach: {
+      request_id: 'voiceover-reattach', expected_revision: PROJECT_REVISION,
+      expected_project_origin_sha256: PROJECT_ORIGIN, audio_track: 'audio-1', start_ms: 0, out_ms: null,
+    },
   })
   await (await next(1)).abort('failed')
   await page.waitForFunction(() => document.querySelector('[data-cut-voiceover-control]')?.getAttribute('data-cut-voiceover-control') === 'unavailable')
@@ -180,7 +197,7 @@ test('voiceover names the Windows microphone block and a failed take reason', as
   await (await next(2)).fulfill(readiness(true, null))
   await page.waitForFunction(() => document.querySelector('[data-cut-voiceover-control]')?.getAttribute('data-cut-voiceover-control') === 'ready')
   const failedTake = {
-    schema: 'shellx-cut/voiceover-timeline/1', phase: 'finished', request_id: 'voiceover-failed', accepted_revision: 'revision-1',
+    schema: 'shellx-cut/voiceover-timeline/1', phase: 'finished', request_id: 'voiceover-failed', accepted_revision: PROJECT_REVISION,
     audio_track: 'audio-1', start_ms: 0, out_ms: null, terminal: 'failed', direct_monitoring: 'off',
     owner_claim: { session_id: 'AAAAAAAAAAAAAAAAAAAAAA', capability: 'c'.repeat(43) },
     failure: { ...windowsBlock, detail: 'mic config: Access is denied. (0x80070005)' },

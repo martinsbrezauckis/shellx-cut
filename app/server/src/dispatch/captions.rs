@@ -346,9 +346,13 @@ pub(super) async fn captions_import(
         )
         .with_suggested_action("Choose a .srt, .vtt, .ass, or .ssa file for captions.import."));
     }
+    let origin_pin =
+        crate::project_materialization::ProjectMaterializationPin::capture(state, "Caption import")
+            .await?;
     {
-        let guard = state.project.read().await;
-        guard.as_ref().ok_or_else(no_project)?;
+        let _admission = origin_pin.lock_verified(state).await?;
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
     }
     let (format, cues) = run_blocking("captions.import.read", move || {
         use std::io::Read;
@@ -438,8 +442,10 @@ pub(super) async fn captions_import(
     let count = imported.len();
     let replace = a.replace.unwrap_or(true);
 
+    let _commit_admission = origin_pin.lock_verified(state).await?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let mut tracks = store.project.tracks.clone();
     let (track_id, replaced) = {
         let track = match tracks
@@ -549,6 +555,16 @@ pub(super) async fn captions_generate(
         style_ref: Option<String>,
     }
     let a: Args = parse_args(args.clone())?;
+    let origin_pin = crate::project_materialization::ProjectMaterializationPin::capture(
+        state,
+        "Caption generation",
+    )
+    .await?;
+    {
+        let _admission = origin_pin.lock_verified(state).await?;
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     // Gather (timeline_start, timeline_end, word) triples via the EDL.
     let words = harvest_timeline_words(state).await?;
     if words.is_empty() {
@@ -583,8 +599,10 @@ pub(super) async fn captions_generate(
     // captions have no per-clip core verb, and the full-snapshot step is
     // exactly how replay/diff reproduce this op. Lock held across build +
     // commit so no other writer interleaves.
+    let _commit_admission = origin_pin.lock_verified(state).await?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let mut tracks = store.project.tracks.clone();
     let (track_id, replaced) = {
         let caption_idx = tracks
@@ -1024,6 +1042,16 @@ pub(super) async fn captions_translate(
             ));
         }
     }
+    let origin_pin = crate::project_materialization::ProjectMaterializationPin::capture(
+        state,
+        "Caption translation",
+    )
+    .await?;
+    {
+        let _admission = origin_pin.lock_verified(state).await?;
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
 
     // 1) Collect the source cues (id, range_ms, text) IN START ORDER, under the
     //    read lock; release before spawning the (slow) translator.
@@ -1164,8 +1192,10 @@ pub(super) async fn captions_translate(
     // 5) Commit: build the POST-state tracks + commit ONE lowered
     //    edit._set_timeline step (the captions.generate/reflow path). Lock held
     //    across build + commit so no other writer interleaves.
+    let _commit_admission = origin_pin.lock_verified(state).await?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let mut tracks = store.project.tracks.clone();
     let mut styles = store.project.caption_styles.clone();
     let (target_track_id, replaced_text_count): (String, usize) = if mode == "replace" {

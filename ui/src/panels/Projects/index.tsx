@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type PortableB5RelinkReceipt, type ProjectEntry } from '../../lib/client'
-import { confirmAction, showMessage } from '../../lib/tauri'
+import { confirmAction, isTauri, pickFolder, pickProjectPackage, showMessage } from '../../lib/tauri'
 import { publishUserActionMessage } from '../../lib/userActionFeedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
@@ -23,6 +23,7 @@ import { EmptyState, Loading, Notice } from '../../ds/feedback'
 import { List, Panel, Row } from '../../ds/containers'
 import ProjectContextMenu, { type ProjectContextMenuState } from './ProjectContextMenu'
 import PortableCopy from './PortableCopy'
+import ReceivedPackage from './ReceivedPackage'
 import ProjectChangeRefusalNotice from '../../components/ProjectChangeRefusalNotice'
 import { projectChangeRefusal, type ProjectChangeRefusal, type RetryChange } from '../../lib/projectChangeRefusal'
 import './projects.css'
@@ -94,14 +95,17 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const [loading, setLoading] = useState(true)
   const [projects, setProjects] = useState<ProjectEntry[]>([])
   const [err, setErr] = useState<string | null>(null)
+  const [listFailed, setListFailed] = useState(false)
   // The engine refused a project change because the old project's work is still stopping: its sentence, its next step, and the
   // one change to repeat (same project, same name): see lib/projectChangeRefusal.ts. Cleared by the next change that starts.
   const [refused, setRefused] = useState<{ refusal: ProjectChangeRefusal; retry: RetryChange } | null>(null)
   const [q, setQ] = useState('')
   // Which project change runs now (one at a time); the control that started it shows its own busy state.
-  const [running, setRunning] = useState<'create' | 'open' | 'close' | 'clear' | null>(null)
+  const [running, setRunning] = useState<'create' | 'open' | 'folder' | 'close' | 'clear' | null>(null)
   const busy = running !== null
   const [newName, setNewName] = useState('')
+  const [folderPath, setFolderPath] = useState('')
+  const [receivedPackage, setReceivedPackage] = useState<string | null>(null)
   const [projectMenu, setProjectMenu] = useState<ProjectContextMenuState | null>(null)
   const newRef = useRef<HTMLInputElement | null>(null)
   const loadRequest = useRef(0)
@@ -110,10 +114,14 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
     const request = ++loadRequest.current
     setLoading(true)
     setErr(null)
+    setListFailed(false)
     const r = await callVerb('project.list', { sort: 'recent' })
     if (request !== loadRequest.current) return
     if (r.ok && r.result) setProjects(r.result.projects)
-    else setErr(explainProjectError(r.error, 'Projects could not be loaded.'))
+    else {
+      setErr(explainProjectError(r.error, 'Projects could not be loaded.'))
+      setListFailed(true)
+    }
     setLoading(false)
   }, [])
   // A global F9 can create a recording project while Projects stays active.
@@ -124,10 +132,11 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
 
   // Each change returns the refusal when the engine refused it for the stopping work (and keeps it for Try again), else null.
   const openProject = useCallback(
-    async (p: ProjectEntry): Promise<ProjectChangeRefusal | null> => {
+    async (path: string): Promise<ProjectChangeRefusal | null> => {
       setRunning('open')
       setErr(null)
-      const r = await changeProject((cancel) => callVerb('project.open', cancel ? { path: p.path, cancel_running_jobs: true } : { path: p.path }))
+      setListFailed(false)
+      const r = await changeProject((cancel) => callVerb('project.open', cancel ? { path, cancel_running_jobs: true } : { path }))
       let refusal: ProjectChangeRefusal | null = null
       if (r.ok) {
         onReopen()
@@ -135,7 +144,8 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
         // reduced): say it where the person sees it, not only to agents.
         for (const warning of r.warnings ?? []) publishUserActionMessage(warning.message, { source: 'project.open', code: warning.code })
       } else if (r.cancelledByChoice) setErr(null)
-      else if ((refusal = projectChangeRefusal(r.error))) setRefused({ refusal, retry: () => openProject(p) })
+      else if ((refusal = projectChangeRefusal(r.error))) setRefused({ refusal, retry: () => openProject(path) })
+      else if (r.error?.message?.includes('is not a ShellX Cut project')) setErr('That folder is not a ShellX Cut project. Choose a .cutproj project folder.')
       else setErr(explainProjectError(r.error, 'The project could not be opened.'))
       // The notice of an earlier refusal stays (greyed) while its retry runs, and goes with the outcome.
       if (!refusal) setRefused(null)
@@ -147,10 +157,36 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const reopen = useCallback(
     async (p: ProjectEntry) => {
       if (p.missing || busy) return
-      await openProject(p)
+      await openProject(p.path)
     },
     [busy, openProject],
   )
+
+  const openFolder = useCallback(async () => {
+    if (busy) return
+    if (isTauri()) {
+      setRunning('folder')
+      const path = await pickFolder({ title: 'Open a project folder — ShellX Cut' })
+      if (!path) {
+        setRunning(null)
+        return
+      }
+      await openProject(path)
+      return
+    }
+    const path = folderPath.trim()
+    if (path) await openProject(path)
+  }, [busy, folderPath, openProject])
+
+  const chooseReceivedPackage = useCallback(async () => {
+    if (busy) return
+    try {
+      const path = await pickProjectPackage()
+      if (path) setReceivedPackage(path)
+    } catch {
+      setErr('The project package chooser could not open. Try again or restart Cut.')
+    }
+  }, [busy])
 
   const createProject = useCallback(async (name: string): Promise<ProjectChangeRefusal | null> => {
     setRunning('create')
@@ -245,6 +281,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
   const projectMenuTarget = projectMenu ? projects.find((project) => project.id === projectMenu.projectId) ?? null : null
   const nameEmpty = !newName.trim()
   const createAnswer = useControl('projects-create', { 'library.projects-name-empty': nameEmpty })
+  const folderPathAnswer = useControl('projects-open-path', { 'field.required-missing': !folderPath.trim() })
   const clearAnswer = useControl('projects-clear-missing', { 'operation.running': missingCount > 0 && busy })
 
   const header = (
@@ -298,6 +335,38 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
           </Button>
         </div>
 
+        {isTauri() ? (
+          <><Button
+            variant="secondary"
+            data-cut-action="projects-open-folder"
+            data-cut-projects-open-folder
+            busy={running === 'folder' || running === 'open'}
+            onClick={() => void openFolder()}
+          >Open project folder…</Button>
+          <Button variant="secondary" data-cut-action="project-package-receive" data-cut-package-receive-open
+            onClick={() => { void chooseReceivedPackage() }}>Open project package…</Button></>
+        ) : (
+          <div className="pj-open-path" data-cut-projects-browser-folder>
+            <TextField
+              prose
+              data-cut-projects-folder-path
+              aria-label="Project folder path"
+              placeholder="Path to a .cutproj folder…"
+              value={folderPath}
+              onChange={(event) => setFolderPath(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') void openFolder() }}
+            />
+            <Button
+              variant="secondary"
+              data-cut-action="projects-open-path"
+              data-cut-projects-open-path
+              availability={folderPathAnswer}
+              busy={running === 'open'}
+              onClick={() => void openFolder()}
+            >Open folder</Button>
+          </div>
+        )}
+
         {projects.length > 4 && (
           <TextField
             variant="search"
@@ -322,7 +391,7 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
           />
         )}
         {err && (
-          <Notice tone="error" data-cut-projects-error actions={<Button size="sm" data-cut-action="projects-retry" onClick={() => void load()}>Reload list</Button>}>{err}</Notice>
+          <Notice tone="error" data-cut-projects-error actions={listFailed ? <Button size="sm" data-cut-action="projects-retry" onClick={() => void load()}>Reload list</Button> : undefined}>{err}</Notice>
         )}
         {!loading && !err && shown.length === 0 && (
           <EmptyState
@@ -354,7 +423,12 @@ export default function ProjectsPanel({ onReopen, currentName, active, b5Receipt
         projectName={currentName}
         b5Receipt={b5Receipt}
         scopeKey={`${projectScope}:${projectRevision ?? ''}`}
+        onOpenCopy={(path) => { void openProject(path) }}
+        onOpenPackage={setReceivedPackage}
       />
+
+      {receivedPackage && <ReceivedPackage initialPath={receivedPackage} onClose={() => setReceivedPackage(null)}
+        onOpen={(path) => { void openProject(path) }} />}
 
       {projectMenu && (
         <ProjectContextMenu

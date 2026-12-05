@@ -472,7 +472,41 @@ fn tcp_ok(addr: &str) -> bool {
 /// POST /api/verb/{name} with a JSON body; returns the parsed envelope.
 /// Blocking — callers are the (already blocking) MCP stdio loop and the CLI.
 pub fn post_verb(name: &str, args: &serde_json::Value) -> Result<serde_json::Value, CutError> {
+    post_verb_with_bearer(name, args, None)
+}
+
+/// A private Chat proxy passes only its short-lived restricted grant. The
+/// external CLI/MCP credential selection is handled by the later connection
+/// policy; this helper does not read or fall back to those credentials.
+pub fn post_verb_with_bearer(
+    name: &str,
+    args: &serde_json::Value,
+    bearer: Option<&str>,
+) -> Result<serde_json::Value, CutError> {
     let body = args.to_string();
+    let authorization = if let Some(bearer) = bearer {
+        // A Chat grant belongs to the engine named by this turn. Never use
+        // engine discovery if the contained child lost its named address.
+        if proxy_env().is_none() {
+            return Err(CutError::new(
+                error_codes::INVALID_ARGS,
+                "the private Chat connection has no engine address",
+                "CUTD_PROXY_ADDR is missing from the contained child",
+            )
+            .with_suggested_action("Start a new Agent Chat turn in Cut."));
+        }
+        if bearer.len() != 64 || !bearer.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+            return Err(CutError::new(
+                error_codes::INVALID_ARGS,
+                "the private Chat connection is invalid",
+                "the private grant has an invalid shape",
+            )
+            .with_suggested_action("Start a new Agent Chat turn in Cut."));
+        }
+        format!("Authorization: Bearer {bearer}\r\n")
+    } else {
+        String::new()
+    };
     // Agent Chat assigns every spawned MCP proxy a unique, informational actor
     // identity. Keep it out of the request unless it is a bounded header-safe
     // value; malformed inherited environment must never enable header injection.
@@ -489,7 +523,7 @@ pub fn post_verb(name: &str, args: &serde_json::Value) -> Result<serde_json::Val
         .unwrap_or_default();
     let build = |addr: &str| {
         format!(
-            "POST /api/verb/{name} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{actor_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /api/verb/{name} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{authorization}{actor_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     };

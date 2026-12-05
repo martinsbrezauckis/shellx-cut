@@ -17,6 +17,7 @@ pub(super) struct DeviceCaptureRequest {
     pub(super) meter_peak: Option<Arc<AtomicU32>>,
     pub(super) level: Option<Arc<RollingAudioLevel>>,
     pub(super) recording_gate: Option<Arc<MicRecordingGate>>,
+    pub(super) pause_gate: Option<crate::PauseGate>,
     pub(super) wav_layout: MicrophoneWavLayout,
 }
 
@@ -30,6 +31,7 @@ pub(super) fn run_device(request: DeviceCaptureRequest) -> Result<CapturedMicrop
         meter_peak,
         level,
         recording_gate,
+        pause_gate,
         wav_layout,
     } = request;
     let terminal_level = level.clone();
@@ -58,6 +60,7 @@ pub(super) fn run_device(request: DeviceCaptureRequest) -> Result<CapturedMicrop
             meter_peak,
             level,
             recording_gate,
+            pause_gate,
             wav_layout,
         },
     );

@@ -3,9 +3,10 @@ use super::activation::{
     trace_windows_loopback, windows_error, ComApartment, ProcessLoopbackActivation, WindowsEvent,
 };
 use super::keepalive::{
-    open_staging_wav, packet_byte_len, query_qpc_freq, write_timed_packet, LoopbackPacketMeta,
-    SilentRenderKeepalive,
+    open_staging_wav, packet_byte_len, packet_capture_time, poll_loopback_restart, query_qpc_freq,
+    write_timed_packet, LoopbackPacketMeta, SilentRenderKeepalive,
 };
+use crate::pause_audio::{AudioRestart, AudioSource};
 use crate::system_audio_timing::{SystemAudioCapture, SystemAudioTimingTracker};
 use record_core::{error_codes, RecordError, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,7 @@ pub fn capture_system_loopback(
     stop: Arc<AtomicBool>,
     capture_started: Instant,
 ) -> Result<SystemAudioCapture> {
-    capture_process_loopback(path, max_ms, stop, capture_started, None)
+    capture_process_loopback(path, max_ms, stop, capture_started, None, None)
 }
 
 /// Capture system audio through the already-open process-loopback stream while
@@ -35,7 +36,19 @@ pub fn capture_system_loopback_with_level(
     capture_started: Instant,
     level: Arc<RollingAudioLevel>,
 ) -> Result<SystemAudioCapture> {
-    capture_process_loopback(path, max_ms, stop, capture_started, Some(level))
+    capture_process_loopback(path, max_ms, stop, capture_started, Some(level), None)
+}
+
+/// Capture the process loopback while zero-filling packets during a take pause.
+pub fn capture_system_loopback_with_pause_gate(
+    path: &str,
+    max_ms: Option<u64>,
+    stop: Arc<AtomicBool>,
+    capture_started: Instant,
+    level: Option<Arc<RollingAudioLevel>>,
+    pause_gate: Option<crate::PauseGate>,
+) -> Result<SystemAudioCapture> {
+    capture_process_loopback(path, max_ms, stop, capture_started, level, pause_gate)
 }
 
 /// Process-loopback implementation. Writes a fixed 48 kHz stereo 16-bit WAV.
@@ -45,15 +58,17 @@ fn capture_process_loopback(
     stop: Arc<AtomicBool>,
     capture_started: Instant,
     level: Option<Arc<RollingAudioLevel>>,
+    pause_gate: Option<crate::PauseGate>,
 ) -> Result<SystemAudioCapture> {
     use std::mem::{size_of, ManuallyDrop};
     use windows::core::Interface;
     use windows::Win32::Media::Audio::{
         ActivateAudioInterfaceAsync, IAudioCaptureClient, IAudioClient,
         AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
-        AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
-        AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
-        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDIOCLIENT_ACTIVATION_PARAMS,
+        AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     };
     use windows::Win32::System::Com::StructuredStorage::{
         PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -65,6 +80,9 @@ fn capture_process_loopback(
     // Classic WAV uses 32-bit chunk lengths. Six hours of 48 kHz stereo i16 is
     // 4,147,200,000 data bytes, leaving enough header/packet margin below 4 GiB.
     const LOOPBACK_CEILING_MS: u64 = 6 * 60 * 60 * 1000;
+    if let (Some(level), Some(gate)) = (&level, &pause_gate) {
+        level.bind_pause_gate(gate, crate::RecordingStream::SystemAudio);
+    }
     let limit =
         Duration::from_millis(max_ms.map_or(LOOPBACK_CEILING_MS, |ms| ms.min(LOOPBACK_CEILING_MS)));
     let _apartment = ComApartment::initialize()?;
@@ -150,7 +168,7 @@ fn capture_process_loopback(
         let capture: IAudioCaptureClient = audio_client
             .GetService()
             .map_err(|e| windows_error("open system audio capture client", e))?;
-        let (temp_path, mut writer) = open_staging_wav(path)?;
+        let (temp_path, mut writer) = open_staging_wav(path, pause_gate.is_some())?;
         let _keepalive = SilentRenderKeepalive::start();
         if let Err(error) = audio_client.Start() {
             drop(writer);
@@ -159,13 +177,28 @@ fn capture_process_loopback(
         }
         trace_windows_loopback("process-loopback audio client started");
         let qpc_freq = query_qpc_freq();
+        let source = AudioSource::default();
+        let mut restart = AudioRestart::default();
+        let mut native_active = true;
 
         let capture_result = (|| -> Result<SystemAudioTimingTracker> {
             let mut timing = SystemAudioTimingTracker::default();
             let mut packets = 0_u64;
             let mut silent_packets = 0_u64;
-            let mut saw_event = false;
+            let mut poll_restart = || {
+                if let Some(gate) = pause_gate.as_ref() {
+                    poll_loopback_restart(
+                        &mut restart,
+                        gate,
+                        &source,
+                        &audio_client,
+                        &mut native_active,
+                    );
+                }
+                native_active && !source.failed()
+            };
             'capture: while !stop.load(Ordering::Relaxed) && capture_started.elapsed() < limit {
+                poll_restart();
                 let wait = WaitForSingleObject(event.0, 50);
                 if wait == windows::Win32::Foundation::WAIT_FAILED {
                     return Err(windows_error(
@@ -173,18 +206,12 @@ fn capture_process_loopback(
                         windows::core::Error::from_thread(),
                     ));
                 }
-                if !saw_event {
-                    trace_windows_loopback(format_args!(
-                        "process-loopback first event wait returned {wait:?}"
-                    ));
-                    saw_event = true;
-                }
                 loop {
                     if stop.load(Ordering::Relaxed) || capture_started.elapsed() >= limit {
                         break 'capture;
                     }
-                    if packets == 0 {
-                        trace_windows_loopback("process-loopback requesting first packet size");
+                    if !poll_restart() {
+                        break;
                     }
                     let packet_frames = capture
                         .GetNextPacketSize()
@@ -192,16 +219,8 @@ fn capture_process_loopback(
                     if packet_frames == 0 {
                         break;
                     }
-                    if packets == 0 {
-                        trace_windows_loopback(format_args!(
-                            "process-loopback first packet announced: {packet_frames} frames"
-                        ));
-                    }
                     let mut data = std::ptr::null_mut();
                     let (mut frames, mut flags, mut dev_pos, mut qpc_pos) = (0, 0, 0_u64, 0_u64);
-                    if packets == 0 {
-                        trace_windows_loopback("process-loopback acquiring first packet");
-                    }
                     capture
                         .GetBuffer(
                             &mut data,
@@ -212,6 +231,13 @@ fn capture_process_loopback(
                         )
                         .map_err(|e| windows_error("read system audio packet", e))?;
                     let packet_received_at = capture_started.elapsed();
+                    let captured_at = if flags & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32) == 0
+                    {
+                        packet_capture_time(qpc_freq, qpc_pos)
+                    } else {
+                        qpc_pos = 0;
+                        None
+                    };
                     let discontinuity =
                         flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0;
                     if packets == 0 {
@@ -238,21 +264,21 @@ fn capture_process_loopback(
                     let release = capture.ReleaseBuffer(frames);
                     let decoded = decoded?;
                     release.map_err(|e| windows_error("release system audio packet", e))?;
-                    if packets == 1 {
-                        trace_windows_loopback("process-loopback first packet released");
-                    }
                     write_timed_packet(
                         &mut writer,
                         &mut timing,
                         level.as_deref(),
                         &decoded,
                         LoopbackPacketMeta {
-                            qpc_freq,
                             qpc_pos_100ns: qpc_pos,
                             silent,
                             discontinuity,
                             received_at: packet_received_at,
+                            captured_at,
+                            origin: capture_started,
                         },
+                        pause_gate.as_ref(),
+                        Some(&source),
                     )?;
                 }
             }
@@ -264,7 +290,11 @@ fn capture_process_loopback(
             ));
             Ok(timing)
         })();
-        let stopped = audio_client.Stop();
+        let stopped = if native_active {
+            audio_client.Stop()
+        } else {
+            Ok(())
+        };
         trace_windows_loopback("process-loopback stop returned");
         let timing = match capture_result {
             Ok(capture) => capture,
@@ -274,20 +304,19 @@ fn capture_process_loopback(
                 return Err(error);
             }
         };
-        if let Err(error) = stopped {
+        if let (Err(error), false) = (stopped, source.failed()) {
             drop(writer);
             let _ = std::fs::remove_file(&temp_path);
             return Err(windows_error("stop system audio loopback", error));
         }
-        if let Err(error) = writer.finalize() {
+        if writer.finalize().is_err() {
             let _ = std::fs::remove_file(&temp_path);
             return Err(RecordError::new(
                 error_codes::IO,
                 "finalize system audio",
-                error.to_string(),
+                "The system sound file could not be finished.",
             ));
         }
-        trace_windows_loopback("process-loopback WAV finalized");
         if let Err(error) =
             record_recovery::publish_new_synced(&temp_path, std::path::Path::new(path))
         {

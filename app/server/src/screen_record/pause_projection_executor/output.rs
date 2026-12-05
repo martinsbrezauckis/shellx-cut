@@ -335,11 +335,11 @@ struct ProjectionReceipt {
     audio: ProjectionAudioContract,
 }
 
-fn invalid(detail: impl Into<String>, action: &str) -> CutError {
+fn invalid(_detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "the paused recording could not be saved",
-        detail.into(),
+        "The paused recording could not be saved.",
     )
     .with_suggested_action(action)
 }

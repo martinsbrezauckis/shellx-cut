@@ -96,6 +96,7 @@ fn malformed_caption_on_media_track_errors_instead_of_panicking() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/tmp/a1.mp4".into(),
             hash: "sha256:test".into(),
             probe: Some(json!({"duration_ms": 10_000})),
@@ -755,6 +756,7 @@ fn insert_splices_mid_clip() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(json!({"duration_ms": 8000})),
@@ -782,6 +784,7 @@ fn insert_explicit_src_range_respects_probe_duration() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "h".into(),
             probe: Some(json!({"duration_ms":8000})),
@@ -809,6 +812,7 @@ fn insert_ripple_shifts_siblings_captions_markers() {
     p.assets.insert(
         "card".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/card.png".into(),
             hash: "sha256:c".into(),
             probe: Some(json!({"kind": "image"})),
@@ -879,6 +883,7 @@ fn insert_ripple_mid_clip_and_boundary_marker() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(json!({"duration_ms": 8000})),
@@ -920,6 +925,7 @@ fn insert_no_ripple_leaves_siblings_but_remaps_target_windows() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(json!({"duration_ms": 8000})),
@@ -960,6 +966,7 @@ fn insert_replay_without_ripple_key_is_legacy() {
     p.assets.insert(
         "a1".into(),
         crate::types::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(json!({"duration_ms": 8000})),
@@ -1263,6 +1270,7 @@ fn crop_sets_clears_validates_and_survives_split() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(json!({"width": 3840, "height": 2160, "duration_ms": 8000})),
@@ -3223,7 +3231,7 @@ fn linked_move_ripple_excludes_both_populated_destination_tracks() {
     let a1_before = p.track("a1t").unwrap().duration_ms();
     let mut effects = Vec::new();
 
-    ripple_open_gap_at_excluding(&mut p, &["v1", "a1t"], 1000, 500, &mut effects);
+    ripple_open_gap_at_excluding(&mut p, &["v1", "a1t"], 1000, 500, &mut effects, &[]);
 
     assert_eq!(p.track("v1").unwrap().duration_ms(), v1_before);
     assert_eq!(p.track("a1t").unwrap().duration_ms(), a1_before);
@@ -3670,6 +3678,7 @@ mod duplicate_tests {
         }
         fn asset() -> Asset {
             Asset {
+                full_file_digest: None,
                 path: "/testdata/clip.mp4".into(),
                 hash: "sha256:deadbeef".into(),
                 probe: Some(json!({ "duration_ms": 8000, "has_audio": false })),
@@ -3921,6 +3930,7 @@ mod nest_tests {
         }
         fn asset() -> Asset {
             Asset {
+                full_file_digest: None,
                 path: "/testdata/clip.mp4".into(),
                 hash: "sha256:deadbeef".into(),
                 probe: Some(json!({ "duration_ms": 8000, "has_audio": false })),
@@ -4008,6 +4018,7 @@ mod nest_tests {
         }
         fn asset() -> Asset {
             Asset {
+                full_file_digest: None,
                 path: "/testdata/clip.mp4".into(),
                 hash: "sha256:deadbeef".into(),
                 probe: Some(json!({ "duration_ms": 8000, "has_audio": false })),
@@ -4094,6 +4105,7 @@ mod replace_tests {
         p.assets.insert(
             id.to_string(),
             Asset {
+                full_file_digest: None,
                 path: format!("/testdata/{id}.mp4"),
                 hash: format!("sha256:{id}"),
                 probe: Some(json!({ "duration_ms": duration_ms, "has_audio": true })),
@@ -4292,6 +4304,7 @@ mod replace_tests {
         }
         fn asset(path: &str, dur: u64) -> Asset {
             Asset {
+                full_file_digest: None,
                 path: path.into(),
                 hash: format!("sha256:{path}"),
                 probe: Some(json!({ "duration_ms": dur, "has_audio": false })),
@@ -4378,6 +4391,7 @@ mod fit_to_fill_tests {
         p.assets.insert(
             id.to_string(),
             Asset {
+                full_file_digest: None,
                 path: format!("/testdata/{id}.mp4"),
                 hash: format!("sha256:{id}"),
                 probe: Some(json!({ "duration_ms": duration_ms, "has_audio": true })),
@@ -4563,6 +4577,7 @@ mod fit_to_fill_tests {
         }
         fn asset(path: &str, dur: u64) -> Asset {
             Asset {
+                full_file_digest: None,
                 path: path.into(),
                 hash: format!("sha256:{path}"),
                 probe: Some(json!({ "duration_ms": dur, "has_audio": false })),

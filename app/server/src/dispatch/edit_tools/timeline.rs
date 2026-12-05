@@ -179,6 +179,7 @@ pub(in crate::dispatch) async fn edit_trim_edges(
     let do_trailing = timeline_ms.saturating_sub(trailing_start) >= min_trim;
 
     let mut op_ids: Vec<String> = Vec::new();
+    let mut ripple_result = json!({});
     let mut trailing_trimmed = 0u64;
     let mut leading_trimmed = 0u64;
     let group_id = if do_leading && do_trailing {
@@ -193,6 +194,16 @@ pub(in crate::dispatch) async fn edit_trim_edges(
     {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        for track in store.project.tracks.iter().filter(|track| track.locked) {
+            let is_trim_target = track.clips.iter().any(|clip| {
+                matches!(clip, cut_core::Clip::Media(media) if transcribed.contains(&media.asset))
+            });
+            if is_trim_target
+                && ((do_trailing && track.duration_ms() > trailing_start) || do_leading)
+            {
+                cut_core::locked_track::require_unlocked(track)?;
+            }
+        }
         let mut preview = store.project.clone();
         if do_trailing {
             cut_core::apply_edit_verb(
@@ -223,6 +234,9 @@ pub(in crate::dispatch) async fn edit_trim_edges(
             actor.clone(),
         )
         .await?;
+        if let Some(result) = &r.result {
+            copy_ripple_result(&mut ripple_result, result);
+        }
         if let Some(ids) = r.op_ids {
             op_ids.extend(ids);
         }
@@ -240,21 +254,23 @@ pub(in crate::dispatch) async fn edit_trim_edges(
             actor.clone(),
         )
         .await?;
+        if let Some(result) = &r.result {
+            copy_ripple_result(&mut ripple_result, result);
+        }
         if let Some(ids) = r.op_ids {
             op_ids.extend(ids);
         }
         leading_trimmed = leading_end;
     }
-    Ok(VerbResult::ok_with_ops(
-        json!({
-            "leading_trimmed_ms": leading_trimmed,
-            "trailing_trimmed_ms": trailing_trimmed,
-            "first_speech_ms": first_speech,
-            "last_speech_ms": last_speech,
-            "untranscribed_assets": untranscribed,
-        }),
-        op_ids,
-    ))
+    let mut result = json!({
+        "leading_trimmed_ms": leading_trimmed,
+        "trailing_trimmed_ms": trailing_trimmed,
+        "first_speech_ms": first_speech,
+        "last_speech_ms": last_speech,
+        "untranscribed_assets": untranscribed,
+    });
+    copy_ripple_result(&mut result, &ripple_result);
+    Ok(VerbResult::ok_with_ops(result, op_ids))
 }
 
 pub(in crate::dispatch) async fn edit_mark_scenes(
@@ -817,12 +833,16 @@ pub(in crate::dispatch) async fn edit_trim(
         src_in_ms: Option<u64>,
         src_out_ms: Option<u64>,
         linked: Option<bool>,
+        ripple: Option<bool>,
     }
     let a: Args = parse_args(args.clone())?;
     let linked = a.linked.unwrap_or(true);
     let mut normalized_args = args;
     if let Some(obj) = normalized_args.as_object_mut() {
         obj.insert("linked".into(), json!(linked));
+    }
+    if a.ripple == Some(true) {
+        return commit_core(state, "edit.trim", normalized_args, actor).await;
     }
     let linked_media = resolve_linked_media(state, &a.clip, linked, "edit.trim").await?;
     if let Some(link) = linked_media {
@@ -873,7 +893,11 @@ pub(in crate::dispatch) async fn edit_move_at(
         obj.insert("placement".into(), json!(placement.as_str()));
     }
 
-    let linked_move = resolve_linked_media(state, &a.clip, linked, "edit.move").await?;
+    let linked_move = if ripple && linked {
+        super::linked_move::resolve_ripple_move(state, &a.clip).await?
+    } else {
+        resolve_linked_media(state, &a.clip, linked, "edit.move").await?
+    };
 
     let res = if let Some(link) = &linked_move {
         let steps = link.move_steps(&a.clip, &a.to_track, a.at_ms, ripple, placement);
@@ -1636,16 +1660,17 @@ pub(in crate::dispatch) async fn edit_duplicate(
                 });
             }
             Err(e) => {
-                let res = VerbResult::ok_with_ops(
-                    json!({
-                        "source_clip": a.clip,
-                        "new_clip": new_clip,
-                        "track": track,
-                        "at_ms": at_ms,
-                        "linked_audio": null,
-                    }),
-                    op_ids,
-                );
+                let mut result = json!({
+                    "source_clip": a.clip,
+                    "new_clip": new_clip,
+                    "track": track,
+                    "at_ms": at_ms,
+                    "linked_audio": null,
+                });
+                if let Some(ripple) = &res.result {
+                    copy_ripple_result(&mut result, ripple);
+                }
+                let res = VerbResult::ok_with_ops(result, op_ids);
                 return Ok(append_warning(
                     res,
                     Some(cut_core::VerbWarning {
@@ -1664,16 +1689,17 @@ pub(in crate::dispatch) async fn edit_duplicate(
         }
     }
 
-    Ok(VerbResult::ok_with_ops(
-        json!({
-            "source_clip": a.clip,
-            "new_clip": new_clip,
-            "track": track,
-            "at_ms": at_ms,
-            "linked_audio": linked_audio,
-        }),
-        op_ids,
-    ))
+    let mut result = json!({
+        "source_clip": a.clip,
+        "new_clip": new_clip,
+        "track": track,
+        "at_ms": at_ms,
+        "linked_audio": linked_audio,
+    });
+    if let Some(ripple) = &res.result {
+        copy_ripple_result(&mut result, ripple);
+    }
+    Ok(VerbResult::ok_with_ops(result, op_ids))
 }
 
 /// Resolve a `{asset?, source_clip?, source_in_ms?, source_out_ms?}` source
@@ -1812,12 +1838,24 @@ pub(in crate::dispatch) async fn edit_replace(
         source_clip: Option<String>,
         source_in_ms: Option<u64>,
         source_out_ms: Option<u64>,
+        fill_still_slot: Option<bool>,
         link_audio: Option<bool>,
         group_id: Option<String>,
         rationale: Option<String>,
     }
     let a: Args = parse_args(args.clone())?;
-    let link_audio = a.link_audio.unwrap_or(true);
+    let fill_still_slot = a.fill_still_slot.unwrap_or_default();
+    if fill_still_slot
+        && (a.source_clip.is_some() || a.source_in_ms.is_some() || a.source_out_ms.is_some())
+    {
+        return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            "A still picture fills the whole slot.",
+            "A separate source range was also selected.",
+        )
+        .with_suggested_action("Choose an imported still picture without a source range."));
+    }
+    let link_audio = !fill_still_slot && a.link_audio.unwrap_or(true);
 
     // The linked audio sibling's clip id (None ⇒ a lone clip / non-video target).
     struct AudioLink {
@@ -1925,20 +1963,51 @@ pub(in crate::dispatch) async fn edit_replace(
         .unwrap_or_else(|| format!("replace clip '{}' with '{}'", a.target_clip, src_asset));
 
     // ── Video (or lone) half: one replay-safe edit.replace core op. ──
-    let res = commit_core(
-        state,
-        "edit.replace",
-        json!({
-            "clip": a.target_clip,
-            "asset": src_asset,
-            "source_in_ms": src_in,
-            "source_out_ms": src_out,
-            "rationale": rationale,
-            "group_id": group_id,
-        }),
-        actor.clone(),
-    )
-    .await?;
+    let mut replacement = json!({
+        "clip": a.target_clip,
+        "asset": src_asset,
+        "source_in_ms": src_in,
+        "source_out_ms": src_out,
+        "rationale": rationale,
+        "group_id": group_id,
+    });
+    let res = if fill_still_slot {
+        let mut guard = state.project.write().await;
+        let store = guard.as_mut().ok_or_else(no_project)?;
+        let project = &store.project;
+        if project
+            .assets
+            .get(&src_asset)
+            .and_then(|asset| asset.probe.as_ref())
+            .and_then(|probe| probe["kind"].as_str())
+            != Some("image")
+        {
+            return Err(CutError::new(
+                error_codes::INVALID_ARGS,
+                "Only a still picture can fill the slot this way.",
+                "The replacement is not a confirmed still picture.",
+            )
+            .with_suggested_action(
+                "Choose a still picture, or replace with the video's own length.",
+            ));
+        }
+        let (track, index) = project.find_clip(&a.target_clip).ok_or_else(|| {
+            CutError::new(
+                error_codes::NOT_FOUND,
+                "The clip to replace is no longer on the timeline.",
+                "The selected clip could not be found.",
+            )
+            .with_suggested_action("Select a current clip and try again.")
+        })?;
+        let clip = &project
+            .track(track)
+            .expect("find_clip returned a track")
+            .clips[index];
+        replacement["source_out_ms"] = json!(clip.timeline_duration_ms());
+        commit_core_locked(state, store, "edit.replace", replacement, actor.clone())?
+    } else {
+        commit_core(state, "edit.replace", replacement, actor.clone()).await?
+    };
     let result = res.result.clone().unwrap_or(Value::Null);
     let track = result.get("track").cloned().unwrap_or(Value::Null);
     let slot_ms = result.get("slot_ms").cloned().unwrap_or(Value::Null);

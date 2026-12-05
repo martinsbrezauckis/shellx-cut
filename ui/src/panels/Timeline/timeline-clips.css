@@ -62,6 +62,14 @@
     );
 }
 .tl-clip--offline::before { background: var(--err); opacity: 1; }
+.tl-clip--changed {
+  z-index: calc(var(--z-playhead) + 1);
+  overflow: visible;
+  border-color: var(--amber);
+  background: var(--amber-bg);
+}
+.tl-clip--changed::before { background: var(--amber); opacity: 1; }
+.tl-clip-offline.tl-clip-changed { color: var(--amber); }
 .tl-clip-offline {
   position: absolute;
   inset: 0 3px;
@@ -89,6 +97,10 @@
 .tl-clip--locked:not(.tl-clip--selected) { background: var(--surface); }
 .tl-clip--locked .tl-clip-film,
 .tl-clip--locked .tl-waveform { opacity: .78; } /* ds-allow: opacity the pictures of a locked clip (frames, waveform), not text: its name and duration keep their full ink and the lock icon says why */
+.tl-sync-offset {
+  position: relative; z-index: var(--z-clip); flex: 0 0 auto; max-width: 100%;
+  pointer-events: none;
+}
 .tl-clip-name {
   font-size: var(--fs-sm); color: var(--ink); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; min-width: 0;

@@ -24,7 +24,7 @@ export function useAppKeyboardController({ setLayout, setCommentsOpen, onUndo, o
         if (!setLayout((l) => ({ ...l, workspaceMode: 'edit' }))) return
         setCommentsOpen((v) => !v)
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'r' || e.key === 'R')) {
-        if (!setLayout((l) => ({ ...l, workspaceMode: 'edit', railCollapsed: false, railPinned: true }))) return
+        if (!setLayout((l) => ({ ...l, workspaceMode: 'edit', railCollapsed: false, railPinned: true, reviewCollapsed: false }))) return
         setTimeout(() => document.querySelector<HTMLElement>('[data-cut-panel="review"]')?.focus(), 0)
       }
     }

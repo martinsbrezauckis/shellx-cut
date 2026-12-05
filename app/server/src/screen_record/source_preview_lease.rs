@@ -3,13 +3,14 @@
 use cut_core::{error_codes, CutError};
 use record_capture::source_preview::{SourcePreviewFrame, SourcePreviewStatus};
 
-pub(super) const UNRESOLVED_RELEASE_REASON: &str = "A previous native preview could not be released. Restart ShellX Cut (or the Cut server) before previewing or recording.";
+pub(crate) const UNRESOLVED_RELEASE_REASON: &str = "A previous native preview could not be released. Restart ShellX Cut (or the Cut server) before previewing or recording.";
 
 pub(crate) struct PreviewSnapshot {
     pub status: SourcePreviewStatus,
     pub frame: Option<SourcePreviewFrame>,
-    pub unavailable_reason: Option<&'static str>,
+    pub unavailable_reason: Option<String>,
     pub lease_nonce: Option<String>,
+    pub region_selection: Option<serde_json::Value>,
 }
 
 #[derive(Debug)]
@@ -32,11 +33,11 @@ impl PreviewLease {
             return Ok(());
         }
         let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).map_err(|error| {
+        getrandom::fill(&mut bytes).map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not start the source preview",
-                error.to_string(),
+                "The device preview could not start.",
             )
             .with_suggested_action(
                 "Try opening the recording preview again; if it still fails, restart ShellX Cut.",

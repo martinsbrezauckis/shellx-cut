@@ -6,13 +6,14 @@
 // are the shared base classes.
 
 import { useControl, AvailabilityGroup } from '../../lib/availability/Greying'
+import { useState } from 'react'
 import { greyAnswer } from '../../lib/availability/greyRules'
 import type { ControlAnswer, GreyAnswer } from '../../lib/availability/types'
 import { cx } from './cx'
 import { ReasonLine } from './ReasonLine'
 import type { SheetFamily } from './sheetTypes'
 import { Spinner } from './Spinner'
-import { useTooltip } from './Tooltip'
+import { Tooltip, useTooltip } from './Tooltip'
 import { useControlAvailability, type ReasonPlace } from './useControlAvailability'
 
 const grey = (rule: string) => greyAnswer({ [rule]: true }) as GreyAnswer
@@ -26,6 +27,17 @@ function TipDemo({ label, shortcut, reason, side }: { label: string; shortcut?: 
       {tip.node}
     </button>
   )
+}
+
+function TwoKeyTipDemo() {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  return <>
+    <button ref={setAnchor} type="button" className="ds-sheet-plain ds-focusable">Razor</button>
+    <Tooltip id="ds-sheet-two-keys" open anchor={anchor} label={<span className="ds-tip__lines">
+      <span className="ds-tip__line">Click a clip to split where you click. <kbd className="ds-tip__key">B</kbd></span>
+      <span className="ds-tip__line">Split at playhead <kbd className="ds-tip__key">S</kbd></span>
+    </span>} />
+  </>
 }
 
 /** A plain greyed button wired exactly as a shared control wires itself. */
@@ -77,6 +89,10 @@ export const sheet: SheetFamily = {
     {
       id: 'base/tooltip-label', title: 'Tooltip, label: name and shortcut (forced open, above and below)',
       render: () => <div className="ds-sheet__row ds-sheet__row--tips"><TipDemo label="Split" shortcut="S" /><TipDemo label="Ripple delete" shortcut="Shift+Delete" side="bottom" /></div>,
+    },
+    {
+      id: 'base/tooltip-two-keys', title: 'Tooltip, two actions with separate key caps',
+      render: () => <div className="ds-sheet__row ds-sheet__row--tips"><TwoKeyTipDemo /></div>,
     },
     {
       id: 'base/tooltip-reason', title: 'Tooltip, reason: name above the reason (forced open)',

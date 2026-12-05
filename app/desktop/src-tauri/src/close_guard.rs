@@ -62,6 +62,66 @@ pub(crate) enum Decision {
     Hold,
 }
 
+/// The shell uses this only for the engine process it actually owns. A missing
+/// private identity is an unreadable answer, never permission to retry without
+/// a credential. The tests' bare addresses model older/unreachable listeners.
+pub(crate) trait EngineEndpoint {
+    fn address(&self) -> &str;
+    fn credential(&self) -> Result<Option<&str>, ()>;
+}
+
+pub(crate) struct OwnedEngineEndpoint {
+    address: String,
+    credential: Option<String>,
+    owner: AppHandle,
+    child_pid: Option<u32>,
+}
+
+impl EngineEndpoint for OwnedEngineEndpoint {
+    fn address(&self) -> &str {
+        &self.address
+    }
+    fn credential(&self) -> Result<Option<&str>, ()> {
+        let same_origin = self
+            .owner
+            .try_state::<crate::EngineStatus>()
+            .and_then(|state| {
+                state.0.lock().ok().map(|status| {
+                    matches!(&*status, crate::EngineState::Wired { url, mode: "spawned", .. }
+                    if crate::validated_engine_origin(url).ok()
+                        .is_some_and(|origin| origin.trim_start_matches("http://") == self.address.as_str()))
+                })
+            })
+            .unwrap_or(false);
+        let same_live_child = self
+            .owner
+            .try_state::<crate::EngineProcess>()
+            .and_then(|state| {
+                state.0.lock().ok().map(|mut slot| match slot.as_mut() {
+                    Some(child) if Some(child.id()) == self.child_pid => {
+                        matches!(child.try_wait(), Ok(None))
+                    }
+                    _ => false,
+                })
+            })
+            .unwrap_or(false);
+        if !same_origin || !same_live_child {
+            return Err(());
+        }
+        self.credential.as_deref().map(Some).ok_or(())
+    }
+}
+
+#[cfg(test)]
+impl EngineEndpoint for String {
+    fn address(&self) -> &str {
+        self
+    }
+    fn credential(&self) -> Result<Option<&str>, ()> {
+        Ok(None)
+    }
+}
+
 /// The capture id of a running project recording in a `screen_record.active`
 /// reply body, or `None` (no recording, a rehearsal, or an unreadable reply).
 fn recording_capture_id(body: &str) -> Option<String> {
@@ -107,7 +167,7 @@ fn activity_from_reply(body: &str) -> Activity {
 
 /// Ask the engine once. A refused connection does not establish that the
 /// shell's owned engine process has exited.
-fn activity(addr: &str, read_timeout: Duration) -> Activity {
+fn activity(addr: &impl EngineEndpoint, read_timeout: Duration) -> Activity {
     match post(addr, "screen_record.active", "{}", read_timeout) {
         Ok(body) => activity_from_reply(&body),
         Err(_) => Activity::Unknown,
@@ -115,12 +175,19 @@ fn activity(addr: &str, read_timeout: Duration) -> Activity {
 }
 
 pub(crate) fn post(
-    addr: &str,
+    addr: &impl EngineEndpoint,
     verb: &str,
     body: &str,
     read_timeout: Duration,
 ) -> Result<String, String> {
-    let sock_addr: std::net::SocketAddr = addr.parse().map_err(|e| format!("bad addr: {e}"))?;
+    let credential = addr
+        .credential()
+        .map_err(|_| "private editor connection is unavailable")?
+        .map(str::to_string);
+    let sock_addr: std::net::SocketAddr = addr
+        .address()
+        .parse()
+        .map_err(|e| format!("bad addr: {e}"))?;
     let mut stream =
         TcpStream::connect_timeout(&sock_addr, Duration::from_secs(2)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::ConnectionRefused {
@@ -131,8 +198,22 @@ pub(crate) fn post(
         })?;
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    // Recheck the still-owned child after connect, before any credential bytes
+    // reach that socket. B2 adds authenticated peer proof for external clients.
+    if addr
+        .credential()
+        .map_err(|_| "private editor connection is unavailable")?
+        != credential.as_deref()
+    {
+        return Err("private editor connection changed".into());
+    }
+    let authorization = credential
+        .as_deref()
+        .map(|value| format!("Authorization: Bearer {value}\r\n"))
+        .unwrap_or_default();
+    let address = addr.address();
     let request = format!(
-        "POST /api/verb/{verb} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/verb/{verb} HTTP/1.1\r\nHost: {address}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
     );
     stream
@@ -173,7 +254,7 @@ fn engine_gone(wait: Option<std::io::Result<Option<std::process::ExitStatus>>>) 
 /// Keep asking an engine that has not answered clearly, for at most
 /// `UNKNOWN_LIMIT`. Returns as soon as the answer is clear, or `Idle` once
 /// `exited()` says the engine process is gone.
-fn settle_unknown(addr: &str, exited: impl Fn() -> bool) -> Activity {
+fn settle_unknown(addr: &impl EngineEndpoint, exited: impl Fn() -> bool) -> Activity {
     let started = Instant::now();
     loop {
         if exited() {
@@ -187,7 +268,7 @@ fn settle_unknown(addr: &str, exited: impl Fn() -> bool) -> Activity {
     }
 }
 
-fn stop_for_exit(addr: &str, capture_id: &str) {
+fn stop_for_exit(addr: &impl EngineEndpoint, capture_id: &str) {
     let body = serde_json::json!({ "capture_id": capture_id, "reason": "app_exit" }).to_string();
     match post(addr, "screen_record.stop", &body, STOP_LIMIT) {
         Ok(reply) if reply.contains("\"ok\":true") => {}
@@ -199,19 +280,51 @@ fn stop_for_exit(addr: &str, capture_id: &str) {
 /// The loopback address of the engine this shell started. An adopted
 /// external engine keeps running after the shell closes, and so does its
 /// recording, so it needs no guard.
-fn owned_engine_addr(app: &AppHandle) -> Option<String> {
+pub(crate) fn owned_engine_addr(app: &AppHandle) -> Option<OwnedEngineEndpoint> {
     let status = app.try_state::<crate::EngineStatus>()?;
     let status = status.0.lock().ok()?;
-    match &*status {
+    let address = match &*status {
         crate::EngineState::Wired {
             url,
             mode: "spawned",
             ..
         } => crate::validated_engine_origin(url)
+            .ok()?
+            .trim_start_matches("http://")
+            .to_string(),
+        _ => return None,
+    };
+    drop(status);
+    // The token is sent only while this exact child is still alive.
+    let child_pid = app.try_state::<crate::EngineProcess>().and_then(|state| {
+        state
+            .0
+            .lock()
             .ok()
-            .map(|origin| origin.trim_start_matches("http://").to_string()),
-        _ => None,
-    }
+            .and_then(|mut slot| match slot.as_mut() {
+                Some(child) => matches!(child.try_wait(), Ok(None)).then(|| child.id()),
+                None => None,
+            })
+    });
+    let credential = if let Some(child_pid) = child_pid {
+        app.try_state::<crate::DesktopRelayIdentity>()
+            .and_then(|state| {
+                state.0.lock().ok().and_then(|record| {
+                    record
+                        .as_ref()
+                        .filter(|record| record.child_id == child_pid)
+                        .and_then(|record| crate::editor_session::derive(&record.root))
+                })
+            })
+    } else {
+        None
+    };
+    Some(OwnedEngineEndpoint {
+        address,
+        credential,
+        owner: app.clone(),
+        child_pid,
+    })
 }
 
 /// What the first, quick look at the engine found.
@@ -227,7 +340,7 @@ enum FirstLook {
     Work,
 }
 
-fn first_look(addr: &str) -> FirstLook {
+fn first_look(addr: &impl EngineEndpoint) -> FirstLook {
     match activity(addr, Duration::from_millis(1_500)) {
         Activity::Idle => match crate::quit_question::jobs(addr, Duration::from_millis(1_500)) {
             crate::quit_question::Jobs::None => FirstLook::Nothing,
@@ -324,7 +437,7 @@ pub(crate) enum Work {
 
 // Linux has no in-app update install.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-fn work_at(addr: &str, read_timeout: Duration) -> Work {
+fn work_at(addr: &impl EngineEndpoint, read_timeout: Duration) -> Work {
     match activity(addr, read_timeout) {
         Activity::Recording(_) => Work::Recording,
         Activity::Unknown => Work::Unknown,
@@ -426,7 +539,7 @@ fn flags(app: &AppHandle) -> (bool, bool) {
         .unwrap_or((false, true))
 }
 
-fn save_recording(app: &AppHandle, addr: &str, capture_id: Option<String>) {
+fn save_recording(app: &AppHandle, addr: &impl EngineEndpoint, capture_id: Option<String>) {
     let app = app.clone();
     if capture_id.is_none() && owned_engine_exited(&app) {
         return;

@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn redacts_common_provider_keys_and_tokens() {
-        let input = "Use sk-ant-api03-SECRET12345 and xai-SECRET12345 plus Bearer tok_secret_987 and OPENAI_API_KEY=sk-proj-SECRET987654";
+        let input = "Use sk-ant-api03-SECRET12345 and xai-SECRET12345 plus Bearer tok_secret_987 and OPENAI_API_KEY=sk-proj-SECRET987654"; // gitleaks:allow - invented key for redaction test
         let scrubbed = redact_secrets(input);
         for raw in [
             "sk-ant-api03",

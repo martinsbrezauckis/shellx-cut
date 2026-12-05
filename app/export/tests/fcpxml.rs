@@ -110,6 +110,57 @@ fn fcpxml_matches_known_good_example() {
 
     // Caption track must NOT leak into FCPXML (ships via export.srt).
     assert!(!ours_text.contains("Hello world"));
+
+    check_xml_name_content();
+}
+
+fn check_xml_name_content() {
+    let mut timeline = scenario();
+    timeline["assets"]["a1"]["path"] =
+        json!("/media/\0Rīga🎬\u{8}\t&<\u{b}>\n\"\r'\u{1f}\u{fffe}\u{ffff}.mp4");
+    let escaped_name = "Rīga🎬\t&amp;&lt;&gt;\n&quot;\r&apos;";
+    let text_name = "Rīga🎬\t&<>\n\"\n'";
+
+    for format in [
+        XmlFormat::Fcpxml,
+        XmlFormat::Resolve,
+        XmlFormat::Premiere,
+        XmlFormat::Mlt,
+    ] {
+        let xml = export_xml(&timeline, format).expect("export the timeline");
+        let doc = Document::parse(&xml)
+            .unwrap_or_else(|_| panic!("{format:?} names must produce well-formed XML"));
+        assert!(
+            xml.contains(escaped_name),
+            "{format:?} must retain legal whitespace, Unicode, and escaped markup"
+        );
+
+        match format {
+            XmlFormat::Fcpxml | XmlFormat::Resolve => {
+                for tag in ["asset", "asset-clip"] {
+                    let nodes = elems(&doc, tag);
+                    assert!(!nodes.is_empty());
+                    for node in nodes {
+                        assert_eq!(node.attribute("name"), Some("Rīga🎬 &<> \" '"));
+                    }
+                }
+            }
+            XmlFormat::Premiere => {
+                let clips = elems(&doc, "clipitem");
+                assert!(!clips.is_empty());
+                for clip in clips {
+                    assert_eq!(child_text(clip, "name").replace('\r', "\n"), text_name);
+                }
+            }
+            XmlFormat::Mlt => {
+                let chains = elems(&doc, "chain");
+                assert!(!chains.is_empty());
+                for chain in chains {
+                    assert_eq!(prop(chain, "caption").replace('\r', "\n"), text_name);
+                }
+            }
+        }
+    }
 }
 
 #[test]

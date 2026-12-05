@@ -21,6 +21,7 @@ fn actor() -> Actor {
 
 fn video_asset(dur_ms: u64) -> Asset {
     Asset {
+        full_file_digest: None,
         path: "/fixtures/recording.mp4".into(),
         hash: "sha256:clipmarkers".into(),
         probe: Some(json!({

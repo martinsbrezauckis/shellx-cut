@@ -159,6 +159,10 @@ pub(in crate::dispatch) async fn assemble_broll(
     // reject a different project or an intervening edit instead of retargeting.
     let initial_pin = ProjectMaterializationPin::capture(state, "Assemble b-roll").await?;
     let initial_materialization = initial_pin.lock_verified(state).await?;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
 
     // Auto-checkpoint: the whole assembly reverts to here in one step.
     let cp = Box::pin(dispatch(
@@ -532,6 +536,13 @@ pub(in crate::dispatch) async fn audio_cleanup_voice(
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
+    // The child edits share this admission; replacement must stay excluded
+    // through the checkpoint and every lowered step.
+    let _transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     #[derive(serde::Deserialize)]
     struct Args {
         clip: Option<String>,
@@ -1043,6 +1054,7 @@ pub(in crate::dispatch) async fn audio_add_music(
     let plan: Plan = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let project = &store.project;
         // Asset must exist + have a duration (audio assets always do).
         let asset = project.assets.get(&a.asset).ok_or_else(|| {
@@ -1254,6 +1266,7 @@ pub(in crate::dispatch) async fn audio_add_music(
     )];
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let op = guard_call("audio.add_music", || {
         store.apply_lowered("audio.add_music", args, actor, rationale, plan.steps, extra)
     })?;

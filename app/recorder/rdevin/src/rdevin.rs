@@ -221,12 +221,12 @@ pub struct UnicodeInfo {
     pub is_dead: bool,
 }
 
-/// An input event received from the OS.
+/// A native button position from an event payload or a session-state sample.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NativePointerSample {
     pub x: f64,
     pub y: f64,
-    /// Native event age at callback delivery, not a polled cursor position.
+    /// Age of this position at delivery. Zero for a new session-state sample.
     pub age_ms: u32,
 }
 
@@ -257,7 +257,7 @@ mod native_pointer_tests {
 pub struct Event {
     /// The time at which the event was received.
     pub time: SystemTime,
-    /// Actual native pointer payload when the passive backend supplies it.
+    /// Native pointer position when the passive backend supplies one.
     pub native_pointer: Option<NativePointerSample>,
     /// For keyboard events, information about the input Unicode character.
     pub unicode: Option<UnicodeInfo>,

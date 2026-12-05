@@ -50,6 +50,8 @@ pub fn waveform(path: &Path, duration_ms: u64, buckets: usize) -> Result<Wavefor
     command.args(["-v", "error", "-nostdin"]);
     crate::ffmpeg::push_ffmpeg_literal_input(&mut command, path)?;
     command.args([
+        "-map",
+        "0:a:0",
         "-vn",
         "-ac",
         "1",

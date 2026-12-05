@@ -12,6 +12,13 @@ pub struct LaunchEnvironment {
 }
 
 impl LaunchEnvironment {
+    pub fn with_chat_grant_channel(mut self, locator: &str) -> Self {
+        self.vars.push((
+            OsString::from(crate::chat::grant_channel::LOCATOR_ENV),
+            OsString::from(locator),
+        ));
+        self
+    }
     #[cfg(test)]
     pub fn names(&self) -> Vec<String> {
         self.vars

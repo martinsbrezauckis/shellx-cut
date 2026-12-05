@@ -89,6 +89,7 @@ pub(crate) fn warm_device(input_device: Option<cpal::Device>, max_ms: u64) -> Wa
             meter_peak: Some(worker_peak),
             level: None,
             recording_gate: None,
+            pause_gate: None,
             wav_layout: MicrophoneWavLayout::PaddedToCaptureClock,
         })
     });

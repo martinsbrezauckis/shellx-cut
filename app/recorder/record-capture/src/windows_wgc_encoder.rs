@@ -173,42 +173,15 @@ impl WgcVideoEncoder {
         self.timed_origin.get_or_insert((start, origin));
     }
 
-    pub(crate) fn send_frame(&mut self, frame: &Frame<'_>) -> Result<bool, Error> {
-        let native = frame.timestamp()?.Duration;
-        let surface = crate::windows_wgc_surface::snapshot(frame, self.width, self.height)?;
-        self.send_snapshot(surface, native, Instant::now())
-    }
-
-    /// Window-only: return the exact fit only after immutable sample admission.
-    pub(crate) fn send_window_frame(
+    pub(crate) fn send_frame(
         &mut self,
         frame: &Frame<'_>,
-    ) -> Result<Option<crate::window_frame_fit::WindowFrameFit>, Error> {
-        let fit = crate::window_frame_fit::WindowFrameFit::new(
-            (frame.width(), frame.height()),
-            (self.width, self.height),
-        )
-        .ok_or("invalid full-window fit dimensions")?;
+        crop: Option<crate::region_geometry::NativePixelCrop>,
+    ) -> Result<bool, Error> {
         let native = frame.timestamp()?.Duration;
-        let (surface, fit) = if fit.is_identity() {
-            (
-                crate::windows_wgc_surface::snapshot(frame, self.width, self.height)?,
-                fit,
-            )
-        } else {
-            if self.window_fitter.is_none() {
-                self.window_fitter = Some(crate::windows_wgc_window_fit::WindowFrameFitter::new(
-                    frame.device(),
-                )?);
-            }
-            self.window_fitter
-                .as_mut()
-                .ok_or("window fitter unavailable")?
-                .snapshot(frame, (self.width, self.height))?
-        };
-        Ok(self
-            .send_snapshot(surface, native, Instant::now())?
-            .then_some(fit))
+        let surface =
+            crate::windows_gpu_crop::snapshot_for_encoder(frame, self.width, self.height, crop)?;
+        self.send_snapshot(surface, native, Instant::now())
     }
 
     fn send_snapshot(
@@ -340,6 +313,7 @@ impl Drop for WgcVideoEncoder {
     }
 }
 
+mod fit;
 #[cfg(test)]
 #[path = "windows_wgc_encoder_tests.rs"]
 mod tests;

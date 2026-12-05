@@ -88,6 +88,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_shutdown_keeps_a_successful_record_stop() {
+        use windows::core::HRESULT;
+        use windows::Win32::Media::MediaFoundation::{
+            MF_CAPTURE_ENGINE_ERROR, MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_SHUTDOWN,
+        };
+
+        for includes_error_event in [false, true] {
+            let signals = CaptureSignals::new(Instant::now());
+            signals.on_event(MF_CAPTURE_ENGINE_RECORD_STOPPED, HRESULT(0));
+            if includes_error_event {
+                signals.on_event(MF_CAPTURE_ENGINE_ERROR, MF_E_SHUTDOWN);
+            }
+            signals.on_event(MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_SHUTDOWN);
+
+            let stop = signals.stop_snapshot();
+            assert_eq!(stop.record_stopped, Some(true));
+            assert!(
+                !stop.fatal_error && !signals.device_lost(),
+                "preview shutdown revoked a successful record stop"
+            );
+            assert!(stop.first_failure.is_none());
+            assert!(stop.preview_shutdown_after_record_stop);
+        }
+    }
+
+    #[test]
+    fn preview_shutdown_cannot_clear_a_preceding_capture_error() {
+        use windows::core::HRESULT;
+        use windows::Win32::Media::MediaFoundation::{
+            MF_CAPTURE_ENGINE_ERROR, MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_SHUTDOWN,
+        };
+
+        let signals = CaptureSignals::new(Instant::now());
+        signals.on_event(MF_CAPTURE_ENGINE_ERROR, MF_E_SHUTDOWN);
+        signals.on_event(MF_CAPTURE_ENGINE_RECORD_STOPPED, HRESULT(0));
+        signals.on_event(MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_SHUTDOWN);
+
+        let stop = signals.stop_snapshot();
+        assert!(stop.fatal_error && signals.device_lost());
+        assert!(stop.first_failure.is_some());
+    }
+
+    #[test]
+    fn preview_shutdown_preserves_an_unsuccessful_record_stop() {
+        use windows::Win32::Media::MediaFoundation::{
+            MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_INVALIDREQUEST, MF_E_SHUTDOWN,
+        };
+
+        let signals = CaptureSignals::new(Instant::now());
+        signals.on_event(MF_CAPTURE_ENGINE_RECORD_STOPPED, MF_E_INVALIDREQUEST);
+        signals.on_event(MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_E_SHUTDOWN);
+
+        let stop = signals.stop_snapshot();
+        assert_eq!(stop.record_stopped, Some(false));
+        assert!(stop.fatal_error);
+        assert!(!stop.preview_shutdown_after_record_stop);
+        assert!(signals
+            .wait_for(EventKind::RecordStopped, Duration::ZERO)
+            .is_err());
+    }
+
+    #[test]
     fn record_stopped_event_closes_sample_admission_before_owner_wakes() {
         let signals = CaptureSignals::new(Instant::now());
         signals.admit_record_samples();

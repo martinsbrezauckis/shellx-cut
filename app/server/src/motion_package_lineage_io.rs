@@ -99,21 +99,18 @@ fn read_hashed_file_sync(
 }
 
 fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    if !left.file_type().is_file()
-        || !right.file_type().is_file()
-        || left.len() != right.len()
-        || left.modified().ok() != right.modified().ok()
-    {
-        return false;
-    }
+    let same = left.file_type().is_file()
+        && right.file_type().is_file()
+        && left.len() == right.len()
+        && left.modified().ok() == right.modified().ok();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        left.dev() == right.dev() && left.ino() == right.ino()
+        same && left.dev() == right.dev() && left.ino() == right.ino()
     }
     #[cfg(not(unix))]
     {
-        true
+        same
     }
 }
 

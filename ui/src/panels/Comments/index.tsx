@@ -3,6 +3,8 @@
 // Chat conversation; it never opens a parallel Draft/Apply provider workflow.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMediaUrl } from '../../lib/MediaImage'
+import { openFreshMediaLink } from '../../lib/MediaDownloadLink'
 import { callVerb, exportUrl, type Comment, type Project } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import { createCommentChatTimelineTarget } from '../../lib/chatTimelineTarget'
@@ -53,6 +55,7 @@ export default function Comments({
   const [selected, setSelected] = useState<string | null>(null)
   const [handoffBusy, setHandoffBusy] = useState<'export' | 'import' | null>(null)
   const [reviewPackage, setReviewPackage] = useState<string | null>(null)
+  const reviewPackageUrl = useMediaUrl(reviewPackage)
   // Done and failure notes are toasts (the app's one message place); the person is not asked to dismiss a note in the rail.
   const flash = (message: string) => publishUserActionMessage(message, { source: 'comments' })
   const done = (message: string) => publishUserActionDone(message, { source: 'comments' })
@@ -108,7 +111,7 @@ export default function Comments({
     const path = await pickReviewFeedback()
     if (!path) return
     setHandoffBusy('import')
-    const response = await callVerb('comment.import', { path })
+    const response = await callVerb('comment.import', { path, expected_project_origin_sha256: project.project_identity?.origin_path_sha256 })
     setHandoffBusy(null)
     if (!response.ok) return flash(humanFailureMessage(response.error, 'The feedback could not be imported. Try again.'))
     const count = (response.result as { count?: number } | undefined)?.count ?? 0
@@ -178,7 +181,9 @@ export default function Comments({
 
   const toolbar = (
     <>
-      {reviewPackage && <a className="cm__package" data-cut-review-package href={reviewPackage} target="_blank" rel="noreferrer"><Icon name="link" size={14} />Open review page</a>}
+      {reviewPackageUrl && reviewPackage && <a className="cm__package" data-cut-review-package href={reviewPackageUrl} target="_blank" rel="noreferrer"
+        onClick={(event) => openFreshMediaLink(event, reviewPackage, flash)}
+        onAuxClick={(event) => { if (event.button === 1) openFreshMediaLink(event, reviewPackage, flash) }}><Icon name="link" size={14} />Open review page</a>}
       <div className="cm__filters">
         <Tabs
           label="Comment status filter"

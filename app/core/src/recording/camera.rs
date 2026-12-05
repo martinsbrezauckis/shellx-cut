@@ -151,7 +151,7 @@ fn valid_look(
     enforce_bound: bool,
 ) -> Result<(), CutError> {
     valid_transform(&look.transform, project, track)?;
-    if look.keyframes.len() > 4 {
+    if look.keyframes.len() > 5 {
         return Err(bad("camera look has too many channels"));
     }
     let mut seen = 0u8;
@@ -174,6 +174,7 @@ fn valid_look(
             KfParam::PosY => 2,
             KfParam::Opacity => 4,
             KfParam::Scale => 8,
+            KfParam::CornerRadius => 16,
             KfParam::Volume => return Err(bad("camera look has an audio channel")),
         };
         if seen & bit != 0 || channel.points.is_empty() {
@@ -187,6 +188,7 @@ fn valid_look(
                     (0.0..=1.0).contains(&point.value)
                 }
                 KfParam::Scale => (0.0..=10.0).contains(&point.value) && point.value > 0.0,
+                KfParam::CornerRadius => (0.0..=0.5).contains(&point.value),
                 KfParam::Volume => false,
             };
             if !point.value.is_finite()
@@ -362,6 +364,10 @@ fn camera_look_for_clip_inner(
             KfParam::PosY => look.transform.y = initial,
             KfParam::Opacity => look.transform.opacity = initial,
             KfParam::Scale => look.transform.scale *= initial,
+            KfParam::CornerRadius => {
+                look.transform.shape = crate::types::OverlayShape::Rounded;
+                look.transform.radius = Some(initial);
+            }
             KfParam::Volume => unreachable!(),
         }
         let mut points = vec![KfPoint {

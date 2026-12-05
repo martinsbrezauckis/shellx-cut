@@ -3,16 +3,35 @@ import { recordingNotice } from './recordingUiModel'
 import { callVerb } from '../../lib/client'
 import {
   NO_RECORDING_PAUSE_CAPABILITY,
+  CHECKING_RECORDING_LINE,
+  UNKNOWN_RECORDING_LINE,
+  recordingPauseConfirmed,
   recordingPauseAcknowledged,
   recordingPauseAcknowledgedLine,
   recordingPauseCapability,
+  recordingResumeQuestion,
   recordingTakePause,
   boundaryAfterStatus,
   RecordingPauseControlLifetime,
   type RecordingPauseBoundary,
   type RecordingPauseCapability,
   type RecordingPauseState,
+  type RecordingPausedSettingsAccess,
+  type RecordingTakePause,
+  type RecordingVideoStreams,
+  type RecordingResumeQuestionData,
 } from './recordingPause'
+import { pausedSettingsRevision, type RecordingResumeRequest } from './recordingResumeSettings'
+
+async function readRecordingPauseStatus(captureId: string): Promise<RecordingTakePause | null> {
+  const signal = AbortSignal.timeout(2000)
+  const deadline = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  const reply = await Promise.race([
+    callVerb('screen_record.status', { capture_id: captureId }, signal).catch(() => null),
+    deadline,
+  ])
+  return reply?.ok ? recordingTakePause(reply.result, captureId) : null
+}
 
 /** Keeps the live button tied to the durable Pause/Resume acknowledgements. */
 export function useRecordingPause(initialEnabled = false, activeCaptureId: string | null = null) {
@@ -22,11 +41,15 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
   const [state, setState] = useState<RecordingPauseState>('idle')
   const [message, setMessage] = useState('Enable Pause & resume before your next recording.')
   const [captureId, setCaptureId] = useState<string | null>(null)
+  const [videoStreams, setVideoStreams] = useState<{ captureId: string; selected: RecordingVideoStreams }>()
+  const [settings, setSettings] = useState<RecordingPausedSettingsAccess>()
+  const [question, setQuestion] = useState<RecordingResumeQuestionData | null>(null)
   // The recorder's recorded time at the last confirmed Pause or Resume: the timer stands still on it.
   const [boundary, setBoundary] = useState<RecordingPauseBoundary | null>(null)
   const controlLifetimeRef = useRef(new RecordingPauseControlLifetime())
   const controlRevisionRef = useRef(0)
   const controlPendingRef = useRef(false)
+  const needsConfirmationRef = useRef(false)
   // A status poll knows the state but not the time. While it still reports the
   // pause the person just made, keep the line that says when it happened.
   const pausedLineRef = useRef<string | null>(null)
@@ -35,6 +58,32 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
     const lifetime = controlLifetimeRef.current
     lifetime.mount()
     return () => lifetime.unmount()
+  }, [])
+
+  useLayoutEffect(() => {
+    controlLifetimeRef.current.replaceCapture(activeCaptureId)
+    ++controlRevisionRef.current
+    controlPendingRef.current = false
+    needsConfirmationRef.current = false
+    setVideoStreams(undefined)
+    setSettings(undefined)
+    setQuestion(null)
+  }, [activeCaptureId])
+
+  const adoptStatus = useCallback((id: string, pause: RecordingTakePause, notice?: string) => {
+    needsConfirmationRef.current = false
+    if (pause.state !== 'paused') pausedLineRef.current = null
+    setCaptureId(id)
+    setActiveEnabled(pause.enabled)
+    setState(pause.state)
+    if (pause.videoStreams && pause.state !== 'pausing' && pause.state !== 'resuming') {
+      const selected = pause.videoStreams
+      setVideoStreams(current => current?.captureId === id && current.selected === selected ? current : { captureId: id, selected })
+    }
+    setSettings(pause.settings)
+    if (pause.state !== 'paused') setQuestion(null)
+    setBoundary((current) => boundaryAfterStatus(current, pause.state))
+    setMessage(notice || (pause.state === 'paused' && pausedLineRef.current) || pause.message)
   }, [])
 
   useEffect(() => {
@@ -46,29 +95,24 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
       checking = true
       const revision = controlRevisionRef.current
       try {
-        const reply = await callVerb('screen_record.status', { capture_id: activeCaptureId })
+        const pause = await readRecordingPauseStatus(activeCaptureId)
         if (cancelled || revision !== controlRevisionRef.current) return
-        const pause = reply.ok ? recordingTakePause(reply.result, activeCaptureId) : null
-        if (!pause) return
-        if (pause.state !== 'paused') pausedLineRef.current = null
-        setCaptureId(activeCaptureId)
-        setActiveEnabled(pause.enabled)
-        setState(pause.state)
-        setBoundary((current) => boundaryAfterStatus(current, pause.state))
-        setMessage(pause.state === 'paused' && pausedLineRef.current ? pausedLineRef.current : pause.message)
+        if (!pause || (needsConfirmationRef.current && !recordingPauseConfirmed(pause.state))) return
+        adoptStatus(activeCaptureId, pause)
       } catch { /* A later status poll can recover the same running take. */ }
       finally { checking = false }
     }
-    controlLifetimeRef.current.replaceCapture(activeCaptureId)
     pausedLineRef.current = null
     setBoundary(null)
+    setSettings(undefined)
+    setQuestion(null)
     setActiveEnabled(false)
     setState('idle')
     setMessage('Waiting for the recorder’s pause status…')
     void poll()
     const timer = window.setInterval(() => { void poll() }, 1000)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [activeCaptureId])
+  }, [activeCaptureId, adoptStatus])
 
   // A project change invalidates the old Doctor result while a new one is
   // pending. Keep the user's setup choice until that result is known.
@@ -112,6 +156,7 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
     if (captureId === id && activeEnabled) return
     pausedLineRef.current = null
     setBoundary(null)
+    setQuestion(null)
     const admitted = !!value && typeof value === 'object' && (value as Record<string, unknown>).enabled === true
     if (!admitted) {
       controlLifetimeRef.current.clearCapture()
@@ -132,58 +177,132 @@ export function useRecordingPause(initialEnabled = false, activeCaptureId: strin
     controlLifetimeRef.current.clearCapture()
     pausedLineRef.current = null
     setBoundary(null)
+    setVideoStreams(undefined)
+    setSettings(undefined)
+    setQuestion(null)
     ++controlRevisionRef.current
     controlPendingRef.current = false
+    needsConfirmationRef.current = false
     setCaptureId(null)
     setActiveEnabled(false)
     setState('idle')
   }, [])
 
-  const control = useCallback(async () => {
-    if (!captureId || (state !== 'recording' && state !== 'paused')) return
+  const dismissQuestion = useCallback(() => setQuestion(null), [])
+
+  const adoptSettingsRevision = useCallback((id: string, revision: number) => {
+    if (captureId !== id || state !== 'paused' || !Number.isSafeInteger(revision)) return
+    ++controlRevisionRef.current
+    setSettings((current) => current && { ...current, revision: Math.max(current.revision, revision) })
+  }, [captureId, state])
+
+  const control = useCallback(async (request: RecordingResumeRequest = {}) => {
+    if (!captureId || controlPendingRef.current || (state !== 'recording' && state !== 'paused')) return false
+    // A reply to a dismissed question may not pause a subsequent running take.
+    if (request.mode === 'camera_only' && state !== 'paused') return false
     const controlLease = controlLifetimeRef.current.begin(captureId)
-    if (!controlLease) return
+    if (!controlLease) return false
     ++controlRevisionRef.current
     controlPendingRef.current = true
     const action = state === 'paused' ? 'resume' : 'pause'
+    setQuestion(null)
     setState(action === 'pause' ? 'pausing' : 'resuming')
     setMessage(action === 'pause' ? 'Pausing the recording…' : 'Resuming the recording…')
-    let response
+    let sentTransition = false
+    const confirmStatus = async (notice?: string) => {
+      needsConfirmationRef.current = true
+      setMessage(CHECKING_RECORDING_LINE)
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        if (attempt > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 750))
+        if (!controlLifetimeRef.current.isCurrent(controlLease)) return false
+        const pause = await readRecordingPauseStatus(captureId)
+        if (!controlLifetimeRef.current.isCurrent(controlLease)) return false
+        if (!pause || !recordingPauseConfirmed(pause.state)) continue
+        const changed = pause.state !== state
+        adoptStatus(captureId, pause, changed ? undefined : notice)
+        return sentTransition && changed
+      }
+      setState('unknown')
+      setMessage(UNKNOWN_RECORDING_LINE)
+      return false
+    }
+
     try {
-      response = await callVerb(`screen_record.${action}`, { capture_id: captureId })
-    } catch (error) {
-      if (!controlLifetimeRef.current.isCurrent(controlLease)) return
-      setState(action === 'pause' ? 'recording' : 'paused')
-      setMessage(error instanceof TypeError
-        ? 'Pause control failed: recorder unreachable.'
-        : 'Pause control failed before the recorder acknowledged it.')
-      return
+      let response
+      if (action === 'resume') {
+        let revision = request.expectedRevision ?? settings?.revision
+        if (request.settings && Object.keys(request.settings).length) {
+          if (revision === undefined) {
+            return await confirmStatus('Read the recording settings before changing them.')
+          }
+          const configured = await callVerb('screen_record.configure_paused', {
+            capture_id: captureId,
+            settings_revision: revision,
+            settings: request.settings,
+          })
+          if (!controlLifetimeRef.current.isCurrent(controlLease)) return false
+          revision = configured.ok ? pausedSettingsRevision(configured.result, captureId) : undefined
+          if (revision === undefined) {
+            return await confirmStatus(recordingNotice(configured.error?.message || 'Could not change the recording settings.'))
+          }
+          const acknowledgedRevision = revision
+          setSettings((current) => current && { ...current, revision: acknowledgedRevision })
+          request.onSettingsStaged?.(acknowledgedRevision)
+        }
+        sentTransition = true
+        response = await callVerb('screen_record.resume', {
+          capture_id: captureId,
+          ...(request.mode ? { mode: request.mode } : {}),
+          ...(revision === undefined ? {} : { settings_revision: revision }),
+        })
+      } else {
+        sentTransition = true
+        response = await callVerb('screen_record.pause', { capture_id: captureId })
+      }
+      if (!controlLifetimeRef.current.isCurrent(controlLease)) return false
+      const acknowledgement = response?.ok ? recordingPauseAcknowledged(response.result, action, captureId) : null
+      if (!acknowledgement) {
+        const refusal = action === 'resume' ? recordingResumeQuestion(response, captureId) : null
+        if (refusal) {
+          setState('paused')
+          setQuestion(refusal)
+          setMessage(refusal.message)
+          return false
+        }
+        return await confirmStatus(recordingNotice(response?.error?.message ?? ''))
+      }
+      if (action === 'resume' && request.mode === 'camera_only') {
+        setSettings((current) => current && { ...current, screenEnded: true, cameraOnlyAvailable: false })
+      }
+      if (acknowledgement.videoStreams) {
+        setVideoStreams({ captureId, selected: acknowledgement.videoStreams })
+      }
+      const line = recordingPauseAcknowledgedLine(acknowledgement.state, acknowledgement.logical_media_time_ms)
+      pausedLineRef.current = acknowledgement.state === 'paused' ? line : null
+      setBoundary({ state: acknowledgement.state, ms: acknowledgement.logical_media_time_ms, at: Date.now() })
+      setState(acknowledgement.state)
+      setMessage(line)
+      return true
+    } catch {
+      if (!controlLifetimeRef.current.isCurrent(controlLease)) return false
+      return await confirmStatus()
     } finally {
       if (controlLifetimeRef.current.isCurrent(controlLease)) controlPendingRef.current = false
     }
-    if (!controlLifetimeRef.current.isCurrent(controlLease)) return
-    const acknowledgement = response.ok ? recordingPauseAcknowledged(response.result, action) : null
-    if (!acknowledgement) {
-      setState(action === 'pause' ? 'recording' : 'paused')
-      setMessage(response.ok
-        ? 'The change was not confirmed as saved. Nothing has changed; try again.'
-        : recordingNotice(response.error?.message ?? '', 'Could not change Pause. Check the recording status and try again.') || 'Could not change Pause. Check the recording status and try again.')
-      return
-    }
-    const line = recordingPauseAcknowledgedLine(acknowledgement.state, acknowledgement.logical_media_time_ms)
-    pausedLineRef.current = acknowledgement.state === 'paused' ? line : null
-    setBoundary({ state: acknowledgement.state, ms: acknowledgement.logical_media_time_ms, at: Date.now() })
-    setState(acknowledgement.state)
-    setMessage(line)
-  }, [captureId, state])
+  }, [captureId, state, settings, adoptStatus])
 
   return {
     capability,
     enabled,
     activeEnabled,
     state,
+    videoStreams: videoStreams?.captureId === activeCaptureId ? videoStreams.selected : undefined,
     message,
     boundary,
+    settings,
+    question,
+    dismissQuestion,
+    adoptSettingsRevision,
     resetDoctorCapability,
     setDoctorCapability,
     setPauseEnabled,

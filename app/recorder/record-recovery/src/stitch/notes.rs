@@ -14,11 +14,20 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{is_plain_regular_file, sha256};
-use crate::{Checkpoint, ManifestError, MediaFacts};
+use crate::{ManifestError, MediaFacts};
 
 const NOTES_FILE: &str = "stitch-notes.json";
 const NOTES_SCHEMA: &str = "shellx-cut/stitch-notes/1";
 const MAX_NOTES_BYTES: u64 = 64 * 1024;
+const LOST_PART_NOTE: &str =
+    "One screen part could not be read back, so the preceding picture is shown for that time.";
+const UNEXPECTED_AUDIO_NOTE: &str = "The saved screen video unexpectedly contains a sound track.";
+const FRAME_TIMING_NOTE: &str = "The saved video's frame timing is uneven.";
+const FRAME_COUNT_NOTE: &str = "The saved video's frame count differs from its parts.";
+const PART_DURATION_NOTE: &str = "The saved video's duration differs from its parts.";
+const SCREEN_DURATION_NOTE: &str =
+    "The saved video's duration differs from the recorded screen time.";
+const UNKNOWN_NOTE: &str = "The saved recording needs review.";
 
 #[derive(Serialize, Deserialize)]
 struct Recorded {
@@ -28,16 +37,42 @@ struct Recorded {
     notes: Vec<String>,
 }
 
-fn seconds(ms: u64) -> String {
-    format!("{:.1} s", ms as f64 / 1000.0)
+pub(super) fn lost_segment_at(_start_ms: u64, _end_ms: u64, _error: &ManifestError) -> String {
+    LOST_PART_NOTE.into()
 }
 
-pub(super) fn lost_segment(segment: &Checkpoint, error: &ManifestError) -> String {
-    format!(
-        "The screen from {} to {} could not be read back, so the picture before it is shown for that time ({error}).",
-        seconds(segment.facts.start_ms),
-        seconds(segment.facts.end_ms),
-    )
+fn replay_note(note: String) -> String {
+    // Earlier trusted engine notes included measured values and sometimes a
+    // private media error. Repeated Stop admits only the known app sentences.
+    if note == LOST_PART_NOTE
+        || (note.starts_with("The screen from ")
+            && note.contains(
+                " could not be read back, so the picture before it is shown for that time (",
+            ))
+    {
+        LOST_PART_NOTE.into()
+    } else if note == UNEXPECTED_AUDIO_NOTE {
+        UNEXPECTED_AUDIO_NOTE.into()
+    } else if note == FRAME_TIMING_NOTE
+        || note.starts_with("The saved video's frame timing is uneven:")
+    {
+        FRAME_TIMING_NOTE.into()
+    } else if note == FRAME_COUNT_NOTE
+        || (note.starts_with("The saved video has ") && note.contains(", but its parts have "))
+    {
+        FRAME_COUNT_NOTE.into()
+    } else if note == PART_DURATION_NOTE
+        || (note.starts_with("The saved video is ") && note.contains(", but its parts add up to "))
+    {
+        PART_DURATION_NOTE.into()
+    } else if note == SCREEN_DURATION_NOTE
+        || (note.starts_with("The saved video is ")
+            && note.contains(", but the screen was recorded for "))
+    {
+        SCREEN_DURATION_NOTE.into()
+    } else {
+        UNKNOWN_NOTE.into()
+    }
 }
 
 pub(super) fn contract_mismatches(
@@ -49,38 +84,21 @@ pub(super) fn contract_mismatches(
 ) -> Vec<String> {
     let mut notes = Vec::new();
     if media.has_audio {
-        notes.push("The saved screen video unexpectedly contains a sound track.".into());
+        notes.push(UNEXPECTED_AUDIO_NOTE.into());
     }
     if let Some(rate) = admitted {
         if media.avg_frame_rate != Some(rate) || media.r_frame_rate != Some(rate) {
-            let measured = media.avg_frame_rate.map_or("an unknown".into(), |found| {
-                format!("{:.2}", found.num as f64 / found.den.max(1) as f64)
-            });
-            notes.push(format!(
-                "The saved video's frame timing is uneven: it averages {measured} frames per second instead of {}.",
-                rate.num.div_ceil(rate.den.max(1)),
-            ));
+            notes.push(FRAME_TIMING_NOTE.into());
         }
     }
     if media.decoded_video_frames.abs_diff(parts_frames) > 1 {
-        notes.push(format!(
-            "The saved video has {} frames, but its parts have {parts_frames}.",
-            media.decoded_video_frames
-        ));
+        notes.push(FRAME_COUNT_NOTE.into());
     }
     if media.duration_ms.abs_diff(parts_ms) > parts_tolerance_ms {
-        notes.push(format!(
-            "The saved video is {} long, but its parts add up to {}.",
-            seconds(media.duration_ms),
-            seconds(parts_ms)
-        ));
+        notes.push(PART_DURATION_NOTE.into());
     }
     if media.duration_ms.abs_diff(elapsed_ms) > elapsed_tolerance_ms {
-        notes.push(format!(
-            "The saved video is {} long, but the screen was recorded for {}.",
-            seconds(media.duration_ms),
-            seconds(elapsed_ms)
-        ));
+        notes.push(SCREEN_DURATION_NOTE.into());
     }
     notes
 }
@@ -107,12 +125,16 @@ pub(super) fn record(
 /// After the take `output` (whose hash [`record`] returned) is published with
 /// notes: record that this engine saved both, so a later stitch here keeps
 /// accepting the take with them.
+#[cfg(all(test, unix))]
 pub(super) fn remember_take(output: &Path, output_sha256: &str) {
-    let Some(root) = output.parent() else {
-        return;
-    };
     cut_media::cache_trust::remember_hash(output, output_sha256);
-    cut_media::cache_trust::remember(&root.join(NOTES_FILE));
+    remember_notes(output);
+}
+
+pub(super) fn remember_notes(output: &Path) {
+    if let Some(root) = output.parent() {
+        cut_media::cache_trust::remember(&root.join(NOTES_FILE));
+    }
 }
 
 /// The notes this engine recorded for exactly this output file, if any.
@@ -131,7 +153,7 @@ pub(super) fn recorded_for(root: &Path, output: &Path) -> Option<Vec<String>> {
         && recorded.output == name
         && hash == recorded.output_sha256
         && cut_media::cache_trust::trusted_hash(output, &hash))
-    .then_some(recorded.notes)
+    .then(|| recorded.notes.into_iter().map(replay_note).collect())
 }
 
 const PROGRESS_FILE: &str = "stitch-progress.json";
@@ -158,6 +180,47 @@ pub fn stitch_progress(root: &Path) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_part_note_does_not_publish_error_text() {
+        let error = ManifestError::Io {
+            path: "/marker-secret/capture.manifest.jsonl".into(),
+            source: std::io::Error::other("marker-native-error"),
+        };
+        let note = lost_segment_at(100, 200, &error);
+        assert_eq!(
+            note,
+            "One screen part could not be read back, so the preceding picture is shown for that time."
+        );
+        assert!(!note.contains("marker-secret"));
+        assert!(!note.contains("marker-native-error"));
+    }
+
+    #[test]
+    fn trusted_legacy_failed_part_note_is_fixed_on_replay() {
+        let legacy = "The screen from 0.1 s to 0.2 s could not be read back, so the picture before it is shown for that time (checkpoint I/O at /marker-secret/capture.manifest.jsonl: marker-native-error).";
+        let note = replay_note(legacy.into());
+        assert_eq!(
+            note,
+            "One screen part could not be read back, so the preceding picture is shown for that time."
+        );
+        assert!(!note.contains("marker-secret"));
+        assert!(!note.contains("marker-native-error"));
+    }
+
+    #[test]
+    fn unknown_and_legacy_mismatch_notes_replay_as_fixed_categories() {
+        assert_eq!(
+            replay_note("/marker-secret/marker-native-error".into()),
+            "The saved recording needs review."
+        );
+        assert_eq!(
+            replay_note(
+                "The saved video has marker-native-error frames, but its parts have 12.".into()
+            ),
+            "The saved video's frame count differs from its parts."
+        );
+    }
 
     fn media(duration_ms: u64, frames: u64, rate: (u64, u64)) -> MediaFacts {
         MediaFacts {
@@ -189,11 +252,20 @@ mod tests {
         );
         let off = media(61_000, 1_830, (1_829, 61));
         let notes = contract_mismatches(&off, thirty, (62_233, 1_867), 64_000, (120, 1_120));
-        assert_eq!(notes.len(), 4, "{notes:?}");
-        assert!(
-            notes[0].contains("averages 29.98 frames per second instead of 30"),
-            "{notes:?}"
+        assert_eq!(off.duration_ms, 61_000);
+        assert_eq!(off.decoded_video_frames, 1_830);
+        assert_eq!(
+            off.avg_frame_rate,
+            record_core::FrameRate::new(1_829, 61).ok()
         );
-        assert!(notes[3].contains("recorded for 64.0 s"));
+        assert_eq!(
+            notes.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec![
+                "The saved video's frame timing is uneven.",
+                "The saved video's frame count differs from its parts.",
+                "The saved video's duration differs from its parts.",
+                "The saved video's duration differs from the recorded screen time.",
+            ]
+        );
     }
 }

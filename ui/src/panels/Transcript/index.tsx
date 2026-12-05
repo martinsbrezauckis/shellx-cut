@@ -54,7 +54,7 @@ import { Dialog } from '../../ds/overlays'
 import TranscriptToolsMenu from './TranscriptToolsMenu'
 import TranscriptCutToolbar from './TranscriptCutToolbar'
 import TranscriptEmptyPlace from './TranscriptEmptyPlace'
-import { clipWordsEmpty, speechServiceState, speechSourceAsset, transcriptNotes, transcriptPlace } from './transcriptAvailability'
+import { changedSourceConflictText, clipWordsEmpty, speechServiceState, speechSourceAsset, transcriptNotes, transcriptPlace } from './transcriptAvailability'
 import { jobFailureText } from '../../lib/jobFailureText'
 import './transcript.css'
 import { Hint } from '../../components/Hint'
@@ -117,10 +117,10 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   /** transcript.chapters returns SOURCE starts. Current occurrence resolution
    * stays live in ChapterNavigation; this state retains no translated time. */
   const [chapterResult, setChapterResult] = useState<{ asset: string; chapters: TranscriptChapter[] } | null>(null)
-  const { offlineAssetIds, healthKnown, checking } = useOfflineMedia()
+  const { offlineAssetIds, changedAssetIds, healthKnown, checking } = useOfflineMedia()
   const chapterAvailability = !chapterResult || !project?.assets[chapterResult.asset] ? 'unknown'
     : !healthKnown ? checking ? 'checking' : 'unknown'
-      : offlineAssetIds.has(chapterResult.asset) ? 'offline' : 'available'
+      : offlineAssetIds.has(chapterResult.asset) ? 'offline' : changedAssetIds.has(chapterResult.asset) ? 'changed' : 'available'
   const chapterRequestRef = useRef(0)
   // --- reel authoring (highlight reel) — pure VIEW state, zero-local-mutation contract ------------
   /** Reel mode toggle: when on, the selection toolbar offers "Add to reel"
@@ -390,6 +390,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     setAskingReplace(false)
   }, [])
   const startTranscription = useCallback(async () => {
+    if (transcribeAsset && changedAssetIds.has(transcribeAsset)) { setPassNote('This media file changed since it was added to this project. Relink it or use the new file.'); return }
     const asset = await planTranscriptionAsync(transcribeAsset, hasTranscript, askReplace)
     if (!asset) return
     setPassNote('Starting transcription…')
@@ -397,12 +398,12 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
     if (projectKeyRef.current !== projectKey) return
     const jobId = response?.result?.job_id
     if (!response?.ok || typeof jobId !== 'string' || !jobId) {
-      setPassNote('Could not start transcription.')
+      setPassNote(changedSourceConflictText(response?.error) ?? 'Could not start transcription.')
       return
     }
     setTranscribeRun({ asset, jobId, key: projectKey })
     setPassNote('Transcribing…')
-  }, [transcribeAsset, hasTranscript, projectKey, askReplace])
+  }, [transcribeAsset, changedAssetIds, hasTranscript, projectKey, askReplace])
 
   useEffect(() => { setTranscribeRun(null); answerReplace(false) }, [projectKey, answerReplace])
 
@@ -905,6 +906,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
   const showSource = () => setTxView('source')
   const transcribeFacts = {
     hasTarget: !!transcribeAsset,
+    changed: !!transcribeAsset && changedAssetIds.has(transcribeAsset),
     captionsReady: perceptionReady,
     running: !!transcribeRun,
     onRun: () => void startTranscription(),
@@ -962,6 +964,7 @@ export default function Transcript({ project, ops, playheadMs, selectedClipId, t
               actions: speechActions,
               asset: speechSource,
               hasSource: !!speechSource,
+              changed: !!speechSource && changedAssetIds.has(speechSource),
               diarize: speechServiceState(speechServices.diarize),
               dub: speechServiceState(speechServices.dub),
             }}

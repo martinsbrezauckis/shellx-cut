@@ -16,6 +16,9 @@ use crate::{
     CaptureClock,
 };
 
+#[path = "camera_runtime_runs.rs"]
+mod runs;
+
 /// One future native adapter. Enumeration and readiness are permission-neutral;
 /// `CameraSessionBackend::start` is the only method that receives a Use camera
 /// intent and may therefore open a system permission prompt.
@@ -57,6 +60,7 @@ pub(crate) enum CameraStopResult {
 pub(crate) struct CameraRuntime {
     adapter: Option<Box<dyn CameraRuntimeAdapter>>,
     active: Option<ActiveCamera>,
+    closed_runs: Vec<record_core::CameraArtifact>,
     unavailable_detail: &'static str,
 }
 
@@ -66,12 +70,79 @@ struct ActiveCamera {
 }
 
 impl CameraRuntime {
+    pub(crate) fn set_pause_gate(&mut self, gate: crate::PauseGate) -> Result<()> {
+        if self.active.is_some() {
+            return Err(invalid_runtime("set the camera pause gate before Start"));
+        }
+        self.adapter
+            .as_mut()
+            .ok_or_else(|| invalid_runtime("camera backend is unavailable"))?
+            .set_pause_gate(gate)
+    }
+
+    pub(crate) fn request_pause_boundary(
+        &mut self,
+        capture_id: &str,
+        boundary: &crate::StreamBoundary,
+        at: std::time::Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        let active = self.active.as_mut().ok_or_else(|| {
+            invalid_runtime("camera pause arrived without an active camera session")
+        })?;
+        ensure_capture_owner(&active.request, capture_id)?;
+        active
+            .session
+            .backend
+            .as_mut()
+            .expect("live camera backend")
+            .request_pause_boundary(boundary, at)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn capture_failure(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<crate::private_camera_owner::CameraFailure> {
+        self.active
+            .as_mut()?
+            .session
+            .backend
+            .as_mut()?
+            .capture_failure(now)
+    }
+
+    pub(crate) fn prepare_end_at_cut(&self, capture_id: &str) -> Result<()> {
+        if let Some(active) = self.active.as_ref() {
+            return ensure_capture_owner(&active.request, capture_id);
+        }
+        if !self.closed_runs.is_empty()
+            && self
+                .closed_runs
+                .iter()
+                .all(|run| run.capture_id == capture_id)
+        {
+            return Ok(());
+        }
+        Err(invalid_runtime(
+            "camera end arrived without an owned camera run",
+        ))
+    }
+
+    pub(crate) fn active_device_id(&self, capture_id: &str) -> Result<&str> {
+        let active = self.active.as_ref().ok_or_else(|| {
+            invalid_runtime("camera selection arrived without an active camera session")
+        })?;
+        ensure_capture_owner(&active.request, capture_id)?;
+        Ok(&active.request.device_id)
+    }
+
     /// Construct the safe production default. It deliberately does not inspect
     /// devices or permission state: no platform adapter has been admitted yet.
     pub(crate) fn unavailable_for_build() -> Self {
         Self {
             adapter: None,
             active: None,
+            closed_runs: Vec::new(),
             unavailable_detail: native_camera_blocker(),
         }
     }
@@ -83,6 +154,7 @@ impl CameraRuntime {
         Self {
             adapter: Some(adapter),
             active: None,
+            closed_runs: Vec::new(),
             unavailable_detail: native_camera_blocker(),
         }
     }
@@ -168,6 +240,55 @@ impl CameraRuntime {
         }
     }
 
+    /// An explicit replacement on a closed Pause cut. The old native writer is
+    /// sealed exactly once and its files remain owned by this take even if the
+    /// selected new device refuses Start. A later explicit Resume can choose
+    /// another device; no retry or fallback happens here.
+    pub(crate) fn switch_camera_at_cut(
+        &mut self,
+        intent: CameraUseIntent,
+        screen_clock: &CaptureClock,
+        screen_stop: &AtomicBool,
+    ) -> Result<CameraUseOutcome> {
+        if let Some(active) = self.active.as_ref() {
+            ensure_capture_owner(&active.request, &intent.request().capture_id)?;
+            let readiness = active
+                .session
+                .backend
+                .as_ref()
+                .expect("live camera backend")
+                .replacement_readiness(intent.request());
+            if !allows_explicit_start(&readiness, intent.request()) {
+                return Ok(CameraUseOutcome::Refused(readiness));
+            }
+        }
+        if self.active.is_some() {
+            let capture_id = intent.request().capture_id.clone();
+            let (mut closed, final_run) =
+                self.stop_with_completed_runs(&capture_id, CameraTerminalState::Complete)?;
+            if let CameraStopResult::Sealed(evidence) = final_run {
+                closed.push(evidence.artifact().clone());
+            }
+            self.closed_runs.append(&mut closed);
+        }
+        let index = u32::try_from(self.closed_runs.len())
+            .map_err(|_| invalid_runtime("camera run count overflow"))?;
+        if index >= 16 {
+            return Err(invalid_runtime(
+                "camera recording has reached its 16-run limit",
+            ));
+        }
+        let adapter = self
+            .adapter
+            .as_mut()
+            .ok_or_else(|| invalid_runtime("camera backend is unavailable"))?;
+        adapter.set_run_offset(index)?;
+        if let Some(gate) = screen_clock.pause_gate() {
+            adapter.set_pause_gate(gate.clone())?;
+        }
+        self.use_camera(intent, screen_clock, screen_stop)
+    }
+
     /// Record an actual delivered frame interval under the same screen owner.
     /// Browser, setup, or permission timestamps never enter the CameraArtifact
     /// clock, and a sample start never substitutes for its end boundary.
@@ -181,36 +302,6 @@ impl CameraRuntime {
         })?;
         ensure_capture_owner(&active.request, capture_id)?;
         active.session.observe_frame(observation)
-    }
-
-    /// The shared screen Stop owner must pass the exact capture id. It receives
-    /// one sealed independent artifact, or NoMedia, and the adapter is returned
-    /// to the registry for a later explicit request. A failed Stop is terminal
-    /// for this session and is never retried implicitly.
-    pub(crate) fn stop_for_screen_owner(
-        &mut self,
-        capture_id: &str,
-        terminal_state: CameraTerminalState,
-    ) -> Result<CameraStopResult> {
-        let Some(mut active) = self.active.take() else {
-            return Err(invalid_runtime(
-                "camera Stop arrived without an active camera session",
-            ));
-        };
-        if let Err(error) = ensure_capture_owner(&active.request, capture_id) {
-            self.active = Some(active);
-            return Err(error);
-        }
-        if let Err(error) = active.session.stop(terminal_state) {
-            self.adapter = Some(active.session.into_backend());
-            return Err(error);
-        }
-        let (adapter, evidence) = active.session.finish();
-        self.adapter = Some(adapter);
-        match evidence? {
-            None => Ok(CameraStopResult::NoMedia),
-            Some(evidence) => Ok(CameraStopResult::Sealed(evidence)),
-        }
     }
 }
 

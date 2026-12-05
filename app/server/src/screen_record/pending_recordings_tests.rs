@@ -369,7 +369,10 @@ fn pending_lists_readable_and_unreadable_unsealed_camera_files() {
     let item_bad = listed(&id_bad).expect("pending note with unreadable camera must be listed");
     assert_eq!(item_bad["can_recover"], json!(false));
     let msg = item_bad["message"].as_str().unwrap();
-    assert!(msg.contains("camera_bad.mp4"), "{msg}");
-    assert!(msg.contains(&bad_path.display().to_string()), "{msg}");
+    assert!(
+        msg.contains(super::super::recover_camera::UNREADABLE_CAMERA),
+        "{msg}"
+    );
+    assert!(!msg.contains("camera_bad.mp4"), "{msg}");
     remove(&id_bad);
 }

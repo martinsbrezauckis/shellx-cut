@@ -5,24 +5,31 @@
     {
       "name": "screen_record.pause",
       "domain": "screen_record",
-      "description": "Request an explicit pause of a live macOS pause-safe recording. It does not return success when the command is merely sent: success follows only after the native owner seals the exact screen plus optional microphone/system-audio run and appends the durable Pause transition. There is no toggle verb. Requires the capture_id returned by an opt-in screen_record.start{pause:{mode:'enabled'}} in this cutd process. Linux and Windows refuse with code not_found.",
+      "description": "Pause the exact live recording on Windows, macOS, and Linux. One command pauses the screen and every selected sound, camera, and input stream at the same instant, including a camera kept on its own track or drawn into the picture. The camera stays switched on while paused, but nothing it sees is kept. Success follows only after each selected stream acknowledges the pause boundary; a missing camera acknowledgement refuses instead of claiming the take is paused. A rehearsal cannot be paused. With no recording, return not_found with cause 'Pause works while a recording is running. Start one first.' and suggested_action 'Call screen_record.start, then pause.' There is no toggle verb or start-time opt-in.",
       "args": {
         "type": "object",
-        "required": ["capture_id"],
+        "required": [
+          "capture_id"
+        ],
         "additionalProperties": false,
         "properties": {
           "capture_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "The exact live pause-safe capture id returned by screen_record.start."
+            "description": "The exact live recording id returned by screen_record.start."
           }
         }
       },
-      "result": "{capture_id, action:\"pause\", saved:true, state:\"paused\", logical_media_time_ms} — saved:true means the native run and versioned session-journal Pause transition are durable. A timeout or refusal never changes the caller-visible state.",
+      "result": "{capture_id, action:\"pause\", state:\"paused\", logical_media_time_ms, selected_streams:[screen_video,microphone_audio,system_audio,camera_video,input_events], awaiting_streams:[], generation:u64} — selected_streams contains only streams actually selected for the take. An empty awaiting_streams list means every selected stream acknowledged the pause boundary; it does not assert final media durability. A missing CameraVideo or InputEvents acknowledgement refuses without a false success. With no recording, not_found has cause 'Pause works while a recording is running. Start one first.' and suggested_action 'Call screen_record.start, then pause.' A second Pause refuses with a plain already-paused reason. A timeout or refusal never claims a completed transition.",
       "behavior": {
         "mutation_class": "external_side_effect",
-        "side_effects": {"filesystem": true, "process": true, "network": false, "ui": false},
+        "side_effects": {
+          "filesystem": true,
+          "process": true,
+          "network": false,
+          "ui": false
+        },
         "dispatch": "screen_record_pause",
         "project_state": "none",
         "idempotency": "none",
@@ -35,26 +42,345 @@
       }
     },
     {
-      "name": "screen_record.resume",
+      "name": "screen_record.configure_paused",
       "domain": "screen_record",
-      "description": "Request an explicit resume of a live macOS pause-safe recording. It does not return success when the command is merely sent: success follows only after native readiness is accepted and the durable Resume transition is appended. There is no toggle verb. Requires the capture_id returned by an opt-in screen_record.start{pause:{mode:'enabled'}} in this cutd process. Linux and Windows refuse with code not_found.",
+      "description": "Stage settings for the next part of the exact paused recording. Select a current display or window identity, a reviewed region, camera device or layout, microphone input, or system sound. A camera must have been selected at Start. Turning it off ends its clip at that cut. Microphone and system sound can turn on or off at a cut, and a microphone can change to an explicitly selected input. An explicit Linux portal choice opens the desktop picker for the requested display or window and stages that exact grant. The recording remains paused until a separate Resume or Stop. Omitted fields keep their current choices. Agent Chat cannot configure paused recording sources.",
       "args": {
         "type": "object",
-        "required": ["capture_id"],
+        "additionalProperties": false,
+        "required": [
+          "capture_id",
+          "settings_revision",
+          "settings"
+        ],
+        "properties": {
+          "capture_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "settings_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Current revision reported by paused recording status or configure_paused. It is separate from the editing project revision."
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [],
+            "properties": {
+              "source": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "monitor_id"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "const": "display"
+                      },
+                      "monitor_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "window"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "const": "window"
+                      },
+                      "window": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "selection_id"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "const": "region"
+                      },
+                      "selection_id": {
+                        "type": "string",
+                        "pattern": "^region_cap_[a-f0-9]{64}$"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "monitor_id",
+                      "geometry_id",
+                      "rect"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "const": "region_exact"
+                      },
+                      "monitor_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      "geometry_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "rect": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "left",
+                          "top",
+                          "width",
+                          "height"
+                        ],
+                        "properties": {
+                          "left": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4294967295,
+                            "multipleOf": 2
+                          },
+                          "top": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4294967295,
+                            "multipleOf": 2
+                          },
+                          "width": {
+                            "type": "integer",
+                            "minimum": 32,
+                            "maximum": 4294967295,
+                            "multipleOf": 2
+                          },
+                          "height": {
+                            "type": "integer",
+                            "minimum": 32,
+                            "maximum": 4294967295,
+                            "multipleOf": 2
+                          }
+                        }
+                      },
+                      "preview_generation": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "preview_lease_nonce": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "portal_kind"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "portal"
+                      },
+                      "portal_kind": {
+                        "enum": [
+                          "display",
+                          "window"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "camera": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "enabled"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "const": false
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "enabled",
+                      "device_id",
+                      "layout"
+                    ],
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      },
+                      "device_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "layout": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "presentation",
+                          "x",
+                          "y",
+                          "size",
+                          "shape"
+                        ],
+                        "properties": {
+                          "presentation": {
+                            "enum": [
+                              "separate",
+                              "baked"
+                            ]
+                          },
+                          "x": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "y": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "size": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1,
+                            "exclusiveMinimum": 0
+                          },
+                          "shape": {
+                            "enum": [
+                              "circle",
+                              "rounded_rect"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "microphone": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "device": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Use a current microphone token from Doctor, or system_default to choose the current system default explicitly. Omitting device preserves the active input, or uses the saved preference when adding microphone sound."
+                  }
+                }
+              },
+              "system_audio": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "result": "{capture_id,state:\"paused\",revision} — this only stages settings. No source restarts and no media is written. A missing or stale revision refuses without changing the draft and identifies the current revision and next choices. A different capture or a take that is not stably paused also refuses with cause and suggested_action.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "screen_record_configure_paused",
+        "project_state": "required",
+        "idempotency": "none",
+        "replayability": "not_applicable",
+        "async_job": "none",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "external",
+        "facets": []
+      }
+    },
+    {
+      "name": "screen_record.resume",
+      "domain": "screen_record",
+      "description": "Resume the exact paused recording on Windows, macOS, and Linux after checking the selected sources. The first new picture starts the next part of the same take, and every stream excludes the wait for that frame. A replacement keeps the original canvas and is centered and scaled to fit. If a source fails, the take stays paused and the refusal names the cause and explicit choices. An unready selection triggers no automatic Resume, fallback, retry or Stop. The camera_only mode requires a selected camera with native continuation viability. It ends the screen and input at the cut. In separate mode the camera clip continues. In baked mode the camera fills the original picture while preserving its aspect ratio. Resume requires the current settings_revision when a settings draft has been staged for this pause. An ordinary Resume with no staged settings may omit it.",
+      "args": {
+        "type": "object",
+        "required": [
+          "capture_id"
+        ],
         "additionalProperties": false,
         "properties": {
           "capture_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "The exact live pause-safe capture id returned by screen_record.start."
+            "description": "The exact paused recording id returned by screen_record.start."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "retry",
+              "camera_only"
+            ],
+            "default": "retry",
+            "description": "Retry using the selected settings, or explicitly end the screen and continue with a camera already available in this take."
+          },
+          "settings_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Current revision from paused recording status or configure_paused, required when this pause has a staged settings draft. This is separate from the editing project revision."
           }
         }
       },
-      "result": "{capture_id, action:\"resume\", saved:true, state:\"recording\", logical_media_time_ms} — saved:true means the versioned session-journal Resume transition is durable. A timeout or refusal never changes the caller-visible state.",
+      "result": "{capture_id, action:\"resume\", state:\"recording\", logical_media_time_ms, selected_streams:[screen_video,microphone_audio,system_audio,camera_video,input_events], awaiting_streams:[], generation:u64} — selected_streams contains only streams actually selected for the take. An empty awaiting_streams list means the selected streams acknowledged readiness and the first new picture on the active source opened the recorded clock; it does not assert that a later native pause_end journal append is durable; InputEvents and CameraVideo are included when selected. With no recording, not_found has cause 'Pause works while a recording is running. Start one first.' and suggested_action 'Call screen_record.start, then pause.' A missing revision with staged settings or a stale supplied revision returns conflict with the current revision and next choices without changing the draft or recording. For a settled source admission or activation failure, the VerbResult envelope is {ok:false,error:{code:\"conflict\",message,cause,suggested_action},result:{capture_id,action:\"resume\",state:\"paused\",generation:u64,resume_refusal:{reason,cause,allowed_choices:[\"retry\",\"camera_only\"?,\"stop\"]}}}. error.message equals resume_refusal.reason and names the actual source failure; error.cause equals resume_refusal.cause, plain bounded text, with no encoded JSON. suggested_action names explicit choices. camera_only appears only when a camera selected at Start is currently natively viable; retry means an explicit attempt after paused settings are fixed or changed; stop is the existing Stop. Escape changes nothing. The same envelope is returned through app, Debug and MCP, and the same resume_refusal object appears in status.pause. A failed probe before the first new frame keeps the original confirmed Pause. If a frame was already admitted, the reply waits for the actual PauseSealed recovery barrier. Status reports a pending transition while native confirmation is outstanding. A timeout or refusal never claims a completed transition.",
       "behavior": {
         "mutation_class": "external_side_effect",
-        "side_effects": {"filesystem": true, "process": true, "network": false, "ui": false},
+        "side_effects": {
+          "filesystem": true,
+          "process": true,
+          "network": false,
+          "ui": false
+        },
         "dispatch": "screen_record_resume",
         "project_state": "none",
         "idempotency": "none",

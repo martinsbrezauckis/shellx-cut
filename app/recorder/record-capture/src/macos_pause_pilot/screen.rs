@@ -122,7 +122,6 @@ fn close_failed_start(stream: &SCStream, output: &ScreenWriter) {
             return;
         }
     }
-    eprintln!("screen capture start failed with unresolved native close state");
 }
 
 impl RequiredMacosPauseScreenOwner {

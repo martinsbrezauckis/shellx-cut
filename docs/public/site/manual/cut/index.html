@@ -19,7 +19,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="../manual.css?v=d2ff58a1ce" />
-    <script src="../manual.js?v=43af148246" defer></script>
+    <script src="../manual.js?v=b42d8345e5" defer></script>
   </head>
   <body class="manual-body">
     <header class="manual-topbar">
@@ -46,7 +46,7 @@
                automated release check.
                Keep it equal to app/desktop/src-tauri/tauri.conf.json `version` AND to the
                visible text on this span whenever the manual is updated for a release. -->
-          <span class="manual-version" data-app-version="0.6.202" data-release-status="published" data-published-version="0.6.202">0.6.202</span>
+          <span class="manual-version" data-app-version="0.6.203" data-release-status="candidate" data-published-version="0.6.202">0.6.203</span>
         </div>
         <input
           class="manual-search"
@@ -166,7 +166,7 @@
           <button class="manual-node" data-feature-id="cut.left.assets">Assets tab</button>
           <button class="manual-node" data-feature-id="cut.left.asset_filters">Asset filters</button>
           <button class="manual-node" data-feature-id="cut.left.asset_needs_action">Assets: needs action</button>
-          <button class="manual-node" data-feature-id="cut.left.media_health">Media Health and recover missing media</button>
+          <button class="manual-node" data-feature-id="cut.left.media_health">Media Health and resolve changed or missing media</button>
           <button class="manual-node" data-feature-id="cut.left.proxies">Proxy imports</button>
           <button class="manual-node" data-feature-id="cut.left.import">Import media</button>
           <button class="manual-node" data-feature-id="cut.left.add_at_playhead">Add at playhead</button>
@@ -179,7 +179,7 @@
           <button class="manual-node" data-feature-id="cut.left.find">Find tab</button>
           <button class="manual-node" data-feature-id="cut.left.find.media">Find: media</button>
           <button class="manual-node" data-feature-id="cut.left.find.moment">Find: moment</button>
-          <button class="manual-node" data-feature-id="cut.left.sequence_index">Find: Sequence Index</button>
+          <button class="manual-node" data-feature-id="cut.left.sequence_index">Find: In timeline</button>
 
           <div class="manual-tree-subgroup">Preview monitor</div>
           <button class="manual-node" data-feature-id="cut.preview.monitor">Video preview</button>
@@ -230,6 +230,7 @@
           <button class="manual-node" data-feature-id="cut.context.projects">Projects: recent-project menu</button>
           <button class="manual-node" data-feature-id="cut.context.preview">Preview: More actions</button>
           <button class="manual-node" data-feature-id="cut.context.timeline_clip">Timeline: clip menu</button>
+          <button class="manual-node" data-feature-id="cut.context.timeline_clip.duplicate">Duplicate a clip</button>
           <button class="manual-node" data-feature-id="cut.context.timeline_surface">Timeline: empty lane and gap menu</button>
           <button class="manual-node" data-feature-id="cut.context.timeline_track">Timeline: track menu</button>
           <button class="manual-node" data-feature-id="cut.context.timeline_marker">Timeline: marker menu</button>
@@ -254,6 +255,7 @@
         <details class="manual-folder" open>
           <summary>Recording Studio</summary>
           <button class="manual-node" data-feature-id="cut.record.studio">Source preview and settings</button>
+          <button class="manual-node" data-feature-id="cut.record.screen_permission">Allow screen recording on Mac</button>
           <button class="manual-node" data-feature-id="cut.record.scenes">Camera layout</button>
           <button class="manual-node" data-feature-id="cut.record.scene_timer">On-video timer</button>
           <button class="manual-node" data-feature-id="cut.record.pause_resume">Pause and resume</button>
@@ -296,6 +298,9 @@
           <button class="manual-node" data-feature-id="cut.api.mcp">MCP server</button>
           <button class="manual-node" data-feature-id="cut.api.motion_jobs">Motion render status</button>
           <button class="manual-node" data-feature-id="cut.api.catalog">Verb catalog</button>
+          <button class="manual-node" data-feature-id="cut.api.configure_paused">Change sources while paused</button>
+          <button class="manual-node" data-feature-id="cut.api.focus_window">Bring Cut to the front</button>
+          <button class="manual-node" data-feature-id="cut.api.point_at_control">Show where a control is</button>
         </details>
       </aside>
 
@@ -321,15 +326,15 @@
           <h2>Click a feature to see where it lives.</h2>
           <div class="manual-surface" data-manual-surface="editor" aria-label="ShellX Cut interface map">
             <img
-              src="../assets/cut/cut-main-editor-current.png?v=528bdaa5-editor"
+              src="../assets/cut/cut-main-editor-current.png?v=97746999e7"
               width="1920" height="1029"
-              alt="ShellX Cut v0.6.118 editing Autumn weekend, with travel footage in Assets, a composed title frame, analysis ready, selected timeline clip and Edit history"
+              alt="ShellX Cut editing a sample with Assets, composed preview, a selected timeline clip, Properties, and Edit history"
             />
             <div class="manual-highlight" data-manual-highlight="editor" data-label="Assets" aria-hidden="true"></div>
             <div class="manual-popover" data-manual-popover hidden></div>
           </div>
 
-          <p class="manual-note">Captured in the installed v0.6.118 Linux app with the Autumn weekend demo project. Composed preview is on, and the remembered export folder is shown as Exports. Conditional menus and horizontally scrolling timeline tools are highlighted at their destination areas.</p>
+          <p class="manual-note">The Editor shows the Product walkthrough sample with its clip selected. Tools are pinned beside Edit history. For items inside a menu or available only in the desktop app, the outline marks the area where the control is found.</p>
           <article class="manual-detail" aria-live="polite">
             <p class="manual-eyebrow">Selected item</p>
             <h3 data-detail-title>Assets tab</h3>
@@ -338,6 +343,7 @@
               filter by type or action needed, and add clips to the base
               timeline at the playhead.
             </p>
+            <p class="manual-note" data-detail-ui-guide hidden><a href="#show-where-control-is">See how an agent points at a control</a></p>
             <div class="detail-meta">
               <div>
                 <span>Where</span>
@@ -360,13 +366,13 @@
           <h2>Record with F9, keep the original, then edit.</h2>
           <div class="manual-surface" data-manual-surface="recording" aria-label="ShellX Cut Recording Studio surface">
             <img
-              src="../assets/cut/cut-recording-studio-current.png?v=bda99423-record"
+              src="../assets/cut/cut-recording-studio-current.png?v=88bda4a596"
               width="1920" height="1029"
-              alt="ShellX Cut v0.6.118 Record workspace on Linux: screen and sound on the left, source preview off in the center, camera unavailable on the right, and Start recording at the bottom"
+              alt="ShellX Cut Record before choosing a screen, with preview off, recording settings, and Start recording"
             />
             <div class="manual-highlight" data-manual-highlight="recording" data-label="Recording Studio" aria-hidden="true" hidden></div>
           </div>
-          <p class="manual-note">Captured in v0.6.118 on Linux before choosing a screen. This machine has no microphone or camera attached; source preview is off. The Start, length &amp; pause tab is visible on the right.</p>
+          <p class="manual-note">Record is shown before a screen is chosen. Preview is off, and the Camera tab explains that a camera is needed. The Start, length &amp; pause tab sits below Background and Video timer.</p>
           <p>Set up your take here, or <a href="#polished-example">see a finished Polished clip</a>.</p>
           <div class="manual-grid">
             <article class="manual-card">
@@ -436,8 +442,8 @@
           <h2>Follow the click, then keep editing.</h2>
           <p>A frame from a real Cut Polished recording shows the blue click highlight and closer framing. The original MP4 is saved separately; the polished clip is ready on your timeline for trimming, captions and export.</p>
           <div class="manual-surface" aria-label="Polished recording example">
-            <img src="../assets/cut/cut-polished-v06115.webp" loading="lazy" width="1920" height="1080"
-              alt="A real ShellX Cut Polished recording with a blue cursor click highlight and automatic zoom" />
+            <img src="../assets/cut/cut-polished-v06115.webp?v=593eddc3b0" loading="lazy" width="1920" height="1080"
+              alt="The ShellX Cut preview controls zoomed in after a click, with a blue ring around Play" />
           </div>
         </section>
 
@@ -499,8 +505,8 @@
           <h2>Ask for an edit in the open project.</h2>
           <p>Choose your installed CLI agent in Chat, attach project assets or a timeline target, and describe the change. Leave Model empty to use the CLI's configured default. After a turn, inspect Preview and Compare edits before continuing; Step back is available while the change can safely be reverted.</p>
           <div class="manual-surface" aria-label="Agent Chat in the editor">
-            <img src="../assets/cut/cut-agent-chat-v06115.webp?v=06118-round2" loading="lazy" width="1920" height="1029"
-              alt="ShellX Cut v0.6.118 Chat beside the selected kayak clip in Autumn weekend, with analysis ready and real Edit history; the local CLI agent needs login" />
+            <img src="../assets/cut/cut-agent-chat-v06115.webp?v=f3632aa695" loading="lazy" width="1920" height="1029"
+              alt="ShellX Cut Agent Chat beside a selected sample clip, with prompt suggestions and Edit history" />
           </div>
         </section>
 
@@ -533,8 +539,8 @@
               <p>Choose <strong>Repurpose</strong>, <strong>Shorts</strong> or <strong>From script</strong> in Assemble, review the proposed source ranges, then choose <strong>Add reviewed plan to timeline</strong>. The result stays editable and is added as one Undo action. Shorts applies its reviewed crop and transcript captions only when the project's aspect matches. If the timeline or transcript changes, make a fresh plan before applying it.</p>
             </article>
             <article class="manual-card">
-              <h3>Sequence Index</h3>
-              <p>Open Find and choose Sequence Index to search clips and markers across every sequence. Filter by kind, track, offline media, gaps, effects, or hidden, locked, and muted tracks; compact badges expose the matching state. Open a row to switch and seek, or copy the currently shown path-light rows as spreadsheet-safe CSV for quality-check handoff.</p>
+              <h3>Find in the timeline</h3>
+              <p>Open Find and choose <strong>In timeline</strong> to search clips and markers across every sequence. Filter by kind, track, offline media, gaps, effects, or hidden, locked, and muted tracks; compact badges expose the matching state. Open a row to switch and seek, or copy the currently shown path-light rows as spreadsheet-safe CSV for quality-check handoff.</p>
             </article>
             <article class="manual-card">
               <h3>Generated media lifecycle</h3>
@@ -572,8 +578,8 @@
             </p>
           </div>
           <div class="manual-surface" aria-label="Agent control settings">
-            <img src="../assets/cut/cut-agent-control-v06115.webp?v=06118" loading="lazy" width="1040" height="975"
-              alt="ShellX Cut v0.6.118 Agent control settings with Debug API connected locally, MCP proxy ready to test, and the current Settings categories" />
+            <img src="../assets/cut/cut-agent-control-v06115.webp?v=b8c174aaea" loading="lazy" width="1040" height="975"
+              alt="ShellX Cut Agent control settings with the local Debug API, MCP proxy controls, and the settings categories" />
           </div>
           <p>Open <strong>Settings → Agent control</strong> to inspect the local connection, copy the MCP configuration and test that a client reaches the running editor.</p>
           <table class="manual-api-table">
@@ -608,7 +614,7 @@
               <tr>
                 <td>Frame inspection</td>
                 <td><code>GET /api/frame?at_ms=[&amp;h=][&amp;compose=1]</code></td>
-                <td>Inspect a bounded composed/scrub timeline frame at a specific time (default h=540, maximum 2160; use export.frame for a full-resolution still).</td>
+                <td>Inspect a bounded timeline frame at a specific time. The requested height defaults to 540 pixels and may not exceed 2160. A composed frame never grows past the project height. Fast scrub frames can scale to the requested height within the preview limits. Use <code>export.frame</code> for a full-resolution still.</td>
               </tr>
               <tr>
                 <td>Installed agent docs</td>
@@ -627,6 +633,17 @@
               </tr>
             </tbody>
           </table>
+          <div class="manual-callout" id="show-where-control-is">
+            <h3>Show where a control is</h3>
+            <p>A connected agent can point at any control in this window. For individual controls it reads <code>ui.state</code>, chooses a label from <code>highlight_targets.items</code>, and gives that item’s <code>selector</code> to <code>ui.highlight</code>. After changing views, it reads the list again. <code>ui.open {panel:"export-menu"}</code> reveals Export choices.</p>
+            <p>A connected agent can open a panel and point at a control in your Cut window. In the desktop app, it can first bring a covered window forward with <code>ui.focus_window</code>. The outline closes with Escape.</p>
+            <pre><code>ui.open {"panel":"assets"}
+  result.selector = [data-cut-left-tab="assets"][aria-selected="true"]
+ui.highlight {"selector":"[data-cut-left-tab=\"assets\"][aria-selected=\"true\"]","label":"Assets","duration_ms":8000}
+  result.applied = true
+ui.highlight {"clear":true}</code></pre>
+            <p>If Assets is already open, <code>ui.open</code> returns its selector with an already-open response; the agent can use that selector. <code>ui.select</code> selects timeline clips by clip ID and does not point at a control.</p>
+          </div>
           <div class="manual-callout">
             <h3>Local-only security boundary</h3>
             <p>

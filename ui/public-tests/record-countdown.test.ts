@@ -45,7 +45,7 @@ assert.match(session, /event\.key === 'Escape' && countdownRef\.current !== null
 assert.match(session, /if \(countdownRef\.current !== null\)[\s\S]*cancelCountdown\(\)[\s\S]*toggleGateRef\.current\.claim/, 'F9 cancels a pending countdown through the shared transport')
 assert.match(overlay, /onToggle\(\)/, 'overlay F9 uses the same stamped transport path as global and document F9')
 assert.match(session, /if \(busyRef\.current \|\| captureRef\.current \|\| unknownStartRef\.current\) return/, 'a synchronous in-flight guard rejects duplicate Start')
-assert.match(session, /countdownGuardRef\.current\.handoff\(generation,[\s\S]*void start\(draft\)/, 'only the current countdown can hand off once')
+assert.match(session, /countdownGuardRef\.current\.handoff\(generation,[\s\S]*void start\(selected\)/, 'only the current countdown can hand off once')
 assert.match(session, /validateRecordingPreset\(preset, doctor\.result\)/, 'zero rechecks current source and device admission before native Start')
 assert.match(session, /sameProjectIdentity\(initialProjectIdentity, projectRef\.current\?\.project_identity\)/, 'zero rejects a project change during admission')
 assert.match(panel, /notReady: startAllowed === false/, 'the visible Start retains its source-admission guard')

@@ -1,9 +1,6 @@
 //! Bounded ownership for external workers started by a managed job.
-//!
-//! `tokio::process::Child::kill` only addresses the direct process.  This
-//! module owns the entire worker lifetime: it caps diagnostic pipes, observes
-//! the job cancellation reason and a caller-owned operation deadline, stops a
-//! process tree, then waits for the direct child before returning.
+//! Manages the process tree, bounds diagnostics, and waits for the worker
+//! after cancellation or a caller-owned deadline.
 
 use super::{
     begin_current_process_worker, current_job_cancellation, JobCancellation, JobCancellationReason,
@@ -25,6 +22,11 @@ const PROCESS_POLL: Duration = Duration::from_millis(20);
 const GRACEFUL_STOP: Duration = Duration::from_millis(250);
 const OUTPUT_CAP_BYTES: usize = 512 * 1024;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CHILD_OUTPUT_READ_FAILURE: &'static str;
+}
+
 /// Why an owned process was stopped before it could exit normally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProcessTermination {
@@ -37,6 +39,7 @@ pub(crate) enum ProcessTermination {
 pub(crate) struct ManagedProcessError {
     termination: Option<ProcessTermination>,
     io_kind: Option<io::ErrorKind>,
+    native_code: Option<i32>,
     detail: String,
 }
 
@@ -45,6 +48,7 @@ impl ManagedProcessError {
         Self {
             termination: None,
             io_kind: Some(error.kind()),
+            native_code: error.raw_os_error(),
             detail: format!("{context}: {error}"),
         }
     }
@@ -59,6 +63,7 @@ impl ManagedProcessError {
         Self {
             termination: Some(termination),
             io_kind: None,
+            native_code: None,
             detail,
         }
     }
@@ -69,6 +74,10 @@ impl ManagedProcessError {
 
     pub(crate) fn io_kind(&self) -> Option<io::ErrorKind> {
         self.io_kind
+    }
+
+    pub(crate) fn native_code(&self) -> Option<i32> {
+        self.native_code
     }
 
     fn with_cleanup(mut self, cleanup: impl fmt::Display) -> Self {
@@ -86,9 +95,7 @@ impl fmt::Display for ManagedProcessError {
 
 impl std::error::Error for ManagedProcessError {}
 
-/// One deadline shared across every child in an operation, plus the job's
-/// cooperative cancellation signal.  Create once and pass it to every stage
-/// of a multi-process operation; do not reset the timeout for each child.
+/// One deadline and cancellation signal shared by every stage of a job.
 #[derive(Clone)]
 pub(crate) struct ProcessControl {
     deadline: tokio::time::Instant,
@@ -166,8 +173,7 @@ pub(crate) async fn run_owned(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Drop is not a substitute for ownership.  We explicitly stop and
-        // wait below, including descendants.
+        // Explicitly stop descendants and wait for the direct child below.
         .kill_on_drop(false);
     let mut child = spawn_retrying_busy(command)
         .await
@@ -184,7 +190,19 @@ pub(crate) async fn run_owned(
     };
     let stdout = child.stdout.take().expect("owned stdout is piped");
     let stderr = child.stderr.take().expect("owned stderr is piped");
-    let mut stdout_reader = tokio::spawn(read_capped(stdout, control.output_cap_bytes));
+    let output_cap = control.output_cap_bytes;
+    // The test fault applies to the turn with a prompt, after its readiness probe.
+    #[cfg(test)]
+    let read_failure =
+        stdin.and_then(|_| TEST_CHILD_OUTPUT_READ_FAILURE.try_with(|text| *text).ok());
+    let mut stdout_reader = tokio::spawn(async move {
+        let output = read_capped(stdout, output_cap).await?;
+        #[cfg(test)]
+        if let Some(text) = read_failure {
+            return Err(io::Error::other(text));
+        }
+        Ok(output)
+    });
     let mut stderr_reader = tokio::spawn(read_capped(stderr, control.output_cap_bytes));
 
     if let Some(input) = stdin {

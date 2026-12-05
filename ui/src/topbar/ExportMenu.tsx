@@ -84,7 +84,7 @@ export function ExportMenu(p: ExportMenuProps) {
       </div>
       <div className="tb-menu-dest" data-cut-export-dest>
         <span className="tb-menu-dest-label" data-cut-output-dir={p.outputDir ?? ''}>
-          Default export folder: <Hint as="b" tip={outputFolderTitle(p.outputFolder)} data-cut-output-usable={p.outputFolder ? String(p.outputFolder.usable) : ''}>{p.outputDir ? outputFolderLabel(p.outputFolder ?? { dir: p.outputDir, destination: 'chosen', usable: true, problem: null, suggested_action: null }, folderTail) : 'project exports'}</Hint>
+          Default export folder: <Hint as="b" tip={outputFolderTitle(p.outputFolder)} data-cut-output-usable={p.outputFolder ? String(p.outputFolder.usable) : ''}>{p.outputDir ? outputFolderLabel(p.outputFolder ?? { dir: p.outputDir, resolved_dir: p.outputDir, destination: 'chosen', usable: true, problem: null, suggested_action: null }, folderTail) : 'project exports'}</Hint>
         </span>
         <Availability rule="shell.desktop">
           <Button variant="quiet" size="sm" data-cut-action="export-choose-folder" data-cut-export-choose-folder onClick={p.onChooseFolder}>Choose default export folder…</Button>

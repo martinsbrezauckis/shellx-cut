@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+mod pause_end;
+
 use crate::contract::{
     valid_receipt, CaptureManifest, CaptureStart, Checkpoint, ManifestError, OpenCheckpoint,
     RecoveryReceipt, SCHEMA,
@@ -14,6 +16,8 @@ use crate::manifest::{
     checkpoint_name, io, is_plain_dir, is_plain_regular_file, staging_name, valid_capture_id,
     MANIFEST_FILE,
 };
+use crate::pause::PauseSpans;
+use crate::stitch::plan::MAX_TAKE_MS;
 
 // A recording checkpoint is small and is appended every 15 seconds. Leave
 // room for long sessions while refusing planted project files before parsing.
@@ -25,6 +29,24 @@ pub(crate) enum Entry {
     Start(CaptureStart),
     Open(OpenCheckpoint),
     Checkpoint(Checkpoint),
+    PauseStart {
+        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped_open_sequence: Option<u64>,
+    },
+    PauseEnd {
+        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed_sequence: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed_camera_generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings_cut: Option<crate::SettingsCut>,
+    },
+    DiscardEmptyOpen {
+        sequence: u64,
+        at_ms: u64,
+    },
     Receipt(RecoveryReceipt),
 }
 
@@ -123,6 +145,8 @@ pub(crate) fn repair_torn(
 struct ParseState {
     start: Option<CaptureStart>,
     checkpoints: Vec<Checkpoint>,
+    pauses: PauseSpans,
+    settings_cuts: Vec<crate::SettingsCut>,
     receipt: Option<RecoveryReceipt>,
     openings: Vec<OpenCheckpoint>,
     torn_tail: Option<Vec<u8>>,
@@ -154,11 +178,32 @@ impl ParseState {
                         "stale or duplicate open checkpoint".into(),
                     ));
                 }
+                if !self.pauses.is_empty()
+                    && (self.pauses.open_start_ms().is_some()
+                        || open.start_ms > MAX_TAKE_MS
+                        || self
+                            .pauses
+                            .last_end_ms()
+                            .is_some_and(|end| open.start_ms < end))
+                {
+                    return Err(ManifestError::Corrupt(
+                        "open checkpoint conflicts with pause state or bounds".into(),
+                    ));
+                }
                 self.openings.push(open);
             }
             Entry::Checkpoint(checkpoint) => {
                 if self.start.is_none()
                     || self.receipt.is_some()
+                    || (!self.pauses.is_empty()
+                        && (self.pauses.open_start_ms().is_some()
+                            || checkpoint.facts.start_ms > MAX_TAKE_MS
+                            || checkpoint.facts.end_ms > MAX_TAKE_MS
+                            || checkpoint.facts.event_offset_ms > MAX_TAKE_MS
+                            || self
+                                .pauses
+                                .last_end_ms()
+                                .is_some_and(|end| checkpoint.facts.start_ms < end)))
                     || checkpoint.sequence != self.checkpoints.len() as u64
                     || checkpoint.file != checkpoint_name(checkpoint.sequence)
                     || checkpoint.held_last_frame_ms.is_some_and(|held_ms| {
@@ -184,10 +229,94 @@ impl ParseState {
                     .retain(|open| open.sequence != checkpoint.sequence);
                 self.checkpoints.push(checkpoint);
             }
+            Entry::PauseStart {
+                at_ms,
+                dropped_open_sequence,
+            } => {
+                if self.start.is_none() {
+                    return Err(ManifestError::Corrupt("pause start without start".into()));
+                }
+                if self.receipt.is_some() {
+                    return Err(ManifestError::Corrupt("pause entry after receipt".into()));
+                }
+                match dropped_open_sequence {
+                    None => {
+                        if !self.openings.is_empty() {
+                            return Err(ManifestError::Corrupt(
+                                "cannot pause while a checkpoint is open".into(),
+                            ));
+                        }
+                    }
+                    Some(seq) => {
+                        if self.openings.len() != 1 || self.openings[0].sequence != seq {
+                            return Err(ManifestError::Corrupt(
+                                "pause start dropped sequence does not match open checkpoint"
+                                    .into(),
+                            ));
+                        }
+                        if at_ms < self.openings[0].start_ms {
+                            return Err(ManifestError::Corrupt(
+                                "pause start precedes open checkpoint start".into(),
+                            ));
+                        }
+                    }
+                }
+                let last_end = self
+                    .checkpoints
+                    .last()
+                    .map_or(0, |checkpoint| checkpoint.facts.end_ms);
+                self.pauses
+                    .push_open(at_ms, last_end)
+                    .map_err(|error| ManifestError::Corrupt(error.to_string()))?;
+                if dropped_open_sequence.is_some() {
+                    self.openings.clear();
+                }
+            }
+            Entry::PauseEnd {
+                at_ms,
+                resumed_sequence,
+                resumed_camera_generation,
+                settings_cut,
+            } => self.apply_pause_end(
+                at_ms,
+                resumed_sequence,
+                resumed_camera_generation,
+                settings_cut,
+            )?,
+            Entry::DiscardEmptyOpen { sequence, at_ms } => {
+                let Some(last) = self.checkpoints.last() else {
+                    return Err(ManifestError::Corrupt(
+                        "empty discard has no verified prefix".into(),
+                    ));
+                };
+                let [open] = self.openings.as_slice() else {
+                    return Err(ManifestError::Corrupt(
+                        "empty discard has no single open checkpoint".into(),
+                    ));
+                };
+                if self.receipt.is_some()
+                    || self.pauses.open_start_ms().is_some()
+                    || open.sequence != sequence
+                    || sequence != self.checkpoints.len() as u64
+                    || at_ms != open.start_ms
+                    || at_ms > MAX_TAKE_MS
+                    || at_ms < last.facts.end_ms
+                {
+                    return Err(ManifestError::Corrupt(
+                        "invalid empty-open discard fact".into(),
+                    ));
+                }
+                self.openings.clear();
+            }
             Entry::Receipt(receipt)
                 if self.start.is_some()
                     && self.receipt.is_none()
-                    && valid_receipt(&receipt, &self.checkpoints, !self.openings.is_empty()) =>
+                    && valid_receipt(
+                        &receipt,
+                        &self.checkpoints,
+                        !self.openings.is_empty(),
+                        &self.pauses,
+                    ) =>
             {
                 self.receipt = Some(receipt)
             }
@@ -208,6 +337,8 @@ impl ParseState {
             start,
             checkpoints: self.checkpoints,
             receipt: self.receipt,
+            pauses: self.pauses,
+            settings_cuts: self.settings_cuts,
             openings: self.openings,
             torn_tail: self.torn_tail.is_some(),
             valid_prefix,

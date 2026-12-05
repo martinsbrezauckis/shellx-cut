@@ -110,12 +110,12 @@ pub(crate) async fn start(args: Value) -> Result<VerbResult, CutError> {
                 let _ = sender.send(result);
             }
         });
-    if let Err(error) = worker {
+    if worker.is_err() {
         owner::abandon_take(&handle);
         return Err(CutError::new(
             error_codes::IO,
             "could not start the rehearsal",
-            error.to_string(),
+            "The rehearsal could not start.",
         )
         .with_suggested_action("Try the rehearsal again; if it still fails, restart ShellX Cut."));
     }
@@ -212,6 +212,7 @@ fn capture_once(
         microphone_level: None,
         system_audio: false,
         capture_keys: false,
+        omit_macos_pointer_events: true,
         out_dir: out_dir.to_string_lossy().into_owned(),
         checkpoint: None,
         clock: None,
@@ -227,11 +228,11 @@ fn capture_once(
         .map(|output| output.source_video);
     let terminal = control.terminalize();
     drop(reservation);
-    terminal.map_err(|error| {
+    terminal.map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not finish the rehearsal",
-            error.to_string(),
+            "The rehearsal could not be saved.",
         )
         .with_suggested_action("Restart ShellX Cut, then try the rehearsal again.")
     })?;

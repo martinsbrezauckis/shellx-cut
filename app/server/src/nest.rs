@@ -118,6 +118,18 @@ fn nest_cache_tag(sub: &Project, edl: &Edl) -> String {
         .filter_map(|s| s.asset.as_deref())
         .filter_map(|id| sub.assets.get(id).map(|a| (id, a.hash.as_str())))
         .collect();
+    for segment in &edl.segments {
+        if let Some(cut_core::ClipMatte {
+            mode: cut_core::MatteMode::Replace,
+            bg: Some(cut_core::MatteBg::Asset { asset }),
+            ..
+        }) = segment.matte.as_ref()
+        {
+            if let Some(background) = sub.assets.get(asset) {
+                refd.push((asset, background.hash.as_str()));
+            }
+        }
+    }
     refd.sort_unstable();
     refd.dedup();
     for (id, hash) in refd {
@@ -128,6 +140,14 @@ fn nest_cache_tag(sub: &Project, edl: &Edl) -> String {
     }
     h.update(serde_json::to_vec(edl).unwrap_or_default());
     format!("{:x}", h.finalize())
+}
+
+/// Recompute the key for a flattened synthetic nest asset from the pinned
+/// project's source records and the nest's actual edit graph.
+pub(crate) fn expected_bake_tag(parent: &Project, nest: &Nest) -> String {
+    let sub = sub_project(parent, nest);
+    let edl = edl_from_project(&sub);
+    nest_cache_tag(&sub, &edl)
 }
 
 /// Ensure the nest's baked mp4 exists, rendering it on a cache miss. Idempotent +
@@ -255,6 +275,7 @@ pub fn bake_and_flatten(project: &Project, project_dir: &Path) -> Result<Project
         flat.assets.insert(
             nest.id.clone(),
             Asset {
+                full_file_digest: None,
                 path: baked_path.clone(),
                 hash: format!("sha256:{}", baked.tag),
                 probe: None,

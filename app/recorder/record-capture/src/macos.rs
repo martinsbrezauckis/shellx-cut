@@ -1,19 +1,4 @@
-//! macos.rs — live screen + input capture on macOS.
-//!
-//! Compiled ONLY for `cfg(target_os = "macos")` + the `capture-macos` feature.
-//! - SCREEN: ScreenCaptureKit sample capture with an independent file writer. Its stream configuration
-//!   respects `CaptureConfig.capture_cursor` for displays; window capture keeps
-//!   the OS cursor because its input geometry cannot support a synthetic cursor.
-//! - INPUT: the shared rdevin hook (see input.rs).
-//!
-//! PERMISSIONS (TCC): the host process needs Screen Recording (for the capture)
-//! and Accessibility (for the input hook) granted in System Settings, else capture
-//! fails / input is silently empty.
-//!
-//! COORDINATES: rdevin reports global desktop points while ScreenCaptureKit records
-//! physical pixels. A validated native surface transform maps them before they are
-//! considered exact; absent/outside geometry is deliberately unavailable.
-
+//! ScreenCaptureKit video and rdevin input; region pixels and input share one native crop.
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,22 +9,20 @@ use record_core::{error_codes, EventTrack, Monitor as RMonitor, RecordError, Res
 use crate::active_capture_preview::{
     ActiveCapturePreview, ControllerExclusionStatus, RecursionStatus,
 };
+use crate::macos_output_probe::probe_dims;
 use crate::macos_region_capture::verified_region_output_size;
+use crate::macos_region_terminal::RegionTerminalNote;
 use crate::macos_screen_writer::{private_stage, NativeSegment, ScreenWriter};
 use crate::macos_system_tap::SystemAudioTap;
 use crate::{
-    checkpoint::Checkpoints, surface_coordinates, Capture, CaptureConfig, CaptureOutput,
-    MonitorInfo, WindowInfo,
+    checkpoint::Checkpoints, Capture, CaptureConfig, CaptureOutput, MonitorInfo, WindowInfo,
 };
 
 // ScreenCaptureKit (the Mac counterpart to windows-capture/WGC). The whole module is
 // cfg(all(target_os="macos", feature="capture-macos")) so the screencapturekit dep is
 // always present here — no per-item cfg needed.
+use screencapturekit::error::{SCError, SCStreamErrorCode};
 use screencapturekit::prelude::*;
-use screencapturekit::{
-    error::{SCError, SCStreamErrorCode},
-    stream::StreamCallbacks,
-};
 
 /// A failed start or early return must not leave an old frame attached to a
 /// live capture reservation. Explicit Stop clears before output finalization.
@@ -174,7 +157,7 @@ fn requested_fps(fps: f64) -> u32 {
 /// callback. Only these typed variants identify the exact selected window as
 /// gone; permission, user Stop, system teardown, encoder, and disk errors are
 /// intentionally not source loss.
-fn selected_window_source_lost(error: &SCError) -> bool {
+pub(super) fn selected_window_source_lost(error: &SCError) -> bool {
     matches!(
         error,
         SCError::WindowNotFound(_)
@@ -199,27 +182,6 @@ pub(super) fn recording_stream_config(
         // initial burst for a static desktop. The checkpoint journal then
         // truthfully rejects the mismatched wall-clock interval on stitch.
         .with_fps(fps)
-}
-
-/// Probe the produced file's dimensions (avfoundation picks the display's native size).
-fn probe_dims(path: &str) -> Option<(u32, u32)> {
-    let mut command = Command::new(ffprobe_bin());
-    command.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "stream=width,height",
-        "-of",
-        "csv=p=0:s=,",
-    ]);
-    cut_media::ffmpeg::push_ffprobe_literal_input(&mut command, std::path::Path::new(path));
-    let out = cut_media::process_start::retry_busy_start(|| command.output()).ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
-    let line = s.lines().next()?.trim();
-    let mut it = line.split(',');
-    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
 }
 
 /// RAII guard that keeps the display awake + powered ON for a screen capture.
@@ -271,7 +233,6 @@ impl Capture for MacCapture {
         let fps = requested_fps(cfg.fps);
 
         let out_dir = cfg.out_dir.trim_end_matches('/').to_string();
-        std::fs::create_dir_all(&out_dir).map_err(|e| cap_err("create output dir", e))?;
         let path = format!("{out_dir}/source.mp4");
 
         // Keep the screen awake + on for the entire capture (held until this fn returns)
@@ -293,7 +254,10 @@ impl Capture for MacCapture {
             stream_config,
             region_output,
             window_clicks,
+            selected_monitor_id,
+            region_mode,
         ) = crate::macos_capture_target::prepare_capture_target(cfg, fps)?;
+        std::fs::create_dir_all(&out_dir).map_err(|e| cap_err("create output dir", e))?;
 
         let preview = cfg.active_preview.clone();
         if let Some(preview) = preview.as_ref() {
@@ -312,42 +276,26 @@ impl Capture for MacCapture {
             .and_then(ActiveCapturePreview::begin_segment);
         let mut preview_clear = PreviewClearGuard(preview.clone());
 
-        let selected_window = cfg.window.is_some();
-        let source_lifecycle = cfg.source_lifecycle.clone();
-        if selected_window {
-            if let Some(lifecycle) = source_lifecycle.as_ref() {
-                lifecycle.arm_initial_selected_source(
-                    "ScreenCaptureKit is watching the exact selected window for disappearance.",
-                );
-            }
-        }
-        let source_stop = stop.clone();
-        let callback_readiness = cfg.readiness.clone();
-        let callback_preview = preview.clone();
-        let callback_window_clicks = window_clicks.clone();
-        let delegate = StreamCallbacks::new().on_error(move |error| {
-            if let Some(window_clicks) = callback_window_clicks.as_ref() {
-                window_clicks.source_closed();
-            }
-            let _source_lost = selected_window
-                && source_lifecycle.as_ref().is_some_and(|lifecycle| {
-                    selected_window_source_lost(&error)
-                        && lifecycle.selected_source_closed(
-                            "The exact selected macOS window disappeared from ScreenCaptureKit.",
-                        )
-                });
-            // SCK error delivery ends this stream regardless of type. Only the
-            // typed exact-window transition above can publish source_lost;
-            // UserStopped, permission, encoder, and other errors remain
-            // ordinary terminal capture events.
-            if let Some(readiness) = callback_readiness.as_ref() {
-                readiness.mark_terminal();
-            }
-            if let Some(preview) = callback_preview.as_ref() {
-                preview.clear_current_generation();
-            }
-            source_stop.store(true, Ordering::Release);
-        });
+        let source = Arc::new(crate::macos_segments::SourceStatus::new());
+        let pause_gate = cfg
+            .clock
+            .as_ref()
+            .and_then(crate::CaptureClock::pause_gate)
+            .cloned();
+        // A later explicit Resume may choose Region even when Start did not.
+        let mut region_terminal = RegionTerminalNote::new(&out_dir);
+        let stream_admission = Arc::new(std::sync::RwLock::new(true));
+        let delegate = crate::macos_segments::stream_callbacks(
+            cfg,
+            &stop,
+            &source,
+            &window_clicks,
+            cfg.region.map(|_| region_terminal.sink()),
+            stream_admission.clone(),
+            cfg.source_lifecycle
+                .as_ref()
+                .map(|lifecycle| lifecycle.current_epoch()),
+        );
         let mut stream = SCStream::new_with_delegate(&filter, &stream_config, delegate);
         let mut checkpoints = Checkpoints::open(cfg.checkpoint.as_ref())?;
         let segment = checkpoints
@@ -364,11 +312,23 @@ impl Capture for MacCapture {
             .as_ref()
             .map(|stage| stage.path())
             .unwrap_or(std::path::Path::new(&path));
-        let writer = ScreenWriter::new(
-            NativeSegment::new(segment_path, requested_w, requested_h, fps)
-                .map_err(|e| cap_err("create screen writer", e))?,
-        );
-        crate::macos_readiness::attach_screen_writer_observer(
+        let native = NativeSegment::new(segment_path, requested_w, requested_h, fps)
+            .map_err(|e| cap_err("create screen writer", e))?;
+        let writer = match pause_gate.clone() {
+            Some(gate) => ScreenWriter::with_pause_gate(native, Some(gate)),
+            None => ScreenWriter::new(native),
+        };
+        writer.set_recording_limit_ms(cfg.duration_ms);
+        let region_mode = region_mode.map(|mode| {
+            crate::macos_region_mode::RegionModeGuard::new(
+                mode,
+                stop.clone(),
+                writer.clone(),
+                region_terminal.sink(),
+            )
+            .with_pause_gate(pause_gate.clone())
+        });
+        crate::macos_readiness::attach_screen_writer_observer_with_clock(
             &mut stream,
             cfg.readiness.clone(),
             preview
@@ -376,51 +336,62 @@ impl Capture for MacCapture {
                 .zip(preview_generation)
                 .map(|(preview, generation)| (preview, generation, Instant::now())),
             window_clicks.clone(),
+            region_mode.clone(),
             writer.clone(),
+            cfg.clock.clone(),
+            source.clone(),
+            stream_admission.clone(),
         )
         .map_err(|error| cap_err("attach ScreenCaptureKit frame observer", error))?;
-        // SCK can synchronously deliver its first pixel-bearing Window sample
-        // during start_capture. Arm that owner before requesting capture and
-        // reuse this actual origin for every later input/audio/checkpoint stamp.
+        // Arm Window input before SCK can synchronously deliver its first sample.
         let window_start = crate::macos_input::arm_window_start(window_clicks.as_ref(), cfg);
+        let input_source_change = crate::macos_input::SourceInputChange::new(cfg.window.is_some());
+        let current = region_mode.as_ref().is_none_or(|m| m.prestart_current());
+        if !current {
+            region_terminal.discard_without_take();
+            return Err(cap_err("start selected area recording", "the selected display changed before ScreenCaptureKit started; choose the area again"));
+        }
         stream
             .start_capture()
-            .map_err(|e| cap_err("start ScreenCaptureKit capture", format!("{e:?}")))?;
+            .map_err(|e| {
+                if cfg.region.is_some() {
+                    RecordError::new(
+                        error_codes::CAPTURE,
+                        "start selected area recording",
+                        format!("{e:?}"),
+                    )
+                    .with_action("allow Screen Recording for ShellX Cut in macOS Privacy settings, then choose the area again")
+                } else {
+                    cap_err("start ScreenCaptureKit capture", format!("{e:?}"))
+                }
+            })?;
         // Display/Region retain their post-acceptance clock policy. Window
         // input does not open until start_capture successfully accepts output.
-        let (start, listener) =
-            crate::macos_input::start(&mut stream, cfg, window_clicks.clone(), window_start)?;
+        let (start, listener) = crate::macos_input::start(
+            &mut stream,
+            cfg,
+            window_clicks.clone(),
+            window_start,
+            &input_source_change,
+        )?;
         writer.set_origin(start);
-        let mic_handle = if cfg.audio {
-            let ready = Arc::new(AtomicBool::new(false));
-            let mic_path = format!("{out_dir}/mic.wav");
-            Some(match cfg.microphone_level.clone() {
-                Some(level) => crate::mic_endpoint::spawn_microphone_capture_with_level(
-                    mic_path,
-                    cfg.microphone_source.clone(),
-                    stop.clone(),
-                    ready,
-                    start,
-                    level,
-                ),
-                None => crate::mic_endpoint::spawn_microphone_capture(
-                    mic_path,
-                    cfg.microphone_source.clone(),
-                    stop.clone(),
-                    ready,
-                    start,
-                ),
-            })
-        } else {
-            None
-        };
+        let mic_ready = Arc::new(AtomicBool::new(false));
+        let mic_handle = cfg.audio.then(|| {
+            crate::macos_segments::spawn_microphone(
+                cfg,
+                &out_dir,
+                stop.clone(),
+                mic_ready.clone(),
+                start,
+                pause_gate.clone(),
+            )
+        });
         // Desktop/system audio runs through the Core Audio process tap (mac_systemaudio.mm),
         // started in parallel with the video. Returns an opaque ctx pointer (null on failure). A
         // failure must NOT take down the running video capture — we just log + carry on mic-only.
         // The pointer is used + freed on THIS thread only (raw, not Send — never moved off-thread).
         let mut sys_tap = if cfg.system_audio {
-            let tap_start_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let tap = SystemAudioTap::start(tap_start_ms);
+            let tap = SystemAudioTap::start_with_pause_gate(start, pause_gate.clone());
             let _ = std::fs::write(
                 format!("{out_dir}/sysaudio.debug"),
                 format!("coreaudio_tap_started={}\n", tap.is_some()),
@@ -430,8 +401,19 @@ impl Capture for MacCapture {
             None
         };
 
+        let system_ready = sys_tap.is_some();
         let done = crate::macos_segments::record(crate::macos_segments::SegmentRun {
             stream: &mut stream,
+            stream_admission,
+            fresh_frame: crate::macos_segments::FreshFrame::new(
+                filter.clone(),
+                stream_config.clone(),
+                writer.clone(),
+                cfg.clock.clone(),
+                source.clone(),
+                region_mode.clone(),
+            ),
+            region_mode,
             writer,
             writer_stage,
             writer_size: (requested_w, requested_h, fps),
@@ -440,6 +422,21 @@ impl Capture for MacCapture {
             start,
             cfg,
             stop: &stop,
+            source: &source,
+            source_owner: &source,
+            region_terminal: region_terminal.sink(),
+            input_source_change: input_source_change.clone(),
+            resume_monitor_id: selected_monitor_id.as_deref(),
+            audio_ready: &|stream| match stream {
+                crate::RecordingStream::MicrophoneAudio => {
+                    mic_ready.load(Ordering::Acquire)
+                        && mic_handle
+                            .as_ref()
+                            .is_some_and(|handle| !handle.is_finished())
+                }
+                crate::RecordingStream::SystemAudio => system_ready,
+                _ => false,
+            },
             sys_tap: &mut sys_tap,
             input: listener,
             out_dir: std::path::Path::new(&out_dir),
@@ -458,37 +455,35 @@ impl Capture for MacCapture {
         );
         let (source_path, verified_media) = if let Some(owner) = checkpoints.as_ref() {
             let (source, media, stitch_notes) =
-                owner.stitch(&ffmpeg_bin(), &ffprobe_bin(), "source.mp4")?;
+                owner.stitch_after_screen_end(&ffmpeg_bin(), &ffprobe_bin())?;
             notes.extend(stitch_notes);
             (source.display().to_string(), Some(media))
         } else {
             (path.clone(), None)
         };
+        if let Some(note) = region_terminal.note() {
+            notes.push(note);
+        }
         crate::capture_notes::publish(std::path::Path::new(&out_dir), &notes);
+        region_terminal.published_with_take();
 
         let (audio, microphone_outcome) = crate::microphone_result::finish(cfg.audio, mic_handle);
-        // `SCStreamConfiguration` pins the requested physical frame dimensions. If
-        // ffprobe is unavailable, use that known negotiated target rather than a
-        // made-up 1920×1080 transform.
-        let observed_dimensions = probe_dims(&source_path);
+        // Region must measure its saved frame. Legacy display/window retain their
+        // configured-size fallback if ffprobe is unavailable.
+        let observed_dimensions = probe_dims(&source_path, &ffprobe_bin());
         let (w, h) = if region_output {
             verified_region_output_size((requested_w, requested_h), observed_dimensions)?
         } else {
             observed_dimensions.unwrap_or((requested_w, requested_h))
         };
-        let (cursor, mut clicks, scrolls, keys) = sealed_input;
-        let coordinates = if cfg.window.is_some() {
-            match window_clicks.as_ref() {
-                Some(owner) => owner.finish(duration_ms, (w, h), &mut clicks),
-                None => surface_coordinates::unavailable_window_rdevin_input(
-                    cursor,
-                    &mut clicks,
-                    scrolls,
-                ),
-            }
-        } else {
-            surface_coordinates::map_rdevin_input(surface, w, h, cursor, &mut clicks, scrolls)
-        };
+        let (coordinates, clicks, keys) = crate::macos_input::map_finished(
+            sealed_input,
+            window_clicks.as_ref(),
+            surface,
+            &input_source_change,
+            (w, h),
+            duration_ms,
+        );
         let events = EventTrack {
             duration_ms,
             screen_w: w,

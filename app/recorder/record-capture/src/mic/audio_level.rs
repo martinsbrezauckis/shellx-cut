@@ -5,7 +5,8 @@
 //! audio device itself. The fixed ring prevents an unattended recording from
 //! accumulating level samples in memory.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const BUCKET_COUNT: usize = 8;
@@ -44,6 +45,8 @@ pub struct AudioLevelSnapshot {
 #[derive(Debug)]
 pub struct RollingAudioLevel {
     state: Mutex<LevelState>,
+    received_packet: AtomicBool,
+    pause_gate: OnceLock<(crate::PauseGate, crate::RecordingStream)>,
 }
 
 impl Default for RollingAudioLevel {
@@ -56,7 +59,51 @@ impl RollingAudioLevel {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(LevelState::default()),
+            received_packet: AtomicBool::new(false),
+            pause_gate: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn bind_pause_gate(&self, gate: &crate::PauseGate, stream: crate::RecordingStream) {
+        let _ = self.pause_gate.set((gate.clone(), stream));
+    }
+
+    fn current_window(&self, state: &mut LevelState) -> bool {
+        let Some((gate, stream)) = self.pause_gate.get() else {
+            return true;
+        };
+        let open = if gate.is_paused() || gate.audio_is_muted(*stream) {
+            None
+        } else {
+            gate.audio_active_since()
+        };
+        if state.opened_at != open || open.is_none() {
+            *state = LevelState {
+                lifecycle: state.lifecycle,
+                opened_at: open,
+                ..LevelState::default()
+            };
+        }
+        open.is_some()
+    }
+
+    /// Discard level history after the take or the device seals.
+    pub fn clear_window(&self) {
+        let mut state = self.lock_state();
+        *state = LevelState {
+            lifecycle: state.lifecycle,
+            ..LevelState::default()
+        };
+    }
+
+    /// Native delivery evidence for the system-audio pause acknowledgement.
+    /// It carries no level or timestamp and is never part of a status snapshot.
+    pub fn has_received_packet(&self) -> bool {
+        self.received_packet.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn note_packet_received(&self) {
+        self.received_packet.store(true, Ordering::Release);
     }
 
     /// Observe signed 16-bit PCM delivered by the stream's existing callback.
@@ -118,7 +165,7 @@ impl RollingAudioLevel {
         }
     }
 
-    pub(super) fn observe_i16_at(&self, samples: &[i16], observed_at: Instant) {
+    pub(crate) fn observe_i16_at(&self, samples: &[i16], observed_at: Instant) {
         self.observe_block(BlockStats::from_i16(samples), observed_at);
     }
 
@@ -130,11 +177,11 @@ impl RollingAudioLevel {
         self.observe_block(BlockStats::from_u16(samples), observed_at);
     }
 
-    pub(super) fn observe_s16le_bytes_at(&self, bytes: &[u8], observed_at: Instant) {
+    pub(crate) fn observe_s16le_bytes_at(&self, bytes: &[u8], observed_at: Instant) {
         self.observe_block(BlockStats::from_s16le_bytes(bytes), observed_at);
     }
 
-    pub(super) fn snapshot_at(&self, observed_at: Instant) -> AudioLevelSnapshot {
+    pub(crate) fn snapshot_at(&self, observed_at: Instant) -> AudioLevelSnapshot {
         self.snapshot_inner(observed_at)
     }
 
@@ -142,20 +189,26 @@ impl RollingAudioLevel {
         if block.samples == 0 {
             return;
         }
+        self.note_packet_received();
         // Metering is diagnostic and must never make a real-time native audio
         // callback wait behind a status snapshot. Dropping one meter update is
         // preferable to delaying the capture stream that owns the samples.
         let Ok(mut state) = self.state.try_lock() else {
             return;
         };
-        if state.lifecycle != AudioLevelLifecycle::Active {
+        if !self.current_window(&mut state)
+            || state.opened_at.is_some_and(|open| observed_at < open)
+            || state.lifecycle != AudioLevelLifecycle::Active
+        {
             return;
         }
         state.observe(block, observed_at);
     }
 
     fn snapshot_inner(&self, observed_at: Instant) -> AudioLevelSnapshot {
-        self.lock_state().snapshot(observed_at)
+        let mut state = self.lock_state();
+        self.current_window(&mut state);
+        state.snapshot(observed_at)
     }
 
     fn lock_state(&self) -> MutexGuard<'_, LevelState> {
@@ -188,6 +241,7 @@ impl LevelBucket {
 struct LevelState {
     buckets: [LevelBucket; BUCKET_COUNT],
     current_bucket: usize,
+    opened_at: Option<Instant>,
     bucket_started_at: Option<Instant>,
     last_observed_at: Option<Instant>,
     decayed_peak: f32,
@@ -200,6 +254,7 @@ impl Default for LevelState {
         Self {
             buckets: [LevelBucket::default(); BUCKET_COUNT],
             current_bucket: 0,
+            opened_at: None,
             bucket_started_at: None,
             last_observed_at: None,
             decayed_peak: 0.0,

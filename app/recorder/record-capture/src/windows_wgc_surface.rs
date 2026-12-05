@@ -1,4 +1,4 @@
-//! Immutable GPU sample snapshots, including the Region prefix crop.
+//! Immutable GPU sample snapshots for the Windows encoder.
 
 use windows::core::Interface;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
@@ -16,6 +16,25 @@ pub(crate) fn snapshot(
     width: u32,
     height: u32,
 ) -> windows::core::Result<IDirect3DSurface> {
+    let source = D3D11_BOX {
+        left: 0,
+        top: 0,
+        front: 0,
+        right: width.min(frame.width()),
+        bottom: height.min(frame.height()),
+        back: 1,
+    };
+    snapshot_box(frame, width, height, source)
+}
+
+pub(crate) fn snapshot_box(
+    frame: &Frame<'_>,
+    width: u32,
+    height: u32,
+    source: D3D11_BOX,
+) -> windows::core::Result<IDirect3DSurface> {
+    let copied_width = source.right - source.left;
+    let copied_height = source.bottom - source.top;
     let mut desc = *frame.desc();
     desc.Width = width;
     desc.Height = height;
@@ -25,17 +44,8 @@ pub(crate) fn snapshot(
     desc.MiscFlags = 0;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET.0 as u32;
     let mut texture = None;
-    let source = D3D11_BOX {
-        left: 0,
-        top: 0,
-        front: 0,
-        right: width.min(frame.width()),
-        bottom: height.min(frame.height()),
-        back: 1,
-    };
-    // SAFETY: the admitted prefix is contained in the source. Each queued
-    // sample owns a separate GPU resource, preventing the next WGC callback
-    // or Region crop from modifying a surface still awaited by the encoder.
+    // SAFETY: both callers select a contained box no larger than this separate
+    // texture. No queued sample aliases the WGC source or a later sample.
     unsafe {
         frame
             .device()
@@ -44,7 +54,7 @@ pub(crate) fn snapshot(
         // Preserve the previous encoder's padding when a selected window
         // shrinks below its initially admitted geometry. Pixels outside the
         // current frame are opaque black, never uninitialized GPU memory.
-        if width > frame.width() || height > frame.height() {
+        if width > copied_width || height > copied_height {
             let mut view = None;
             frame
                 .device()

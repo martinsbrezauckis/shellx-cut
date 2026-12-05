@@ -24,6 +24,7 @@ sha2 = { workspace = true }
 tracing = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+getrandom = { workspace = true }
 # Native motion-graphics title rendering (title.rs): emit one static SVG per
 # frame, rasterize with resvg/tiny-skia. resvg re-exports usvg + tiny_skia, but
 # we pin them explicitly so the API surface we call is unambiguous. They version

@@ -9,22 +9,27 @@ use std::path::Path;
 /// A regular file that does not name another entry. On Windows a reparse
 /// point that is not a name surrogate (for example a cloud-file placeholder)
 /// is the file itself; the link count is checked on the opened handle there.
-fn plain_file(metadata: &Metadata) -> bool {
-    if !metadata.is_file() || crate::reparse::names_another_entry(metadata) {
-        return false;
-    }
+fn plain_file(metadata: &Metadata, allow_hard_links: bool) -> bool {
+    let plain = metadata.is_file() && !crate::reparse::names_another_entry(metadata);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
-            return false;
-        }
+        plain && (allow_hard_links || metadata.nlink() == 1)
     }
-    true
+    #[cfg(not(unix))]
+    {
+        let _ = allow_hard_links;
+        plain
+    }
 }
 
-fn admitted_handle(file: &File, before: &Metadata, opened: &Metadata) -> io::Result<bool> {
-    if !plain_file(opened) {
+fn admitted_handle(
+    file: &File,
+    before: &Metadata,
+    opened: &Metadata,
+    allow_hard_links: bool,
+) -> io::Result<bool> {
+    if !plain_file(opened, allow_hard_links) {
         return Ok(false);
     }
     #[cfg(unix)]
@@ -39,10 +44,10 @@ fn admitted_handle(file: &File, before: &Metadata, opened: &Metadata) -> io::Res
         // name-surrogate reparse point and confirmed the file identity. A
         // tag that cannot be read refuses the file.
         let _ = before;
-        let single_link = crate::reparse::handle_identity(file)?.2 == 1;
+        let admitted_link_count = allow_hard_links || crate::reparse::handle_identity(file)?.2 == 1;
         let not_surrogate = !crate::reparse::handle_reparse_tag(file)?
             .is_some_and(crate::reparse::is_name_surrogate_tag);
-        Ok(single_link && not_surrogate)
+        Ok(admitted_link_count && not_surrogate)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -117,7 +122,7 @@ fn charge_scoped_retry(delay: std::time::Duration) -> bool {
 }
 
 fn open_plain(path: &Path) -> Result<(File, Metadata), OpenFailure> {
-    open_plain_with_budget(path, &mut std::time::Duration::from_millis(175))
+    open_plain_with_budget(path, &mut std::time::Duration::from_millis(175), false)
 }
 
 #[cfg(any(windows, test))]
@@ -146,6 +151,7 @@ fn retry_open<T>(
 fn open_plain_with_budget(
     path: &Path,
     budget: &mut std::time::Duration,
+    allow_hard_links: bool,
 ) -> Result<(File, Metadata), OpenFailure> {
     // Windows can report a sharing violation even while inspecting the name,
     // before a file handle is opened. Charge both steps to the same budget.
@@ -162,7 +168,7 @@ fn open_plain_with_budget(
         }
         Err(error) => return Err(error),
     };
-    if !plain_file(&before) {
+    if !plain_file(&before, allow_hard_links) {
         return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     let mut options = OpenOptions::new();
@@ -184,7 +190,7 @@ fn open_plain_with_budget(
         options.open(path).map_err(OpenFailure::Io)?
     };
     let metadata = file.metadata().map_err(OpenFailure::Io)?;
-    if !admitted_handle(&file, &before, &metadata).map_err(OpenFailure::Io)? {
+    if !admitted_handle(&file, &before, &metadata, allow_hard_links).map_err(OpenFailure::Io)? {
         return Err(OpenFailure::State(PlainFileState::NotPlain));
     }
     Ok((file, metadata))
@@ -237,7 +243,24 @@ fn open_windows(
 /// file, without following a link at its name. Large inputs (a partial audio
 /// file) use this where [`read_bounded_cache`] would hold everything in memory.
 pub fn open_plain_file(path: &Path) -> Result<File, PlainFileState> {
-    open_plain(path)
+    public_file_result(open_plain(path))
+}
+
+/// Open an ordinary media file without following its final entry. A Library
+/// source may have multiple names. Callers must verify its full fingerprint
+/// before linking or copying it as project-derived media.
+pub fn open_library_media(path: &Path) -> Result<File, PlainFileState> {
+    public_file_result(open_plain_with_budget(
+        path,
+        &mut std::time::Duration::from_millis(175),
+        true,
+    ))
+}
+
+fn public_file_result(
+    result: Result<(File, Metadata), OpenFailure>,
+) -> Result<File, PlainFileState> {
+    result
         .map(|(file, _)| file)
         .map_err(|failure| match failure {
             OpenFailure::State(state) => state,
@@ -265,7 +288,7 @@ pub fn plain_file_state_with_budget(
     path: &Path,
     budget: &mut std::time::Duration,
 ) -> PlainFileState {
-    match open_plain_with_budget(path, budget) {
+    match open_plain_with_budget(path, budget, false) {
         Ok(_) => PlainFileState::Plain,
         Err(OpenFailure::State(state)) => state,
         Err(OpenFailure::Io(_)) => PlainFileState::NotPlain,
@@ -305,7 +328,7 @@ fn read_bounded_cache_detailed_with_budget(
     limit: u64,
     budget: &mut std::time::Duration,
 ) -> io::Result<BoundedCacheRead> {
-    let (file, metadata) = match open_plain_with_budget(path, budget) {
+    let (file, metadata) = match open_plain_with_budget(path, budget, false) {
         Ok(opened) => opened,
         Err(OpenFailure::State(_)) => return Ok(BoundedCacheRead::Unavailable),
         Err(OpenFailure::Io(error)) => return Err(error),

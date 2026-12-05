@@ -11,6 +11,8 @@ fn main() {
         // visual implementation; cutd does not compile or link this object.
         let picker = "../../server/src/screen_record/macos_region_picker.mm";
         println!("cargo:rerun-if-changed={picker}");
+        let picker_view = "../../server/src/screen_record/macos_region_picker_view.h";
+        println!("cargo:rerun-if-changed={picker_view}");
         cc::Build::new()
             .file(picker)
             .flag("-fobjc-arc")
@@ -39,11 +41,21 @@ fn main() {
         let topology = "../../server/src/screen_record/windows_region_topology.cpp";
         println!("cargo:rerun-if-changed={picker}");
         println!("cargo:rerun-if-changed={topology}");
-        println!("cargo:rerun-if-changed=../../server/src/screen_record/windows_region_topology.h");
+        let topology_header = "../../server/src/screen_record/windows_region_topology.h";
+        println!("cargo:rerun-if-changed={topology_header}");
+        let topology_facts = "../../server/src/screen_record/windows_region_topology_facts.h";
+        println!("cargo:rerun-if-changed={topology_facts}");
+        let picker_geometry = "../../server/src/screen_record/windows_region_picker_geometry.h";
+        println!("cargo:rerun-if-changed={picker_geometry}");
+        let picker_visual = "../../server/src/screen_record/windows_region_picker_visual.h";
+        println!("cargo:rerun-if-changed={picker_visual}");
+        let picker_events = "../../server/src/screen_record/windows_region_picker_events.h";
+        println!("cargo:rerun-if-changed={picker_events}");
         cc::Build::new()
             .file(picker)
             .file(topology)
             .cpp(true)
+            .std("c++17")
             // See record-capture/build.rs: xwin's MSVC headers may be newer
             // than the maintained clang-cl on the central Linux builder.
             .define("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", None)
@@ -58,5 +70,6 @@ fn main() {
         println!("cargo:rustc-link-lib=user32");
         println!("cargo:rustc-link-lib=gdi32");
         println!("cargo:rustc-link-lib=bcrypt");
+        println!("cargo:rustc-link-lib=shcore");
     }
 }

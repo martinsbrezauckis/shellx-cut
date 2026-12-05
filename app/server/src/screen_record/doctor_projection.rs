@@ -13,6 +13,10 @@ use cut_core::{CutError, VerbResult};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+mod sources;
+pub(super) use sources::{monitors, window_title, windows};
+pub use sources::{MonitorInfo, WindowInfo};
+
 /// One capability card (kept field-stable for the `screen_record.doctor` result
 /// the UI and agent already consume). `unknown` is never ready/green.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,27 +35,6 @@ pub struct RecordCard {
     /// Server-only action provenance; clients receive explicit admission.
     #[serde(skip_serializing)]
     pub(crate) start_admission: RecordStartAdmission,
-}
-
-/// One display the user can pick as the capture target. Its opaque `id` is
-/// passed unchanged to `screen_record.start` when present.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct MonitorInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    pub index: u32,
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub primary: bool,
-}
-
-/// One application window the user can pick for the in-app window picker.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct WindowInfo {
-    pub id: String,
-    pub title: String,
-    pub app: String,
 }
 
 /// Every capability card plus strict readiness and action-specific admission.
@@ -92,7 +75,7 @@ pub(super) fn ready_rollup(cards: &[RecordCard]) -> bool {
     })
 }
 
-pub(super) fn apply_capture_access_failure(cards: &mut [RecordCard]) {
+pub(super) fn apply_capture_access_failure(cards: &mut [RecordCard], platform: &str) {
     let Some(card) = cards
         .iter_mut()
         .find(|card| card.name == "screen_capture" && card.status == "ok")
@@ -100,7 +83,10 @@ pub(super) fn apply_capture_access_failure(cards: &mut [RecordCard]) {
         return;
     };
     card.status = "degraded".into();
-    card.detail = "Screen capture permission is unavailable — allow ShellX Cut in System Settings > Privacy & Security > Screen & System Audio Recording (Screen Recording on older macOS), then quit and reopen the app".into();
+    card.detail = format!(
+        "Screen capture permission is unavailable. {}",
+        start_readiness::screen_permission_action(platform),
+    );
 }
 
 /// In-process capability cards. A native backend is `ok` only after it delivers
@@ -149,21 +135,16 @@ fn project(mut cards: Vec<RecordCard>, may_list: bool) -> RecordDoctor {
         Ok(Vec::new())
     };
     if monitor_probe.is_err() {
-        apply_capture_access_failure(&mut cards);
+        apply_capture_access_failure(&mut cards, std::env::consts::OS);
     }
     let ready = ready_rollup(&cards);
     let start_allowed = start_readiness::start_allowed(&cards);
     let monitors = monitors(monitor_probe.unwrap_or_default());
-    let windows = may_list
-        .then(record_capture::list_windows)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|window| WindowInfo {
-            id: window.id,
-            title: window.title,
-            app: window.app,
-        })
-        .collect();
+    let windows = windows(
+        may_list
+            .then(record_capture::list_windows)
+            .unwrap_or_default(),
+    );
     let quality = record_capture::capture_quality_capability();
     RecordDoctor {
         cards,
@@ -213,10 +194,10 @@ pub(super) async fn screen_record_doctor(args: Value) -> Result<VerbResult, CutE
         Some(
             match tokio::time::timeout(std::time::Duration::from_secs(4), task).await {
                 Ok(Ok(result)) => result,
-                Ok(Err(error)) => json!({
+                Ok(Err(_)) => json!({
                     "live": false,
                     "supported": true,
-                    "error": format!("microphone warm-up worker failed: {error}"),
+                    "error": "Microphone check could not finish. Check microphone access and try again.",
                 }),
                 Err(_) => json!({
                     "live": false,
@@ -249,6 +230,13 @@ pub(super) async fn screen_record_doctor(args: Value) -> Result<VerbResult, CutE
     let readiness = microphone::readiness::MicrophoneReadiness::current_linux().await;
     #[cfg(not(target_os = "linux"))]
     let readiness = microphone::readiness::MicrophoneReadiness::current();
+    let mut pause = recording_controls::capability();
+    if let Some((_, _, control)) = super::capture_registry::active_capture_snapshot() {
+        let active = control.pause_status_at(std::time::Instant::now());
+        if active["settings"]["screen_end"].is_object() {
+            pause["screen_end"] = active["settings"]["screen_end"].clone();
+        }
+    }
     Ok(VerbResult::ok(super::video_encoder_readiness::projection(
         json!({
             "mode": mode,
@@ -267,10 +255,11 @@ pub(super) async fn screen_record_doctor(args: Value) -> Result<VerbResult, CutE
             "microphone_selection": microphone.microphone_selection,
             "camera": camera_public::capability(),
             "scenes": recording_scenes::capability(),
-            "pause": recording_controls::capability(),
-            "region_selection": {
-                "supported": false,
-                "detail": "Area capture remains unavailable pending compiled/native qualification of the foreground picker path. The private macOS source bridge is not exposed; Windows and Linux have no crop backend.",
+            "pause": pause,
+            "region_selection": if mode == "status" {
+                super::region_geometry_source::status_capability()
+            } else {
+                super::region_geometry_source::capability()
             },
         }),
         encoder,
@@ -285,22 +274,6 @@ fn checked_screen() -> record_capture::ScreenCheck {
     } else {
         record_capture::ScreenCheck::Checked
     }
-}
-
-pub(super) fn monitors(
-    source: impl IntoIterator<Item = record_capture::MonitorInfo>,
-) -> Vec<MonitorInfo> {
-    source
-        .into_iter()
-        .map(|monitor| MonitorInfo {
-            id: monitor.id,
-            index: monitor.index,
-            name: monitor.name,
-            width: monitor.width,
-            height: monitor.height,
-            primary: monitor.primary,
-        })
-        .collect()
 }
 
 #[cfg(test)]

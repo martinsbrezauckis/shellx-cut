@@ -123,7 +123,9 @@ fn full_publication_queue_returns_the_unclosed_writer_to_its_owner() {
     assert!(failure.cause.contains("queue is full"));
     assert_eq!(closed.load(Ordering::SeqCst), 0);
     (returned.close_writer)().unwrap();
-    let queued = receiver.try_recv().unwrap();
+    let Publication::Part(queued) = receiver.try_recv().unwrap() else {
+        panic!("expected a writer")
+    };
     (queued.close_writer)().unwrap();
     assert_eq!(closed.load(Ordering::SeqCst), 2);
 }

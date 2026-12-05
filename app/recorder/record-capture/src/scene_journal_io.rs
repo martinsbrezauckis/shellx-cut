@@ -204,7 +204,7 @@ pub(crate) fn ensure_open_regular(file: &File, path: &Path) -> SceneJournalResul
 }
 
 pub(crate) fn io_error(path: &Path, source: std::io::Error) -> SceneJournalError {
-    invalid(format!("scene journal I/O at {}: {source}", path.display()))
+    SceneJournalError::FileIo(format!("scene journal I/O at {}: {source}", path.display()))
 }
 
 pub(crate) fn invalid(detail: impl Into<String>) -> SceneJournalError {
@@ -212,7 +212,11 @@ pub(crate) fn invalid(detail: impl Into<String>) -> SceneJournalError {
 }
 
 pub(super) fn containment_error(error: record_recovery::ManifestError) -> SceneJournalError {
-    invalid(format!("unsafe scene journal location: {error}"))
+    let detail = format!("unsafe scene journal location: {error}");
+    match error {
+        record_recovery::ManifestError::Io { .. } => SceneJournalError::FileIo(detail),
+        _ => invalid(detail),
+    }
 }
 
 #[cfg(unix)]

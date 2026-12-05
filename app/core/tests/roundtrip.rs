@@ -34,6 +34,7 @@ fn actor() -> Actor {
 /// A probed 10s asset (no real file needed — core never touches media bytes).
 fn asset() -> Asset {
     Asset {
+        full_file_digest: None,
         path: "/testdata/talking_head.mp4".into(),
         hash: "sha256:deadbeef".into(),
         probe: Some(json!({"duration_ms": 10_000})),
@@ -1591,6 +1592,7 @@ fn rebuild_reconciles_derived_asset_pointers_from_disk() {
     // fields None (the test `asset()` helper sets probe=Some, which would mask
     // the bug — so build a bare one here).
     let bare = |path: &str| Asset {
+        full_file_digest: None,
         path: path.into(),
         hash: "sha256:deadbeef".into(),
         probe: None,

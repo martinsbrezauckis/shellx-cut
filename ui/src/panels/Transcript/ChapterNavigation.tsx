@@ -108,6 +108,7 @@ function ChapterRow({ chapter, index, asset, availability, project, open, onTogg
   // The attribute keeps its old values: a source problem reads as the old states.
   const state = availability === 'checking' ? 'checking'
     : availability === 'offline' ? 'offline'
+      : availability === 'changed' ? 'changed'
       : availability === 'unknown' ? 'unavailable'
         : row.kind
   return (

@@ -6,13 +6,22 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{is_plain_dir, is_plain_regular_file};
+use crate::manifest::is_plain_regular_file;
 use crate::single_name::has_single_name;
+
+pub use crate::camera_runs::{
+    camera_run_index, camera_run_leaf, MAX_CAMERA_RUNS, MAX_CAMERA_RUN_BYTES,
+    MAX_CAMERA_TOTAL_BYTES,
+};
+
+#[path = "camera_inventory.rs"]
+mod camera_inventory;
+pub use camera_inventory::list_unsealed_camera_files;
 
 pub const CAMERA_RECOVERY_CACHE_FILE: &str = "camera-recovery.json";
 pub const CAMERA_RECOVERY_CACHE_SCHEMA: &str = "shellx-cut/camera-recovery/1";
 /// Camera files listed per take (only names that pass the `.mp4` filter count).
-const MAX_CAMERA_ENTRIES: usize = 16;
+const MAX_CAMERA_ENTRIES: usize = MAX_CAMERA_RUNS;
 /// Directory entries read at all, whatever their names, so the walk itself is bounded.
 const MAX_CAMERA_DIR_READS: usize = 256;
 const MAX_PROJECT_JSON_BYTES: u64 = 4 * 1024 * 1024;
@@ -54,46 +63,6 @@ pub struct CameraRecoveryCacheEntry {
     pub usable_bytes: u64,
 }
 
-/// Inspect unsealed `.mp4` files inside `<capture_dir>/camera/`.
-/// Never follows symlinks/reparse points and never runs external media tools.
-pub fn list_unsealed_camera_files(capture_dir: &Path) -> Vec<UnsealedCameraFile> {
-    let camera_dir = capture_dir.join("camera");
-    match fs::symlink_metadata(&camera_dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(_) => return vec![unreadable("camera".into())],
-        Ok(_) if !is_plain_dir(&camera_dir).unwrap_or(false) => {
-            return vec![unreadable("camera".into())];
-        }
-        Ok(_) => {}
-    }
-    let sealed_name = sealed_camera_name(capture_dir);
-    let cache = read_recovery_cache(capture_dir);
-    let Ok(entries) = fs::read_dir(&camera_dir) else {
-        return Vec::new();
-    };
-    let mut names = Vec::new();
-    for entry in entries.take(MAX_CAMERA_DIR_READS).flatten() {
-        if names.len() == MAX_CAMERA_ENTRIES {
-            break;
-        }
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.to_ascii_lowercase().ends_with(".mp4") {
-            continue;
-        }
-        if sealed_name.as_deref() == Some(name.as_str()) {
-            continue;
-        }
-        names.push(name);
-    }
-    names.sort();
-    names
-        .into_iter()
-        .map(|name| inspect_entry(&camera_dir, name, cache.as_ref()))
-        .collect()
-}
-
 fn is_plain_leaf_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
@@ -103,10 +72,11 @@ fn inspect_entry(
     name: String,
     cache: Option<&CameraRecoveryCache>,
 ) -> UnsealedCameraFile {
-    if !is_plain_leaf_name(&name) {
+    let leaf = name.strip_prefix(".camera-staging/").unwrap_or(&name);
+    if !is_plain_leaf_name(leaf) {
         return unreadable(name);
     }
-    let path = camera_dir.join(&name);
+    let path = camera_dir.join(leaf);
     if !is_plain_regular_file(&path).unwrap_or(false) {
         return unreadable(name);
     }
@@ -154,7 +124,7 @@ fn unreadable(name: String) -> UnsealedCameraFile {
     }
 }
 
-fn sealed_camera_name(capture_dir: &Path) -> Option<String> {
+pub(super) fn sealed_camera_name(capture_dir: &Path) -> Option<String> {
     let project_path = capture_dir.join("project.json");
     if !is_plain_regular_file(&project_path).unwrap_or(false) {
         return None;
@@ -173,7 +143,7 @@ fn sealed_camera_name(capture_dir: &Path) -> Option<String> {
     is_plain_leaf_name(name).then(|| name.to_string())
 }
 
-fn read_recovery_cache(capture_dir: &Path) -> Option<CameraRecoveryCache> {
+pub(super) fn read_recovery_cache(capture_dir: &Path) -> Option<CameraRecoveryCache> {
     let path = capture_dir.join(CAMERA_RECOVERY_CACHE_FILE);
     if !is_plain_regular_file(&path).unwrap_or(false) {
         return None;

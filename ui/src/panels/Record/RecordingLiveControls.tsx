@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { recordingStandsStill, type RecordingPauseCapability, type RecordingPauseState } from './recordingPause'
-import { Availability } from '../../lib/availability'
+import { recordingPauseTransitionLabel, type RecordingPauseCapability, type RecordingPauseState } from './recordingPause'
+import { Availability, type ControlAnswer } from '../../lib/availability'
 import { Button } from '../../ds/controls'
 import { RecordingPauseControl } from './RecordingPauseControl'
 
@@ -15,6 +15,7 @@ interface RecordingLiveControlsProps {
   pauseEnabled: boolean
   pauseState: RecordingPauseState
   pauseMessage: string
+  pauseAvailability?: ControlAnswer
   markerPending: boolean
   markerConfirmation?: string | null
   /** The capture remains owned after an unacknowledged Stop; the next Stop retries it. */
@@ -38,6 +39,7 @@ export function RecordingLiveControls({
   pauseEnabled,
   pauseState,
   pauseMessage,
+  pauseAvailability,
   markerPending,
   markerConfirmation = null,
   stopRetry,
@@ -45,16 +47,16 @@ export function RecordingLiveControls({
   onPauseControl,
   onStop,
 }: RecordingLiveControlsProps) {
-  // A paused take says so in words and with a pause mark, not the red recording dot; its timer stands still.
-  const paused = recordingStandsStill(pauseState)
+  const paused = pauseState === 'paused'
+  const transition = recordingPauseTransitionLabel(pauseState)
   return (
     <section className="rec-live-controls" data-cut-rec-live-controls aria-label="Live recording controls">
       <div className="rec-live-controls__transport">
-        <div className={`rec-live-controls__state${paused ? ' rec-live-controls__state--paused' : ''}`} data-cut-rec-hud>
-          <span className={paused ? 'rec__hud-pause' : 'rec__hud-dot'} aria-hidden="true" />
+        <div className={`rec-live-controls__state${paused || transition ? ' rec-live-controls__state--neutral' : ''}`} data-cut-rec-hud>
+          {!transition && <span className={paused ? 'rec__hud-pause' : 'rec__hud-dot'} aria-hidden="true" />}
           <span>
             <strong data-cut-rec-elapsed>{elapsed}</strong>
-            <small>{paused ? 'Paused' : 'Recording'} · {sceneName}</small>
+            <small>{transition ?? (paused ? 'Paused' : 'Recording')} · {sceneName}</small>
           </span>
         </div>
         <div className="rec-live-controls__actions" role="group" aria-label="Recording actions">
@@ -90,6 +92,7 @@ export function RecordingLiveControls({
                 enabled={pauseEnabled}
                 state={pauseState}
                 message={pauseMessage}
+                availability={pauseAvailability}
                 onEnabled={() => undefined}
                 onControl={onPauseControl}
               />

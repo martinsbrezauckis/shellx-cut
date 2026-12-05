@@ -2224,6 +2224,7 @@ async fn ripple_ranges(
         let store = guard.as_ref().ok_or_else(no_project)?;
         let mut preview = store.project.clone();
         for (range, _) in ranges.iter().rev() {
+            cut_core::locked_track::guard_transcript_ripple(&preview, range[0])?;
             cut_core::apply_edit_verb(
                 &mut preview,
                 "edit.ripple_delete",

@@ -33,13 +33,13 @@ pub(super) fn set_remove_hook_for_test(hook: Option<fn(&Path) -> std::io::Result
         .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
 }
 fn remove_ready_take(take: ReadyTake) -> Result<(), (ReadyTake, CutError)> {
-    remove_owned_root(take.root.path()).map_err(|error| {
+    remove_owned_root(take.root.path()).map_err(|_| {
         (
             take,
             CutError::new(
                 error_codes::IO,
                 "could not discard the rehearsal media",
-                error.to_string(),
+                "The rehearsal folder could not be accessed.",
             )
             .with_suggested_action("close playback and try discarding the rehearsal again"),
         )

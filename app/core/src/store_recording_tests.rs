@@ -58,7 +58,8 @@ fn recording_edits_replay_undo_and_preserve_clip_fields() {
     )
     .unwrap();
     let old = s.project.tracks.clone();
-    let refresh = json!({"take":"take-1","asset_id":"a2","asset":Asset { path:"/new.mp4".into(), hash:"sha256:new".into(), ..asset() },"applied_plan":"p2"});
+    let refresh = json!({"take":"take-1","asset_id":"a2","asset":Asset {
+            full_file_digest: None, path:"/new.mp4".into(), hash:"sha256:new".into(), ..asset() },"applied_plan":"p2"});
     s.apply("screen_record.take_refresh", refresh, actor(), None)
         .unwrap();
     assert!(!s.project.recordings[0].stale());
@@ -97,6 +98,7 @@ fn make_editable_activates_legacy_camera_replays_and_undoes_in_one_op() {
         format!("{:x}", Sha256::digest(cam_bytes))
     };
     let cam_asset = Asset {
+        full_file_digest: None,
         path: capture
             .join("camera/camera_01.mp4")
             .to_string_lossy()

@@ -83,6 +83,7 @@ mod tests {
             &refs,
             root.path(),
             &workspace,
+            |_| false,
         )
         .unwrap();
         assert_eq!(

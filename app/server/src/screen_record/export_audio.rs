@@ -32,20 +32,31 @@ impl PreparedExportAudio {
     }
 }
 
-/// Resolve recorder siblings only when the source is directly inside the
-/// project-local capture root. Other project media keeps the renderer's normal
-/// source-audio fallback and never inherits a nearby arbitrary WAV.
+#[cfg(test)]
 pub(crate) fn for_source(
     project_dir: &Path,
     source: &Path,
 ) -> Result<CaptureExportAudio, CutError> {
+    for_source_with_pause_proof(project_dir, source).map(|(audio, _)| audio)
+}
+
+/// Resolve recorder siblings only for a direct capture source. Share the
+/// verified pause proof with the picture plan without hashing the source again.
+pub(super) fn for_source_with_pause_proof(
+    project_dir: &Path,
+    source: &Path,
+) -> Result<(CaptureExportAudio, Option<record_recovery::CaptureManifest>), CutError> {
     let Some(capture_dir) = capture_dir_for_source(project_dir, source)? else {
-        return Ok(CaptureExportAudio {
-            mic: None,
-            system: None,
-            system_offset_ms: 0,
-        });
+        return Ok((
+            CaptureExportAudio {
+                mic: None,
+                system: None,
+                system_offset_ms: 0,
+            },
+            None,
+        ));
     };
+    let pause_proof = super::paused_take_guard::verified_live_manifest(&capture_dir, source, true)?;
     let mic = super::optional_plain_file_in_dir(
         &capture_dir,
         "mic.wav",
@@ -69,13 +80,29 @@ pub(crate) fn for_source(
     {
         system = None;
     }
-    Ok(CaptureExportAudio {
-        mic,
-        system,
-        system_offset_ms: timing
-            .and_then(|timing| timing.first_packet_offset_ms)
-            .unwrap_or(0),
-    })
+    let offset = timing
+        .and_then(|timing| timing.first_packet_offset_ms)
+        .unwrap_or(0);
+    let (mic, system, system_offset_ms) = if let Some(manifest) = pause_proof.as_ref() {
+        let pauses = manifest.pause_spans();
+        let (mic, system, _) =
+            super::paused_audio::materialize(&capture_dir, pauses, mic, system, None)?;
+        (
+            mic,
+            system,
+            super::paused_audio::compact_offset(pauses, offset),
+        )
+    } else {
+        (mic, system, offset)
+    };
+    Ok((
+        CaptureExportAudio {
+            mic,
+            system,
+            system_offset_ms,
+        },
+        pause_proof,
+    ))
 }
 
 impl CaptureExportAudio {
@@ -146,11 +173,11 @@ impl CaptureExportAudio {
             .prefix(".cut-recorder-export-audio-")
             .suffix(".wav")
             .tempfile_in(output_dir)
-            .map_err(|error| {
+            .map_err(|_| {
                 CutError::new(
                     error_codes::IO,
                     "could not prepare recording audio for export",
-                    error.to_string(),
+                    "The recording folder could not be accessed.",
                 )
                 .with_suggested_action(
                     "Check access and free space in the export folder, then export again.",
@@ -202,12 +229,10 @@ impl CaptureExportAudio {
         )
         .map_err(super::record_err)?;
         if !output.status.success() {
-            let tail = String::from_utf8_lossy(&output.stderr);
-            let last = tail.lines().last().unwrap_or("ffmpeg failed");
             return Err(CutError::new(
                 error_codes::FFMPEG,
                 "could not combine the recording audio for export",
-                format!("the microphone and system audio could not be aligned: {last}"),
+                "The microphone and system audio could not be aligned.",
             )
             .with_suggested_action(
                 "Check that the recording audio files are readable, then export again.",
@@ -225,11 +250,11 @@ fn capture_dir_for_source(project_dir: &Path, source: &Path) -> Result<Option<Pa
         return Ok(None);
     };
     let cache_dir = super::screen_record_cache_dir(project_dir)?;
-    let cache_dir = std::fs::canonicalize(&cache_dir).map_err(|error| {
+    let cache_dir = std::fs::canonicalize(&cache_dir).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not access the recording folder for export",
-            error.to_string(),
+            "The recording folder could not be accessed.",
         )
         .with_suggested_action(
             "Check access to the project folder, then call screen_record.export again.",

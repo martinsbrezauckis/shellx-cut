@@ -3,7 +3,8 @@ import {
   type MonitorInfo,
   type WindowInfo,
 } from './RecordingSourceControl'
-import type { RecordingSourceKind, RegionPickerCapability } from './regionPickerModel'
+import type { RecordingSourceKind } from './regionPickerModel'
+import type { RecordingRegionCapability } from './recordingRegionSelection'
 import type { RecordLock } from './recordLock'
 
 export interface RecordingSourceSetupSelection {
@@ -13,6 +14,7 @@ export interface RecordingSourceSetupSelection {
   readonly windows: readonly WindowInfo[]
   readonly windowTargetId: string | null
   readonly selectedWindowMissing: boolean
+  readonly portalChoiceKind?: 'display' | 'window' | null
 }
 
 interface RecordingSourceSetupProps {
@@ -21,7 +23,7 @@ interface RecordingSourceSetupProps {
   readonly pauseEnabled: boolean
   readonly onRefreshStatus?: () => void
   readonly windowCaptureSupported: boolean
-  readonly regionCapability: RegionPickerCapability
+  readonly regionCapability: RecordingRegionCapability
   readonly onRefresh: () => void | Promise<unknown>
   readonly onSourceKindChange: (source: RecordingSourceKind) => void
   readonly onMonitorChange: (index: number) => void

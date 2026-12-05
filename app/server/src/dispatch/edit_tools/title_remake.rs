@@ -177,6 +177,17 @@ async fn remake(
     // Its probe is what the engine just drew (the cached one is not a fact).
     let (w, h, _) = settings;
     if let Some(store) = state.project.write().await.as_mut() {
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
+        if store.dir != project_dir {
+            return Err(CutError::new(
+                error_codes::CONFLICT,
+                "The project changed while Cut was preparing an overlay.",
+                "The prepared overlay belongs to a different project.",
+            )
+            .with_suggested_action(
+                "Return to the project where you started the edit and try again.",
+            ));
+        }
         if let Some(asset) = store.project.assets.get_mut(&missing.asset) {
             asset.probe = Some(json!({"kind": "video", "width": w, "height": h,
                 "has_audio": false, "has_video": true, "duration_ms": duration_ms}));
@@ -192,6 +203,7 @@ async fn remake(
 async fn remake_missing(state: &AppState, and_unproven: bool) -> Result<Vec<String>, CutError> {
     let (missing, ops, settings, dir) = {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         let Some(store) = guard.as_ref() else {
             return Ok(Vec::new());
         };
@@ -231,6 +243,7 @@ async fn remake_missing(state: &AppState, and_unproven: bool) -> Result<Vec<Stri
 pub(crate) async fn ensure_overlay_movies(state: &AppState) -> Result<(), CutError> {
     let (dir, nothing_missing) = {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         let Some(store) = guard.as_ref() else {
             return Ok(());
         };
@@ -250,6 +263,7 @@ pub(crate) async fn ensure_overlay_movies(state: &AppState) -> Result<(), CutErr
 async fn draw_titles(state: &AppState, and_unproven: bool) -> Result<(), CutError> {
     let key = {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         let Some(store) = guard.as_ref() else {
             return Ok(());
         };

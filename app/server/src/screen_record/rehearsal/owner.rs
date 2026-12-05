@@ -18,11 +18,11 @@ pub(super) use media::media_relative_in_root;
 
 pub(super) fn mint_handle() -> Result<String, CutError> {
     let mut random = [0_u8; 24];
-    getrandom::fill(&mut random).map_err(|error| {
+    getrandom::fill(&mut random).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not prepare rehearsal playback",
-            error.to_string(),
+            "The rehearsal folder could not be accessed.",
         )
         .with_suggested_action("Try the rehearsal again; if it still fails, restart ShellX Cut.")
     })?;
@@ -40,11 +40,11 @@ pub(super) fn owned_root() -> Result<tempfile::TempDir, CutError> {
     tempfile::Builder::new()
         .prefix("shellx-cut-rehearsal-")
         .tempdir()
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not create the disposable rehearsal workspace",
-                error.to_string(),
+                "The rehearsal folder could not be accessed.",
             )
             .with_suggested_action("Free space and check access to the temporary folder, then start the rehearsal again.")
         })

@@ -8,6 +8,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_INSTALL: AtomicU64 = AtomicU64::new(0);
 
 const FIXTURE: &str = "SHELLX_CUT_TEST_GENERATION_FIXTURE";
 const VARIATION_FIXTURE: &str = "SHELLX_CUT_TEST_GENERATION_VARIATION_FIXTURE";
@@ -20,6 +23,7 @@ const EXTRA_DELAY_MS: &str = "SHELLX_CUT_TEST_GENERATION_EXTRA_DELAY_MS";
 
 const PROBE_LOG: &str = "SHELLX_CUT_TEST_GENERATION_PROBE_LOG";
 const PROBE_DELAY_MS: &str = "SHELLX_CUT_TEST_GENERATION_PROBE_DELAY_MS";
+const AUTH_PROBE_LOG: &str = "SHELLX_CUT_TEST_GENERATION_AUTH_PROBE_LOG";
 
 const STUB_SOURCE: &str = r#"
 use std::env;
@@ -72,6 +76,9 @@ fn output_path(prompt: &str) -> Option<&str> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args == ["login", "status"] {
+        if let Some(path) = env_path("SHELLX_CUT_TEST_GENERATION_AUTH_PROBE_LOG") {
+            fs::write(path, "status reached").expect("write auth probe witness");
+        }
         if env::var_os("SHELLX_CUT_TEST_GENERATION_SIGNED_OUT").is_some() {
             eprintln!("Not logged in");
             process::exit(1);
@@ -166,6 +173,7 @@ pub(super) struct FakeGenerationCliConfig {
     default_delay_ms: u64,
     extra_delay: Option<(String, u64)>,
     delayed_probe: Option<PathBuf>,
+    auth_probe_log: Option<PathBuf>,
     signed_out: bool,
     auth_failure: bool,
 }
@@ -180,6 +188,7 @@ impl FakeGenerationCliConfig {
             default_delay_ms: 0,
             extra_delay: None,
             delayed_probe: None,
+            auth_probe_log: None,
             signed_out: false,
             auth_failure: false,
         }
@@ -194,6 +203,7 @@ impl FakeGenerationCliConfig {
             default_delay_ms: 0,
             extra_delay: None,
             delayed_probe: None,
+            auth_probe_log: None,
             signed_out: false,
             auth_failure: false,
         }
@@ -201,6 +211,11 @@ impl FakeGenerationCliConfig {
 
     pub(super) fn with_delayed_probe(mut self, witness: PathBuf) -> Self {
         self.delayed_probe = Some(witness);
+        self
+    }
+
+    pub(super) fn log_auth_probes(mut self, witness: PathBuf) -> Self {
+        self.auth_probe_log = Some(witness);
         self
     }
 
@@ -255,28 +270,45 @@ impl FakeGenerationCli {
         config: FakeGenerationCliConfig,
     ) -> Self {
         assert!(matches!(executable, "codex" | "grok" | "agy"));
-        let bin = dir.join("bin");
+        // A previous generation child may still hold its executable on
+        // Windows after the job reports completion. Never relink over it.
+        let bin = dir.join(format!(
+            "bin-{}",
+            NEXT_INSTALL.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&bin).expect("create fake generation CLI directory");
-        let source = bin.join("fake_generation_cli.rs");
-        std::fs::write(&source, STUB_SOURCE).expect("write fake generation CLI source");
         let program = bin.join(if cfg!(windows) {
             format!("{executable}.exe")
         } else {
             executable.to_string()
         });
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let compiled = Command::new(rustc)
-            .args(["--edition=2021"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&program)
-            .output()
-            .expect("start rustc for fake generation CLI");
-        assert!(
-            compiled.status.success(),
-            "compile fake generation CLI: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
+        // Every configuration uses this exact source and supplies its behavior
+        // through runtime environment variables. A Windows executable can stay
+        // locked briefly after a worker exits, so do not relink the same path.
+        match std::fs::symlink_metadata(&program) {
+            Ok(metadata) => assert!(
+                metadata.file_type().is_file(),
+                "fake generation CLI is not a regular file"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let source = bin.join("fake_generation_cli.rs");
+                std::fs::write(&source, STUB_SOURCE).expect("write fake generation CLI source");
+                let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+                let compiled = Command::new(rustc)
+                    .args(["--edition=2021"])
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&program)
+                    .output()
+                    .expect("start rustc for fake generation CLI");
+                assert!(
+                    compiled.status.success(),
+                    "compile fake generation CLI: {}",
+                    String::from_utf8_lossy(&compiled.stderr)
+                );
+            }
+            Err(error) => panic!("inspect fake generation CLI: {error}"),
+        }
 
         let mut cli = Self {
             previous_env: Vec::new(),
@@ -307,6 +339,7 @@ impl FakeGenerationCli {
             0
         };
         cli.set_optional_path(PROBE_LOG, config.delayed_probe);
+        cli.set_optional_path(AUTH_PROBE_LOG, config.auth_probe_log);
         cli.set(PROBE_DELAY_MS, probe_delay.to_string());
         if let Some((trigger, delay_ms)) = config.extra_delay {
             cli.set(EXTRA_DELAY_TRIGGER, trigger);

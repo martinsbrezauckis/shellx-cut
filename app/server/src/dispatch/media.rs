@@ -17,8 +17,24 @@ mod probe_recheck;
 mod proxy_missing;
 mod proxy_trust;
 pub(crate) use proxy_trust::{check_held_proxies, hold_proxies, proxy_binding, proxy_check_status};
+mod relink_target;
+mod source_verdicts;
+pub(crate) use source_verdicts::SourceVerdicts;
+pub(crate) use source_verdicts::VerdictKind;
+mod source_verdicts_open;
+pub(crate) use source_verdicts_open::{prepare_open_source_verdicts, start_open_media_checks};
+mod verified_asset;
+pub(crate) use verified_asset::{
+    inspect_asset_record_cached, verified_asset_info, verified_asset_record, SourceVerdictStatus,
+};
 #[cfg(test)]
 mod picture_check_tests;
+#[cfg(test)]
+mod source_verdict_lifecycle_tests;
+#[cfg(test)]
+mod source_verdicts_500_tests;
+#[cfg(test)]
+mod source_verdicts_persist_tests;
 mod unprobed_import;
 use cache_cleanup::{remove_asset_receipts, remove_owned_cache_outputs_locked};
 pub(super) use picture_check::media_check;
@@ -53,6 +69,7 @@ async fn pin_media_project<'a>(
     let transition = state.project_transition.lock().await;
     let project = state.project.read().await;
     let store = project.as_ref().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     if store.dir != dir || path_free_project_identity(store)? != identity {
         return Err(CutError::new(
             error_codes::CONFLICT,
@@ -106,22 +123,12 @@ pub(crate) async fn project_paths(
     Ok((store.dir.clone(), receipts, proxies))
 }
 
-/// Look up an asset's source path + hash (job inputs). The path is absolute.
+/// Admit an asset before any analysis job opens its source bytes.
 pub(crate) async fn asset_info(
     state: &AppState,
     asset_id: &str,
 ) -> Result<(PathBuf, String), CutError> {
-    let guard = state.project.read().await;
-    let store = guard.as_ref().ok_or_else(no_project)?;
-    let asset = store.project.assets.get(asset_id).ok_or_else(|| {
-        CutError::new(
-            error_codes::NOT_FOUND,
-            format!("no asset '{asset_id}'"),
-            "the requested asset id is absent from the open project",
-        )
-        .with_suggested_action("call project.state and use an existing asset id")
-    })?;
-    Ok((asset_source_path(&store.dir, asset), asset.hash.clone()))
+    verified_asset_info(state, asset_id).await
 }
 
 /// Record that this engine has just read `asset_id`'s probe from its own
@@ -498,6 +505,10 @@ pub(crate) async fn media_import(
     };
     let had_project = expected_project.is_some();
     let _project_transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     if let Some((dir, identity)) = expected_project {
         let project = state.project.read().await;
         let store = project.as_ref().ok_or_else(no_project)?;
@@ -514,12 +525,15 @@ pub(crate) async fn media_import(
 
 /// Internal callers that already own the project transition use the same
 /// admission body without recursively locking the non-reentrant gate.
-pub(super) async fn media_import_under_transition(
+pub(crate) async fn media_import_under_transition(
     state: &AppState,
     args: Value,
     actor: Actor,
     _transition: &tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<VerbResult, CutError> {
+    let project = state.project.read().await;
+    crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    drop(project);
     media_import_admitted(state, args, actor, true).await
 }
 
@@ -577,6 +591,10 @@ async fn media_import_admitted(
         return Err(cut_media::probe::empty_media_error(&src));
     }
     let (manifest, warnings) = resolve_capture_manifest(&src, a.capture_manifest.as_deref())?;
+    let stat_before = state
+        .source_verdicts
+        .capture_regular_file_stat_async(&src)
+        .await;
     let hash = if let Some(expected_sha256) = a.expected_sha256.as_deref() {
         let expected_byte_length = a.expected_byte_length.ok_or_else(|| {
             CutError::new(
@@ -589,6 +607,18 @@ async fn media_import_admitted(
     } else {
         cut_core::hash_file(&src)? // sha256/sample hash — cache key for normal imports
     };
+    let stat_after = state
+        .source_verdicts
+        .capture_regular_file_stat_async(&src)
+        .await;
+    if stat_before.is_none() || stat_before != stat_after {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "The file changed while Cut was checking it",
+            "the source file changed during the relink hash check",
+        )
+        .with_suggested_action("Wait for the file to finish changing, then try Relink again."));
+    }
     let rationale = args
         .get("rationale")
         .and_then(|r| r.as_str())
@@ -599,6 +629,7 @@ async fn media_import_admitted(
     let asset = cut_core::Asset {
         path: src.display().to_string(),
         hash: hash.clone(),
+        full_file_digest: None,
         probe: None,
         transcript: None,
         perception: None,
@@ -635,6 +666,7 @@ async fn media_import_admitted(
     let (asset_id, op, import_project_dir) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         // A person who chose no proxy keeps that choice: a later open does not make one.
         let choice = if a.proxy == Some(false) {
             json!({"proxy": false})
@@ -646,7 +678,24 @@ async fn media_import_admitted(
         })?;
         (asset_id, op, store.dir.clone())
     };
-    crate::source_attestation::remember(&import_project_dir, &src, &hash);
+    let digest_job = crate::media_digest::spawn(
+        state.clone(),
+        import_project_dir.clone(),
+        asset_id.clone(),
+        src.clone(),
+        hash.clone(),
+        true,
+    );
+    verified_asset::remember_if_stable_async(
+        state,
+        &import_project_dir,
+        &asset_id,
+        &src,
+        &hash,
+        stat_before,
+        stat_after,
+    )
+    .await;
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op: op.clone() });
     #[cfg(test)]
@@ -673,6 +722,9 @@ async fn media_import_admitted(
     wait_for_media_import_admission_gate(&src).await;
     // Keep the shared result shape. New import records have no legacy inverse.
     let mut result = json!({"asset_id": asset_id, "job_id": job, "op": op_for_result(&op, wants_legacy_inverse(&args))});
+    if let Some(job) = digest_job {
+        result["digest_job_id"] = json!(job);
+    }
     if let Some(meta) = manifest_meta {
         result["capture_manifest"] = meta; // markers land async — see job result
     }
@@ -767,21 +819,18 @@ fn hash_file_exact(path: &Path) -> Result<(u64, String), CutError> {
 }
 
 fn same_media_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    if !left.file_type().is_file()
-        || !right.file_type().is_file()
-        || left.len() != right.len()
-        || left.modified().ok() != right.modified().ok()
-    {
-        return false;
-    }
+    let same = left.file_type().is_file()
+        && right.file_type().is_file()
+        && left.len() == right.len()
+        && left.modified().ok() == right.modified().ok();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        left.dev() == right.dev() && left.ino() == right.ino()
+        same && left.dev() == right.dev() && left.ino() == right.ino()
     }
     #[cfg(not(unix))]
     {
-        true
+        same
     }
 }
 
@@ -821,6 +870,7 @@ pub(super) async fn media_remove(
     let (removed, op, dir, source_deleted, mut freed) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         if !store.project.assets.contains_key(&a.asset) {
             return Err(CutError::new(
                 error_codes::NOT_FOUND,
@@ -885,6 +935,9 @@ pub(super) async fn media_remove(
         (removed, op, dir, source_deleted, freed)
     };
     let op_id = op.op_id.clone();
+    state
+        .source_verdicts
+        .forget_asset_ids(&dir, &[a.asset.as_str()]);
     state.events.publish(Event::OpApplied { op: op.clone() });
     // We keep the mutation lease through exact output retirement. The project
     // guard above is dropped before filesystem work, while no producer can
@@ -959,35 +1012,70 @@ pub(super) async fn media_relink(
     #[derive(serde::Deserialize)]
     struct Args {
         asset: String,
-        path: String,
+        path: Option<String>,
+        #[serde(default)]
+        use_current_path: bool,
+        expected_origin_path_sha256: Option<String>,
     }
     let a: Args = parse_args(args.clone())?;
     let rationale = args
         .get("rationale")
         .and_then(|r| r.as_str())
         .map(String::from);
-    let src = PathBuf::from(&a.path);
-    if !src.is_file() {
+    let src = relink_target::select_and_screen(
+        state,
+        &a.asset,
+        a.path.as_deref(),
+        a.use_current_path,
+        a.expected_origin_path_sha256.as_deref(),
+    )
+    .await?;
+    let stat_before = state
+        .source_verdicts
+        .capture_regular_file_stat_async(&src)
+        .await;
+    let hash_source = src.clone();
+    let new_hash = run_blocking("media.relink hash", move || {
+        cut_core::hash_file(&hash_source)
+    })
+    .await?;
+    let stat_after = state
+        .source_verdicts
+        .capture_regular_file_stat_async(&src)
+        .await;
+    if stat_before.is_none() || stat_before != stat_after {
         return Err(CutError::new(
-            error_codes::NOT_FOUND,
-            format!("relink target not found: {}", src.display()),
-            "path must point at an existing readable file",
+            error_codes::CONFLICT,
+            "The file changed while Cut was checking it",
+            "the source file changed during the relink hash check",
         )
-        .with_suggested_action("pass an absolute path to the new source media file"));
+        .with_suggested_action("Wait for the file to finish changing, then try Relink again."));
     }
-    let src = src.canonicalize()?;
-    let new_hash = cut_core::hash_file(&src)?;
     // Probe the NEW file up front (off the lock): kind guard + duration warning.
     let s = src.clone();
     // A target that is not readable media is refused with the same plain
     // `unreadable_media` error as an import; the asset keeps its old source.
     let new_probe = run_blocking("media.relink.probe", move || cut_media::probe_source(&s)).await?;
+    if state
+        .source_verdicts
+        .capture_regular_file_stat_async(&src)
+        .await
+        != stat_after
+    {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "The file changed while Cut was checking it",
+            "the source file changed during the relink media probe",
+        )
+        .with_suggested_action("Wait for the file to finish changing, then try Relink again."));
+    }
     // See media.remove: acquire before committing the source change so a cache
     // rebuild cannot race from old input bytes into a new asset revision.
     let _cache_lease = state.cache_lifecycle_lease.write().await;
     let (old, op, mut warnings, dir, locked_tracks_affected, locked_tracks_affected_more) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let old = store.project.assets.get(&a.asset).cloned().ok_or_else(|| {
             CutError::new(
                 error_codes::NOT_FOUND,
@@ -1065,7 +1153,27 @@ pub(super) async fn media_relink(
             locked_tracks_affected_more,
         )
     };
-    crate::source_attestation::remember(&dir, &src, &new_hash);
+    let digest_job = crate::media_digest::spawn(
+        state.clone(),
+        dir.clone(),
+        a.asset.clone(),
+        src.clone(),
+        new_hash.clone(),
+        true,
+    );
+    state
+        .source_verdicts
+        .forget_asset_ids(&dir, &[a.asset.as_str()]);
+    verified_asset::remember_if_stable_async(
+        state,
+        &dir,
+        &a.asset,
+        &src,
+        &new_hash,
+        stat_before,
+        stat_after,
+    )
+    .await;
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op: op.clone() });
     let hash_changed = new_hash != old.hash;
@@ -1131,6 +1239,9 @@ pub(super) async fn media_relink(
     });
     if let Some(j) = &job_id {
         result["job_id"] = json!(j);
+    }
+    if let Some(job) = digest_job {
+        result["digest_job_id"] = json!(job);
     }
     Ok(VerbResult::ok_with_ops(result, vec![op_id]).with_warnings(warnings))
 }
@@ -1349,6 +1460,7 @@ pub(super) async fn media_bin_save(
     };
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let (replaced, op) = guard_call("media.bin_save", || {
         store.save_smart_bin(bin.clone(), actor, rationale)
     })?;
@@ -1381,6 +1493,7 @@ pub(super) async fn media_bin_delete(
         .map(String::from);
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let op = guard_call("media.bin_delete", || {
         store.delete_smart_bin(&a.name, actor, rationale)
     })?;
@@ -1403,36 +1516,80 @@ pub(super) async fn media_bin_list(state: &AppState, _args: Value) -> Result<Ver
     let store = guard.as_ref().ok_or_else(no_project)?;
     let dir = store.dir.clone();
     // asset id → timeline reference count (for the `unused` criterion).
-    let mut refs: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut refs: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for reference in cut_core::asset_references::all(&store.project) {
-        *refs.entry(reference.asset).or_default() += 1;
+        *refs.entry(reference.asset.to_owned()).or_default() += 1;
     }
-    let bins: Vec<Value> = store
+    let assets: Vec<_> = store
         .project
-        .smart_bins
+        .assets
+        .iter()
+        .map(|(id, asset)| {
+            (
+                id.clone(),
+                asset.clone(),
+                refs.get(id.as_str()).copied().unwrap_or(0),
+            )
+        })
+        .collect();
+    let smart_bins = store.project.smart_bins.clone();
+    drop(guard);
+    let mut facts = Vec::with_capacity(assets.len());
+    for (id, asset, referenced) in &assets {
+        let status = inspect_asset_record_cached(state, &dir, id, &asset.path, &asset.hash).await?;
+        let changed = status.kind == VerdictKind::Changed;
+        let unverified = status.kind == VerdictKind::UnverifiedRecord;
+        let exists = !matches!(
+            status.kind,
+            VerdictKind::Missing | VerdictKind::UnverifiedRecord
+        );
+        let modified_ms = if exists && !changed {
+            let source = asset_source_path(&dir, asset);
+            run_blocking("media.bin_list modified time", move || {
+                Ok(source_modified_ms(&source))
+            })
+            .await?
+        } else {
+            None
+        };
+        facts.push((
+            id,
+            asset,
+            *referenced,
+            exists,
+            changed,
+            unverified,
+            modified_ms,
+        ));
+    }
+    let bins: Vec<Value> = smart_bins
         .iter()
         .map(|bin| {
-            let matches: Vec<&String> = store
-                .project
-                .assets
+            let mut changed_skipped = 0usize;
+            let mut unverified_skipped = 0usize;
+            let matches: Vec<&String> = facts
                 .iter()
-                .filter(|(id, a)| {
-                    let source = asset_source_path(&dir, a);
-                    let exists = source.is_file();
-                    let modified_ms = if exists {
-                        source_modified_ms(&source)
-                    } else {
-                        None
-                    };
+                .filter(|(_id, a, referenced, exists, changed, unverified, modified_ms)| {
+                    let needs_checked_source = bin.offline == Some(false)
+                        || bin.modified_after_ms.is_some()
+                        || bin.modified_before_ms.is_some();
+                    if needs_checked_source && *changed {
+                        changed_skipped += 1;
+                        return false;
+                    }
+                    if needs_checked_source && *unverified {
+                        unverified_skipped += 1;
+                        return false;
+                    }
                     smart_bin_matches(
                         bin,
                         a,
-                        refs.get(id.as_str()).copied().unwrap_or(0),
-                        exists,
-                        modified_ms,
+                        *referenced,
+                        *exists,
+                        *modified_ms,
                     )
                 })
-                .map(|(id, _)| id)
+                .map(|(id, ..)| *id)
                 .collect();
             json!({
                 "name": bin.name,
@@ -1446,6 +1603,10 @@ pub(super) async fn media_bin_list(state: &AppState, _args: Value) -> Result<Ver
                 "modified_before_ms": bin.modified_before_ms,
                 "matches": matches,
                 "match_count": matches.len(),
+                "changed_skipped": changed_skipped,
+                "unverified_skipped": unverified_skipped,
+                "cause": (changed_skipped + unverified_skipped > 0).then_some("Some sources need attention before this smart bin can include them."),
+                "suggested_action": (changed_skipped + unverified_skipped > 0).then_some("Open Assets to relink or use the new file, then list this bin again."),
             })
         })
         .collect();
@@ -1478,6 +1639,7 @@ pub(super) async fn media_filmstrip(state: &AppState, args: Value) -> Result<Ver
         h: Option<u32>,
     }
     let a: Args = parse_args(args)?;
+    verified_asset_info(state, &a.asset).await?;
     let (dir, _receipts, _proxies) = project_paths(state).await?;
     // Read the asset's kind/duration/path (from its probe) under a short read lock.
     let (kind, dur, has_proxy) = {
@@ -2651,6 +2813,9 @@ pub(super) async fn media_probe_under_transition(
     args: Value,
     _transition: &tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<VerbResult, CutError> {
+    let project = state.project.read().await;
+    crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    drop(project);
     media_probe_admitted(state, args).await
 }
 
@@ -3138,11 +3303,14 @@ mod asset_info_path_tests {
         let dir = {
             let mut project = state.project.write().await;
             let store = project.as_mut().unwrap();
+            let source = store.dir.join("-report");
+            std::fs::write(&source, b"relative source fixture").unwrap();
             store.project.assets.insert(
                 "a1".into(),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "-report".into(),
-                    hash: "sha256:test".into(),
+                    hash: cut_core::hash_file(&source).unwrap(),
                     probe: None,
                     transcript: None,
                     perception: None,

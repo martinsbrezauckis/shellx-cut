@@ -25,11 +25,13 @@ export interface MediaReadinessAsset {
   perception?: string
   probe: MediaReadinessProbe
   offline: boolean
+  changed?: boolean
   used: number
 }
 
 export type MediaCapabilityState = 'ready' | 'unavailable' | 'unknown'
 export type MediaDimensionState =
+  | 'changed'
   | 'ready'
   | 'partial'
   | 'pending'
@@ -53,6 +55,7 @@ export interface MediaHealthDimension {
 
 export type MediaReadinessLevel =
   | 'missing'
+  | 'changed'
   | 'large-source'
   | 'source'
   | 'proxy-ready'
@@ -76,6 +79,7 @@ export interface MediaHealthSummary {
   total: number
   videos: number
   offline: number
+  changed: number
   usedOffline: number
   sourceOnly: number
   heavySource: number
@@ -181,9 +185,9 @@ export function variableRateBadge(asset: Pick<MediaReadinessAsset, 'probe'>): Re
 
 export function assetReadiness(asset: MediaReadinessAsset): AssetReadiness {
   const base = sourceReadiness(asset)
-  const vfr = asset.offline ? null : variableRateBadge(asset)
+  const vfr = asset.offline || asset.changed ? null : variableRateBadge(asset)
   const readiness = vfr ? { ...base, badges: [...base.badges, vfr] } : base
-  const warning = asset.offline ? null : decodeWarning(asset)
+  const warning = asset.offline || asset.changed ? null : decodeWarning(asset)
   if (!warning) return readiness
   // A cut-off file still edits, but the person must know before exporting.
   return {
@@ -196,6 +200,20 @@ export function assetReadiness(asset: MediaReadinessAsset): AssetReadiness {
 
 function sourceReadiness(asset: MediaReadinessAsset): AssetReadiness {
   const kind = asset.probe.kind ?? 'video'
+  if (asset.offline && (asset.changed || assetMediaKind(asset) !== 'title')) {
+    return {
+      level: 'missing', label: 'Missing source', hint: 'Relink this file before preview or export.', needsAction: true,
+      badges: [{ label: 'Missing source', tone: 'bad', title: 'The original file is missing. Relink it before preview or export.' }],
+    }
+  }
+  if (asset.changed) {
+    return {
+      level: 'changed', label: 'Changed',
+      hint: 'This file changed on disk. Relink it or use the new file before preview or export.',
+      needsAction: true,
+      badges: [{ label: 'Changed', tone: 'warn', title: 'This file changed since it was added to the project.' }],
+    }
+  }
   if (assetMediaKind(asset) === 'title') {
     // A title is never relinked: Cut draws its movie again from its settings.
     const hint = asset.offline
@@ -207,16 +225,6 @@ function sourceReadiness(asset: MediaReadinessAsset): AssetReadiness {
       hint,
       needsAction: false,
       badges: [{ label: 'Title', tone: 'neutral', title: hint }],
-    }
-  }
-
-  if (asset.offline) {
-    return {
-      level: 'missing',
-      label: 'Missing source',
-      hint: 'Relink this file before preview or export.',
-      needsAction: true,
-      badges: [{ label: 'Missing source', tone: 'bad', title: 'The original file is missing. Relink it before preview or export.' }],
     }
   }
 
@@ -282,17 +290,18 @@ export function summarizeMediaReadiness(
 ): MediaHealthSummary {
   const total = assets.length
   const videos = assets.filter(isVideoAsset)
-  const offlineRows = assets.filter((asset) => asset.offline && assetMediaKind(asset) !== 'title')
-  const availableVideos = videos.filter((asset) => !asset.offline)
+  const offlineRows = assets.filter((asset) => asset.offline && (asset.changed || assetMediaKind(asset) !== 'title'))
+  const changedRows = assets.filter((asset) => asset.changed && !asset.offline)
+  const availableVideos = videos.filter((asset) => !asset.offline && !asset.changed)
   const sourceOnlyRows = availableVideos.filter((asset) => !asset.proxy)
   const heavySourceRows = sourceOnlyRows.filter(isLargeSourcePlayback)
   const proxyReadyRows = availableVideos.filter((asset) => !!asset.proxy)
   const filmstripMissing = videos.filter((asset) => !asset.film).length
   const usedOffline = offlineRows.filter((asset) => asset.used > 0).length
   const needsAction = assets.filter((asset) => assetReadiness(asset).needsAction).length
-  const available = total - offlineRows.length
+  const available = total - offlineRows.length - changedRows.length
   // A title has no speech or picture to analyze: it is not counted as waiting for analysis.
-  const analysisRows = assets.filter((asset) => (asset.probe.kind ?? 'video') !== 'image' && assetMediaKind(asset) !== 'title' && !asset.offline)
+  const analysisRows = assets.filter((asset) => (asset.probe.kind ?? 'video') !== 'image' && assetMediaKind(asset) !== 'title' && !asset.offline && !asset.changed)
   const speechReady = analysisRows.filter((asset) => !!asset.transcript).length
   const perceptionReady = analysisRows.filter((asset) => !!asset.perception).length
   const analysisDimension = (
@@ -333,12 +342,16 @@ export function summarizeMediaReadiness(
             ? 'incomplete'
             : 'unknown'
   // Amber only when something needs attention. A video that simply plays from its original file needs nothing: that is "ready".
-  const level = total === 0 ? 'empty' : offlineRows.length > 0 ? 'missing' : heavySourceRows.length > 0 ? 'source' : 'ready'
+  const level = total === 0 ? 'empty' : offlineRows.length > 0 ? 'missing' : changedRows.length > 0 || heavySourceRows.length > 0 ? 'source' : 'ready'
   const title =
     total === 0
       ? 'No media imported'
+      : offlineRows.length > 0 && changedRows.length > 0
+        ? `${offlineRows.length + changedRows.length} sources need attention · ${offlineRows.length} missing, ${changedRows.length} changed`
       : offlineRows.length > 0
         ? `${available === 0 ? 'Editing blocked' : 'Editing limited'} · ${offlineRows.length} source${s(offlineRows.length)} missing`
+        : changedRows.length > 0
+          ? `${changedRows.length} source${s(changedRows.length)} changed on disk`
         : heavySourceRows.length > 0
           ? `Editing works · ${heavySourceRows.length} large clip${s(heavySourceRows.length)} may stutter`
           : 'Editing ready'
@@ -347,6 +360,8 @@ export function summarizeMediaReadiness(
       ? 'Import media to begin editing.'
       : offlineRows.length > 0
         ? 'Relink missing files before preview or export.'
+        : changedRows.length > 0
+          ? 'Relink changed files or use the new file before preview or export.'
         : heavySourceRows.length > 0
           ? 'Turn on proxies for future imports, or re-import large clips with proxies if playback lags.'
           : sourceOnlyRows.length > 0
@@ -372,6 +387,7 @@ export function summarizeMediaReadiness(
     total,
     videos: videos.length,
     offline: offlineRows.length,
+    changed: changedRows.length,
     usedOffline,
     sourceOnly: sourceOnlyRows.length,
     heavySource: heavySourceRows.length,
@@ -385,14 +401,14 @@ export function summarizeMediaReadiness(
     analysis,
     dimensions: {
       source: {
-        state: offlineRows.length === 0 ? 'ready' : available > 0 ? 'partial' : 'unavailable',
+        state: changedRows.length > 0 && offlineRows.length === 0 ? 'changed' : offlineRows.length + changedRows.length === 0 ? 'ready' : available > 0 ? 'partial' : 'unavailable',
         value: `${available}/${total}`,
-        detail: offlineRows.length === 0 ? 'Every source file is available.' : 'Relink missing source files before preview or export.',
+        detail: offlineRows.length + changedRows.length === 0 ? 'Every source file is available.' : 'Relink missing or changed source files, or use the new file, before preview or export.',
       },
       edit: {
-        state: offlineRows.length === 0 ? 'ready' : available > 0 ? 'partial' : 'unavailable',
+        state: changedRows.length > 0 && offlineRows.length === 0 ? 'changed' : offlineRows.length + changedRows.length === 0 ? 'ready' : available > 0 ? 'partial' : 'unavailable',
         value: `${available}/${total}`,
-        detail: offlineRows.length === 0 ? 'Every asset is available for editing.' : 'Only available source files can be edited.',
+        detail: offlineRows.length + changedRows.length === 0 ? 'Every asset is available for editing.' : 'Only checked source files can be previewed or exported.',
       },
       proxy: proxyState,
       speech,

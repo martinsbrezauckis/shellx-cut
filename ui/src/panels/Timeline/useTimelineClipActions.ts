@@ -49,7 +49,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     return true
   }, [showNote])
 
-  const cleanupEmptyTracks = useCallback(async (trackIds: Iterable<string>, groupId: string) => {
+  const cleanupEmptyTracks = useCallback(async (trackIds: Iterable<string>, groupId: string, origin: string | undefined) => {
     const candidates = new Set(trackIds)
     if (!candidates.size) return
     const sr = await callVerb('project.state', {})
@@ -65,7 +65,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       if (!hasContent) {
         await runUserVerb(
           'edit.remove_track',
-          { track: t.id, force: true, rationale: 'auto-clean: removed an emptied overlay track', group_id: groupId },
+          { track: t.id, force: true, rationale: 'auto-clean: removed an emptied overlay track', group_id: groupId, expected_project_origin_sha256: origin },
           'The empty track could not be removed. Try again.',
         )
       }
@@ -101,12 +101,12 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       showNote(SENTENCES.detachDuplicate)
       return
     }
-    const targets = [anchor, ...linked]
-    const locked = targets.find((item) => c.rows.some((row) => row.id === item.trackId && row.locked))
-    if (locked) {
-      showNote(SENTENCES.unlockLinked)
+    const locked = (item: LaidItem) => c.rows.some((row) => row.id === item.trackId && row.locked)
+    if (locked(anchor)) {
+      showNote(ruleSentence('track.locked'))
       return
     }
+    const targets = [anchor, ...linked.filter((item) => !locked(item))]
 
     let result
     if (plan.operation === 'delete') {
@@ -130,6 +130,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
         clip: plan.clipId,
         ...plan.trim,
         linked: true,
+        ripple: true,
         rationale: `user ripple-trim ${side} of ${plan.clipId} to playhead @ ${timecode(c.playheadMs)}`,
       })
     }
@@ -180,14 +181,15 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
         return
       }
       const sib = sibs[0]
-      if (sib && locked(sib.trackId)) {
+      if (sib && locked(sib.trackId) && !ripple) {
         showNote(SENTENCES.unlockLinked)
         return
       }
-      if (sib) {
+      if (sib && !locked(sib.trackId)) {
         ranges.set(`${sib.trackId}:${sib.editorialStartMs}`, { track: sib.trackId, start: sib.editorialStartMs, dur: sib.durMs, id: sib.id })
       }
     }
+    const origin = c.project?.project_identity?.origin_path_sha256
     const delGroup = `grp-del-${crypto.randomUUID()}`
     const completed = await runOrderedTimelineDeletes([...ranges.values()], ripple, async (r) => {
       const result = await runUserVerb('edit.ripple_delete', {
@@ -198,13 +200,14 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
           ? `user ripple-delete: ${r.id} on ${r.track} (gap closes) @ ${timecode(r.start)}`
           : `user lift-delete: ${r.id} on ${r.track} (gap stays open) @ ${timecode(r.start)}`,
         group_id: delGroup,
+        expected_project_origin_sha256: origin,
       }, couldNotBe(nm(r.id), ripple ? 'deleted' : 'lifted'))
       return !!result?.ok
     })
     if (!completed) return
     c.onSelect([])
     if (leftLocked) showNote(SENTENCES.leftLocked)
-    await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup)
+    await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup, origin)
   }, [cfg, cleanupEmptyTracks, showNote])
 
   /** Context-menu remove/lift of one clip + its exact linked audio
@@ -229,13 +232,16 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       }
       const sib = sibs[0]
       if (sib) {
-        if (locked(sib.trackId)) {
+        if (locked(sib.trackId) && !ripple) {
           showNote(SENTENCES.unlockLinked)
           return
         }
-        ranges.set(`${sib.trackId}:${sib.editorialStartMs}`, { track: sib.trackId, start: sib.editorialStartMs, dur: sib.durMs, id: sib.id })
+        if (!locked(sib.trackId)) {
+          ranges.set(`${sib.trackId}:${sib.editorialStartMs}`, { track: sib.trackId, start: sib.editorialStartMs, dur: sib.durMs, id: sib.id })
+        }
       }
     }
+    const origin = c.project?.project_identity?.origin_path_sha256
     const delGroup = `grp-del-${crypto.randomUUID()}`
     const results = await Promise.all([...ranges.values()].map((r) => runUserVerb('edit.ripple_delete', {
       track: r.track,
@@ -243,10 +249,11 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       ripple,
       rationale: `${ripple ? 'remove' : 'lift'} clip ${r.id} on ${r.track} @ ${timecode(r.start)} (context menu)`,
       group_id: delGroup,
+      expected_project_origin_sha256: origin,
     }, couldNotBe(nm(r.id), ripple ? 'deleted' : 'lifted'))))
     if (results.some((result) => !result?.ok)) return
     c.onSelect([])
-    await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup)
+    await cleanupEmptyTracks(new Set([...ranges.values()].map((range) => range.track)), delGroup, origin)
   }, [cfg, cleanupEmptyTracks, showNote])
 
   /** Duplicate the clips right after themselves (edit.duplicate: the copy keeps every
@@ -266,17 +273,17 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     for (const i of editable) if (i.kind === 'video') for (const s of linkedSiblings(i, c.allItems)) skip.add(s.id)
     let all = true
     for (const i of editable.filter((x) => !skip.has(x.id))) {
-      const r = await runUserVerb('edit.duplicate', { clip: i.id, rationale: `user duplicate ${i.id} (Ctrl/Cmd+D)` }, couldNotBe(nm(i.id), 'duplicated'))
+      const r = await runUserVerb('edit.duplicate', { clip: i.id, rationale: `user duplicate ${i.id} (Ctrl/Cmd+D)`, expected_project_origin_sha256: c.project?.project_identity?.origin_path_sha256 }, couldNotBe(nm(i.id), 'duplicated'))
       if (!r?.ok) all = false
     }
     if (editable.length < picked.length) showNote(SENTENCES.leftLocked)
     return all
   }, [cfg, showNote])
 
-  const removeTrackById = useCallback(async (trackId: string) => {
+  const removeTrackById = useCallback(async (trackId: string, origin?: string) => {
     const result = await runUserVerb(
       'edit.remove_track',
-      { track: trackId, force: true, rationale: 'remove track + its clips (context menu)' },
+      { track: trackId, force: true, rationale: 'remove track + its clips (context menu)', expected_project_origin_sha256: origin },
       'The track could not be removed. Try again.',
     )
     if (!result?.ok) return
@@ -504,20 +511,25 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
       // by the measured offset (laid startMs understates the position after
       // an upstream crossfade).
       const at = Math.max(0, Math.round(it.editorialStartMs - o.offset_ms))
-      await callVerb('edit.move', {
+      const movedClip = await callVerb('edit.move', {
         clip: o.clip,
+        expected_project_origin_sha256: c.project?.project_identity?.origin_path_sha256,
         to_track: it.trackId,
         at_ms: at,
         ripple: false,
         rationale: `user: align ${o.clip} by audio (${o.offset_ms > 0 ? '+' : ''}${o.offset_ms}ms)`,
       })
+      if (!movedClip.ok) {
+        showVerbFailure(movedClip, 'The clip could not be aligned. Try again.')
+        return
+      }
       moved++
     }
     setSyncNote(moved
       ? `Synced ${sel.length} clips by audio — aligned ${moved}${weak ? ` (${weak} weak match)` : ''}.`
       : 'Already aligned (no shift needed).')
     window.setTimeout(() => setSyncNote(null), 6000)
-  }, [cfg])
+  }, [cfg, showVerbFailure])
 
   const detachAudioItem = useCallback(async (itemId: string) => {
     const c = cfg.current
@@ -561,6 +573,7 @@ export function useTimelineClipActions({ cfg, setActiveSeam }: UseTimelineClipAc
     if (!clip || !('asset' in clip)) return
     await runUserVerb('edit.replace', {
       ...await checkedReplaceSourceArgs(clip, asset, project?.assets?.[asset]),
+      expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
       rationale: `replace ${itemId} source with ${asset} (context menu)`,
     }, couldNotBe(nm(itemId), 'replaced'))
   }, [cfg])

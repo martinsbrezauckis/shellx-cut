@@ -66,7 +66,17 @@ async fn camera_timeline_fixture_duration(
         .unwrap(),
     )
     .unwrap();
-    std::fs::write(capture.join("events.json"), b"{}").unwrap();
+    std::fs::write(
+        capture.join("events.json"),
+        serde_json::to_vec(&json!({
+            "duration_ms": duration_ms,
+            "screen_w": 640,
+            "screen_h": 360,
+            "keys": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let mut plan = record_core::EditPlan::empty(640, 360, duration_ms, 30.0);
     if let Some(build) = build {
         build(&mut plan, &camera);

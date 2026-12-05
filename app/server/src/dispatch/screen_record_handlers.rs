@@ -1,6 +1,8 @@
 use super::*;
-use crate::screen_record::clip_markers as take_markers;
+use crate::screen_record::{clip_markers as take_markers, paused_take_guard};
 use std::io::Read;
+use std::time::Duration;
+use tokio::time::{sleep_until, Instant};
 mod camera_foundation;
 mod landing;
 mod stop_files;
@@ -42,11 +44,10 @@ struct StopArgs {
 ///   1b. SIGNAL stop (`stop_capture`) so an open-ended capture ends now.
 ///   2. read the local `.capture.json` only for `duration_ms`; the project is
 ///      always the exact local `<capture>/project.json`.
-///   3. POLL for that local `project.json` to exist AND be non-empty (the capture finalized),
-///      or a recorder-written typed terminal failure, using a finite wait derived
-///      from declared or journal-observed capture work (two spans plus 15s, 45s
-///      minimum, 15min maximum), sleeping 300ms between checks. Never appears →
-///      a clean CutError.
+///   3. POLL for a non-empty local `project.json` and the capture worker to
+///      release its reservation, or for a recorder-written terminal failure.
+///      Check every 300ms within the existing finalization budget (two capture
+///      spans plus 15s, at least 45s and at most 15min).
 ///   4. parse the RecordingProject → extract `source_video`, `audio?`, and the
 ///      embedded `events` EventTrack; write the events object to
 ///      `<dir>/events.json` (pretty) so it feeds the existing
@@ -86,8 +87,8 @@ async fn screen_record_stop_complete(
         )
         .with_suggested_action("pass a capture_id returned by screen_record.start"));
     };
-    // SIGNAL the running capture to stop EARLY before we poll for the finalized
-    // project.json. For an OPEN-ENDED capture this is what actually ends the recording
+    // SIGNAL the running capture to stop EARLY before we wait for publication.
+    // For an OPEN-ENDED capture this is what actually ends the recording
     // (the backend's poll loop sees the flag and finalizes); for a duration-bounded
     // one it just ends it a touch sooner. Returns false (and is a no-op) if cutd
     // restarted and lost the in-memory flag — the file poll below still recovers a
@@ -96,39 +97,48 @@ async fn screen_record_stop_complete(
     // 2. Legacy markers may name a project_path, but marker metadata never
     // selects a file to read. The capture-owned local project name is fixed.
     let marker = crate::screen_record::capture_file(&dir, &a.capture_id, ".capture.json")?;
-    let marker_duration = capture_marker_duration(&marker)?;
+    let marker_duration = capture_marker_duration(&marker, &a.capture_id)?;
     let project_path = crate::screen_record::capture_file(&dir, &a.capture_id, "project.json")?;
-    // 3. POLL for project.json to exist + be non-empty. Finalization has real
-    //    proportional work (sparse checkpoint transcodes) plus audio teardown, so
-    //    a fixed 30s open-ended wait produced a false failure on valid 4K captures.
+    // 3. Wait for project.json and for the worker to finish publishing. Use a
+    // work-based budget for checkpoint transcodes and audio teardown.
     let finalization_budget = crate::screen_record::finalization_budget::finalization_wait_budget(
         marker_duration,
         capture_started_unix_ms(&out_dir),
         unix_ms_now(),
     );
-    const POLL_INTERVAL_MS: u64 = 300;
-    let max_iters = finalization_budget
-        .wait_ms
-        .saturating_add(POLL_INTERVAL_MS - 1)
-        / POLL_INTERVAL_MS;
-    let mut finalized = false;
-    for _ in 0..max_iters {
-        if local_regular_file_nonempty(&project_path, "inspect capture project")? {
-            finalized = true;
-            break;
+    let poll_interval = Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_millis(finalization_budget.wait_ms);
+    let (active, project_ready) = loop {
+        // The worker publishes the Complete receipt after project.json and
+        // releases this reservation only after its final journal write.
+        let active = crate::screen_record::is_capture_active(&a.capture_id);
+        let project_ready = local_regular_file_nonempty(&project_path, &a.capture_id)?;
+        if project_ready && !active {
+            break (active, project_ready);
         }
-        if let Some(error) = crate::screen_record::capture_terminal_failure(&dir, &a.capture_id)? {
-            return Err(crate::screen_record::record_err(error));
+        if !project_ready {
+            if let Some(error) =
+                crate::screen_record::capture_terminal_failure(&dir, &a.capture_id)?
+            {
+                return Err(crate::screen_record::record_err(error));
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS)).await;
-    }
-    if !finalized {
-        // Surface the recorder's own diagnostics: start_capture appends a failed
-        // in-process capture's error to <dir>/record.log, so a stuck capture (e.g. blocked
-        // on a ScreenCast consent dialog) or a crash leaves a trail there. Append the
-        // tail so the agent sees WHY without a second round-trip.
+        let now = Instant::now();
+        if now >= deadline {
+            break (active, project_ready);
+        }
+        sleep_until((now + poll_interval).min(deadline)).await;
+    };
+    if active || !project_ready {
+        if active && project_ready {
+            if let Some(error) = paused_take_guard::stop_publication_timeout(&out_dir) {
+                return Err(error);
+            }
+        }
+        // A project log can contain native text or local paths. Report only a
+        // Cut-owned sentence while the capture is still saving.
         let log_tail = stop_log::diagnostic(&out_dir);
-        if crate::screen_record::is_capture_active(&a.capture_id) {
+        if active {
             // The worker owns the take and is still writing it.
             return Err(stop_outcome::still_saving(
                 &a.capture_id,
@@ -138,34 +148,20 @@ async fn screen_record_stop_complete(
         }
         return Err(CutError::new(
             error_codes::SIDECAR,
-            format!(
-                "capture '{}' did not finalize within {}ms derived from {}ms capture work (no project.json at {})",
-                a.capture_id,
-                finalization_budget.wait_ms,
-                finalization_budget.capture_work_ms,
-                project_path.display()
-            ),
-            format!(
-                "the recorder did not write project.json under {} — {log_tail}",
-                out_dir.display()
-            ),
+            "The recording did not finish saving in time.",
+            "The recording did not finish saving in time.",
         )
         .with_suggested_action(
             "verify the capture actually started (screen_record.doctor) and the desktop granted ScreenCast consent — for unattended capture the recorder must persist a ScreenCast restore token (PersistMode::ExplicitlyRevoked)",
         ));
     }
-    // The take is now saved in the project's recording folder, whatever the
-    // optional steps below do.
-    crate::screen_record::pending_recordings::after_stop_saved(&a.capture_id, app_exit);
+    paused_take_guard::check_stop_completion(&out_dir)?;
     // 4. Parse the RecordingProject; pull source_video, audio, and the events track.
-    let project_file = std::fs::File::open(&project_path).map_err(|e| {
+    let project_file = std::fs::File::open(&project_path).map_err(|_| {
         CutError::new(
             error_codes::IO,
-            format!(
-                "could not read the capture project {}: {e}",
-                project_path.display()
-            ),
-            e.to_string(),
+            "The recording information could not be read.",
+            "The recording information could not be read.",
         )
         .with_suggested_action(
             "Check access to the named file, then call screen_record.stop again.",
@@ -175,14 +171,11 @@ async fn screen_record_stop_complete(
     project_file
         .take(MAX_RECORDING_PROJECT_JSON_BYTES + 1)
         .read_to_end(&mut proj_bytes)
-        .map_err(|e| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!(
-                    "could not read the capture project {}: {e}",
-                    project_path.display()
-                ),
-                e.to_string(),
+                "The recording information could not be read.",
+                "The recording information could not be read.",
             )
             .with_suggested_action(
                 "Check access to the named file, then call screen_record.stop again.",
@@ -196,17 +189,17 @@ async fn screen_record_stop_complete(
                 proj_bytes.len(),
                 MAX_RECORDING_PROJECT_JSON_BYTES
             ),
-            format!("oversized RecordingProject at {}", project_path.display()),
+            "The recording information exceeds its safety limit.",
         )
         .with_suggested_action(
             "discard the capture or regenerate it; screen_record.stop only accepts bounded RecordingProject metadata",
         ));
     }
-    let proj: Value = serde_json::from_slice(&proj_bytes).map_err(|e| {
+    let proj: Value = serde_json::from_slice(&proj_bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("capture project.json is not valid JSON: {e}"),
-            format!("the recording information file at {} is invalid", project_path.display()),
+            "The recording information is damaged.",
+            "The recording information is damaged.",
         )
         .with_suggested_action("Keep the recording folder and restore its information file from a matching backup, or make a new recording.")
     })?;
@@ -214,7 +207,7 @@ async fn screen_record_stop_complete(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "capture project.json must be an object",
-            format!("unexpected RecordingProject shape at {}", project_path.display()),
+            "The recording information is damaged.",
         )
         .with_suggested_action(
             "regenerate the capture; screen_record.stop expects a RecordingProject object with source_video and events",
@@ -270,17 +263,20 @@ async fn screen_record_stop_complete(
         .cloned()
         .map(serde_json::from_value::<record_core::CameraArtifact>)
         .transpose()
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::INVALID_ARGS,
                 "capture project.json camera_artifact is invalid",
-                error.to_string(),
+                "The camera information is damaged.",
             )
             .with_suggested_action(
                 "discard the incomplete camera artifact or retry recording before requesting screen_record.stop",
             )
         })?;
     let audio = proj.get("audio").and_then(|v| v.as_str()).map(String::from);
+    // Physical Stop was signaled above. Drain accepted metadata before any
+    // artifact or take-marker reader can observe an incomplete Studio prefix.
+    crate::screen_record::drain_studio_changes(state).await?;
     let artifacts = crate::screen_record::resolve_stop_artifacts(
         &out_dir,
         source_video_raw,
@@ -288,6 +284,9 @@ async fn screen_record_stop_complete(
         webcam_video_raw,
         audio.as_deref(),
     )?;
+    // Keep an interrupted or invalid take's pending note until its artifacts
+    // have passed the same checks as a completed live take.
+    crate::screen_record::pending_recordings::after_stop_saved(&a.capture_id, app_exit);
     let source_video = artifacts.source_video.display().to_string();
     let webcam = artifacts.webcam.clone();
     let camera_artifact = artifacts.camera.as_ref().map(|camera| &camera.artifact);
@@ -326,11 +325,11 @@ async fn screen_record_stop_complete(
         &events_path,
         &serde_json::to_vec_pretty(&events).unwrap_or_default(),
     )
-    .map_err(|e| {
+    .map_err(|_| {
         CutError::new(
             error_codes::IO,
-            format!("could not write {}: {e}", events_path.display()),
-            e.to_string(),
+            "The recording events could not be saved.",
+            "The recording events could not be saved.",
         )
         .with_suggested_action("Check access and free space in the recording folder, then call screen_record.stop again.")
     })?;
@@ -393,6 +392,15 @@ async fn screen_record_stop_complete(
         raw_has_mic = inputs.mic.is_some();
         raw_has_system = inputs.system.is_some();
         raw_link_note = take_markers::link_raw_take(&out_dir, &a.capture_id, &raw_out);
+        let digest = crate::project_copy_source::full_file_digest(&raw_out)?;
+        let record = state.jobs.create("raw_recording");
+        state.jobs.finish(
+            &record.job_id,
+            json!({
+                "path": raw_out.display().to_string(),
+                "sha256": format!("sha256:{digest}"),
+            }),
+        );
         raw_path = Some(raw_out.display().to_string());
     }
 
@@ -456,28 +464,26 @@ pub(super) fn screen_record_polish_subverb_error(step: &str, res: &VerbResult) -
     if res.ok {
         return None;
     }
-    let inner = res.error.clone().unwrap_or_else(|| {
-        CutError::new(
-            error_codes::JOB_FAILED,
-            format!("{step} failed"),
-            "the recording edit failed without reporting a reason",
-        )
-        .with_suggested_action(
-            "Report this message to support, then try screen_record.polish again.",
-        )
-    });
-    let mut err = CutError::new(
-        &inner.code,
-        format!("{step} failed"),
-        format!("{}; {}", inner.message, inner.cause),
-    )
-    .with_suggested_action("Try screen_record.polish again after correcting the reported problem.");
-    err.clip_id = inner.clip_id;
-    err.at_ms = inner.at_ms;
-    err.suggested_action = inner.suggested_action.or_else(|| {
-        Some("revert the auto-checkpoint or retry screen_record.polish after fixing the failed sub-step".to_string())
-    });
-    Some(err)
+    let sentence = match step {
+        "system audio track creation" => "system audio track creation failed",
+        "system audio insert" => "system audio insert failed",
+        _ => "The recording edit could not be completed.",
+    };
+    let mut error = res
+        .error
+        .clone()
+        .unwrap_or_else(|| CutError::new(error_codes::JOB_FAILED, sentence, sentence));
+    let cause = match (error.message.as_str(), error.cause.as_str()) {
+        ("track kind mismatch", "audio cannot be inserted on a video track") => {
+            "track kind mismatch; audio cannot be inserted on a video track"
+        }
+        _ => sentence,
+    };
+    error.cause = cause.into();
+    error.message = sentence.into();
+    error.suggested_action =
+        Some("Retry the recording edit after checking the project and recording files.".into());
+    Some(error)
 }
 
 /// screen_record.polish{source, plan, track?, at_ms?, rationale?} bakes the
@@ -520,6 +526,10 @@ pub(super) async fn screen_record_polish(
         camera: Option<String>,
     }
     let a: Args = parse_args(args)?;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     let (project, _edl, dir, _at) = snapshot(state).await?;
 
     let source = crate::screen_record::plain_existing_file_under_project(
@@ -531,7 +541,18 @@ pub(super) async fn screen_record_polish(
 
     // 1. Content-addressed bake (source content + plan bytes → one cache slot).
     let cache = crate::screen_record::screen_record_cache_dir(&dir)?;
-    let src_hash = cut_core::hash_file(&source)?;
+    let src_hash = cut_core::hash_file(&source).map_err(|error| {
+        CutError::new(
+            &error.code,
+            "Could not read the recording source.",
+            "The recording source could not be read.",
+        )
+        .with_suggested_action(
+            error
+                .suggested_action
+                .unwrap_or_else(|| "Check access to the recording, then try again.".into()),
+        )
+    })?;
     let plan_path = resolve_existing_project_file(
         &dir,
         &a.plan,
@@ -556,31 +577,28 @@ pub(super) async fn screen_record_polish(
     // source. It remains absent for legacy/screen-only recordings, so this does
     // not alter the existing unavailable-camera behavior.
     let camera_artifact = crate::screen_record::camera_artifact_for_capture(source_dir)?;
-    let mic_wav = crate::screen_record::optional_plain_file_in_dir(
-        source_dir,
-        "mic.wav",
-        "recording microphone audio",
-        "remove the unsafe capture artifact and retry screen_record.polish",
-    )?;
-    let system_wav = crate::screen_record::optional_plain_file_in_dir(
-        source_dir,
-        "system.wav",
-        "recording system audio",
-        "remove the unsafe capture artifact and retry screen_record.polish",
-    )?;
-    let _system_timing = crate::screen_record::optional_plain_file_in_dir(
-        source_dir,
-        crate::screen_record::system_audio::SYSTEM_AUDIO_TIMING_FILE,
-        "recording system-audio timing",
-        "remove the unsafe capture artifact and retry screen_record.polish",
-    )?;
-    let audio = mic_wav.as_deref();
     // hash_file returns "sha256:<hex>"; ':' is fine in a filename on every target
     // we ship, but keep the key tidy by replacing it. The `av`/`v` tag keeps a
     // prior video-only bake from being reused now that audio is muxed.
     // raw:true → fast stream-copy (no re-render). Separate cache tag so a raw
     // bake is never served where a polished one was asked for, and vice-versa.
     let raw = a.raw.unwrap_or(false);
+    let camera_cuts = if camera_artifact.is_none() {
+        Default::default()
+    } else {
+        crate::screen_record::paused_take_guard::verified_live_layout_cuts(source_dir, &source)?
+    };
+    let camera_only_tail = camera_cuts.cuts.iter().any(|cut| {
+        cut.screen_end.is_some()
+            && cut.camera_presentation
+                == Some(record_recovery::RecordedCameraPresentation::Separate)
+    });
+    let sound = crate::screen_record::paused_take_guard::completed_bake_sound(
+        source_dir,
+        &source,
+        camera_only_tail,
+    )?;
+    let audio = sound.mic.as_deref();
     let (admitted_plan, plan_path, camera_look, separate, camera_note) =
         crate::screen_record::camera_look::prepare(
             &dir,
@@ -588,10 +606,13 @@ pub(super) async fn screen_record_polish(
             &cache,
             plan_path,
             raw,
-            a.camera.as_deref(),
-            camera_artifact
-                .as_ref()
-                .map(|c| (&c.artifact, c.video_path.as_path())),
+            crate::screen_record::camera_look::CameraInputs {
+                mode: a.camera.as_deref(),
+                artifact: camera_artifact
+                    .as_ref()
+                    .map(|c| (&c.artifact, c.video_path.as_path())),
+                cuts: &camera_cuts,
+            },
         )?;
     let plan_tag = crate::screen_record::plan_cache_tag(&plan_path)?;
     let av_tag = match (raw, audio.is_some()) {
@@ -630,6 +651,16 @@ pub(super) async fn screen_record_polish(
     ))
     .await;
     if !cp.ok {
+        let mut cp = cp;
+        if let Some(error) = &mut cp.error {
+            if error.code == error_codes::IO {
+                error.message =
+                    "Could not save the checkpoint before polishing the recording.".into();
+                error.cause = "The project checkpoint could not be saved.".into();
+            } else if error.message == "The project data or request could not be read" {
+                error.cause = "The project checkpoint data could not be read.".into();
+            }
+        }
         return Ok(cp);
     }
 
@@ -642,7 +673,6 @@ pub(super) async fn screen_record_polish(
         &dir,
         landing::LandingInput {
             source: &source,
-            capture_dir: source_dir,
             baked: &baked,
             plan_path: &plan_path,
             raw,
@@ -653,8 +683,11 @@ pub(super) async fn screen_record_polish(
                 .as_ref()
                 .map(|camera| (camera.video_path.as_path(), &camera.artifact)),
             separate,
+            camera_only_tail,
             camera_look: camera_look.as_ref(),
-            system_wav: system_wav.as_deref(),
+            tail_mic: audio.zip(sound.camera_tail_mic),
+            system_wav: sound.system.as_deref(),
+            system_timing: sound.timing,
         },
     )
     .await;

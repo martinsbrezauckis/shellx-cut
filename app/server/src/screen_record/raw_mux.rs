@@ -129,11 +129,9 @@ pub(crate) fn mux_raw_sources(
         )
         .map_err(super::record_err)?;
         if !output.status.success() {
-            let tail = String::from_utf8_lossy(&output.stderr);
-            let last = tail.lines().last().unwrap_or("ffmpeg failed").to_string();
             return Err(CutError::new(
                 error_codes::FFMPEG,
-                format!("raw mux failed: {last}"),
+                "The recording could not be combined with its sound.",
                 "the raw recording's sound sources could not be combined",
             )
             .with_suggested_action("call screen_record.pending for the original take; recover it or retry screen_record.polish after checking its audio files"));
@@ -141,4 +139,58 @@ pub(crate) fn mux_raw_sources(
         Ok(())
     })?;
     Ok(())
+}
+
+pub(super) fn recovery_mux_error(capture_id: &str, error: CutError) -> CutError {
+    if error.code != error_codes::IO {
+        return error;
+    }
+    if let Some(io) = error.io_diagnostic {
+        tracing::warn!(capture_id, kind = ?io.kind, native_code = ?io.native_code, "Could not save recovered recording");
+    } else {
+        tracing::warn!(
+            capture_id,
+            kind = error_codes::IO,
+            "Could not save recovered recording"
+        );
+    }
+    CutError::new(
+        error_codes::IO,
+        "The recovered recording could not be saved.",
+        "Cut could not write the recovered recording.",
+    )
+    .with_suggested_action(
+        "Keep the original recording files. Check that the project folder and Cut data folder are writable, then try Recover again.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_mux_io_refusal_uses_fixed_copy() {
+        let io = std::io::Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        let error = CutError::from(io);
+        let wire = serde_json::to_value(recovery_mux_error("cap_1_2_3", error)).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "code": "io",
+                "message": "The recovered recording could not be saved.",
+                "cause": "Cut could not write the recovered recording.",
+                "suggested_action": "Keep the original recording files. Check that the project folder and Cut data folder are writable, then try Recover again."
+            })
+        );
+    }
+
+    #[test]
+    fn recovery_mux_keeps_cut_authored_refusals() {
+        let error = CutError::new(
+            error_codes::FFMPEG,
+            "The recording could not be combined with its sound.",
+            "the raw recording's sound sources could not be combined",
+        );
+        assert_eq!(recovery_mux_error("cap_1_2_3", error.clone()), error);
+    }
 }

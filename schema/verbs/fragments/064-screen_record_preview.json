@@ -5,9 +5,9 @@
     {
       "name": "screen_record.preview_capability",
       "domain": "screen_record",
-      "description": "Read whether this recorder build has an in-process native source-preview adapter and the only source-selection mode it admits. available/source_selection:exact accepts one current opaque monitor or window identity; available/source_selection:portal requires one fresh user-consented Linux system-picker selection. This is a capability fact, never a browser OS inference. It does not claim a source has been selected, permission is granted, or a frame arrived. Linux Portal preview owns a user-consented, ephemeral raw-frame session without GStreamer, ffmpeg, a child process, or synthetic pixels.",
+      "description": "Read whether this recorder build has an in-process native source-preview adapter and which selection modes it admits. available/source_selection:exact accepts one current opaque monitor or window identity; available/source_selection:portal requires one fresh user-consented Linux system-picker selection. region_selection is separate: native_picker only after the desktop's selection-only command is wired, portal_frame only after the Linux same-grant region route is wired, otherwise unavailable. This is a capability fact, never a browser OS inference. It does not claim a source has been selected, permission is granted, or a frame arrived. Linux Portal preview owns a user-consented, ephemeral raw-frame session without GStreamer, ffmpeg, a child process, or synthetic pixels.",
       "args": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result": "{state:'available',source_selection:'exact'|'portal'} or {state:'unsupported',prerequisite}. exact means only current opaque monitor/window ids may be used; portal means only {kind:'portal'} may be used and the user picks a source in the system dialog. This returns no source identity, screen name, native handle, frame, path, or permission claim.",
+      "result": "{state:'available',source_selection:'exact'|'portal',region_selection:'native_picker'|'portal_frame'|'unavailable'} or {state:'unsupported',prerequisite,region_selection:'unavailable'}. exact means current opaque monitor/window ids; portal means a fresh system-picker source. The region_selection field describes the actually wired human selection route. This returns no source identity, screen name, native handle, frame, path, or permission claim.",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {"filesystem": false, "process": false, "network": false, "ui": false},
@@ -25,12 +25,14 @@
     {
       "name": "screen_record.preview_start",
       "domain": "screen_record",
-      "description": "Start one bounded, process-local native source preview for one opaque monitor or window identity from the current screen_record.doctor enumeration, or a fresh Linux Portal selection. Windows and macOS re-resolve that identity immediately; Linux accepts only Portal and opens a new user-consented, ephemeral PipeWire session. Every adapter retains only the latest bounded BMP in memory. A preview cannot start while a recording owns capture devices. Replacing a source stops/releases the predecessor first; no title, ordinal, native handle, region coordinates, file, restore token, or browser getDisplayMedia fallback is accepted.",
+      "description": "Start one bounded, process-local native source preview for a current opaque monitor or window identity, an exact physical-pixel region from Doctor, a pending one-use native region selection, or a fresh Linux Portal selection. Windows and macOS re-resolve exact native identities and admit native region crop; a region ticket is borrowed without being consumed or renewed, and both native region forms repeat display geometry checks and retain only cropped pixels. Linux accepts source.kind=portal with region_selection:true for one consented display, retains that same ephemeral PipeWire session through review for up to 90 seconds, and uses it for normal region Start; source.kind=region is unavailable on Linux. No output file exists during review. Every adapter retains only the latest bounded BMP in memory. An explicit Region review may use paused_capture_id for the exact active, paused take and its open project; other previews remain unavailable while recording owns capture devices. Replacing a source releases the predecessor first. No title, ordinal, native handle, file, restore token, or browser getDisplayMedia fallback is accepted.",
       "args": {
         "type": "object",
         "required": ["source"],
         "additionalProperties": false,
         "properties": {
+          "region_selection": {"type":"boolean","default":false,"description":"Linux only, with source.kind=portal: choose a display for a fixed recording area. Retain the same consented stream for 90 seconds of review; preview_frame supplies exact stream geometry and bounded preview dimensions. Normal Start with region consumes that stream. False preserves ordinary source-preview behavior."},
+          "paused_capture_id": {"type":"string","minLength":1,"maxLength":128,"description":"For an explicit Region review while paused, the exact active capture id. Its project and stable pause are checked again before native preview starts."},
           "source": {
             "oneOf": [
               {
@@ -56,9 +58,42 @@
                 "required": ["kind"],
                 "additionalProperties": false,
                 "properties": {"kind": {"const": "portal"}}
+              },
+              {
+                "type": "object",
+                "required": ["kind", "region"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {"const": "region"},
+                  "region": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": ["selection_id"],
+                        "additionalProperties": false,
+                        "properties": {"selection_id": {"type": "string", "pattern": "^region_cap_[a-f0-9]{64}$", "description": "A pending one-use native picker result. Preview does not consume or renew it; Start still needs the same live selection."}}
+                      },
+                      {
+                        "type": "object",
+                        "required": ["monitor_id", "geometry_id", "rect"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "monitor_id": {"type": "string", "minLength": 1, "maxLength": 1024},
+                          "geometry_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                          "rect": {"type": "object", "required": ["left", "top", "width", "height"], "additionalProperties": false, "properties": {
+                            "left": {"type": "integer", "minimum": 0, "maximum": 4294967295, "multipleOf": 2},
+                            "top": {"type": "integer", "minimum": 0, "maximum": 4294967295, "multipleOf": 2},
+                            "width": {"type": "integer", "minimum": 32, "maximum": 4294967295, "multipleOf": 2},
+                            "height": {"type": "integer", "minimum": 32, "maximum": 4294967295, "multipleOf": 2}
+                          }}
+                        }
+                      }
+                    ]
+                  }
+                }
               }
             ],
-            "description": "Exact source selector. Names, ordinals, geometry, primary-display fallbacks, and coordinates are not representable."
+            "description": "Exact source selector, current Doctor-bound numeric region, or pending native selection. Names, ordinals, primary-display fallbacks, and browser-only coordinates are not accepted."
           }
         }
       },
@@ -82,7 +117,7 @@
       "domain": "screen_record",
       "description": "Read the current process-local native source-preview lifecycle. The owner polls only its already-admitted native mailbox; this never opens capture, starts a portal, reads a file, or returns the selected source. generation changes on every accepted Start/resume. lease_nonce is minted per Cut-server owner, changes after server restart, and must be paired with generation to reject delayed lifecycle controls.",
       "args": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result": "{state:'idle'|'starting'|'ready'|'paused'|'hidden'|'permission_required'|'permission_denied'|'source_lost'|'unavailable'|'stopped',recursion:'none'|'detected'|'unavoidable',has_frame,generation|null,lease_nonce?:string,unavailable_reason?:string}. lease_nonce is opaque lowercase 32-hex and present exactly while generation is active; pair it with generation for lifecycle controls. ready is evidence of a retained real frame, never merely successful native startup. unavailable_reason is present only when the process cannot prove a prior native preview release; it states the required process-restart recovery.",
+      "result": "{state:'idle'|'starting'|'ready'|'paused'|'hidden'|'permission_required'|'permission_denied'|'source_lost'|'unavailable'|'stopped',recursion:'none'|'detected'|'unavoidable',has_frame,generation|null,lease_nonce?:string,unavailable_reason?:string,cause?:string,suggested_action?:string}. lease_nonce is opaque lowercase 32-hex and present exactly while generation is active; pair it with generation for lifecycle controls. ready is evidence of a retained real frame, never merely successful native startup. unavailable_reason preserves a plain terminal reason for unavailable, permission_denied or source_lost, including a canceled Linux sharing dialog. Terminal unavailable, permission_denied and source_lost states also include an agent cause and suggested_action; these are absent from ready and other nonterminal states. When a prior native preview release cannot be proved, the action requires process restart rather than another preview.",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {"filesystem": false, "process": false, "network": false, "ui": false},
@@ -137,9 +172,9 @@
     {
       "name": "screen_record.preview_frame",
       "domain": "screen_record",
-      "description": "Read the latest real native source-preview frame and lifecycle snapshot under one owner lock. It returns only a BMP data payload retained in memory by the active generation; no URL, path, image file, screenshot artifact, source identity, title, native handle, or synthetic frame exists. The encoded BMP is capped at 4 MiB before base64 encoding; frame:null is an honest no-frame result.",
+      "description": "Read the latest real native source-preview frame and lifecycle snapshot under one owner lock. It returns only a BMP data payload retained in memory by the active generation; no URL, path, image file, screenshot artifact, title, native handle, or synthetic frame exists. Only a Linux region-selection preview also returns opaque process-bound source and geometry IDs plus actual stream and preview dimensions; ordinary source previews return region_selection:null. The encoded BMP is capped at 4 MiB before base64 encoding; frame:null is an honest no-frame result.",
       "args": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result": "{status:{state,recursion,has_frame,generation,lease_nonce?:string},frame:null|{mime:'image/bmp',bytes:1..4194304,generation,captured_at_ms,base64}}. status.lease_nonce is paired with its active generation for lifecycle controls. frame.generation is bound to the returned bytes; a source replacement cannot mix old pixels with a new generation.",
+      "result": "{status:{state,recursion,has_frame,generation,lease_nonce?:string},frame:null|{mime:'image/bmp',bytes:1..4194304,generation,captured_at_ms,base64}}. status.lease_nonce is paired with its active generation for lifecycle controls. frame.generation is bound to the returned bytes; a source replacement cannot mix old pixels with a new generation. The top-level region_selection is null for ordinary previews or {monitor_id,geometry_id,pixel_width,pixel_height,preview_width,preview_height,generation} for a current Linux display-area preview. Its geometry_id is the same public ID used by Doctor and normal Start. Coordinates are physical stream pixels, not browser, logical desktop, or preview pixels. Geometry change, consent loss, cancellation or expiry invalidates the selection.",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {"filesystem": false, "process": false, "network": false, "ui": false},

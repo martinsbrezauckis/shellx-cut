@@ -331,21 +331,13 @@ pub(in crate::dispatch) async fn media_index(
     }
     let a: Args = parse_args(args)?;
     let fps = a.fps.unwrap_or(1.0).clamp(0.1, 8.0);
-    let (proj_dir, src_path) = {
+    let src_path = crate::dispatch::verified_asset_info(state, &a.asset)
+        .await?
+        .0;
+    let proj_dir = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
-        let asset = store.project.assets.get(&a.asset).ok_or_else(|| {
-            CutError::new(
-                error_codes::NOT_FOUND,
-                format!("unknown asset '{}'", a.asset),
-                "the requested asset is not imported into this project",
-            ).with_suggested_action("Pass an asset id from project.state to media.index, or import the media with media.import first.")
-        })?;
-        // Absolute, so the indexer never reads the path as one of its options.
-        (
-            store.dir.clone(),
-            crate::dispatch::media::asset_source_path(&store.dir, asset),
-        )
+        store.dir.clone()
     };
     let rt = crate::vissearch::runtime()?.ok_or_else(|| {
         crate::requirements::refusal(
@@ -685,17 +677,17 @@ pub(in crate::dispatch) async fn agent_chat(
             "Pass a nonempty message to agent.chat, such as 'add a marker at 1 second'.",
         ));
     }
-    // A turn's attachments, baseline, MCP edits, and review must all refer to
-    // the same open project. project.open/create/close take this same gate; hold
-    // it until the provider exits and its attributed op-log tail is reviewed.
+    // Keep the open project pinned through provider exit and op-log review.
     let (project_dir, project_identity) = {
         let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
         let store = project.as_ref().ok_or_else(no_project)?;
         (store.dir.clone(), path_free_project_identity(store)?)
     };
     let _project_transition = state.project_transition.lock().await;
     {
         let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
         let store = project.as_ref().ok_or_else(no_project)?;
         if store.dir != project_dir || path_free_project_identity(store)? != project_identity {
             return Err(CutError::new(
@@ -708,7 +700,6 @@ pub(in crate::dispatch) async fn agent_chat(
             ));
         }
     }
-    // Resolve references and the immutable target before the provider starts.
     let (attachments, timeline_target) =
         crate::chat::timeline_target_admission::validate_request_scope(
             state,
@@ -811,13 +802,11 @@ async fn agent_chat_execute(
     turn_id: &str,
     history_context: Option<&str>,
 ) -> Result<VerbResult, CutError> {
-    // Every non-success path is an explicit HTTP-200 result that the UI renders.
     let fail = |error: &str,
                 reason: String,
                 agent: Option<String>,
                 actions: Vec<Value>,
                 agent_message: Option<String>,
-                detail: Option<String>,
                 review: Option<Value>|
      -> Result<VerbResult, CutError> {
         Ok(VerbResult::ok(json!({
@@ -832,19 +821,14 @@ async fn agent_chat_execute(
             "evidence_index_id": evidence_index_id,
             "target": timeline_target,
             "agent_message": agent_message,
-            "detail": detail,
+            "detail": Value::Null,
             "plan": plan,
             "review": review,
             "cost_usd": Value::Null,
         })))
     };
-    // Do not quietly fall through from an explicitly requested provider whose
-    // Pick the first installed provider with an implemented Agent Chat route.
     let Some(agent) = crate::chat::pick_agent(requested_agent) else {
-        // Detection is resolve_agent-based (process PATH first, THEN the explicit
-        // install-dir ladder incl. grok's off-PATH ~/.grok/bin / a Finder-stripped
-        // .app's Homebrew dirs) — so a detected-but-off-PATH agent is NOT
-        // mis-reported as missing here.
+        // Include the known install directories when checking provider availability.
         let installed: Vec<&str> = crate::chat::CHAT_AGENTS
             .iter()
             .copied()
@@ -879,7 +863,15 @@ async fn agent_chat_execute(
             vec![],
             None,
             None,
-            None,
+        );
+    };
+    let log_failure = |kind: &str, native_code: Option<i32>| {
+        tracing::warn!(
+            provider = agent,
+            turn_id,
+            kind,
+            native_code,
+            "Chat provider failed"
         );
     };
     let provider_child = match crate::chat::provider_child_command(agent) {
@@ -887,21 +879,20 @@ async fn agent_chat_execute(
         Ok(_) => {
             return fail(
                 "not_available",
-                format!("{agent} is not available on this machine"),
+                format!("{agent} is not available on this machine. Choose another ready agent or install {agent} and try again."),
                 Some(agent.into()),
                 vec![],
-                None,
                 None,
                 None,
             );
         }
-        Err(reason) => {
+        Err(_) => {
+            log_failure("not_available", None);
             return fail(
                 "not_available",
-                format!("{agent} was not admitted by the provider runtime context: {reason}"),
+                format!("{agent} was not admitted by the provider runtime context. Choose another ready agent or reopen Cut and try again."),
                 Some(agent.into()),
                 vec![],
-                None,
                 None,
                 None,
             );
@@ -911,10 +902,7 @@ async fn agent_chat_execute(
     let cutd_exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "cutd".into());
-    // The addr the spawned `cutd mcp` must proxy verbs to = THIS serve (so the
-    // agent edits the project the UI shows, not whichever serve last wrote the
-    // shared discovery file). The provider launch policy passes these values to
-    // the Cut MCP child without changing the user's CLI credentials.
+    // Pin the MCP child to this server and preserve the user's CLI credentials.
     let proxy_addr = state
         .addr
         .read()
@@ -925,13 +913,13 @@ async fn agent_chat_execute(
     let proxy_actor = format!("agent:{turn_actor_name}:agent.chat");
     let workspace = match crate::chat::broker::IsolatedWorkspace::create() {
         Ok(workspace) => workspace,
-        Err(reason) => {
+        Err(_) => {
+            log_failure("not_available", None);
             return fail(
                 "not_available",
-                reason,
+                "Cut could not create an isolated Agent Chat workspace. Check write access to Cut's temporary workspace, then try again.".into(),
                 Some(agent.into()),
                 vec![],
-                None,
                 None,
                 None,
             );
@@ -946,31 +934,18 @@ async fn agent_chat_execute(
         &proxy_actor,
     ) {
         Ok(environment) => environment,
-        Err(reason) => {
+        Err(_) => {
+            log_failure("not_available", None);
             return fail(
                 "not_available",
-                reason,
+                format!("Cut could not prepare the {agent} CLI environment. Reopen Cut and try again or choose another ready agent."),
                 Some(agent.into()),
                 vec![],
-                None,
                 None,
                 None,
             );
         }
     };
-    let mcp_path = ws.join("mcp.json");
-    if let Err(e) = std::fs::write(
-        &mcp_path,
-        serde_json::to_vec(&crate::chat::mcp_config(&cutd_exe)).unwrap_or_default(),
-    ) {
-        let _ = std::fs::remove_dir_all(&ws);
-        return Err(
-            CutError::new(error_codes::IO, "write mcp config", e.to_string())
-                .with_suggested_action(
-                "Check write access to Cut's temporary workspace, then retry the Agent Chat turn.",
-            ),
-        );
-    }
     let agent_path = provider_child.executable().to_string_lossy().into_owned();
     if let Err(reason) =
         crate::chat::broker::verify_installed_agent(agent, &provider_child, &launch_env, &ws).await
@@ -983,6 +958,7 @@ async fn agent_chat_execute(
         } else {
             "unsupported_capability"
         };
+        log_failure(category, reason.native_code());
         return fail(
             category,
             reason.to_string(),
@@ -990,16 +966,26 @@ async fn agent_chat_execute(
             vec![],
             None,
             None,
-            None,
         );
     }
-    let Some(cmd) = crate::chat::build_command(
-        agent,
-        &agent_path,
-        &mcp_path.to_string_lossy(),
+    let chat_connection = crate::chat::turn_connection::ChatTurnConnection::begin(
+        state,
+        &ws,
         &cutd_exe,
         &proxy_addr,
         &proxy_actor,
+        turn_id,
+    )
+    .await?;
+    let launch_env = launch_env.with_chat_grant_channel(chat_connection.locator());
+    let Some(cmd) = crate::chat::build_command(
+        agent,
+        &agent_path,
+        &chat_connection.config_path().to_string_lossy(),
+        &cutd_exe,
+        &proxy_addr,
+        &proxy_actor,
+        chat_connection.locator(),
         model,
     ) else {
         let _ = std::fs::remove_dir_all(&ws);
@@ -1008,7 +994,6 @@ async fn agent_chat_execute(
             format!("agent '{agent}' has no chat command construction"),
             Some(agent.into()),
             vec![],
-            None,
             None,
             None,
         );
@@ -1069,10 +1054,11 @@ async fn agent_chat_execute(
             })
             .collect()
     };
-    let mut command = provider_child.tokio_command(&resolved_args).map_err(|e| {
+    let mut command = provider_child.tokio_command(&resolved_args).map_err(|_| {
+        log_failure(error_codes::INVALID_ARGS, None);
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("cannot launch the {agent} CLI safely: {e}"),
+            format!("Cut could not launch the {agent} CLI safely. Move the project to a path without special shell characters, then start a new Agent Chat turn."),
             "the resolved Windows batch shim received an unsafe path or argument",
         ).with_suggested_action("Move the project to a path without special shell characters, then start a new Agent Chat turn.")
     })?;
@@ -1150,21 +1136,12 @@ async fn agent_chat_execute(
         &control,
     )
     .await;
+    drop(chat_connection);
     let _ = std::fs::remove_dir_all(&ws);
 
     let out = match out {
         Ok(output) => output,
         Err(error) => {
-            let (actions, review) = agent_chat_turn_review(
-                state,
-                project_dir,
-                ops_before,
-                &baseline,
-                &turn_actor_name,
-                turn_id,
-                checkpoint.as_deref(),
-            )
-            .await?;
             let (kind, reason) = match error.termination() {
                 Some(ProcessTermination::DeadlineExceeded) => (
                     "timeout",
@@ -1182,15 +1159,25 @@ async fn agent_chat_execute(
                 ),
                 None => (
                     "cli_error",
-                    format!("the {} CLI could not be read to completion: {error}", cmd.cmd),
+                    format!("The {agent} CLI could not be read to completion. Try again or choose another ready agent."),
                 ),
             };
+            log_failure(kind, error.native_code());
+            let (actions, review) = agent_chat_turn_review(
+                state,
+                project_dir,
+                ops_before,
+                &baseline,
+                &turn_actor_name,
+                turn_id,
+                checkpoint.as_deref(),
+            )
+            .await?;
             return fail(
                 kind,
                 reason,
                 Some(agent.into()),
                 actions,
-                None,
                 None,
                 Some(review),
             );
@@ -1210,12 +1197,11 @@ async fn agent_chat_execute(
     )
     .await?;
 
-    // SUCCESS = the turn LANDED at least one edit (the op-log grew). This is the
-    // proven path (claude split/fade/speed/title/fade-out, each landing + undoable);
-    // Edits are receipts — if they landed, the turn worked, regardless of a noisy
-    // exit code. The additive plan/review fields make the turn inspectable and
-    // group-revertible without changing the established reply/actions contract.
-    if !actions.is_empty() {
+    // Applied edits remain in the review even when the provider fails afterward.
+    let exit_ok = out.status.success();
+    // A normal exit can yield empty output without a provider error.
+    let reported_error = !result.ok && !stdout.trim().is_empty();
+    if exit_ok && !reported_error && !actions.is_empty() {
         return Ok(VerbResult::ok(json!({
             "ok": true,
             "agent": agent,
@@ -1231,31 +1217,42 @@ async fn agent_chat_execute(
         })));
     }
 
-    // NO edit landed → never report a silent success. Classify WHY (blocked / auth /
-    // cli_error / ran-but-no-change) and return a structured error the UI renders,
-    // carrying the agent's OWN final message on the no-change path so the user sees
-    // the reason (a refusal, "couldn't find a clip at 2s", an answer to a question…).
-    let (error_kind, reason) =
-        crate::chat::classify_failure(agent, &stdout, &stderr, out.status.success(), &result.reply);
-    let agent_message = {
-        let r = result.reply.trim();
-        if r.is_empty()
-            || r == "(the agent returned no message)"
-            || r == "(no output from the agent CLI)"
+    let (error_kind, mut reason) =
+        crate::chat::classify_failure(agent, &stdout, &stderr, exit_ok, &result.reply);
+    if error_kind == "blocked" && !actions.is_empty() {
+        reason = format!(
+            "{agent} canceled the Cut MCP tool call at its approval boundary after applying edits. \
+             Review the applied edits and resolve the CLI prompt before retrying."
+        );
+    }
+    let agent_message = if error_kind == "no_change" && !reported_error {
+        let reply = result.reply.trim();
+        if reply.is_empty()
+            || reply == "(the agent returned no message)"
+            || reply == "(no output from the agent CLI)"
         {
             None
         } else {
-            Some(result.reply.clone())
+            Some(result.reply)
         }
-    };
-    let detail = {
-        let t = stderr.trim();
-        if t.is_empty() {
-            None
+    } else {
+        if error_kind == "no_change" {
+            // Retain the error code when the provider reports failure and exits 0.
+            reason = format!(
+                "The {agent} CLI reported an error. Try again or choose another ready agent."
+            );
+        }
+        if error_kind == "auth" {
+            tracing::warn!(
+                kind = error_kind,
+                provider = agent,
+                turn_id,
+                "Chat provider refused authentication"
+            );
         } else {
-            let n = t.chars().count();
-            Some(t.chars().skip(n.saturating_sub(400)).collect::<String>())
+            log_failure(error_kind, out.status.code());
         }
+        None
     };
     fail(
         error_kind,
@@ -1263,7 +1260,6 @@ async fn agent_chat_execute(
         Some(agent.into()),
         actions,
         agent_message,
-        detail,
         Some(review),
     )
 }
@@ -2042,6 +2038,7 @@ async fn wait_for_generated_placement_gate(clip: &str) {
 async fn require_generation_project(state: &AppState, expected_dir: &Path) -> Result<(), CutError> {
     let guard = state.project.read().await;
     let store = guard.as_ref().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     if store.dir != expected_dir {
         return Err(CutError::new(
             error_codes::CONFLICT,
@@ -2057,16 +2054,17 @@ async fn require_generation_project(state: &AppState, expected_dir: &Path) -> Re
     Ok(())
 }
 
-/// assets.generate{prompt, kind? = "image", provider, model?, timeout_ms?,
-/// rationale?} — enqueue image/video generation through the user's OWN agent CLI
-/// Provider work is serialized and cancellable through the shared job system;
-/// the completed job imports validated output like a normal upload.
+/// Queue cancellable image/video generation with the user's agent CLI and import validated output.
 pub(in crate::dispatch) async fn assets_generate(
     state: &AppState,
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
     let a: AssetsGenerateArgs = parse_args(args)?;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     let kind = a.kind.clone().unwrap_or_else(|| "image".to_string());
     let provider = a.provider.clone();
     let variation = normalize_variation(a.variation.as_deref())?;
@@ -2257,11 +2255,12 @@ async fn assets_generate_run(
         )
         .await);
     }
-
     // --- scratch workspace + exact output path under the project --------------
     let (project, _edl, dir, _at) = snapshot(state).await?;
     require_generation_project(state, &expected_project_dir).await?;
-    validate_generation_references(&project, &references, &dir)?;
+    validate_generation_references(&project, &references, &dir, |id| {
+        state.jobs.media_digest_pending(id)
+    })?;
     let family_id = generation_family_id(
         &a.provider,
         &kind,
@@ -2406,7 +2405,6 @@ async fn assets_generate_run(
             "existing generated media {generation_id} is not reusable: import failed"
         ));
     }
-
     let run_nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -2415,7 +2413,9 @@ async fn assets_generate_run(
     let _scratch = GenerationScratch(ws.clone());
     let output = ws.join(crate::gen::output_filename(&kind));
     let out_str = output.to_string_lossy().into_owned();
-    let reference_paths = copy_generation_references(&project, &references, &dir, &ws)?;
+    let reference_paths = copy_generation_references(&project, &references, &dir, &ws, |id| {
+        state.jobs.media_digest_pending(id)
+    })?;
     let provider_working_directory = GenerationProviderWorkingDirectory::new(
         &a.provider,
         &kind,
@@ -2697,8 +2697,9 @@ async fn assets_generate_run(
             "return to the original project and submit the generation again",
         ).with_suggested_action("Open the project where assets.generate started, then submit the generation there again."));
     }
-    validate_generation_references(&current_project, &references, &current_dir)?;
-
+    validate_generation_references(&current_project, &references, &current_dir, |id| {
+        state.jobs.media_digest_pending(id)
+    })?;
     let content_hash = publish_generated_media(&output, &durable_output)?;
     let metadata = generation_metadata(
         &generation_id,

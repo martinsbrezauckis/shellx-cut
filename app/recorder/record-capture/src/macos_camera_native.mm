@@ -519,3 +519,6 @@ extern "C" int32_t sxc_macos_camera_publish_no_replace(const char *source,
     if (renameatx_np(AT_FDCWD, source, AT_FDCWD, destination, RENAME_EXCL) == 0) return 0;
     return errno ? errno : EIO;
 }
+
+#include "macos_camera_paused_core.mm"
+#include "macos_camera_paused_api.mm"

@@ -1,5 +1,6 @@
 import { displayMediaPath } from '../../lib/mediaPath'
 import { engineMediaUrl } from '../../lib/mediaUrl'
+import { MediaImage } from '../../lib/MediaImage'
 import type {
   GenerateInsertResult,
   GenerateParam,
@@ -241,7 +242,7 @@ export default function TemplatePanel({
       <aside className="gt-evidence" aria-label="Generate evidence">
         <div className="gt-preview" data-cut-generate-template-preview-pane>
           {preview?.url ? (
-            <img
+            <MediaImage
               data-cut-generate-template-preview-img
               src={engineMediaUrl(preview.url)}
               alt={`${preview.id} preview`}

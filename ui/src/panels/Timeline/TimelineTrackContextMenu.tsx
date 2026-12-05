@@ -14,7 +14,7 @@ interface TimelineTrackContextMenuProps {
   project: Project | null
   allItems: LaidItem[]
   onSelect: (clipIds: string[]) => void
-  onRemoveTrack: (trackId: string) => void | Promise<void>
+  onRemoveTrack: (trackId: string, origin?: string) => void | Promise<void>
   onClose: () => void
 }
 
@@ -24,11 +24,12 @@ const icon = (name: Parameters<typeof Icon>[0]['name']) => <Icon name={name} siz
  * to look at it and to inspect its clip (GREYING.md section 3, form i). Dense mixer and reorder controls remain
  * in the header; this menu only exposes discrete track operations. */
 export default function TimelineTrackContextMenu({ menu, project, allItems, onSelect, onRemoveTrack, onClose }: TimelineTrackContextMenuProps) {
-  const { offlineAssetIds } = useOfflineMedia()
+  const { offlineAssetIds, changedAssetIds } = useOfflineMedia()
   const track = project?.tracks.find((candidate) => candidate.id === menu.trackId) ?? null
   const mappedFrame = track && track.kind === 'video' ? sourceFrameMatch(project, menu.atMs, { trackId: track.id }) : null
   const offline = !!mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
-  const matchRule = matchFrameRule(mappedFrame, offline)
+  const changed = !!mappedFrame?.source && changedAssetIds.has(mappedFrame.source.asset)
+  const matchRule = matchFrameRule(mappedFrame, offline, changed)
   const match = useControl('match-frame-track', matchRule ? { [matchRule]: true } : {})
   const remove = removeTrackState(track, project?.tracks ?? [])
   // A locked track means no edit of its clips from any menu: removing it removes them, so the row greys with the unlock reason.
@@ -47,7 +48,7 @@ export default function TimelineTrackContextMenu({ menu, project, allItems, onSe
   const removeTrack = () => {
     void (async () => {
       if (!await confirmAction(`Remove track “${track.id}” and its clips?\n\nThis is destructive, but undo can restore the timeline change.`, { title: 'Remove track?', okLabel: 'Remove track', cancelLabel: 'Keep track' })) return
-      await onRemoveTrack(track.id)
+      await onRemoveTrack(track.id, project?.project_identity?.origin_path_sha256)
     })()
   }
   const openMatchFrame = () => {

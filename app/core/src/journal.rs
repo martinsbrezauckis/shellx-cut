@@ -191,7 +191,7 @@ pub(crate) fn open_plain_journal(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "Project history is not a regular file",
-            format!("{} is a link or is not a file", path.display()),
+            "The project history file is a link or is not a file",
         )
         .with_suggested_action("Restore the project history as a regular file from a trusted project copy, then open the project again."));
     }
@@ -214,10 +214,7 @@ pub(crate) fn open_plain_journal(
         return Err(CutError::new(
             codes::INVALID_ARGS,
             "operation journal is shared with another file",
-            format!(
-                "{} is a second name (hard link) of a file elsewhere, so Cut does not write to it",
-                path.display()
-            ),
+            "The project history file is a second name (hard link) of a file elsewhere, so Cut does not write to it",
         )
         .with_suggested_action(
             "copy the project folder to a new place (a copy has its own files) and open the copy",
@@ -230,10 +227,7 @@ pub(crate) fn open_plain_journal(
         return Err(CutError::new(
             codes::CONFLICT,
             "Project history changed while opening",
-            format!(
-                "the file at {} changed while it was being opened",
-                path.display()
-            ),
+            "The project history file changed while it was being opened",
         )
         .with_suggested_action("Close other copies of this project, then open it again."));
     }

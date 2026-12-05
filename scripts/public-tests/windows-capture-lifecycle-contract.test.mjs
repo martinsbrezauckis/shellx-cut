@@ -96,10 +96,16 @@ test('native window cursor fallback preserves monitor policy and empty synthetic
     captureSource('surface_coordinates.rs'))
   const macTarget = captureSource('macos_capture_target.rs')
   assert.match(macTarget, /prepare_region_capture_from_config\(cfg, fps\)/)
-  assert.match(captureSource('macos.rs'), /with_shows_cursor\(capture_cursor\)/)
-  for (const leaf of ['windows.rs', 'macos.rs']) {
-    assert.match(captureSource(leaf), /surface_coordinates::unavailable_window_rdevin_input/)
-  }
+  const macCapture = captureSource('macos.rs')
+  assert.match(macCapture, /with_shows_cursor\(capture_cursor\)/)
+  assert.match(captureSource('windows.rs'), /surface_coordinates::unavailable_window_rdevin_input/)
+  assert.match(macTarget, /with_window\(window\)\.build\(\),\s*frame\.size\.width as u32,\s*frame\.size\.height as u32,\s*(?:\/\/[^\n]*\n\s*)?None,/,
+    'a selected macOS window must have no global display transform')
+  assert.match(macCapture, /macos_input::map_finished\(\s*sealed_input,\s*window_clicks\.as_ref\(\),\s*surface,/)
+  assert.match(captureSource('macos_input.rs'), /match initial_window \{\s*Some\(owner\) => owner\.finish\(duration_ms, output, &mut clicks\),\s*None => surface_coordinates::map_rdevin_input\(\s*initial_surface,/,
+    'macOS must use exact window geometry when available and pass the absent transform to the fallback')
+  assert.match(captureSource('surface_coordinates.rs'), /surface\.and_then\(\|surface\| surface\.for_output\(output_width, output_height\)\)\s*else \{\s*mark_unavailable\(clicks\);\s*return unavailable_output\(/,
+    'an absent transform must mark clicks unavailable and return an empty synthetic cursor track')
   for (const leaf of ['windows_window_clicks.rs', 'macos_window_clicks.rs']) {
     assert.match(captureSource(leaf), /cursor: vec!\[\]/,
       'exact window clicks must not add a second synthetic cursor')

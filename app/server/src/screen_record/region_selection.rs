@@ -11,6 +11,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[path = "region_selection_borrow.rs"]
+mod pending_read;
+pub(super) mod picker_claim;
+
 const TOKEN_PREFIX: &str = "region_cap_";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_HEX_LEN: usize = TOKEN_BYTES * 2;
@@ -146,6 +150,8 @@ pub(crate) struct RegionSelectionRegistry {
     ttl: Duration,
     entries: HashMap<String, PendingSelection>,
     retired: HashMap<String, RetiredSelection>,
+    picker_claim: Option<(String, u64)>,
+    picker_generation_highwater: u64,
 }
 
 impl RegionSelectionRegistry {
@@ -155,6 +161,8 @@ impl RegionSelectionRegistry {
             ttl,
             entries: HashMap::new(),
             retired: HashMap::new(),
+            picker_claim: None,
+            picker_generation_highwater: 0,
         }
     }
 
@@ -296,6 +304,22 @@ pub(super) fn consume(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .consume(selection_id, selection_is_current)
+}
+
+pub(super) fn peek(
+    selection_id: &str,
+) -> Result<RegionSelectionValue, RegionSelectionConsumeError> {
+    registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .peek(selection_id)
+}
+
+pub(super) fn deadline(selection_id: &str) -> Result<Instant, RegionSelectionConsumeError> {
+    registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .deadline(selection_id)
 }
 
 fn secure_random(bytes: &mut [u8; TOKEN_BYTES]) -> Result<(), RegionSelectionIssueError> {

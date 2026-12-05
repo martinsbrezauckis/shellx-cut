@@ -282,11 +282,10 @@ where
 }
 
 /// Startup has no owner value to retain after it returns an error. Spend the
-/// same bounded native close retry before that return and report an unresolved
-/// close rather than pretending a local destructor completed it.
+/// same bounded native close retry before that return.
 fn abort_rejected_start<S: MacosPauseScreenOwner>(screen: &mut S) {
-    if screen.abort_and_join().is_err() && screen.abort_and_join().is_err() {
-        eprintln!("private macOS pause start rejected with unresolved native close state");
+    if screen.abort_and_join().is_err() {
+        let _ = screen.abort_and_join();
     }
 }
 
@@ -309,7 +308,6 @@ where
             // Drop cannot return the retained terminal error. Do not claim
             // cleanup completed or hide it behind an implicit destructor.
             debug_assert_eq!(self.teardown_error, Some(error));
-            eprintln!("private macOS pause owner dropped with unresolved native close state");
         }
     }
 }

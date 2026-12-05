@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { frameUrl } from '../../lib/client'
 import { previewFrameMs } from './model'
 import { FRAME_DETAIL_LIMIT, PreviewPoster, type PreviewFrameFailure } from './PreviewPoster'
@@ -35,14 +35,16 @@ export function frameFailureSentence(detail: string): string {
 /** The exact composed frame, drawn ON TOP of the still-mounted live preview
  * while the playhead rests (COMPOSED on, paused). It is removed the moment
  * play, a seek or an edit starts, so it never shows a picture from another
- * position or from before the edit; the live preview underneath stays mounted,
+ * position or from before the edit. Turning Composed off can hold the current
+ * picture until the live decoder reaches that same frame; the live preview underneath stays mounted,
  * so starting play never re-creates media elements. One request at a time; a
  * failure is said on the picture. State is published on the element for
  * ui.state (preview.composed_frame). */
 export function ComposedFrameOverlay({
-  enabled, playheadMs, headOpId, durationMs, frameMs, toolRevision = 0, onShownChange,
+  enabled, holdUntilLive = false, playheadMs, headOpId, durationMs, frameMs, toolRevision = 0, onShownChange,
 }: {
   enabled: boolean
+  holdUntilLive?: boolean
   playheadMs: number
   headOpId?: string
   durationMs: number
@@ -52,10 +54,12 @@ export function ComposedFrameOverlay({
   onShownChange?: (shown: boolean) => void
 }) {
   const atMs = previewFrameMs(playheadMs, durationMs, frameMs)
-  const wantKey = enabled ? `${keyOf(atMs, headOpId)}|${toolRevision}` : null
   const [request, setRequest] = useState<Request | null>(null)
   const [shownKey, setShownKey] = useState<string | null>(null)
+  const frameKey = `${keyOf(atMs, headOpId)}|${toolRevision}`
   const [failed, setFailed] = useState<{ key: string; reason: string } | null>(null)
+  const holding = holdUntilLive && (shownKey === frameKey || (request?.key === frameKey && failed?.key !== frameKey))
+  const wantKey = enabled || holding ? frameKey : null
   const [busy, setBusy] = useState(false)
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [requests, setRequests] = useState(0)
@@ -114,7 +118,7 @@ export function ComposedFrameOverlay({
   }
 
   const visible = !!wantKey && shownKey === wantKey
-  useEffect(() => { onShownChange?.(visible) }, [visible, onShownChange])
+  useLayoutEffect(() => { onShownChange?.(visible) }, [visible, onShownChange])
   const failedHere = failed && failed.key === wantKey ? failed.reason : null
   const state: ComposedFrameState = !wantKey ? 'off' : visible ? 'shown' : failedHere ? 'failed'
     : inFlight.current?.key === wantKey ? 'pending' : 'waiting'

@@ -131,6 +131,26 @@ impl Drop for Server {
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+async fn connect_relay_when_ready(addr: &str) -> Socket {
+    loop {
+        let mut request = format!("ws://{addr}/api/events")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Origin", format!("http://{addr}").parse().unwrap());
+        match connect_async(request).await {
+            Ok((socket, _)) => return socket,
+            Err(tokio_tungstenite::tungstenite::Error::Io(error))
+                if error.kind() == std::io::ErrorKind::ConnectionRefused =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("server websocket did not connect: {error}"),
+        }
+    }
+}
+
 async fn next_state(socket: &mut Socket) -> serde_json::Value {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -483,27 +503,10 @@ async fn absent_or_wrong_launch_channel_cannot_claim_desktop() {
             None => OwnedChild::Standard(command.spawn().unwrap()),
         };
         let _server = Server(child);
-        let mut socket = tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                let mut request = format!("ws://{addr}/api/events")
-                    .into_client_request()
-                    .unwrap();
-                request
-                    .headers_mut()
-                    .insert("Origin", format!("http://{addr}").parse().unwrap());
-                match connect_async(request).await {
-                    Ok((socket, _)) => break socket,
-                    Err(tokio_tungstenite::tungstenite::Error::Io(error))
-                        if error.kind() == std::io::ErrorKind::ConnectionRefused =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    Err(error) => panic!("server websocket did not connect: {error}"),
-                }
-            }
-        })
-        .await
-        .expect("server websocket did not connect within 15 seconds");
+        let mut socket =
+            tokio::time::timeout(Duration::from_secs(15), connect_relay_when_ready(&addr))
+                .await
+                .expect("server websocket did not connect within 15 seconds");
         socket
             .send(Message::Text(
                 serde_json::json!({"type":"ui_hello", "desktop_identity":"a".repeat(64)})
@@ -593,24 +596,14 @@ async fn idle_launch_writer_does_not_delay_engine_or_claim_desktop() {
         .args(["serve", "--headless", "--addr", &addr])
         .env("SHELLX_CUT_HOME", root.path())
         .env("SHELLX_CUT_FFMPEG_AUTO", "0");
-    let started = Instant::now();
     let (child, _idle_writer) = windows_identity_pipe::spawn_unwritten(&mut command, None).unwrap();
     let _server = Server(OwnedChild::Private(child));
-    // The engine's channel deadline is 2 s; the rest is start-up time on a slow machine.
-    while TcpStream::connect(&addr).is_err() {
-        assert!(
-            started.elapsed() < Duration::from_secs(8),
-            "idle channel stalled startup"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let mut request = format!("ws://{addr}/api/events")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("Origin", format!("http://{addr}").parse().unwrap());
-    let (mut socket, _) = connect_async(request).await.unwrap();
+    // Creating the Windows process can wait on the launcher lock and on
+    // loading a cold executable. The engine can read the idle pipe once it
+    // has launched. Bound the WebSocket handshake from that point.
+    let mut socket = tokio::time::timeout(Duration::from_secs(8), connect_relay_when_ready(&addr))
+        .await
+        .expect("idle channel stalled startup");
     socket
         .send(Message::Text(
             serde_json::json!({"type":"ui_hello", "desktop_identity":"a".repeat(64)}).to_string(),
@@ -635,11 +628,32 @@ fn a_later_engine_child_cannot_recover_the_launch_channel() {
     let marker = "a".repeat(64);
     match std::env::var(STAGE).as_deref() {
         Ok("engine") => {
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, SetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+
             let handle = std::env::var(PIPE)
                 .expect("launch handle")
                 .parse::<usize>()
                 .expect("numeric handle");
+            let launch_stdin = handle as *mut std::ffi::c_void;
+            assert_eq!(unsafe { GetStdHandle(STD_INPUT_HANDLE) }, launch_stdin);
+
+            // The launcher's stdout is NUL. Naming a non-pipe must not clear
+            // or close the unrelated stdin registration.
+            let null = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+            assert_ne!(unsafe { SetStdHandle(STD_INPUT_HANDLE, null) }, 0);
+            std::env::set_var(PIPE, (null as usize).to_string());
+            assert_eq!(engine_identity_pipe::read_identity(), None);
+            assert_eq!(unsafe { GetStdHandle(STD_INPUT_HANDLE) }, null);
+            assert_ne!(unsafe { SetStdHandle(STD_INPUT_HANDLE, launch_stdin) }, 0);
+            std::env::set_var(PIPE, handle.to_string());
+
             assert_eq!(engine_identity_pipe::read_identity(), Some(marker));
+            assert!(
+                unsafe { GetStdHandle(STD_INPUT_HANDLE) }.is_null(),
+                "the engine left the consumed launch handle registered as stdin"
+            );
             let mut flags = 0;
             assert_eq!(
                 unsafe {
@@ -658,6 +672,7 @@ fn a_later_engine_child_cannot_recover_the_launch_channel() {
                     "--nocapture",
                 ])
                 .env(STAGE, "tool")
+                .stdin(Stdio::inherit())
                 .output()
                 .expect("start a later child");
             assert!(

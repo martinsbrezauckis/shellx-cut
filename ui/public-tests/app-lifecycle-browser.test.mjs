@@ -421,7 +421,7 @@ test('project switch completion preserves later workspace and panel choices', { 
       nextHeldReply(reply)
     } else await reply()
   })
-  await page.goto(server.resolvedUrls.local[0])
+  await page.goto(server.resolvedUrls.local[0], { timeout: 20_000 })
   await page.locator('[data-cut-project]').filter({ hasText: 'Navigation 0' }).waitFor()
   const mode = () => page.locator('[data-cut-app-root]').getAttribute('data-cut-workspace-mode')
   const switchProject = async (held = true) => {

@@ -5,13 +5,9 @@ import { Icon } from '../../icons'
 import { cx } from '../../ds/base'
 import { Button, Checkbox } from '../../ds/controls'
 import { fromChildControl } from '../../ds/containers/childControl'
-import { releaseMediaElement } from '../../lib/mediaElementRelease'
 import { Hint } from '../../components/Hint'
-
-const releaseVideoRef = (node: HTMLVideoElement | null) => {
-  if (!node) return
-  return () => releaseMediaElement(node)
-}
+import { MediaImage } from '../../lib/MediaImage'
+import { MediaVideo } from '../../lib/MediaVideo'
 
 function generationTime(value: number | null): string | null {
   if (!value) return null
@@ -149,9 +145,9 @@ export default function GenerationTake({
     >
       <div className="gen-history__media">
         {verified && item.kind === 'image' ? (
-          <img src={sourceUrl(item.asset_id)} alt="" loading="lazy" />
+          <MediaImage src={sourceUrl(item.asset_id)} alt="" loading="lazy" />
         ) : verified && item.kind === 'video' ? (
-          <video ref={releaseVideoRef} src={sourceUrl(item.asset_id)} muted preload="metadata" aria-label="Generated video preview" />
+          <MediaVideo src={sourceUrl(item.asset_id)} muted preload="metadata" aria-label="Generated video preview" />
         ) : (
           <Icon name="warning" size={18} tone="warn" />
         )}

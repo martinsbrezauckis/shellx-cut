@@ -57,6 +57,17 @@ impl CompiledVerbSchemas {
         }) else {
             return Ok(());
         };
+        // Region selectors may contain one-use handles. Return the contract's
+        // plain correction without echoing any caller-owned selector value.
+        if spec.name == "screen_record.start"
+            && args.get("region").is_some()
+            && (error.instance_path().as_str().starts_with("/region")
+                || ["monitor", "monitor_id", "window"]
+                    .iter()
+                    .any(|field| args.get(field).is_some()))
+        {
+            return Err(crate::screen_record::invalid_public_region_args());
+        }
         let mut result = validation_error(&spec.name, &error);
         if spec.name == "ui.theme"
             && !matches!(

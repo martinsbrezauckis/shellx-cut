@@ -13,14 +13,15 @@ mod concat;
 mod encoder;
 mod frames;
 mod notes;
-mod plan;
+mod origin;
+pub(crate) mod plan;
 #[cfg(all(test, unix))]
 mod provenance_tests;
 mod workspace;
 pub use cfr::prepare_cfr_segment;
 use concat::MAX_CONCAT_ENTRIES;
 pub use notes::stitch_progress;
-use plan::{plan_segments, SegmentPlan};
+use plan::{plan_segments_with_pauses, SegmentPlan};
 use workspace::StitchWorkspace;
 
 const CONCAT_TOLERANCE_MS: u64 = 120;
@@ -94,17 +95,22 @@ pub(crate) fn stitch_complete_with_media_bounded(
     }
     // Both normal Stop and interrupted recovery consume the same durable
     // admission. Container nominal rates describe native packets, not intent.
-    let output_cadence = read_manifest(root)?.start.output_cadence;
+    let manifest = read_manifest(root)?;
+    let output_cadence = manifest.start.output_cadence;
+    let pauses = manifest.pause_spans();
     let source_media = usable
         .iter()
         .map(|segment| checkpoint_media(root, segment, ffmpeg, ffprobe))
         .collect::<Result<Vec<_>, _>>()?;
     let grid = grid(output_cadence, &source_media);
-    let elapsed_ms = usable.last().map_or(0, |segment| segment.facts.end_ms);
+    let elapsed_ms = usable
+        .last()
+        .map_or(0, |segment| pauses.compact(segment.facts.end_ms));
     let final_path = root.join(output_name);
     if is_plain_regular_file(&final_path)? {
+        origin::require_existing(root, &manifest, &final_path)?;
         let media = verify_media(ffmpeg, ffprobe, &final_path)?;
-        let plans = plan_segments(&usable, &source_media)?;
+        let plans = plan_segments_with_pauses(&usable, &source_media, pauses)?;
         let strict = existing_matches(&plans, &source_media, &media, &grid, elapsed_ms);
         // Notes this engine saved for this exact file win: a take saved with a
         // problem keeps saying so on every later stitch of the same capture.
@@ -133,7 +139,7 @@ pub(crate) fn stitch_complete_with_media_bounded(
     let parts = loop {
         let segments: Vec<Checkpoint> = kept.iter().map(|&i| usable[i].clone()).collect();
         let media: Vec<MediaFacts> = kept.iter().map(|&i| source_media[i].clone()).collect();
-        let plans = plan_segments(&segments, &media)?;
+        let plans = plan_segments_with_pauses(&segments, &media, pauses)?;
         let selected_seconds = frames::compact_unit_seconds(
             &plans,
             grid.num,
@@ -189,7 +195,11 @@ pub(crate) fn stitch_complete_with_media_bounded(
                     .collect::<Vec<_>>()
             }
             Some((index, error)) => {
-                notes.push(notes::lost_segment(&usable[index], &error));
+                notes.push(notes::lost_segment_at(
+                    pauses.compact(usable[index].facts.start_ms),
+                    pauses.compact(usable[index].facts.end_ms),
+                    &error,
+                ));
                 kept.retain(|&kept_index| kept_index != index);
                 if kept.is_empty() {
                     return Err(error);
@@ -235,18 +245,7 @@ pub(crate) fn stitch_complete_with_media_bounded(
         elapsed_ms,
         (grid.tolerance_ms, ELAPSED_TOLERANCE_MS),
     ));
-    let notes_hash = if notes.is_empty() {
-        None
-    } else {
-        Some(notes::record(root, &part, output_name, &notes)?)
-    };
-    crate::atomic::publish_new_synced(&part, &final_path).map_err(|source| ManifestError::Io {
-        path: final_path.clone(),
-        source,
-    })?;
-    if let Some(hash) = notes_hash {
-        notes::remember_take(&final_path, &hash);
-    }
+    origin::publish(root, &part, &final_path, &manifest, &notes)?;
     Ok(StitchedMedia {
         path: final_path,
         media: final_media,

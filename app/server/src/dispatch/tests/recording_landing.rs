@@ -86,6 +86,148 @@ fn capture(project_dir: &Path, camera: Camera, extras: bool) -> (PathBuf, PathBu
     (dir, source, plan)
 }
 
+/// A completed two-second screen take with a longer, separate camera and a
+/// wall-clock microphone WAV. The one-second pause is removed from the WAV.
+fn paused_camera_tail_capture(
+    project_dir: &Path,
+    camera_ms: u64,
+    mic_wall_ms: u64,
+) -> (PathBuf, PathBuf, PathBuf) {
+    paused_camera_tail_capture_with_stop(project_dir, camera_ms, mic_wall_ms, 0, false)
+}
+
+fn paused_camera_tail_capture_with_stop(
+    project_dir: &Path,
+    camera_ms: u64,
+    mic_wall_ms: u64,
+    camera_start_ms: u64,
+    mic_at_stop: bool,
+) -> (PathBuf, PathBuf, PathBuf) {
+    use record_recovery::{
+        CaptureStart, ManifestOwner, RecordedCameraPresentation, RecoveryReceipt, RecoveryState,
+        ScreenEndCause, SettingsCut,
+    };
+    use sha2::{Digest, Sha256};
+
+    let dir = crate::screen_record::screen_record_cache_dir(project_dir)
+        .unwrap()
+        .join(CAPTURE_ID);
+    std::fs::create_dir_all(dir.join("camera")).unwrap();
+    let staged = dir.join("producer-source.mp4");
+    ffmpeg(&["testsrc=size=320x240:rate=30:duration=2"], &staged);
+    let source = dir.join("source.mp4");
+    let camera = dir.join("camera/camera.mp4");
+    ffmpeg(
+        &[&format!(
+            "color=c=red:size=320x240:rate=30:duration={}",
+            camera_ms / 1000
+        )],
+        &camera,
+    );
+    let mic = dir.join("mic.wav");
+    ffmpeg(
+        &[&format!(
+            "sine=frequency=330:sample_rate=48000:duration={},aformat=channel_layouts=stereo",
+            mic_wall_ms / 1000
+        )],
+        &mic,
+    );
+
+    let mut owner = ManifestOwner::begin(&dir, CaptureStart::new(CAPTURE_ID, 15_000)).unwrap();
+    let checkpoint = owner.begin_segment(0, 0).unwrap();
+    std::fs::copy(&staged, &checkpoint).unwrap();
+    let ffmpeg_path = cut_media::toolpath::ffmpeg();
+    let ffprobe_path = cut_media::toolpath::ffprobe();
+    let media = record_recovery::verify_media(
+        &ffmpeg_path.to_string_lossy(),
+        &ffprobe_path.to_string_lossy(),
+        &checkpoint,
+    )
+    .unwrap();
+    owner
+        .publish(
+            0,
+            &checkpoint,
+            record_recovery::CheckpointFacts {
+                start_ms: 0,
+                end_ms: 2_000,
+                event_offset_ms: 0,
+                audio_offset_ms: None,
+            },
+            media,
+        )
+        .unwrap();
+    owner.pause_start(2_000).unwrap();
+    owner
+        .resume_camera_segment(
+            3_000,
+            1,
+            Some(SettingsCut {
+                generation: 1,
+                recorded_ms: 2_000,
+                screen_source: None,
+                screen_end: Some(ScreenEndCause::ChoseCameraOnly),
+                camera_presentation: Some(RecordedCameraPresentation::Separate),
+                camera_layout: None,
+                camera_ended: false,
+                microphone_enabled: Some(true),
+                system_audio_enabled: Some(false),
+            }),
+        )
+        .unwrap();
+    owner
+        .publish_receipt(RecoveryReceipt {
+            state: RecoveryState::Complete,
+            recovered_segments: 1,
+            lost_tail_ms: Some(0),
+            lost_tail_lower_bound_ms: 0,
+            lost_tail_upper_bound_ms: Some(0),
+            audio_first_packet_offset_ms: None,
+            source: Some("source.mp4".into()),
+            note: "completed camera-only take".into(),
+        })
+        .unwrap();
+    let manifest = owner.manifest().clone();
+    drop(owner);
+    record_recovery::publish_verified_source(&staged, &source, &manifest).unwrap();
+    let mic_hash = format!("{:x}", Sha256::digest(std::fs::read(&mic).unwrap()));
+    assert!(cut_media::cache_trust::remember_bound_hash(
+        &mic,
+        &format!(
+            "shellx-cut/camera-tail-mic/1:{}{}",
+            record_recovery::paused_source_binding(&dir, &manifest).unwrap(),
+            if mic_at_stop { ":at-stop" } else { "" }
+        ),
+        &mic_hash,
+    ));
+    let camera_hash = format!("{:x}", Sha256::digest(std::fs::read(&camera).unwrap()));
+    std::fs::write(
+        dir.join("project.json"),
+        serde_json::to_vec(&json!({
+            "source_video": source.display().to_string(),
+            "camera_artifact": {
+                "schema": "shellx-record/camera-artifact/1",
+                "capture_id": CAPTURE_ID,
+                "artifact_id": CAMERA_ID,
+                "video": "camera/camera.mp4",
+                "clock": {"first_frame_offset_ms": camera_start_ms, "end_frame_offset_ms": camera_start_ms + camera_ms},
+                "media": {"width": 320, "height": 240, "fps_num": 30, "fps_den": 1,
+                    "frame_count": camera_ms / 1000 * 30, "duration_ms": camera_ms, "sha256": camera_hash},
+                "terminal_state": "complete"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plan = dir.join("plan.json");
+    std::fs::write(
+        &plan,
+        serde_json::to_vec(&record_core::EditPlan::empty(320, 240, 2_000, 30.0)).unwrap(),
+    )
+    .unwrap();
+    (dir, source, plan)
+}
+
 fn polish_args(source: &Path, plan: &Path, camera: Camera) -> Value {
     let mut args = json!({"source": source, "plan": plan});
     match camera {
@@ -444,6 +586,238 @@ fn recording_landing_camera_own_track_existing_events_and_sound() {
     row(Camera::OwnTrack, true, true);
 }
 
+fn camera_tail_microphone_landing(mic_wall_ms: u64, expected_mic_ms: u64) {
+    on_big_stack(async move {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, false).await;
+        // The camera is deliberately longer than the microphone. Neither the
+        // short screen nor the longer camera may supply the microphone extent.
+        let (capture_dir, source, plan) = paused_camera_tail_capture(&dir, 7_000, mic_wall_ms);
+        let before = timeline(&state).await;
+        let before_history = history(&state).await;
+        let reply = call(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+        )
+        .await;
+        settle(&state).await;
+        let compacted = capture_dir.join("mic-paused.wav");
+        let wav = hound::WavReader::open(&compacted).unwrap();
+        assert_eq!(
+            u64::from(wav.duration()) * 1_000 / u64::from(wav.spec().sample_rate),
+            expected_mic_ms
+        );
+        {
+            let guard = state.project.read().await;
+            let project = &guard.as_ref().unwrap().project;
+            let screen = project
+                .track("v1")
+                .unwrap()
+                .clips
+                .iter()
+                .find_map(|clip| match clip {
+                    cut_core::Clip::Media(media)
+                        if media.id == reply["clip_id"].as_str().unwrap() =>
+                    {
+                        Some(media)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                screen.src_out_ms <= 2_100,
+                "screen source stays short: {screen:?}"
+            );
+            let camera = project
+                .track(reply["camera_track_id"].as_str().unwrap())
+                .unwrap()
+                .clips
+                .iter()
+                .find_map(|clip| match clip {
+                    cut_core::Clip::Media(media)
+                        if media.id == reply["camera_clip_id"].as_str().unwrap() =>
+                    {
+                        Some(media)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(camera.src_out_ms - camera.src_in_ms, 7_000);
+            let audio = project
+                .track("a1t")
+                .unwrap()
+                .clips
+                .iter()
+                .find_map(|clip| match clip {
+                    cut_core::Clip::Media(media) => Some(media),
+                    _ => None,
+                })
+                .expect("A1 carries the independent camera-tail microphone");
+            assert_eq!((audio.src_in_ms, audio.src_out_ms), (0, expected_mic_ms));
+            assert_eq!(
+                std::fs::canonicalize(&project.assets[&audio.asset].path).unwrap(),
+                compacted.canonicalize().unwrap(),
+                "A1 uses the pause-compacted WAV rather than the short screen bake"
+            );
+        }
+        let (ids, _) = history(&state).await;
+        assert_eq!(ids.len(), before_history.0.len() + 1);
+        call(&state, "project.undo", json!({})).await;
+        let mut undone = timeline(&state).await;
+        undone = undone.replace("\"format\":[320,240,30.0]", "\"format\":[1920,1080,30.0]");
+        assert_eq!(
+            undone, before,
+            "one Undo removes screen, camera and microphone"
+        );
+    });
+}
+
+#[test]
+fn camera_only_tail_places_verified_compacted_microphone_past_screen_end() {
+    camera_tail_microphone_landing(7_000, 6_000);
+}
+
+#[test]
+fn camera_only_tail_microphone_stops_at_shorter_verified_wav() {
+    camera_tail_microphone_landing(5_000, 4_000);
+}
+
+#[test]
+fn camera_only_tail_verified_stop_caps_camera_frame_overhang() {
+    on_big_stack(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, false).await;
+        // The last camera frame runs 21 ms past the producer's actual Stop.
+        // Its file and artifact stay complete, while the placed clip ends at
+        // the independently proven microphone/Stop boundary.
+        let (capture_dir, source, plan) =
+            paused_camera_tail_capture_with_stop(&dir, 6_000, 7_000, 21, true);
+        let reply = call(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+        )
+        .await;
+        settle(&state).await;
+        let guard = state.project.read().await;
+        let project = &guard.as_ref().unwrap().project;
+        let camera_track = project
+            .track(reply["camera_track_id"].as_str().unwrap())
+            .unwrap();
+        let camera = camera_track
+            .clips
+            .iter()
+            .find_map(|clip| match clip {
+                cut_core::Clip::Media(media)
+                    if media.id == reply["camera_clip_id"].as_str().unwrap() =>
+                {
+                    Some(media)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((camera.src_in_ms, camera.src_out_ms), (0, 5_979));
+        assert_eq!(
+            camera_track
+                .clips
+                .iter()
+                .map(cut_core::Clip::timeline_duration_ms)
+                .sum::<u64>(),
+            6_000,
+            "the camera track ends at true Stop"
+        );
+        assert_eq!(
+            std::fs::canonicalize(&project.assets[&camera.asset].path).unwrap(),
+            capture_dir
+                .join("camera/camera.mp4")
+                .canonicalize()
+                .unwrap(),
+            "the full recorded camera file stays as the source asset"
+        );
+        let audio_track = project.track("a1t").unwrap();
+        let mic = audio_track
+            .clips
+            .iter()
+            .find_map(|clip| match clip {
+                cut_core::Clip::Media(media) => Some(media),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((mic.src_in_ms, mic.src_out_ms), (0, 6_000));
+        assert_eq!(
+            audio_track
+                .clips
+                .iter()
+                .map(cut_core::Clip::timeline_duration_ms)
+                .sum::<u64>(),
+            6_000,
+            "A1 reaches true Stop with the camera"
+        );
+        assert_eq!(
+            std::fs::canonicalize(&project.assets[&mic.asset].path).unwrap(),
+            capture_dir.join("mic-paused.wav").canonicalize().unwrap()
+        );
+    });
+}
+
+#[test]
+fn changed_camera_tail_microphone_cannot_extend_a1() {
+    on_big_stack(async {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (state, dir) = new_project(&root, false).await;
+        let (capture_dir, source, plan) = paused_camera_tail_capture(&dir, 7_000, 7_000);
+        let mic = capture_dir.join("mic.wav");
+        let mut bytes = std::fs::read(&mic).unwrap();
+        let sample = bytes.len() - 2;
+        bytes[sample] ^= 1;
+        std::fs::write(&mic, bytes).unwrap();
+        let before = timeline(&state).await;
+        let before_history = history(&state).await;
+        let reply = dispatch(
+            &state,
+            "screen_record.polish",
+            polish_args(&source, &plan, Camera::OwnTrack),
+            test_actor(),
+        )
+        .await;
+        let error = reply
+            .error
+            .expect("changed microphone bytes must be refused");
+        assert!(
+            format!("{} {}", error.message, error.cause)
+                .to_ascii_lowercase()
+                .contains("microphone"),
+            "{error:?}"
+        );
+        settle(&state).await;
+        assert_eq!(timeline(&state).await, before, "no partial timeline edit");
+        assert_eq!(history(&state).await, before_history, "no undo step");
+        let guard = state.project.read().await;
+        let project = &guard.as_ref().unwrap().project;
+        assert!(
+            project
+                .tracks
+                .iter()
+                .filter(|track| track.kind == cut_core::TrackKind::Audio)
+                .all(|track| {
+                    track.clips.iter().all(|clip| match clip {
+                        cut_core::Clip::Media(media) => media.src_out_ms <= 2_100,
+                        _ => true,
+                    })
+                }),
+            "changed microphone bytes must not yield an extended audio clip"
+        );
+        assert!(
+            source.is_file() && mic.is_file() && capture_dir.join("camera/camera.mp4").is_file(),
+            "all original parts of the take remain recoverable"
+        );
+    });
+}
+
 /// The own camera track the landing would use, created and locked first, so
 /// the camera step fails after the screen clip was staged.
 #[test]
@@ -495,8 +869,11 @@ fn recording_landing_failed_camera_placement_leaves_no_step() {
             "{error:?}"
         );
         assert!(
-            error.message.contains(&capture_dir.display().to_string()),
-            "{error:?}"
+            [&error.message, &error.cause]
+                .into_iter()
+                .chain(error.suggested_action.iter())
+                .all(|text| !text.contains(capture_dir.to_string_lossy().as_ref())),
+            "the recording folder must stay private: {error:?}"
         );
         assert!(
             error.cause.contains("is locked"),

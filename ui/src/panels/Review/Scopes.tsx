@@ -1,10 +1,12 @@
 import { engineMediaUrl } from '../../lib/mediaUrl'
+import { useMediaUrl } from '../../lib/MediaImage'
+import { openFreshMediaLink } from '../../lib/MediaDownloadLink'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { callVerb, exportUrl } from '../../lib/client'
 import { Icon } from '../../icons'
 import { useControl } from '../../lib/availability'
 import { Button, Checkbox, Chip } from '../../ds/controls'
-import { Notice } from '../../ds/feedback'
+import { Notice, toast } from '../../ds/feedback'
 import { NumberField } from '../../ds/inputs'
 import { lastScopeKind } from './reviewConditions'
 
@@ -49,6 +51,19 @@ function fmt(value: unknown, suffix = ''): string {
 
 function imageHref(path: string): string {
   return path.startsWith('/api/') ? engineMediaUrl(path) ?? '' : exportUrl(path)
+}
+
+function ScopeImage({ path, kind, atMs }: { path: string; kind: ScopeKind; atMs: number }) {
+  const resource = imageHref(path)
+  const url = useMediaUrl(resource)
+  if (!url) return null
+  const open = (event: React.MouseEvent<HTMLAnchorElement>) => openFreshMediaLink(event, resource,
+    message => toast.show({ tone: 'error', text: message, key: 'scope-media-open' }))
+  return <a href={url} target="_blank" rel="noreferrer" data-cut-scopes-image={kind}
+    onClick={open} onAuxClick={(event) => { if (event.button === 1) open(event) }}>
+    <img src={url} alt={`${KIND_LABELS[kind]} for frame ${atMs}ms`} />
+    <span>{KIND_LABELS[kind]}</span>
+  </a>
 }
 
 export default function Scopes({ playheadMs }: { playheadMs: number }) {
@@ -179,10 +194,7 @@ export default function Scopes({ playheadMs }: { playheadMs: number }) {
           {report.scopes && Object.keys(report.scopes).length > 0 && (
             <div className="scopes__images" data-cut-scopes-image-links>
               {(Object.entries(report.scopes) as Array<[ScopeKind, string]>).map(([kind, path]) => (
-                <a key={kind} href={imageHref(path)} target="_blank" rel="noreferrer" data-cut-scopes-image={kind}>
-                  <img src={imageHref(path)} alt={`${KIND_LABELS[kind]} for frame ${report.at_ms}ms`} />
-                  <span>{KIND_LABELS[kind]}</span>
-                </a>
+                <ScopeImage key={kind} path={path} kind={kind} atMs={report.at_ms} />
               ))}
             </div>
           )}

@@ -18,6 +18,7 @@ export const commonGreyRules: readonly GreyRule[] = [
   { id: 'track.at-back', state: 'not-now', sentence: 'The track is already at the back.' },
   { id: 'transcript.none', state: 'not-now', sentence: 'Transcribe a clip first.', next: { label: 'Open Transcript', surface: 'transcript' } },
   { id: 'source.offline', state: 'not-now', sentence: 'Relink this source first.', next: { label: 'Relink source' } },
+  { id: 'source.changed', state: 'not-now', sentence: 'This source changed; relink it or use the new file.', next: { label: 'Open Assets', surface: 'assets' } },
   { id: 'field.required-missing', state: 'not-now', sentence: 'Fill in the required fields first.', next: { label: 'Show empty field' } },
   { id: 'operation.running', state: 'busy', sentence: 'Wait for the current operation to finish.' },
   { id: 'render.none-yet', state: 'not-now', sentence: 'Render a video first.' },

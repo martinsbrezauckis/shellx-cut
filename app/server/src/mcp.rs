@@ -34,10 +34,15 @@ const TARGET_TOOLS_LIST_PERCENT: usize = 80;
 // skill/reference docs and the MCP resources (`shellx-cut://verbs`,
 // `shellx-cut://verb/{name}`).
 const MAX_TOOL_DESCRIPTION_CHARS: usize = 120;
-const MAX_TOOL_RESULT_DESCRIPTION_CHARS: usize = 55;
+// Full result descriptions remain in the verb resources.
+const MAX_TOOL_RESULT_DESCRIPTION_CHARS: usize = 28;
 const MAX_INPUT_SCHEMA_DESCRIPTION_CHARS: usize = 50;
 const MAX_DEPRECATED_SCHEMA_DESCRIPTION_CHARS: usize = 35;
-const SHARED_MUTATION_CONTROL_NAMES: [&str; 2] = ["request_id", "expected_revision"];
+const SHARED_MUTATION_CONTROL_NAMES: [&str; 3] = [
+    "request_id",
+    "expected_revision",
+    "expected_project_origin_sha256",
+];
 
 /// How tools/call executes a verb (the public single-state-holder contract: one state holder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +61,19 @@ pub enum McpMode {
 /// In Proxy mode the local state is used only for the registry (tools/list);
 /// verbs go over REST so all surfaces share the server's single state.
 pub async fn run_stdio(state: AppState, mode: McpMode) -> anyhow::Result<()> {
+    let restricted_mcp = crate::chat::capabilities::active_broker_environment();
+    if restricted_mcp && mode != McpMode::Proxy {
+        anyhow::bail!("Agent Chat requires its live private Cut connection");
+    }
+    let chat_grant = if restricted_mcp {
+        Some(
+            crate::chat::grant_channel::receive()
+                .await
+                .map_err(anyhow::Error::msg)?,
+        )
+    } else {
+        None
+    };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -78,10 +96,19 @@ pub async fn run_stdio(state: AppState, mode: McpMode) -> anyhow::Result<()> {
         let id = msg.get("id").cloned();
         // Notifications (no id) get no reply per JSON-RPC 2.0.
         let Some(id) = id else { continue };
-        let restricted_mcp = crate::chat::capabilities::active_broker_environment();
         let reply = match handle_sync_method(&state, mode, &msg, restricted_mcp) {
             Some(reply) => reply,
-            None => handle_tools_call(&state, mode, id, &msg, restricted_mcp).await,
+            None => {
+                handle_tools_call(
+                    &state,
+                    mode,
+                    id,
+                    &msg,
+                    restricted_mcp,
+                    chat_grant.as_deref(),
+                )
+                .await
+            }
         };
         write_msg(&mut out, &reply)?;
     }
@@ -119,7 +146,11 @@ pub(super) fn handle_sync_method(
                     "protocolVersion": pv,
                     "capabilities": {"tools": {}, "resources": {}},
                     "serverInfo": {"name": "shellx-cut", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": resources::INITIALIZE_INSTRUCTIONS,
+                    "instructions": if restricted_mcp {
+                        resources::RESTRICTED_INITIALIZE_INSTRUCTIONS
+                    } else {
+                        resources::INITIALIZE_INSTRUCTIONS
+                    },
                 }),
             ))
         }
@@ -161,6 +192,7 @@ async fn handle_tools_call(
     id: Value,
     msg: &Value,
     restricted_mcp: bool,
+    chat_grant: Option<&str>,
 ) -> Value {
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     let tool = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -179,12 +211,14 @@ async fn handle_tools_call(
                 // Envelope JSON regardless of execution path; isError
                 // mirrors envelope.ok so clients can branch.
                 let envelope_json = match mode {
-                    McpMode::Proxy => match crate::httpc::post_verb(&verb_name, &args) {
-                        Ok(v) => v,
-                        // Server unreachable → actionable envelope, not
-                        // a protocol error (agents read envelopes).
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
+                    McpMode::Proxy => {
+                        match crate::httpc::post_verb_with_bearer(&verb_name, &args, chat_grant) {
+                            Ok(v) => v,
+                            // Server unreachable → actionable envelope, not
+                            // a protocol error (agents read envelopes).
+                            Err(e) => json!({"ok": false, "error": e}),
+                        }
+                    }
                     McpMode::Standalone => {
                         let actor = Actor {
                             kind: ActorKind::Agent,
@@ -335,7 +369,7 @@ fn trim_schema_descriptions(v: &Value, max: usize) -> Value {
     }
 }
 
-/// The registry injects these two shared controls into every verb input schema
+/// The registry injects these shared controls into eligible verb input schemas
 /// before validation. Their descriptions repeat across every entry in a
 /// full MCP list, while JSON Schema treats `description` as an annotation. Keep
 /// every machine-readable control constraint and compact only that duplicate
@@ -610,8 +644,9 @@ mod tests {
     fn agent_chat_tools_hide_and_reject_disallowed_cut_verbs() {
         let state = AppState::new();
         let restricted = crate::chat::capabilities::restricted_mcp_environment(
-            Some(crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE),
+            true,
             Some("agent:test:agent.chat"),
+            true,
         );
         assert!(restricted, "the broker marker must activate server policy");
         let tools = list_tools_for_mcp_environment(&state, restricted);

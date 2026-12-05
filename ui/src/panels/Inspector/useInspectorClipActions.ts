@@ -44,6 +44,7 @@ export function useInspectorClipActions({ project, sel }: InspectorClipActionsAr
     const args = await checkedReplaceSourceArgs(sel.clip, replaceAssetId, project?.assets?.[replaceAssetId])
     const r = await runUserVerb('edit.replace', {
       ...args,
+      expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
       rationale: `inspector: replace ${sel.clip.id} source with ${replaceAssetId}`,
     }, 'The source could not be replaced. Try again.')
     if (r?.ok) {

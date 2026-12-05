@@ -9,16 +9,22 @@ export interface OfflineAssetView {
   label: string
   path: string
   kind: 'video' | 'audio' | 'image' | 'media'
+  changed?: boolean
 }
 
 export interface OfflineMediaMaps {
   offlineAssetIds: Set<string>
+  changedAssetIds: Set<string>
+  changedCauseByAsset: Record<string, { cause?: string; suggested_action?: string }>
   modifiedMs: Map<string, number>
 }
 
 export function offlineMediaMaps(rows: readonly MediaCheckRow[]): OfflineMediaMaps {
+  const changedRows = rows.filter((row) => row.changed === true && row.exists && row.readable !== false && row.unverified !== true)
   return {
-    offlineAssetIds: new Set(rows.filter((row) => !row.exists || row.readable === false).map((row) => row.asset)),
+    offlineAssetIds: new Set(rows.filter((row) => !row.exists || row.readable === false || row.unverified === true).map((row) => row.asset)),
+    changedAssetIds: new Set(changedRows.map((row) => row.asset)),
+    changedCauseByAsset: Object.fromEntries(changedRows.map((row) => [row.asset, { cause: row.cause, suggested_action: row.suggested_action }])),
     modifiedMs: new Map(rows.flatMap((row) => (
       typeof row.modified_ms === 'number' ? [[row.asset, row.modified_ms] as const] : []
     ))),

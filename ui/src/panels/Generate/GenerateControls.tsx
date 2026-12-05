@@ -18,7 +18,7 @@ interface SelectedMedia {
   clipId: string
   trackId: string
   locked: boolean
-  durationMs: number
+  durationMs?: number
 }
 
 /** Everything the running job would conflict with, in one block. While a generation runs the block
@@ -154,7 +154,7 @@ export function RequestOptions({
         )}
         {placementMode === 'replace' && replaceLine.state === 'ready' && selectedMedia && (
           <p className="gen-placement__target" data-cut-generate-placement-target={selectedMedia.clipId}>
-            Selected clip <code>{selectedMedia.clipId}</code> · {secondsLabel(selectedMedia.durationMs)}.
+            Selected clip <code>{selectedMedia.clipId}</code>{selectedMedia.durationMs !== undefined ? ` · ${secondsLabel(selectedMedia.durationMs)}` : ''}.
           </p>
         )}
         {placementMode === 'replace' && replaceLine.state !== 'ready' && !retryTarget && (

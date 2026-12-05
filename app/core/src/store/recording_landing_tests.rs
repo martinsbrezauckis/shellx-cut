@@ -12,6 +12,7 @@ fn actor() -> Actor {
 
 fn media(path: &str, duration_ms: u64) -> Asset {
     Asset {
+        full_file_digest: None,
         path: path.into(),
         hash: format!("sha256:{path}"),
         probe: Some(json!({"duration_ms": duration_ms})),

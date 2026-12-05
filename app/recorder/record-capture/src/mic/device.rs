@@ -106,6 +106,7 @@ pub(super) struct MicStreamControl<'a> {
     pub(super) meter_peak: Option<Arc<AtomicU32>>,
     pub(super) level: Option<Arc<RollingAudioLevel>>,
     pub(super) recording_gate: Option<Arc<MicRecordingGate>>,
+    pub(super) pause_gate: Option<crate::PauseGate>,
     pub(super) wav_layout: MicrophoneWavLayout,
 }
 
@@ -129,7 +130,7 @@ pub(crate) fn join_bounded<T>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_device_mic_with_level_and_gate(
+pub(crate) fn spawn_device_mic_with_pause_gate(
     path: String,
     device: cpal::Device,
     stop: Arc<AtomicBool>,
@@ -137,9 +138,10 @@ pub(crate) fn spawn_device_mic_with_level_and_gate(
     capture_started: Instant,
     recording_gate: Option<Arc<MicRecordingGate>>,
     level: Option<Arc<RollingAudioLevel>>,
+    pause_gate: Option<crate::PauseGate>,
 ) -> JoinHandle<Result<CapturedMicrophone>> {
     match reserve_microphone_capture() {
-        Ok(reservation) => spawn_device_mic_reserved_with_level(
+        Ok(reservation) => spawn_device_mic_reserved_with_layout(
             path,
             device,
             stop,
@@ -148,6 +150,8 @@ pub(crate) fn spawn_device_mic_with_level_and_gate(
             reservation,
             recording_gate,
             level,
+            MicrophoneWavLayout::PaddedToCaptureClock,
+            pause_gate,
         ),
         Err(error) => {
             if let Some(level) = level.as_deref() {
@@ -179,6 +183,31 @@ pub(crate) fn spawn_device_mic_reserved(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_device_mic_reserved_with_pause_gate(
+    path: String,
+    device: cpal::Device,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    capture_started: Instant,
+    reservation: MicrophoneCaptureReservation,
+    level: Option<Arc<RollingAudioLevel>>,
+    pause_gate: crate::PauseGate,
+) -> JoinHandle<Result<CapturedMicrophone>> {
+    spawn_device_mic_reserved_with_layout(
+        path,
+        device,
+        stop,
+        ready,
+        capture_started,
+        reservation,
+        None,
+        level,
+        MicrophoneWavLayout::PaddedToCaptureClock,
+        Some(pause_gate),
+    )
+}
+
 /// Reserved microphone variant with a caller-owned live level model. The
 /// reservation and the level share the same single CPAL callback.
 #[allow(clippy::too_many_arguments)]
@@ -202,6 +231,7 @@ pub(crate) fn spawn_device_mic_reserved_with_level(
         recording_gate,
         level,
         MicrophoneWavLayout::PaddedToCaptureClock,
+        None,
     )
 }
 
@@ -230,6 +260,7 @@ pub(crate) fn spawn_device_mic_reserved_unpadded(
         recording_gate,
         level,
         MicrophoneWavLayout::PacketStart,
+        None,
     )
 }
 
@@ -244,6 +275,7 @@ fn spawn_device_mic_reserved_with_layout(
     recording_gate: Option<Arc<MicRecordingGate>>,
     level: Option<Arc<RollingAudioLevel>>,
     wav_layout: MicrophoneWavLayout,
+    pause_gate: Option<crate::PauseGate>,
 ) -> JoinHandle<Result<CapturedMicrophone>> {
     thread::spawn(move || {
         let _reservation = reservation;
@@ -256,6 +288,7 @@ fn spawn_device_mic_reserved_with_layout(
             meter_peak: None,
             level,
             recording_gate,
+            pause_gate,
             wav_layout,
         })
     })

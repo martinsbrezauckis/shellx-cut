@@ -25,7 +25,12 @@ pub(crate) fn plugin_manifest() -> String {
 /// Add only the live Cut MCP server to this turn's disposable workspace.
 /// Antigravity keeps its normal login and settings; Cut neither copies
 /// credentials nor rewrites global MCP configuration.
-pub(crate) fn project_config(cutd_exe: &str, proxy_addr: &str, proxy_actor: &str) -> String {
+pub(crate) fn project_config(
+    cutd_exe: &str,
+    proxy_addr: &str,
+    proxy_actor: &str,
+    grant_channel: &str,
+) -> String {
     let environment = serde_json::Map::from_iter([
         (
             "CUTD_PROXY_ADDR".into(),
@@ -40,6 +45,10 @@ pub(crate) fn project_config(cutd_exe: &str, proxy_addr: &str, proxy_actor: &str
             serde_json::Value::String(
                 crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE.into(),
             ),
+        ),
+        (
+            crate::chat::grant_channel::LOCATOR_ENV.into(),
+            serde_json::Value::String(grant_channel.into()),
         ),
     ]);
     serde_json::to_string_pretty(&serde_json::json!({
@@ -125,6 +134,7 @@ mod tests {
             "C:\\Program Files\\ShellX Cut\\cutd.exe",
             "127.0.0.1:6161",
             "agent:test:agent.chat",
+            "fixture-channel",
         );
         let value: serde_json::Value = serde_json::from_str(&config).unwrap();
         assert_eq!(value["mcpServers"].as_object().unwrap().len(), 1);

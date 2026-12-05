@@ -366,6 +366,7 @@
   white-space: nowrap;
 }
 .assets__health-dimension--ready { border-color: color-mix(in srgb, var(--green) 42%, var(--hairline-2)); }
+.assets__health-dimension--changed,
 .assets__health-dimension--partial,
 .assets__health-dimension--pending,
 .assets__health-dimension--source-fallback { border-color: color-mix(in srgb, var(--amber) 42%, var(--hairline-2)); }

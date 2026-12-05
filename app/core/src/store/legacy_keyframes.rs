@@ -49,6 +49,7 @@ mod tests {
             .record_import(
                 None,
                 Asset {
+                    full_file_digest: None,
                     path: "/legacy/source.mp4".into(),
                     hash: "sha256:legacy".into(),
                     probe: Some(json!({"duration_ms": 3000})),
@@ -124,6 +125,7 @@ mod tests {
             .record_import(
                 None,
                 Asset {
+                    full_file_digest: None,
                     path: "/legacy/source.mp4".into(),
                     hash: "sha256:legacy".into(),
                     probe: Some(json!({"duration_ms": 1_000})),
@@ -198,6 +200,7 @@ mod tests {
             .record_import(
                 None,
                 Asset {
+                    full_file_digest: None,
                     path: "/legacy/source.mp4".into(),
                     hash: "sha256:legacy".into(),
                     probe: Some(json!({"duration_ms": 1000})),

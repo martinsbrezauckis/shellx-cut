@@ -10,7 +10,12 @@
 //! Dependencies: axum, tower-http, state/dispatch/events. Primary callers:
 //! main.rs (serve), UI fetch/WS clients, local agent clients.
 
+#[cfg(test)]
+#[path = "http/media_changed_tests.rs"]
+mod media_changed_tests;
+mod media_handles;
 mod relay_registration;
+mod source_stream;
 
 use crate::dispatch::dispatch;
 use crate::events::Event;
@@ -94,7 +99,12 @@ pub fn build_router(state: AppState, ui_dist: Option<std::path::PathBuf>) -> Rou
         // process-local server capability.  The handler never accepts a path
         // and rechecks the owned temporary root before streaming any bytes.
         .route("/recording-rehearsal/:handle", get(serve_rehearsal_media))
-        .route("/events", get(ws_events));
+        .route("/events", get(ws_events))
+        .route(
+            "/media-handle",
+            post(media_handles::mint).layer(axum::extract::DefaultBodyLimit::max(16_384)),
+        )
+        .route("/media/:handle", get(media_handles::serve));
     // This route is absent unless the current cutd was spawned by the one
     // foreground Tauri desktop with fresh private bridge material. It is not
     // an API/verb surface for headless, MCP, or adopted engines.
@@ -125,7 +135,7 @@ pub fn build_router(state: AppState, ui_dist: Option<std::path::PathBuf>) -> Rou
         // Stream a registered asset's ORIGINAL source for the preview
         // <video> when no proxy exists yet (edit instantly while the proxy builds,
         // or when proxy generation is toggled off). Fenced to the open project's
-        // asset registry; seek + capped chunk so a multi-GB source never loads whole.
+        // asset registry and stream requested ranges with bounded memory.
         .route("/api/source/:asset", get(serve_source))
         // Global asset library: serve content-addressed blobs (copied/portable
         // library items) for thumbnails/preview. Project-independent; fenced to
@@ -151,6 +161,10 @@ pub fn build_router(state: AppState, ui_dist: Option<std::path::PathBuf>) -> Rou
     // `cross-site` request; native callers can omit/forge headers and therefore
     // remain inside the intentionally machine-wide trust scope.
     router
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::connection::private_admission,
+        ))
         .with_state(state)
         // Content-Security-Policy for the served UI. The desktop
         // WebView loads the engine-served UI from http://127.0.0.1:6161 (a remote
@@ -417,6 +431,25 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let server = spawn_test_server(build_router(AppState::new(), None)).await;
+        // The origin guard rejects from the headers, before reading any body.
+        // Keep the declared upload held back so this also proves rejection
+        // cannot wait on an untrusted sender. Uploading it while the server
+        // closes races the response (Windows can report ConnectionAborted).
+        let address = server.base_url.strip_prefix("http://").unwrap();
+        let mut denied = tokio::net::TcpStream::connect(address).await.unwrap();
+        denied.write_all(b"POST /api/internal/csp-violation HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: 174\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut denied_status = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            BufReader::new(denied).read_line(&mut denied_status),
+        )
+        .await
+        .expect("origin rejection must not wait for the request body")
+        .unwrap();
+        assert!(
+            denied_status.starts_with("HTTP/1.1 403 "),
+            "{denied_status:?}"
+        );
         let url = format!("{}/api/internal/csp-violation", server.base_url);
         let statuses = tokio::task::spawn_blocking(move || {
             let body = r#"{"violatedDirective":"img-src","effectiveDirective":"img-src","blockedURI":"inline","sourceFile":"","lineNumber":0,"columnNumber":0,"disposition":"enforce","ignored":"value"}"#;
@@ -426,9 +459,9 @@ mod tests {
                     .send(payload).unwrap().status().as_u16()
             };
             let at_limit = format!("{body}{}", " ".repeat(8192 - body.len()));
-            [post("https://evil.example", body), post("http://localhost", body), post("http://localhost", &at_limit)]
+            [post("http://localhost", body), post("http://localhost", &at_limit)]
         }).await.unwrap();
-        assert_eq!(statuses, [403, 204, 204]);
+        assert_eq!(statuses, [204, 204]);
 
         // Send headers and body together while reading the response. A write
         // interrupted by the server closing is acceptable only with a real 413.
@@ -816,6 +849,30 @@ mod tests {
         std::fs::create_dir_all(proj.join("proxies")).unwrap();
         std::fs::write(proj.join("proxies/a1.mp4"), b"\x00\x00\x00\x18ftypmp42stub").unwrap();
         std::fs::write(proj.join("secret.json"), b"{}").unwrap();
+        let source = dir.path().join("source.mp4");
+        std::fs::write(&source, include_bytes!("../assets/first-edit-sample.mp4")).unwrap();
+        let hash = cut_core::hash_file(&source).unwrap();
+        state
+            .project
+            .write()
+            .await
+            .as_mut()
+            .unwrap()
+            .project
+            .assets
+            .insert(
+                "a1".into(),
+                cut_core::Asset {
+                    full_file_digest: None,
+                    path: source.display().to_string(),
+                    hash,
+                    probe: None,
+                    transcript: None,
+                    perception: None,
+                    proxy: Some("proxies/a1.mp4".into()),
+                    filmstrip: None,
+                },
+            );
 
         let server = spawn_test_server(build_router(state, None)).await;
 
@@ -880,6 +937,7 @@ mod tests {
         let _guard = crate::screen_record::rehearsal::rehearsal_test_lock()
             .lock()
             .await;
+        let _capture_lock = crate::screen_record::capture_test_lock().lock().await;
         let handle = crate::screen_record::rehearsal::install_test_playback();
         let server = spawn_test_server(build_router(AppState::new(), None)).await;
 
@@ -1020,6 +1078,30 @@ mod tests {
         std::fs::create_dir_all(proj.join("proxies")).unwrap();
         // 16 bytes; bytes 4..=9 spell "ftypmp".
         std::fs::write(proj.join("proxies/a1.mp4"), b"\x00\x00\x00\x18ftypmp42stub").unwrap();
+        let source = dir.path().join("source.mp4");
+        std::fs::write(&source, include_bytes!("../assets/first-edit-sample.mp4")).unwrap();
+        let hash = cut_core::hash_file(&source).unwrap();
+        state
+            .project
+            .write()
+            .await
+            .as_mut()
+            .unwrap()
+            .project
+            .assets
+            .insert(
+                "a1".into(),
+                cut_core::Asset {
+                    full_file_digest: None,
+                    path: source.display().to_string(),
+                    hash,
+                    probe: None,
+                    transcript: None,
+                    perception: None,
+                    proxy: Some("proxies/a1.mp4".into()),
+                    filmstrip: None,
+                },
+            );
 
         let server = spawn_test_server(build_router(state, None)).await;
 
@@ -1103,10 +1185,16 @@ mod tests {
         // Real small source files outside any project subdir; registered as a1/a2
         // on the open project.
         let src = dir.path().join("clip.mp4");
-        std::fs::write(&src, FIRST_EDIT_MP4).unwrap();
+        let mut video_bytes = FIRST_EDIT_MP4.to_vec();
+        // Add a valid MP4 free box so this source exceeds the old 4 MiB range cap.
+        let free_box_bytes = SOURCE_CHUNK as usize;
+        video_bytes.extend_from_slice(&(free_box_bytes as u32).to_be_bytes());
+        video_bytes.extend_from_slice(b"free");
+        video_bytes.resize(FIRST_EDIT_MP4.len() + free_box_bytes, 0);
+        std::fs::write(&src, &video_bytes).unwrap();
         let still = dir.path().join("still.png");
         std::fs::write(&still, ONE_BY_ONE_PNG).unwrap();
-        let mp4_len = FIRST_EDIT_MP4.len();
+        let mp4_len = video_bytes.len();
         let png_len = ONE_BY_ONE_PNG.len();
         {
             let mut guard = state.project.write().await;
@@ -1114,8 +1202,9 @@ mod tests {
             store.project.assets.insert(
                 "a1".to_string(),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: src.to_string_lossy().to_string(),
-                    hash: "sha256:test".into(),
+                    hash: cut_core::hash_file(&src).unwrap(),
                     probe: None,
                     transcript: None,
                     perception: None,
@@ -1126,8 +1215,9 @@ mod tests {
             store.project.assets.insert(
                 "a2".to_string(),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: still.to_string_lossy().to_string(),
-                    hash: "sha256:still".into(),
+                    hash: cut_core::hash_file(&still).unwrap(),
                     probe: None,
                     transcript: None,
                     perception: None,
@@ -1187,6 +1277,16 @@ mod tests {
         );
         assert_eq!(content_type, "video/mp4");
 
+        let (st_full, cr_full, _, body_full) = tokio::task::spawn_blocking({
+            let u = format!("{base}/api/source/a1");
+            move || get_range(&u, "bytes=0-")
+        })
+        .await
+        .unwrap();
+        assert_eq!(st_full, 206);
+        assert_eq!(cr_full, format!("bytes 0-{}/{mp4_len}", mp4_len - 1));
+        assert_eq!(body_full, video_bytes);
+
         // Source Monitor also uses this fenced route for registered stills.
         // Never label an image as video/mp4: WebKitGTK will refuse to decode it.
         let (st_i, cr_i, content_type_i, body_i) = tokio::task::spawn_blocking({
@@ -1215,7 +1315,7 @@ mod tests {
         );
         assert_eq!(
             body_s.as_slice(),
-            &FIRST_EDIT_MP4[mp4_len - 4..],
+            &video_bytes[mp4_len - 4..],
             "suffix body is the file's tail (moov-at-end seek)"
         );
 
@@ -1266,8 +1366,9 @@ mod tests {
             .record_import(
                 Some("a_txt".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: secret_txt.to_string_lossy().into_owned(),
-                    hash: "sha256:txt".into(),
+                    hash: cut_core::hash_file(&secret_txt).unwrap(),
                     probe: Some(serde_json::json!({"kind": "video"})),
                     transcript: None,
                     perception: None,
@@ -1282,9 +1383,10 @@ mod tests {
             .record_import(
                 Some("a_fake_mp4".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: fake_mp4.to_string_lossy().into_owned(),
-                    hash: "sha256:fake-mp4".into(),
-                    probe: None,
+                    hash: cut_core::hash_file(&fake_mp4).unwrap(),
+                    probe: Some(serde_json::json!({"kind": "video"})),
                     transcript: None,
                     perception: None,
                     proxy: None,
@@ -1298,8 +1400,9 @@ mod tests {
             .record_import(
                 Some("a_png_as_video".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: real_png.to_string_lossy().into_owned(),
-                    hash: "sha256:png-as-video".into(),
+                    hash: cut_core::hash_file(&real_png).unwrap(),
                     probe: Some(serde_json::json!({"kind": "video"})),
                     transcript: None,
                     perception: None,
@@ -1314,8 +1417,9 @@ mod tests {
             .record_import(
                 Some("a_real_mp4".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: real_mp4.to_string_lossy().into_owned(),
-                    hash: "sha256:real-mp4".into(),
+                    hash: cut_core::hash_file(&real_mp4).unwrap(),
                     probe: None,
                     transcript: None,
                     perception: None,
@@ -1349,6 +1453,37 @@ mod tests {
             "received project should open cleanly: {:?}",
             opened.error
         );
+
+        // Opening a received project checks its probes in the background. Let
+        // that repair finish, then leave a wrong, unverified declaration on
+        // the replayed PNG asset so the source route's kind comparison remains
+        // deterministic rather than racing the repair job.
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let guard = state.project.read().await;
+                let repaired = guard.as_ref().is_some_and(|store| {
+                    store
+                        .project
+                        .verified_probe("a_png_as_video")
+                        .and_then(|probe| probe.get("kind"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some("image")
+                });
+                if repaired {
+                    break;
+                }
+                drop(guard);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("received probe check finished");
+        {
+            let mut guard = state.project.write().await;
+            let project = &mut guard.as_mut().unwrap().project;
+            project.assets.get_mut("a_png_as_video").unwrap().probe =
+                Some(serde_json::json!({"kind": "video"}));
+        }
 
         let server = spawn_test_server(build_router(state, None)).await;
         let base = server.base_url.clone();
@@ -1486,12 +1621,23 @@ mod tests {
                 ),
             ),
         ] {
+            let source_path = if std::path::Path::new(&path).is_absolute() {
+                std::path::PathBuf::from(&path)
+            } else {
+                proj_dir.join(&path)
+            };
+            let hash = if source_path.is_file() {
+                cut_core::hash_file(&source_path).unwrap()
+            } else {
+                format!("sha256:{id}")
+            };
             store
                 .record_import(
                     Some(id.into()),
                     cut_core::types::Asset {
+                        full_file_digest: None,
                         path,
-                        hash: format!("sha256:{id}"),
+                        hash,
                         probe,
                         transcript: None,
                         perception: None,
@@ -1507,6 +1653,7 @@ mod tests {
             .record_import(
                 Some("a_planted_media".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: swapped_mp4.to_string_lossy().into_owned(),
                     hash: format!("sha256:{}", "0".repeat(64)),
                     probe: Some(serde_json::json!({"kind": "video"})),
@@ -1523,6 +1670,7 @@ mod tests {
             .record_import(
                 Some("a_state_media".into()),
                 cut_core::types::Asset {
+                    full_file_digest: None,
                     path: state_media.path().to_string_lossy().into_owned(),
                     hash: cut_core::hash_file(state_media.path()).unwrap(),
                     probe: Some(serde_json::json!({"kind": "video"})),
@@ -1603,6 +1751,36 @@ mod tests {
             );
         }
 
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            loop {
+                let guard = state.project.read().await;
+                let repaired = guard
+                    .as_ref()
+                    .and_then(|store| store.project.verified_probe("a_bad_kind"))
+                    .and_then(|probe| probe.get("kind"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("video");
+                if repaired {
+                    break;
+                }
+                drop(guard);
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bad-kind media probe check finished");
+        state
+            .project
+            .write()
+            .await
+            .as_mut()
+            .unwrap()
+            .project
+            .assets
+            .get_mut("a_bad_kind")
+            .unwrap()
+            .probe = Some(serde_json::json!({"kind": "audio"}));
+
         let cache = state.source_media_cache.clone();
         let server = spawn_test_server(build_router(state, None)).await;
         let base = server.base_url.clone();
@@ -1647,10 +1825,9 @@ mod tests {
         })
         .await
         .unwrap();
-        // This is local preview of playable media, even after an external app
-        // replaces it. Packaging and Library copying still check the import hash.
-        assert_eq!(planted_status, 206);
-        assert_eq!(planted_body.as_slice(), &FIRST_EDIT_MP4[..16]);
+        // A received hash is not authority to stream bytes that differ from it.
+        assert_eq!(planted_status, 409);
+        assert!(String::from_utf8_lossy(&planted_body).contains("Relink"));
 
         let (state_status, _, state_body) = tokio::task::spawn_blocking({
             let u = format!("{base}/api/source/a_state_media");
@@ -1658,7 +1835,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(state_status, 415, "Cut's own data must not be previewed");
+        assert_eq!(state_status, 409, "Cut's own data must not be previewed");
         assert!(!state_body.starts_with(&FIRST_EDIT_MP4[..16]));
 
         let (st_png, ct_png, body_png) = tokio::task::spawn_blocking({
@@ -1673,8 +1850,8 @@ mod tests {
 
         for (id, expected_status) in [
             ("a_empty", 404),
-            ("a_missing", 404),
-            ("a_dir", 415),
+            ("a_missing", 409),
+            ("a_dir", 409),
             ("a_bad_kind", 415),
         ] {
             let (st, _, body) = tokio::task::spawn_blocking({
@@ -1721,9 +1898,9 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(st_2, 415, "modified file must miss cache and be refused");
+        assert_eq!(st_2, 409, "modified file must miss cache and be refused");
         assert!(!body_2.windows(b"PRIVATE".len()).any(|w| w == b"PRIVATE"));
-        assert!(String::from_utf8_lossy(&body_2).contains(REFUSAL_MSG));
+        assert!(String::from_utf8_lossy(&body_2).contains("Relink"));
 
         // Second client concurrently accessing good and non-media sources.
         let (r1, r2, r3, r4) = tokio::join!(
@@ -1747,7 +1924,7 @@ mod tests {
         assert_eq!(r1.unwrap().0, 206);
         assert_eq!(r2.unwrap().0, 206);
         assert_eq!(r3.unwrap().0, 415);
-        assert_eq!(r4.unwrap().0, 415);
+        assert_eq!(r4.unwrap().0, 409);
 
         // Simulated restart (fresh AppState opening same project from disk).
         let restarted_state = AppState::new();
@@ -2199,6 +2376,7 @@ async fn post_verb(
     State(state): State<AppState>,
     Path(name): Path<String>,
     headers: HeaderMap,
+    principal: Option<axum::Extension<crate::connection::Principal>>,
     body: axum::body::Bytes,
 ) -> Json<cut_core::VerbResult> {
     let args = if body.is_empty() {
@@ -2222,7 +2400,22 @@ async fn post_verb(
     };
     // REST callers are agents by default; the UI announces itself per-request
     // via x-cut-actor (human:ui:ui) so the op log attributes humans correctly.
-    let actor = actor_from_headers(&headers);
+    let _project_access = if principal
+        .as_ref()
+        .is_some_and(|p| p.0.role == crate::connection::SessionRole::Chat)
+    {
+        Some(state.connections.hold_project().await)
+    } else {
+        None
+    };
+    let actor = if let Some(axum::Extension(principal)) = principal {
+        if let Err(error) = crate::connection::authorize_verb(&state, &principal, &name) {
+            return Json(cut_core::VerbResult::err(error));
+        }
+        principal.actor()
+    } else {
+        actor_from_headers(&headers)
+    };
     Json(dispatch(&state, &name, args, actor).await)
 }
 
@@ -2235,7 +2428,10 @@ async fn serve_proxy(
     Path(file): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    serve_project_file(&state, "proxies", &file, &headers).await
+    match admit_derived_asset(&state, "proxies", &file).await {
+        Ok(dir) => serve_project_file_from_dir(&dir, "proxies", &file, &headers).await,
+        Err(response) => response,
+    }
 }
 
 async fn serve_frame_file(
@@ -2251,7 +2447,57 @@ async fn serve_filmstrip(
     Path(file): Path<String>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    serve_project_file(&state, "filmstrip", &file, &headers).await
+    match admit_derived_asset(&state, "filmstrip", &file).await {
+        Ok(dir) => serve_project_file_from_dir(&dir, "filmstrip", &file, &headers).await,
+        Err(response) => response,
+    }
+}
+
+/// A derived picture/video still belongs to a registered asset. Check its
+/// original source before the old proxy or filmstrip can be returned.
+async fn admit_derived_asset(
+    state: &AppState,
+    subdir: &str,
+    file: &str,
+) -> Result<std::path::PathBuf, Response> {
+    use axum::http::StatusCode;
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return Err((StatusCode::BAD_REQUEST, "invalid file name").into_response());
+    }
+    let id = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or("");
+    let relative = format!("{subdir}/{file}");
+    let (dir, path, hash) = {
+        let guard = state.project.read().await;
+        let Some(store) = guard.as_ref() else {
+            return Err((StatusCode::NOT_FOUND, "no project open").into_response());
+        };
+        let Some(asset) = store.project.assets.get(id) else {
+            return Err((StatusCode::NOT_FOUND, "unknown asset").into_response());
+        };
+        let pointer = if subdir == "proxies" {
+            asset.proxy.as_deref()
+        } else {
+            asset.filmstrip.as_deref()
+        };
+        if pointer != Some(relative.as_str()) {
+            return Err((StatusCode::NOT_FOUND, "derived media is unavailable").into_response());
+        }
+        (store.dir.clone(), asset.path.clone(), asset.hash.clone())
+    };
+    crate::dispatch::verified_asset_record(state, &dir, &path, &hash)
+        .await
+        .map(|_| dir)
+        .map_err(source_conflict_response)
+}
+
+fn source_conflict_response(error: CutError) -> Response {
+    use axum::http::StatusCode;
+    let status = if error.code == error_codes::NOT_FOUND {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::CONFLICT
+    };
+    (status, Json(serde_json::json!({"error": error}))).into_response()
 }
 
 /// GET /api/export/*path — serve a file from the CURRENT project's `exports/`
@@ -2814,8 +3060,8 @@ fn classify_source_media(
 /// the proxy builds, or when proxy generation is toggled off). FENCED: the asset id
 /// must resolve to an asset in the CURRENT project — the served path comes from the
 /// project's own asset registry, never from caller-controlled input. Only files
-/// verified as playable media of the asset's kind may stream. SEEK + capped
-/// chunk (never reads the whole file) and honors a single HTTP byte-range so the
+/// verified as playable media of the asset's kind may stream. It honors the full
+/// requested HTTP byte range in bounded chunks so the
 /// `<video>` can seek; always replies 206.
 async fn serve_source(
     State(state): State<AppState>,
@@ -2824,8 +3070,16 @@ async fn serve_source(
 ) -> Response {
     use axum::http::StatusCode;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let Ok(stream_permit) = state.source_stream_limiter.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, "1")],
+            "Cut is serving too many media sources. Try again shortly.",
+        )
+            .into_response();
+    };
     // Resolve the asset's source path and declared/verified kind under a short lock.
-    let (path, declared_kind, verified_kind, probe_binding) = {
+    let (recorded_path, recorded_hash, project_dir, declared_kind, verified_kind, probe_binding) = {
         let guard = state.project.read().await;
         let Some(store) = guard.as_ref() else {
             return (StatusCode::NOT_FOUND, "unknown asset").into_response();
@@ -2833,13 +3087,7 @@ async fn serve_source(
         let Some(a) = store.project.assets.get(&asset) else {
             return (StatusCode::NOT_FOUND, "unknown asset").into_response();
         };
-        let declared_kind = match declared_asset_kind(a) {
-            Ok(kind) => kind,
-            Err(()) => {
-                return (StatusCode::UNSUPPORTED_MEDIA_TYPE, NON_MEDIA_SOURCE_MESSAGE)
-                    .into_response();
-            }
-        };
+        let declared_kind = declared_asset_kind(a);
         let verified_kind = store
             .project
             .verified_probe(&asset)
@@ -2848,8 +3096,34 @@ async fn serve_source(
             .filter(|k| is_playable_media_kind(k))
             .map(str::to_string);
         let probe_binding = store.project.probe_binding(&asset);
-        let path = crate::dispatch::asset_source_path(&store.dir, a);
-        (path, declared_kind, verified_kind, probe_binding)
+        (
+            a.path.clone(),
+            a.hash.clone(),
+            store.dir.clone(),
+            declared_kind,
+            verified_kind,
+            probe_binding,
+        )
+    };
+    // Admission also returns the canonical ordinary file path. Use that same
+    // path for metadata, probe and stream so a link spelling cannot direct the
+    // later read to a different target.
+    let path = match crate::dispatch::verified_asset_record(
+        &state,
+        &project_dir,
+        &recorded_path,
+        &recorded_hash,
+    )
+    .await
+    {
+        Ok((path, _)) => path,
+        Err(error) => return source_conflict_response(error),
+    };
+    let declared_kind = match declared_kind {
+        Ok(kind) => kind,
+        Err(()) => {
+            return (StatusCode::UNSUPPORTED_MEDIA_TYPE, NON_MEDIA_SOURCE_MESSAGE).into_response();
+        }
     };
     let meta = match tokio::fs::metadata(&path).await {
         Ok(m) => m,
@@ -2863,12 +3137,8 @@ async fn serve_source(
         return (StatusCode::NOT_FOUND, "empty source").into_response();
     }
     let modified = meta.modified().ok();
-    let canon_path = match tokio::fs::canonicalize(&path).await {
-        Ok(path) => path,
-        Err(_) => return (StatusCode::NOT_FOUND, "source unavailable").into_response(),
-    };
     let cache_key = modified.map(|modified| crate::state::SourceMediaKey {
-        path: canon_path.clone(),
+        path: path.clone(),
         len,
         modified,
     });
@@ -2878,7 +3148,7 @@ async fn serve_source(
     {
         Some(cached) => cached,
         None => {
-            let probe_path = canon_path;
+            let probe_path = path.clone();
             match tokio::task::spawn_blocking(move || {
                 classify_source_media(&probe_path, verified_kind, probe_binding)
             })
@@ -2928,7 +3198,7 @@ async fn serve_source(
         return (StatusCode::CONFLICT, "source changed; retry request").into_response();
     }
     let ct = source_content_type(&path, &actual_kind);
-    // Resolve the requested range (synthesize `bytes=0-` when absent), then CAP it.
+    // Resolve the requested range (synthesize `bytes=0-` when absent).
     let (start, end) = match headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -2948,26 +3218,22 @@ async fn serve_source(
         },
         None => (0, len - 1),
     };
-    let end = end.min(start + SOURCE_CHUNK - 1);
-    let slice_len = (end - start + 1) as usize;
     if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
     }
-    let mut buf = vec![0u8; slice_len];
-    if file.read_exact(&mut buf).await.is_err() {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
-    }
+    let length = end - start + 1;
     (
         StatusCode::PARTIAL_CONTENT,
         [
             (axum::http::header::CONTENT_TYPE, ct.to_string()),
             (axum::http::header::ACCEPT_RANGES, "bytes".to_string()),
+            (axum::http::header::CONTENT_LENGTH, length.to_string()),
             (
                 axum::http::header::CONTENT_RANGE,
                 format!("bytes {start}-{end}/{len}"),
             ),
         ],
-        buf,
+        source_stream::body(file.take(length), stream_permit),
     )
         .into_response()
 }
@@ -3027,8 +3293,21 @@ async fn serve_project_file(
             None => return (StatusCode::NOT_FOUND, "no project open").into_response(),
         }
     };
+    serve_project_file_from_dir(&project_dir, subdir, file, headers).await
+}
+
+async fn serve_project_file_from_dir(
+    project_dir: &std::path::Path,
+    subdir: &str,
+    file: &str,
+    headers: &axum::http::HeaderMap,
+) -> Response {
+    use axum::http::StatusCode;
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return (StatusCode::BAD_REQUEST, "invalid file name").into_response();
+    }
     let dir = match crate::output_paths::existing_plain_project_relative_dir(
-        &project_dir,
+        project_dir,
         std::path::Path::new(subdir),
     ) {
         Ok(dir) => dir,
@@ -3063,7 +3342,7 @@ async fn serve_project_file(
     // RANGE present (the preview <video> scrubbing the proxy): SEEK + a capped
     // chunk so a large proxy never loads WHOLE into RAM on every seek (it used to
     // `tokio::fs::read` the entire file then slice — a per-scrub RAM spike +
-    // latency on a multi-GB proxy). Mirrors serve_source. Honor it (206) or reject
+    // latency on a multi-GB proxy). Honor it (206) or reject
     // (416); never a silent 200 (some WebView/WebKit stacks treat that as a
     // violation against Accept-Ranges). No-range requests (the small frame /
     // filmstrip <img>, which sends no Range) take the full-body path below.
@@ -3123,7 +3402,23 @@ async fn serve_project_file(
 }
 
 /// GET /api/state — convenience alias of project.state (server contract).
-async fn get_state(State(state): State<AppState>) -> Json<cut_core::VerbResult> {
+async fn get_state(
+    State(state): State<AppState>,
+    principal: Option<axum::Extension<crate::connection::Principal>>,
+) -> Json<cut_core::VerbResult> {
+    let _project_access = if principal
+        .as_ref()
+        .is_some_and(|p| p.0.role == crate::connection::SessionRole::Chat)
+    {
+        Some(state.connections.hold_project().await)
+    } else {
+        None
+    };
+    if let Some(axum::Extension(principal)) = principal {
+        if let Err(error) = crate::connection::authorize_verb(&state, &principal, "project.state") {
+            return Json(cut_core::VerbResult::err(error));
+        }
+    }
     let actor = Actor {
         kind: ActorKind::Agent,
         name: "rest".into(),
@@ -3404,6 +3699,7 @@ async fn get_frame(
 async fn ws_events(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
+    principal: Option<axum::Extension<crate::connection::Principal>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let origin = headers.get(axum::http::header::ORIGIN);
@@ -3427,18 +3723,58 @@ async fn ws_events(
     } else {
         false
     };
-    ws.on_upgrade(move |socket| handle_ws(socket, state, allowed_ui))
+    let private = headers
+        .get_all("sec-websocket-protocol")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|v| v.trim() == "cut-private-v1");
+    // Admission has already authenticated any supplied private bearer. Never
+    // let that principal enter the legacy stream without its first-frame
+    // handshake and revocation watch merely by omitting the subprotocol.
+    if principal.is_some() && !private {
+        return crate::connection::refusal(crate::connection::denied(
+            "This private Cut WebSocket requires the cut-private-v1 protocol.",
+        ));
+    }
+    let ws = if private {
+        ws.protocols(["cut-private-v1"])
+    } else {
+        ws
+    };
+    ws.on_upgrade(move |socket| handle_ws(socket, state, allowed_ui, private))
 }
 
 /// Per-connection pump: fan out bus events; absorb UI pushes; deliver
 /// relayed commands to sockets registered as UI clients.
-async fn handle_ws(mut socket: WebSocket, state: AppState, allowed_ui: bool) {
+async fn handle_ws(mut socket: WebSocket, state: AppState, allowed_ui: bool, private: bool) {
+    let principal = if private {
+        match crate::connection::websocket::authenticate(&mut socket, &state).await {
+            Some(principal) => Some(principal),
+            None => {
+                let error = crate::connection::denied(
+                    "This private Cut connection could not be authenticated.",
+                );
+                let reply = serde_json::json!({"type":"connection_refused","error":error});
+                let _ = socket.send(Message::Text(reply.to_string())).await;
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let mut revocation = principal.as_ref().map(|p| p.revoked.clone());
     let mut rx = state.events.subscribe();
     // Outbound relay channel — only used once this socket says it is a UI.
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let mut ui_client_id: Option<u64> = None;
     loop {
         tokio::select! {
+            _ = async {
+                if let Some(revoked) = revocation.as_mut() { let _ = revoked.changed().await; }
+                else { std::future::pending::<()>().await; }
+            } => break,
             // Bus → client
             ev = rx.recv() => {
                 match ev {

@@ -58,29 +58,15 @@ pub(crate) async fn refuse_project_transition_if_active(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{capture_test_lock, reserve_capture};
+    use super::super::{capture_test_lock, reserve_capture, run_capture_test_in_child};
     use super::*;
     use crate::screen_record::CaptureSessionControl;
 
-    const UNBOUND_CAPTURE_TRANSITION_CHILD: &str =
-        "SHELLX_CUT_UNBOUND_CAPTURE_TRANSITION_TEST_CHILD";
-    const TEST_NAME: &str =
-        "screen_record::capture_registry::project_transition::tests::unbound_reservation_remains_fail_closed";
-
     #[tokio::test]
     async fn unbound_reservation_remains_fail_closed() {
-        // An unbound reservation deliberately rejects every project transition.
-        // Run that process-global state in an exact-test child so it cannot
-        // affect unrelated parallel project fixtures in the parent process.
-        if std::env::var_os(UNBOUND_CAPTURE_TRANSITION_CHILD).is_none() {
-            let status = std::process::Command::new(
-                std::env::current_exe().expect("resolve server test executable"),
-            )
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(UNBOUND_CAPTURE_TRANSITION_CHILD, "1")
-            .status()
-            .expect("start isolated unbound-capture test");
-            assert!(status.success(), "isolated unbound-capture test failed");
+        if run_capture_test_in_child(
+            "screen_record::capture_registry::project_transition::tests::unbound_reservation_remains_fail_closed",
+        ) {
             return;
         }
 

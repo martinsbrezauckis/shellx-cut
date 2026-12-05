@@ -23,6 +23,7 @@ export interface RecoveryNotice {
 }
 
 const SITUATIONS = new Set<RecoverySituation>(['interrupted', 'nothing_saved', 'saved_on_close', 'saved_not_added', 'failed', 'files_missing'])
+export const PAUSED_RECOVERY_MESSAGE = 'This recording was paused. This version of ShellX Cut cannot recover a paused recording yet. Its folder is kept.'
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
@@ -80,6 +81,7 @@ export function pendingNotices(result: unknown): RecoveryNotice[] {
   const rows = (result as { recordings?: unknown } | null)?.recordings
   if (!Array.isArray(rows)) return []
   return rows.flatMap((row): RecoveryNotice[] => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return []
     const r = row as Record<string, unknown>
     const captureId = text(r.capture_id)
     const rawMessage = text(r.message)
@@ -88,7 +90,8 @@ export function pendingNotices(result: unknown): RecoveryNotice[] {
     const canRecover = r.can_recover === true
     const filesFolder = text(r.files_folder)
     const messageClean = stripVerbatimInText(rawMessage)
-    const extra = cameraOfferSentence(parseCameraFiles(r.camera_files), messageClean, filesFolder, canRecover)
+    const paused = !canRecover && messageClean === PAUSED_RECOVERY_MESSAGE
+    const extra = paused ? '' : cameraOfferSentence(parseCameraFiles(r.camera_files), messageClean, filesFolder, canRecover)
     const message = extra ? `${messageClean} ${extra}` : messageClean
     return [{
       captureId,
@@ -98,10 +101,10 @@ export function pendingNotices(result: unknown): RecoveryNotice[] {
       canRecover,
       message,
       filesFolder,
-      ...(r.recovered_extent_state === 'not_measured' || r.recovered_extent_state === 'measured'
+      ...(!paused && (r.recovered_extent_state === 'not_measured' || r.recovered_extent_state === 'measured')
         ? { recoveredExtentState: r.recovered_extent_state }
         : {}),
-      ...(typeof r.recovered_ms === 'number' && typeof r.recorded_ms_at_least === 'number'
+      ...(!paused && typeof r.recovered_ms === 'number' && typeof r.recorded_ms_at_least === 'number'
         ? { recoveredMs: r.recovered_ms, recordedMsAtLeast: r.recorded_ms_at_least, recordedLongerUnknown: r.recorded_longer_unknown === true }
         : {}),
     }]
@@ -110,14 +113,26 @@ export function pendingNotices(result: unknown): RecoveryNotice[] {
 
 const PROJECT_CAPTURE_STATES = new Set(['owner_ambiguous', 'interrupted', 'recovered', 'quarantined'])
 
-/** Open-project captures that still need recovery and have no app-wide note. */
+/** Open-project captures, including refusals even if another project's note shares their id. */
 export function projectCaptureNotices(recoveryStatus: unknown, known: ReadonlySet<string>): RecoveryNotice[] {
   const rows = (recoveryStatus as { captures?: unknown } | null)?.captures
   if (!Array.isArray(rows)) return []
   return rows.flatMap((row): RecoveryNotice[] => {
-    const r = row as { capture_id?: unknown; state?: unknown; recoverable?: unknown; camera_files?: unknown; receipt?: { recovered_segments?: unknown } | null }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return []
+    const r = row as { capture_id?: unknown; state?: unknown; recoverable?: unknown; message?: unknown; camera_files?: unknown; camera_kept_after_recovery?: unknown; receipt?: { recovered_segments?: unknown } | null }
     const captureId = text(r.capture_id)
-    if (!captureId || known.has(captureId) || !PROJECT_CAPTURE_STATES.has(String(r.state))) return []
+    if (!captureId) return []
+    const refusal = r.recoverable === false ? text(r.message) : null
+    if (refusal) return [{
+      captureId, projectPath: null, projectName: null, situation: 'project_capture',
+      canRecover: false, message: stripVerbatimInText(refusal), filesFolder: null,
+    }]
+    if (known.has(captureId)) return []
+    if (r.camera_kept_after_recovery === true && r.recoverable === false && /^[A-Za-z0-9_-]{1,128}$/.test(captureId)) return [{
+      captureId, projectPath: null, projectName: null, situation: 'project_capture', canRecover: false, filesFolder: null,
+      message: `This take was already added to the timeline. Its camera files are in the Camera folder of take ${captureId} in the project's recording cache.`,
+    }]
+    if (!PROJECT_CAPTURE_STATES.has(String(r.state))) return []
     // An engine that reports `recoverable` is trusted; without it, an
     // interrupted capture whose receipt kept nothing has nothing to offer.
     const recoverable = typeof r.recoverable === 'boolean'

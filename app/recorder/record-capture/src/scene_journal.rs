@@ -27,6 +27,7 @@ pub(super) type SceneJournalResult<T> = Result<T, SceneJournalError>;
 #[derive(Debug)]
 pub(super) enum SceneJournalError {
     Scene(SceneError),
+    FileIo(String),
     Invalid(String),
 }
 
@@ -40,7 +41,7 @@ impl std::fmt::Display for SceneJournalError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Scene(error) => error.fmt(formatter),
-            Self::Invalid(detail) => formatter.write_str(detail),
+            Self::FileIo(detail) | Self::Invalid(detail) => formatter.write_str(detail),
         }
     }
 }

@@ -12,30 +12,9 @@ pub(super) fn no_lib_item(id: &str) -> CutError {
     .with_suggested_action("Call library.list and choose an item id from its results.")
 }
 
-/// A missing recorded path cannot identify an unrelated selected file. Other
-/// identity failures must be reported rather than treated as no match.
-fn same_source(a: &Path, b: &Path) -> Result<bool, CutError> {
-    match a.canonicalize() {
-        Ok(canonical) if canonical == b => return Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(source_identity_error(a, b, error)),
-        Ok(_) => {}
-    }
-    same_file::is_same_file(a, b).map_err(|error| source_identity_error(a, b, error))
-}
-
-fn source_identity_error(a: &Path, b: &Path, error: std::io::Error) -> CutError {
-    CutError::new(
-        error_codes::CONFLICT,
-        "Cannot identify this Library source",
-        format!(
-            "Cannot compare {} with {}: {error}",
-            a.display(),
-            b.display()
-        ),
-    )
-    .with_suggested_action("Check access to both files, then try adding the source again.")
-}
+#[path = "library_source_identity.rs"]
+mod source_identity;
+use source_identity::same_source;
 
 /// Resolve library.add's source: a `path` (a file to add) OR an `asset` id in the
 /// OPEN project (→ its source path + already-computed content hash).
@@ -62,11 +41,11 @@ async fn resolve_library_source(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Ok((path, Vec::new()));
                 }
-                Err(error) => {
+                Err(_) => {
                     return Err(CutError::new(
                         error_codes::CONFLICT,
                         "Cannot identify this Library source",
-                        format!("{} could not be identified: {error}", path.display()),
+                        "Cut could not identify the selected file.",
                     )
                     .with_suggested_action(
                         "Choose an existing, accessible media file and try again.",
@@ -77,15 +56,21 @@ async fn resolve_library_source(
                 let guard = state.project.read().await;
                 if let Some(store) = guard.as_ref() {
                     let mut records = Vec::new();
-                    for asset in store.project.assets.values() {
+                    for (asset_id, asset) in &store.project.assets {
                         let recorded = Path::new(&asset.path);
                         let resolved = if recorded.is_absolute() {
                             recorded.to_path_buf()
                         } else {
                             store.dir.join(recorded)
                         };
-                        if same_source(&resolved, &canonical)? {
-                            records.push((asset.path.clone(), asset.hash.clone()));
+                        if same_source(&resolved, &canonical, asset_id)? {
+                            records.push((
+                                asset_id.clone(),
+                                asset.path.clone(),
+                                asset.hash.clone(),
+                                asset.full_file_digest.clone(),
+                                state.jobs.media_digest_pending(asset_id),
+                            ));
                         }
                     }
                     Some((store.dir.clone(), records))
@@ -95,16 +80,27 @@ async fn resolve_library_source(
             };
             let mut admissions = Vec::new();
             if let Some((project_dir, records)) = records {
-                for (recorded_path, recorded_hash) in records {
-                    let admission = crate::project_copy_source::admit(
-                        &project_dir, &recorded_path, &recorded_hash,
-                        "Relink this file or add it to the project again, then add it to the Library.",
+                let choices = crate::project_copy_source::ProjectSourceChoices::load(&project_dir);
+                for (asset_id, recorded_path, recorded_hash, full_file_digest, checking_now) in
+                    records
+                {
+                    let admission = crate::project_copy_source::admit_for_library(
+                        &choices,
+                        &project_dir,
+                        &recorded_path,
+                        &recorded_hash,
+                        full_file_digest.as_deref(),
+                        checking_now,
                     )?;
-                    if !same_source(&admission.canonical, &canonical)? {
+                    if !same_source(&admission.canonical, &canonical, &asset_id)? {
+                        let name = Path::new(&recorded_path)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy();
                         return Err(CutError::new(
                             error_codes::CONFLICT,
-                            format!("{} changed location while being checked.", Path::new(&recorded_path).file_name().unwrap_or_default().to_string_lossy()),
-                            format!("{recorded_path} resolved to a different file during the Library check"),
+                            format!("{name} changed location while being checked."),
+                            format!("{name} resolved to a different file during the Library check"),
                         ).with_suggested_action("Relink this file or add it to the project again, then add it to the Library."));
                     }
                     admissions.push(admission);
@@ -120,7 +116,7 @@ async fn resolve_library_source(
             ));
         }
         (None, Some(aid)) => {
-            let (project_dir, recorded_path, recorded_hash) = {
+            let (project_dir, recorded_path, recorded_hash, full_file_digest) = {
                 let guard = state.project.read().await;
                 let store = guard.as_ref().ok_or_else(no_project)?;
                 let a = store.project.assets.get(&aid).ok_or_else(|| {
@@ -133,13 +129,21 @@ async fn resolve_library_source(
                         "Call project.state for current asset ids, or pass a file path to library.add.",
                     )
                 })?;
-                (store.dir.clone(), a.path.clone(), a.hash.clone())
+                (
+                    store.dir.clone(),
+                    a.path.clone(),
+                    a.hash.clone(),
+                    a.full_file_digest.clone(),
+                )
             };
-            let admission = crate::project_copy_source::admit(
+            let choices = crate::project_copy_source::ProjectSourceChoices::load(&project_dir);
+            let admission = crate::project_copy_source::admit_for_library(
+                &choices,
                 &project_dir,
                 &recorded_path,
                 &recorded_hash,
-                "Relink this file or add it to the project again, then add it to the Library.",
+                full_file_digest.as_deref(),
+                state.jobs.media_digest_pending(&aid),
             )?;
             return Ok((admission.canonical.clone(), vec![admission]));
         }

@@ -61,6 +61,7 @@ pub(super) async fn prepare_camera_artifact(
     };
 
     let (video_path, _) = verify_camera_source(video_path, artifact)?;
+    crate::screen_record::verified_camera_end(&video_path, artifact)?;
     let track_id = if separate {
         camera_track_id(artifact).replacen("v_camera_", "Camera_", 1)
     } else {
@@ -86,6 +87,7 @@ pub(super) async fn prepare_camera_artifact(
             .await?;
             verify_camera_source(&video_path, artifact)?;
             let asset = cut_core::Asset {
+                full_file_digest: None,
                 path: video_path.display().to_string(),
                 hash: camera_asset_hash(artifact),
                 probe: None,
@@ -112,6 +114,12 @@ pub(super) async fn prepare_camera_artifact(
                     Some("auto: screen_record.polish camera video".into()),
                 )?
             };
+            if !crate::project_copy_source::remember_local_source(
+                &video_path,
+                &camera_asset_hash(artifact),
+            ) {
+                tracing::warn!("Cut could not save the local camera source choice");
+            }
             state.events.publish(crate::events::Event::OpApplied { op });
             crate::dispatch::media::spawn_import_chain_placing(
                 state.clone(),
@@ -143,6 +151,8 @@ pub(super) fn stage_camera(
     screen_clip_id: Option<&str>,
     screen_asset_id: &str,
     look: Option<&cut_core::recording::CameraLook>,
+    camera_only_tail: bool,
+    verified_stop_ms: Option<u64>,
 ) -> Result<CameraPlacement, CutError> {
     let (asset_id, track_id, visible, first_frame_offset_ms, duration_ms) = match prepared {
         None => return Ok(CameraPlacement::default()),
@@ -161,8 +171,18 @@ pub(super) fn stage_camera(
             duration_ms,
         ),
     };
-    let (screen_start, screen_end) =
+    let (screen_start, mut screen_end) =
         screen_clip_interval_in_project(landing.project(), screen_clip_id, screen_asset_id)?;
+    if camera_only_tail {
+        screen_end = screen_start
+            .saturating_add(first_frame_offset_ms)
+            .saturating_add(duration_ms);
+        if let Some(stop_ms) = verified_stop_ms {
+            // A final camera frame may display past Stop. Keep the whole
+            // asset, but end the landed clip at the proven take boundary.
+            screen_end = screen_end.min(screen_start.saturating_add(stop_ms));
+        }
+    }
     let window =
         camera_placement_window(screen_start, screen_end, first_frame_offset_ms, duration_ms)?;
     let clip_id = landing
@@ -255,7 +275,7 @@ mod placement_window_tests {
 
 /// The staged polished clip, rather than the raw edit plan or requested
 /// insertion offset, owns the camera's timeline interval.
-fn screen_clip_interval_in_project(
+pub(super) fn screen_clip_interval_in_project(
     project: &cut_core::Project,
     clip_id: Option<&str>,
     asset_id: &str,
@@ -312,23 +332,20 @@ fn verify_camera_source(
     video_path: &Path,
     artifact: &record_core::CameraArtifact,
 ) -> Result<(PathBuf, u64), CutError> {
-    artifact.validate().map_err(|error| {
+    artifact.validate().map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "the recorded camera video cannot be added",
-            error.to_string(),
+            "The recorded camera information is invalid.",
         )
         .with_suggested_action("Keep the recording folder and restore its matching camera information from backup, or make a new recording.")
     })?;
     let byte_length = std::fs::metadata(video_path)
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!(
-                    "could not inspect the recorded camera video at {}",
-                    video_path.display()
-                ),
-                error.to_string(),
+                "The recorded camera video could not be inspected.",
+                "The recorded camera video could not be inspected.",
             )
             .with_suggested_action(
                 "Check access to the named camera video, then try the recording edit again.",
@@ -500,6 +517,8 @@ mod tests {
             screen_clip_id,
             screen_asset_id,
             look,
+            false,
+            None,
         )?;
         store.commit_recording_landing(landing, actor.clone(), None)?;
         Ok(placed)
@@ -600,6 +619,7 @@ mod tests {
                 .record_import(
                     Some(wrong_asset_id.clone()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: canonical_video.display().to_string(),
                         hash: format!("sha256:{}", "b".repeat(64)),
                         probe: None,
@@ -734,6 +754,7 @@ mod tests {
                 .record_import(
                     Some("screen_fixture".into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: "screen.mp4".into(),
                         hash: "screen".into(),
                         probe: Some(json!({"duration_ms": 3000})),
@@ -754,6 +775,67 @@ mod tests {
             .unwrap()
             .to_owned();
         (temp, state, artifact, camera, screen_clip)
+    }
+
+    #[tokio::test]
+    async fn project_clock_longer_than_camera_file_cannot_extend_the_placed_look() {
+        let (temp, state, mut artifact, camera, screen_clip) = placement_fixture().await;
+        // The file is one second long. A received project can edit both
+        // metadata durations to three seconds while keeping its SHA-256.
+        artifact.clock.end_frame_offset_ms = 3_100;
+        artifact.media.duration_ms = 3_000;
+        artifact.validate().unwrap();
+        let before = {
+            let guard = state.project.read().await;
+            let store = guard.as_ref().unwrap();
+            let plan = record_core::EditPlan::empty(640, 360, 2_000, 30.0);
+            let plan_path = temp.path().join("recording-plan.json");
+            std::fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+            let mut cuts = crate::screen_record::paused_take_guard::RecordedCameraCuts::default();
+            cuts.cuts.push(record_recovery::SettingsCut {
+                generation: 1,
+                recorded_ms: 1_000,
+                screen_source: None,
+                screen_end: Some(record_recovery::ScreenEndCause::ChoseCameraOnly),
+                camera_presentation: Some(record_recovery::RecordedCameraPresentation::Separate),
+                camera_layout: None,
+                camera_ended: false,
+                microphone_enabled: None,
+                system_audio_enabled: None,
+            });
+            let projection = crate::screen_record::camera_look::prepare(
+                &store.dir,
+                &store.project,
+                temp.path(),
+                plan_path,
+                false,
+                crate::screen_record::camera_look::CameraInputs {
+                    mode: Some("separate"),
+                    artifact: Some((&artifact, &camera)),
+                    cuts: &cuts,
+                },
+            );
+            assert!(matches!(projection, Err(error) if error.message.contains("timing exceeds")));
+            serde_json::to_vec(&store.project).unwrap()
+        };
+
+        let error = place_camera_artifact(
+            &state,
+            &Actor::system(),
+            Some(&screen_clip),
+            "screen_fixture",
+            Some((&camera, &artifact)),
+            true,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("timing exceeds"), "{error}");
+        let after = {
+            let guard = state.project.read().await;
+            serde_json::to_vec(&guard.as_ref().unwrap().project).unwrap()
+        };
+        assert_eq!(before, after, "the overstated camera changed the project");
     }
 
     #[tokio::test]
@@ -802,6 +884,7 @@ mod tests {
                 .record_import(
                     Some("short_camera".into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: camera.display().to_string(),
                         hash: camera_asset_hash(&artifact),
                         probe: Some(json!({"duration_ms": 1})),
@@ -849,6 +932,7 @@ mod tests {
                 .record_import(
                     Some("recovered_camera".into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: camera.display().to_string(),
                         hash: camera_asset_hash(&artifact),
                         probe: Some(json!({"duration_ms": 1000})),
@@ -897,6 +981,7 @@ mod tests {
                 .record_import(
                     Some("legacy_camera".into()),
                     cut_core::Asset {
+                        full_file_digest: None,
                         path: camera.display().to_string(),
                         hash: camera_asset_hash(&artifact),
                         probe: Some(json!({"duration_ms":1000})),

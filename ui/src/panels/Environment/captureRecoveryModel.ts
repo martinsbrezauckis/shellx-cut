@@ -142,7 +142,11 @@ function decodeCapture(value: unknown): CaptureRecoveryItem {
   const checkpoints = safeCount(capture.checkpoints, 'checkpoints')
   const receipt = decodeReceipt(capture.receipt)
   const hasOpenSegment = capture.has_open_segment
-  if (TERMINAL_RECEIPT_STATES.has(state as CaptureRecoveryReceipt['state']) &&
+  if (capture.recoverable !== undefined && typeof capture.recoverable !== 'boolean') invalid('returned a malformed recoverable flag')
+  if (capture.message !== undefined && (typeof capture.message !== 'string' || capture.message.length === 0)) invalid('returned a malformed refusal message')
+  const message = typeof capture.message === 'string' ? capture.message : undefined
+  if (message && (capture.recoverable !== false || receipt !== null)) invalid('returned inconsistent refusal evidence')
+  if (!message && TERMINAL_RECEIPT_STATES.has(state as CaptureRecoveryReceipt['state']) &&
     (!receipt || receipt.state !== state || hasOpenSegment)) {
     invalid('returned terminal capture evidence without its matching sealed receipt')
   }
@@ -150,7 +154,6 @@ function decodeCapture(value: unknown): CaptureRecoveryItem {
     invalid('returned an owner-ambiguous or corrupt capture with a terminal receipt')
   }
   if (receipt) validateReceiptFacts(state as CaptureRecoveryState, checkpoints, receipt)
-  if (capture.recoverable !== undefined && typeof capture.recoverable !== 'boolean') invalid('returned a malformed recoverable flag')
   return {
     capture_id: captureId,
     state: state as CaptureRecoveryState,
@@ -158,6 +161,7 @@ function decodeCapture(value: unknown): CaptureRecoveryItem {
     has_open_segment: hasOpenSegment,
     receipt,
     ...(typeof capture.recoverable === 'boolean' ? { recoverable: capture.recoverable } : {}),
+    ...(message ? { message } : {}),
   }
 }
 

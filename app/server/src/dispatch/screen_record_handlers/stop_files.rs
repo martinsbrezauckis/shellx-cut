@@ -1,6 +1,6 @@
 //! Bounded local-file facts used while stopping a capture.
 
-use std::path::Path;
+use std::{io, path::Path};
 
 use cut_core::{error_codes, CutError};
 use serde_json::Value;
@@ -8,34 +8,38 @@ use serde_json::Value;
 /// The engine's capture marker holds a few fields.
 const MAX_CAPTURE_MARKER_BYTES: u64 = 1024 * 1024;
 
-pub(super) fn capture_marker_duration(marker: &Path) -> Result<Option<u64>, CutError> {
+pub(super) fn capture_marker_duration(
+    marker: &Path,
+    capture_id: &str,
+) -> Result<Option<u64>, CutError> {
     #[cfg(windows)]
     cut_core::store::plain_file_state_detailed(marker)
-        .map_err(|error| capture_file_error(marker, "inspect capture marker", error))?;
+        .map_err(|error| capture_file_error(capture_id, error.kind()))?;
     match std::fs::symlink_metadata(marker) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(capture_file_error(marker, "inspect capture marker", error)),
+        Err(error) => Err(capture_file_error(capture_id, error.kind())),
         Ok(_) => {
-            if !record_recovery::is_plain_regular_file(marker).map_err(|error| {
-                capture_file_error(
-                    marker,
-                    "validate capture marker",
-                    std::io::Error::other(error),
-                )
-            })? {
+            if !record_recovery::is_plain_regular_file(marker)
+                .map_err(|error| capture_file_error(capture_id, manifest_io_kind(error)))?
+            {
                 return Err(CutError::new(
                     error_codes::IO,
-                    format!("could not read capture marker {}", marker.display()),
+                    "Could not read the capture marker.",
                     "the recording marker is linked or is not a regular file",
                 ).with_suggested_action("Keep the recording folder and call screen_record.pending to check for a recoverable take."));
             }
-            let bytes = match cut_core::store::read_bounded_cache(marker, MAX_CAPTURE_MARKER_BYTES)
-            {
+            let read =
+                cut_core::store::read_bounded_cache_detailed(marker, MAX_CAPTURE_MARKER_BYTES)
+                    .unwrap_or_else(|error| {
+                        log_file_error(capture_id, error.kind());
+                        cut_core::store::BoundedCacheRead::Unavailable
+                    });
+            let bytes = match read {
                 cut_core::store::BoundedCacheRead::Bytes(bytes) => bytes,
                 cut_core::store::BoundedCacheRead::Oversized => {
                     return Err(CutError::new(
                         error_codes::IO,
-                        format!("could not read capture marker {}", marker.display()),
+                        "Could not read the capture marker.",
                         "the capture marker is larger than 1 MiB, so it is not the recorder's",
                     )
                     .with_suggested_action("call screen_record.pending and recover the take if listed; otherwise re-record it"))
@@ -43,7 +47,7 @@ pub(super) fn capture_marker_duration(marker: &Path) -> Result<Option<u64>, CutE
                 cut_core::store::BoundedCacheRead::Unavailable => {
                     return Err(CutError::new(
                         error_codes::IO,
-                        format!("could not read capture marker {}", marker.display()),
+                        "Could not read the capture marker.",
                         "the capture marker must be a local regular file",
                     )
                     .with_suggested_action("Another program may be using the capture marker. Wait a moment and try again; if it still cannot be read, keep the recording folder and call screen_record.pending."))
@@ -71,32 +75,41 @@ pub(super) fn unix_ms_now() -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn local_regular_file_nonempty(path: &Path, stage: &str) -> Result<bool, CutError> {
+pub(super) fn local_regular_file_nonempty(path: &Path, capture_id: &str) -> Result<bool, CutError> {
     let metadata = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(capture_file_error(path, stage, error)),
+        Err(error) => return Err(capture_file_error(capture_id, error.kind())),
         Ok(metadata) => metadata,
     };
     if !record_recovery::is_plain_regular_file(path)
-        .map_err(|error| capture_file_error(path, stage, std::io::Error::other(error)))?
+        .map_err(|error| capture_file_error(capture_id, manifest_io_kind(error)))?
     {
         return Err(CutError::new(
             error_codes::IO,
-            format!(
-                "could not {stage}: {} is not a local regular file",
-                path.display()
-            ),
+            "Could not inspect capture project: the recording file is not a local regular file.",
             "the named recording file is linked or is not a regular file",
         ).with_suggested_action("Keep the recording folder and call screen_record.pending to check for a recoverable take."));
     }
     Ok(metadata.len() > 0)
 }
 
-fn capture_file_error(path: &Path, stage: &str, error: std::io::Error) -> CutError {
+fn manifest_io_kind(error: record_recovery::ManifestError) -> io::ErrorKind {
+    match error {
+        record_recovery::ManifestError::Io { source, .. } => source.kind(),
+        _ => io::ErrorKind::Other,
+    }
+}
+
+fn log_file_error(capture_id: &str, kind: io::ErrorKind) {
+    tracing::warn!(capture_id = %capture_id, io_kind = ?kind, "could not access a recording file");
+}
+
+fn capture_file_error(capture_id: &str, kind: io::ErrorKind) -> CutError {
+    log_file_error(capture_id, kind);
     CutError::new(
         error_codes::IO,
-        format!("could not {stage} at {}: {error}", path.display()),
-        format!("the recording file could not be accessed: {error}"),
+        "The recording file could not be accessed.",
+        "The recording file could not be accessed.",
     )
     .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, check access and call screen_record.pending to check for a recoverable take.")
 }
@@ -132,7 +145,7 @@ mod tests {
         let mut wrong = 0;
         for _ in 0..50 {
             let mut holder = hold_without_sharing(&path);
-            if !matches!(capture_marker_duration(&path), Ok(Some(5000))) {
+            if !matches!(capture_marker_duration(&path, "cap-test"), Ok(Some(5000))) {
                 wrong += 1;
             }
             assert!(holder.wait().unwrap().success());
@@ -147,11 +160,14 @@ mod tests {
         let marker = dir.path().join(".capture.json");
         let mut body = br#"{"duration_ms":5000}"#.to_vec();
         std::fs::write(&marker, &body).unwrap();
-        assert_eq!(capture_marker_duration(&marker).unwrap(), Some(5000));
+        assert_eq!(
+            capture_marker_duration(&marker, "cap-test").unwrap(),
+            Some(5000)
+        );
         // The same marker followed by whitespace, one byte over the limit.
         body.resize(MAX_CAPTURE_MARKER_BYTES as usize + 1, b' ');
         std::fs::write(&marker, &body).unwrap();
-        let error = capture_marker_duration(&marker).unwrap_err();
+        let error = capture_marker_duration(&marker, "cap-test").unwrap_err();
         assert!(error.cause.contains("1 MiB"), "{error:?}");
     }
 }
@@ -179,7 +195,7 @@ pub(super) fn capture_notes(capture_dir: &Path) -> Vec<String> {
             notes
                 .iter()
                 .filter_map(Value::as_str)
-                .map(str::to_string)
+                .map(record_capture::public_capture_note)
                 .collect()
         })
         .unwrap_or_default()

@@ -73,7 +73,7 @@ impl OutputPathPolicy {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!("output path must end in {expected}"),
-            format!("this verb writes {}; got {}", expected, path.display()),
+            format!("this verb writes {expected} files"),
         )
         .with_suggested_action(format!("choose an output filename ending in {expected}")))
     }

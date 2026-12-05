@@ -37,6 +37,7 @@ impl ProjectMaterializationPin {
         operation: &'static str,
     ) -> Result<Self, CutError> {
         let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
         let store = project.as_ref().ok_or_else(no_project)?;
         Ok(Self {
             operation,
@@ -53,6 +54,7 @@ impl ProjectMaterializationPin {
     ) -> Result<ProjectMaterialization<'a>, CutError> {
         let transition = state.project_transition.lock().await;
         let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
         let Some(store) = project.as_ref() else {
             return Err(self.project_changed("the project closed while its connector was running"));
         };

@@ -9,6 +9,7 @@ use crate::dispatch::dispatch;
 use crate::jobs::JobState;
 use crate::state::AppState;
 use serde_json::{json, Value};
+use std::io::{Seek, Write};
 use std::path::Path;
 
 async fn open_project(state: &AppState, root: &Path) {
@@ -59,7 +60,10 @@ async fn a_text_file_named_like_media_is_refused_or_undone_with_a_plain_reason()
                 error.message,
                 format!("This picture file is damaged and cannot be used: {name}")
             );
-            assert!(!error.cause.is_empty());
+            assert!(
+                error.cause == "Cut could not decode a complete picture frame.",
+                "the damaged picture cause must be a fixed Cut sentence"
+            );
             assert!(error.suggested_action.is_some());
             assert_eq!(assets(&state).await, json!({}));
             assert_eq!(op_verbs(&state).await, ["project.create"]);
@@ -467,4 +471,101 @@ async fn relinking_one_of_two_missing_assets_keeps_the_other_missing() {
     .await;
     assert!(last.ok, "{:?}", last.error);
     check(&state, &ids, [true, true]).await;
+}
+
+#[tokio::test]
+async fn damaged_still_fetch_returns_the_same_fixed_cause_as_import() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    open_project(&state, root.path()).await;
+    let search = root.path().join("stock");
+    std::fs::create_dir(&search).unwrap();
+    let source = search.join("broken.png");
+    std::fs::write(&source, text_bytes()).unwrap();
+    let fetched = dispatch(
+        &state,
+        "assets.fetch",
+        json!({"provider": "local_folder", "id": source, "kind": "image", "dir": search}),
+        test_actor(),
+    )
+    .await;
+    assert!(
+        !fetched.ok,
+        "a damaged provider still must be refused before admission"
+    );
+    let error = fetched.error.unwrap();
+    assert_eq!(error.code, "unreadable_media");
+    assert!(
+        error.cause == "Cut could not decode a complete picture frame.",
+        "the provider refusal must use the fixed damaged picture cause"
+    );
+    assert!(error.suggested_action.is_some());
+    assert_eq!(assets(&state).await, json!({}));
+}
+
+#[tokio::test]
+async fn oversized_still_is_refused_by_import_fetch_and_existing_asset_check() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    open_project(&state, root.path()).await;
+    let search = root.path().join("stock");
+    std::fs::create_dir(&search).unwrap();
+    let source = search.join("oversized.png");
+    let mut image = std::fs::File::create(&source).unwrap();
+    image.write_all(b"P5\n10000 7000\n255\n").unwrap();
+    let header_len = image.stream_position().unwrap();
+    image.set_len(header_len + 70_000_000).unwrap();
+    drop(image);
+    for (verb, args) in [
+        ("media.import", json!({"path": source})),
+        (
+            "assets.fetch",
+            json!({"provider": "local_folder", "id": source, "kind": "image", "dir": search}),
+        ),
+    ] {
+        let result = dispatch(&state, verb, args, test_actor()).await;
+        assert!(
+            !result.ok,
+            "the oversized still must be refused before admission"
+        );
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "unreadable_media");
+        assert_eq!(error.message, "This picture is too large to use in Cut.");
+        assert!(error.suggested_action.is_some());
+    }
+    assert_eq!(assets(&state).await, json!({}));
+
+    // Older projects could already have admitted a picture this size.
+    state
+        .project
+        .write()
+        .await
+        .as_mut()
+        .unwrap()
+        .project
+        .assets
+        .insert(
+            "oversized".into(),
+            cut_core::Asset {
+                path: source.display().to_string(),
+                hash: cut_core::hash_file(&source).unwrap(),
+                full_file_digest: None,
+                probe: Some(json!({"kind": "image"})),
+                transcript: None,
+                perception: None,
+                proxy: None,
+                filmstrip: None,
+            },
+        );
+    let checked = dispatch(
+        &state,
+        "media.check",
+        json!({"asset": "oversized"}),
+        test_actor(),
+    )
+    .await;
+    assert!(checked.ok);
+    let report = checked.result.unwrap();
+    assert_eq!(report["offline_count"], 1);
+    assert_eq!(report["assets"][0]["readable"], false);
 }

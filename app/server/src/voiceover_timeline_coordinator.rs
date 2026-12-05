@@ -62,6 +62,7 @@ pub(crate) async fn start(
     let _transition = state.project_transition.lock().await;
     let mut project = state.project.write().await;
     let store = project.as_mut().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let mut owner = state.voiceover_timeline.lock().await;
     // Probe the full request/actor/target identity before comparing the live
     // project revision. An accepted A can be reattached after ordinary edits

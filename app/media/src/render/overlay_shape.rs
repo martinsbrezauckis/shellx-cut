@@ -42,19 +42,38 @@ pub(super) fn place_filter(
     )
 }
 
-pub(super) fn mask_filter_for(t: &ClipTransform, d: u32, tag: &str, keep_hdr: bool) -> String {
+pub(super) fn mask_filter_for(
+    t: &ClipTransform,
+    d: u32,
+    tag: &str,
+    keep_hdr: bool,
+    radius_track: Option<(&[(f64, f64)], cut_core::KfInterp, &str)>,
+) -> String {
     if t.shape.is_rect() {
         return String::new();
     }
     let c = (f64::from(d) - 1.0) / 2.0;
-    let r = match t.shape {
-        cut_core::types::OverlayShape::Rounded => f64::from(d) * t.radius.unwrap_or(0.18),
-        _ => c,
-    }
-    .min(c);
-    // Signed distance to a rounded square (circle when radius = half width).
-    let qx = format!("abs(X-{c})-{}", c - r);
-    let qy = format!("abs(Y-{c})-{}", c - r);
+    let (qx, qy, r) = if let Some((points, interp, _)) = radius_track {
+        let curve = super::kf_expr(points, "T", interp);
+        let r = format!("min({c},{d}*clip({curve},0,0.5))");
+        (
+            format!("abs(X-{c})-({c}-{r})"),
+            format!("abs(Y-{c})-({c}-{r})"),
+            r,
+        )
+    } else {
+        let r = match t.shape {
+            cut_core::types::OverlayShape::Rounded => f64::from(d) * t.radius.unwrap_or(0.18),
+            _ => c,
+        }
+        .min(c);
+        (
+            format!("abs(X-{c})-{}", c - r),
+            format!("abs(Y-{c})-{}", c - r),
+            r.to_string(),
+        )
+    };
+    // Signed distance to a rounded square (circle when radius is half width).
     let dist = format!("hypot(max({qx},0),max({qy},0))+min(max({qx},{qy}),0)-{r}");
     let inside = format!("lte({dist},0)");
     let (ring, rgba) = if let Some(ring) = &t.ring {
@@ -75,12 +94,16 @@ pub(super) fn mask_filter_for(t: &ClipTransform, d: u32, tag: &str, keep_hdr: bo
         ("0".into(), [0; 4])
     };
     let a = f64::from(rgba[3]) / 255.0;
-    // Only the source alpha varies. Shape/ring geometry is evaluated on ONE
-    // frame, then looped; no per-video-frame expression evaluator is involved.
-    let still = |format: &str, filter: &str, label: &str| {
-        format!(
-        "color=c=black:s={d}x{d}:r=30,trim=end_frame=1,format={format},{filter},loop=loop=-1:size=1:start=0[{tag}_{label}];"
-    )
+    // Keep the existing looped still mask for ordinary layouts. A recorded
+    // radius change is sampled on the same output frame grid as the camera.
+    let mask = |format: &str, filter: &str, label: &str| {
+        if let Some((_, _, fps)) = radius_track {
+            format!("color=c=black:s={d}x{d}:r={fps},format={format},{filter}[{tag}_{label}];")
+        } else {
+            format!(
+                "color=c=black:s={d}x{d}:r=30,trim=end_frame=1,format={format},{filter},loop=loop=-1:size=1:start=0[{tag}_{label}];"
+            )
+        }
     };
     let (ap, rp, gray, scale_max, yuva) = if keep_hdr {
         ("gbrap10le", "gbrp10le", "gray10le", 1023u32, "yuva420p10le")
@@ -92,7 +115,7 @@ pub(super) fn mask_filter_for(t: &ClipTransform, d: u32, tag: &str, keep_hdr: bo
         ",format={ap},split[{tag}_rgb][{tag}_alpha];\
          [{tag}_alpha]alphaextract[{tag}_a];"
     );
-    graph.push_str(&still(
+    graph.push_str(&mask(
         gray,
         &format!("geq=lum='{inside}*{scale_max}'"),
         "shape",
@@ -102,12 +125,12 @@ pub(super) fn mask_filter_for(t: &ClipTransform, d: u32, tag: &str, keep_hdr: bo
          [{tag}_rgb]format={rp}[{tag}_colour];"
     ));
     let colour = if t.ring.is_some() {
-        graph.push_str(&still(
+        graph.push_str(&mask(
             gray,
             &format!("geq=lum='if({ring},{scale_max}*{a},0)'"),
             "ring",
         ));
-        graph.push_str(&still(
+        graph.push_str(&mask(
             rp,
             &format!(
                 "lutrgb=r={}:g={}:b={}",
@@ -128,4 +151,70 @@ pub(super) fn mask_filter_for(t: &ClipTransform, d: u32, tag: &str, keep_hdr: bo
         "[{tag}_{colour}][{tag}_masked_a]alphamerge=shortest=1,format={yuva}"
     ));
     graph
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cut_core::types::OverlayShape;
+
+    #[test]
+    fn camera_mask_changes_on_the_cut_frame_in_one_overlay_stream() {
+        let ffmpeg = crate::toolpath::ffmpeg();
+        if std::process::Command::new(&ffmpeg)
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let transform = ClipTransform {
+            shape: OverlayShape::Rounded,
+            radius: Some(0.5),
+            ..ClipTransform::identity()
+        };
+        let points = [(0.0, 0.5), (1.0, 0.15)];
+        let mask = mask_filter_for(
+            &transform,
+            64,
+            "cut_mask",
+            false,
+            Some((&points, cut_core::KfInterp::Hold, "10")),
+        );
+        let graph = format!("[0:v]null{mask}[out]");
+        let frames = std::process::Command::new(ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-filter_complex_threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=64x64:r=10:d=2",
+                "-filter_complex",
+                &graph,
+                "-map",
+                "[out]",
+                "-pix_fmt",
+                "rgba",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            frames.status.success(),
+            "{}",
+            String::from_utf8_lossy(&frames.stderr)
+        );
+        let alpha =
+            |frame: usize, x: usize, y: usize| frames.stdout[((frame * 64 + y) * 64 + x) * 4 + 3];
+        assert_eq!(frames.stdout.len(), 20 * 64 * 64 * 4);
+        assert_eq!(alpha(9, 5, 5), 0);
+        assert_eq!(alpha(10, 5, 5), 255);
+        assert_eq!(alpha(9, 32, 32), 255);
+        assert_eq!(alpha(10, 32, 32), 255);
+    }
 }

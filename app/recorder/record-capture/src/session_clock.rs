@@ -194,6 +194,25 @@ impl LogicalSessionClock {
         (self.phase == SessionPhase::Recording).then(|| self.logical_elapsed_at(at))
     }
 
+    /// Commit the first picture of a Resume when no shared writer was admitted
+    /// after preflight. The frozen prefix remains the active-time origin.
+    pub(crate) fn start_resumed_recording_at(&mut self, at: Instant) {
+        debug_assert_eq!(self.phase, SessionPhase::Recording);
+        self.recording_started_at = Some(at);
+    }
+
+    /// Cancel a private Resume probe that never admitted a new picture. The
+    /// previous Pause already froze `frozen_elapsed`; no probe wall time enters
+    /// the take and another explicit Resume may be requested.
+    pub(crate) fn abort_unopened_resume_probe(&mut self) -> bool {
+        if self.phase != SessionPhase::Recording || self.recording_started_at.is_none() {
+            return false;
+        }
+        self.recording_started_at = None;
+        self.phase = SessionPhase::Paused;
+        true
+    }
+
     /// The unused portion of the active-duration budget, if one was configured.
     pub fn remaining_active_duration_at(&self, at: Instant) -> Option<Duration> {
         self.active_duration_budget

@@ -13,6 +13,8 @@ import { RecordingInputHookWarning } from './panels/Record/RecordingInputHookWar
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   callVerb,
+  currentEditorProjectOrigin,
+  setEditorProjectOrigin,
   type OpRecord,
   type RenderReceipt,
   type Transcript as TranscriptData,
@@ -157,7 +159,10 @@ export default function App() {
   const [projectSession, setProjectSession] = useState(0)
   const projectSessionRef = useRef(0)
   const committedProjectSession = useRef(projectSession)
-  useLayoutEffect(() => { committedProjectSession.current = projectSession }, [projectSession])
+  useLayoutEffect(() => {
+    committedProjectSession.current = projectSession
+    setEditorProjectOrigin(project?.project_identity?.origin_path_sha256)
+  }, [projectSession, project?.project_identity?.origin_path_sha256])
   useLayoutEffect(() => {
     // Until the reset commits, an old form's separate Save/Apply button is also
     // stale. Stop user input at document capture before it reaches that button.
@@ -698,12 +703,12 @@ export default function App() {
   useShellOpenProject()
   const recordingSession = useRecordingSession({
     project,
+    projectSessionRef,
     onProjectStartOutcome: handleRecordingProjectOutcome,
     onResult: () => { void resync() },
   })
-  // A notice about a finished recording belongs to the project it was made in.
   const recordingBannerShown = recordingSession.state.phase !== 'idle' && layout.workspaceMode !== 'record'
-    && !recordingNoticeBelongsElsewhere(recordingSession.state, project?.project_identity)
+    && !recordingNoticeBelongsElsewhere(recordingSession.state, project?.project_identity, projectSession)
   const renderQueueOwner = useRenderQueueOwner(project, projectSession)
   const bannerRowShown = recordingBannerShown || recoveryNoticeVisible || oddSizeNoticeVisible || refusalNoticeVisible
 
@@ -721,8 +726,9 @@ export default function App() {
 
   const enqueueHistoryNav = useCallback((verbName: 'project.undo' | 'project.redo') => {
     const generation = historyLoadGeneration.current
+    const origin = currentEditorProjectOrigin()
     asyncBoundary.enqueueHistory(() => generation === historyLoadGeneration.current, async () => {
-      const result = await callVerb(verbName, {})
+      const result = await callVerb(verbName, { expected_project_origin_sha256: origin })
       if (generation !== historyLoadGeneration.current) return
       if (!result.ok) {
         // Never a silent refusal (the greying contract (GREYING.md) P6): the same
@@ -783,12 +789,12 @@ export default function App() {
     void onProjectSwitched()
   }, [onProjectSwitched, recordingWorkspaceAdmission.blocked])
 
-  const onSequenceChanged = useCallback(() => {
+  const onSequenceChanged = useCallback(async () => {
     setSelectedClipIds([])
     setExportRange(null)
     setPlayheadMs(0)
     clearClipboard()
-    void resync()
+    await resync()
   }, [clearClipboard, resync])
 
   // WS lifecycle: connect once, resync on every (re)open, fold events in.
@@ -1055,6 +1061,7 @@ export default function App() {
           onCollapseComments={() => setCommentsOpen(false)}
           onReopenProject={() => void onProjectSwitched()}
           onLibraryAddedToProject={() => void resync()}
+          onSequenceChanged={onSequenceChanged}
           onRecordClipAdded={() => void resync()}
           onOpenOutputSettings={() => openSettings('general')}
           stockImportCoordinator={stockImportCoordinator}

@@ -147,11 +147,8 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackActivation
             .ok()
             .map_err(|e| windows_error("complete system audio activation", e))
             .and_then(|operation| initialize_process_loopback(operation, &self.event));
-        match &result {
-            Ok(_) => trace_windows_loopback("process-loopback callback completed"),
-            Err(error) => {
-                trace_windows_loopback(format_args!("process-loopback callback failed: {error}"))
-            }
+        if result.is_ok() {
+            trace_windows_loopback("process-loopback callback completed");
         }
         let mut slot = self
             .result

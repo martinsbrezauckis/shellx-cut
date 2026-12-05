@@ -3,6 +3,8 @@ import { Icon } from '../icons'
 import { IconButton } from '../ds/controls'
 import { publishUserActionMessage } from '../lib/userActionFeedback'
 import { callVerb, exportUrl } from '../lib/client'
+import { editorMedia } from '../lib/editorMedia'
+import type { MediaBinding } from '../lib/privateMediaHandle'
 import { trackAuditionExportError } from './trackAuditionModel'
 
 type AuditionState = 'idle' | 'busy' | 'playing' | 'error'
@@ -41,6 +43,7 @@ export function TrackAuditionButton({
   const requestRef = useRef(0)
   const mountedRef = useRef(true)
   const readyRef = useRef<{ revision: string } | null>(null)
+  const mediaBindingRef = useRef<MediaBinding | null>(null)
 
   const clearActive = useCallback(() => {
     if (activeAudition?.token === tokenRef.current) activeAudition = null
@@ -82,7 +85,10 @@ export function TrackAuditionButton({
       setState('idle')
       setError(null)
     }
-    audio.onerror = () => fail(PLAYBACK_FAILED, request, true)
+    // The scoped media binding renews an expired handle before reporting a
+    // persistent error. A direct onerror would mark a recoverable Range miss
+    // as a failed listen while its replacement URL was still loading.
+    audio.onerror = null
     try {
       await audio.play()
       if (!mountedRef.current || request !== requestRef.current) {
@@ -111,11 +117,13 @@ export function TrackAuditionButton({
     setError(null)
 
     const cached = readyRef.current
-    if (cached?.revision === revisionKey && audioRef.current?.src) {
+    if (cached?.revision === revisionKey && audioRef.current?.src && mediaBindingRef.current) {
+      try { await mediaBindingRef.current.refresh() } catch { return }
       await playReady(request)
       return
     }
 
+    let mediaFailureReported = false
     try {
       const result = await callVerb('export.audio', {
         format: 'mp3',
@@ -133,17 +141,31 @@ export function TrackAuditionButton({
       const url = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(revisionKey || '0')}`
       const audio = audioRef.current
       if (!audio) return
+      mediaBindingRef.current?.dispose()
+      mediaBindingRef.current = null
+      let prepared = false
+      const binding = await editorMedia.bindMedia(audio, url, () => {
+        mediaFailureReported = true
+        fail(prepared ? PLAYBACK_FAILED : PREPARE_FAILED, request, true)
+      })
+      if (!mountedRef.current || request !== requestRef.current) {
+        binding.dispose()
+        return
+      }
+      mediaBindingRef.current = binding
+      prepared = true
       readyRef.current = { revision: revisionKey }
-      audio.src = url
       await playReady(request)
     } catch (exportError) {
       void exportError
-      fail(PREPARE_FAILED, request, true)
+      if (!mediaFailureReported) fail(PREPARE_FAILED, request, true)
     }
   }, [fail, playReady, revisionKey, state, stop, surface, trackId])
 
   useEffect(() => {
     requestRef.current += 1
+    mediaBindingRef.current?.dispose()
+    mediaBindingRef.current = null
     const audio = audioRef.current
     if (audio) {
       audio.onended = null
@@ -163,6 +185,8 @@ export function TrackAuditionButton({
     return () => {
       mountedRef.current = false
       requestRef.current += 1
+      mediaBindingRef.current?.dispose()
+      mediaBindingRef.current = null
       const audio = audioRef.current
       if (audio) {
         audio.onended = null

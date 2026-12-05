@@ -1,5 +1,6 @@
 import { desktopRelayHello } from './desktopRelayHello'
 import { desktopRelayIdentity, desktopSnapshot, isTauri } from './tauri'
+import { privateEditorSession, reportEditorConnectionFailure } from './editorSession'
 import { captureWithRoute } from './snapshotRouting'
 export const UI_RELAY_ARGUMENT_KEYS = ['request_id', 'expected_revision'] as const
 
@@ -520,6 +521,7 @@ export class EventsClient {
   private closedByUser = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private registrationTimer: ReturnType<typeof setTimeout> | null = null
+  private findingSession = false
 
   /** ws(s)://<host>/api/events — same origin (cutd serves us / vite proxies). */
   private url(): string {
@@ -529,11 +531,30 @@ export class EventsClient {
 
   /** Open the connection (idempotent). */
   connect(): void {
-    if (this.ws || this.closedByUser) return
+    if (this.ws || this.findingSession || this.closedByUser) return
     this.emitStatus('connecting')
-    const ws = new WebSocket(this.url())
+    if (isTauri()) {
+      this.findingSession = true
+      void privateEditorSession().then(session => {
+        this.findingSession = false
+        if (!this.closedByUser && !this.ws) this.connectWithSession(session)
+      }).catch(() => {
+        this.findingSession = false
+        if (!this.closedByUser && !this.ws) {
+          this.emitStatus('closed')
+          this.scheduleReconnect()
+        }
+      })
+      return
+    }
+    this.connectWithSession(null)
+  }
+
+  private connectWithSession(session: string | null): void {
+    const ws = session ? new WebSocket(this.url(), 'cut-private-v1') : new WebSocket(this.url())
     this.ws = ws
-    ws.onopen = async () => {
+    let sessionReady = session === null
+    const announce = async () => {
       // Register as THE UI client immediately — ui.screenshot / ui.state /
       // ui_command relay all target sockets that announced themselves.
       // (Piggybacking on the first ui_state push raced the CONNECTING state
@@ -563,9 +584,34 @@ export class EventsClient {
         if (this.ws === ws) ws.close()
       }, 2000)
     }
+    ws.onopen = () => {
+      if (session) {
+        ws.send(JSON.stringify({ type: 'session_auth', session }))
+        this.registrationTimer = setTimeout(() => {
+          if (this.ws === ws) ws.close()
+        }, 2000)
+      } else {
+        return announce()
+      }
+    }
     ws.onmessage = (m) => {
       try {
         const ev = JSON.parse(String(m.data))
+        if (!sessionReady) {
+          if (ev?.type === 'session_ready') {
+            sessionReady = true
+            if (this.registrationTimer) clearTimeout(this.registrationTimer)
+            this.registrationTimer = null
+            void announce()
+          } else {
+            if (ev?.type === 'connection_refused') {
+              reportEditorConnectionFailure(typeof ev.error?.message === 'string'
+                ? ev.error.message : 'This private Cut connection could not be authenticated. Restart Cut and try again.')
+            }
+            ws.close()
+          }
+          return
+        }
         if (this.ws === ws && ev?.type === 'ui_registered' && typeof ev.desktop === 'boolean') {
           if (this.registrationTimer) clearTimeout(this.registrationTimer)
           this.registrationTimer = null

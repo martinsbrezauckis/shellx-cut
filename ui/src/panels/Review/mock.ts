@@ -278,6 +278,7 @@ function mockChapters() {
     case 'reused': return [{ title: 'Reused source', start_ms: 32_000, end_ms: 34_000 }]
     case 'edited-out': return [{ title: 'Edited-out source', start_ms: 12_000, end_ms: 14_000 }]
     case 'offline': return [{ title: 'Offline source', start_ms: 12_000, end_ms: 14_000 }]
+    case 'changed': return [{ title: 'Changed source', start_ms: 12_000, end_ms: 14_000 }]
     default: return [
       { title: 'Opening', start_ms: 0, end_ms: 12_000 },
       { title: 'Review loop', start_ms: 12_000, end_ms: 24_000 },
@@ -862,6 +863,7 @@ function handleVerb(name: string, args: Record<string, unknown>): unknown {
           assets: Object.keys(PROJECT.assets).map((asset) => ({
             asset,
             exists: !(MOCK_CHAPTER_SCENARIO === 'offline' && asset === 'a1'),
+            changed: MOCK_CHAPTER_SCENARIO === 'changed' && asset === 'a1',
             modified_ms: Date.now(),
           })),
         },

@@ -559,10 +559,6 @@ pub(super) async fn import_otio(
         ).with_suggested_action("Return to the intended project, preview the OTIO file again, then call import.otio with mode:replace while that project stays open."));
     }
     let mut asset_for_path = BTreeMap::<PathBuf, String>::new();
-    let chosen_sources: Vec<(PathBuf, String)> = prepared
-        .iter()
-        .map(|media| (media.path.clone(), media.hash.clone()))
-        .collect();
     let mut new_media = Vec::new();
     for media in prepared {
         let existing = store.project.assets.iter().find_map(|(id, asset)| {
@@ -589,6 +585,7 @@ pub(super) async fn import_otio(
             cut_core::Asset {
                 path: media.path.display().to_string(),
                 hash: media.hash.clone(),
+                full_file_digest: None,
                 probe: Some(serde_json::to_value(&media.probe)?),
                 transcript: None,
                 perception: None,
@@ -738,9 +735,19 @@ pub(super) async fn import_otio(
     let op_id = op.op_id.clone();
     state.events.publish(Event::OpApplied { op });
     drop(guard);
-    for (path, hash) in chosen_sources {
-        crate::source_attestation::remember(&expected_project_dir, &path, &hash);
-    }
+    let digest_jobs: Vec<String> = enrichment
+        .iter()
+        .filter_map(|(asset_id, path, hash)| {
+            crate::media_digest::spawn(
+                state.clone(),
+                expected_project_dir.clone(),
+                asset_id.clone(),
+                path.clone(),
+                hash.clone(),
+                false,
+            )
+        })
+        .collect();
     let jobs: Vec<String> = enrichment
         .into_iter()
         .map(|(asset_id, path, hash)| {
@@ -759,6 +766,7 @@ pub(super) async fn import_otio(
             "assets_imported":new_asset_count,
             "assets_reused":reused_asset_count,
             "jobs":jobs,
+            "digest_jobs":digest_jobs,
             "format_policy":"preserve_project",
             "source_format":loaded.source_format,
         }),

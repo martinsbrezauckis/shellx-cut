@@ -26,22 +26,37 @@ still open. `media.check` preserves `exists` as file existence and adds
 The preview uses its existing offline-source treatment for those pictures.
 When `readable` is absent, the picture is not checked yet; ask again later.
 
+When a source changes on disk after import, `media.check` reports `changed:true`
+with `changed_count`, `cause`, and `suggested_action`. An unusable import record
+reports `unverified:true` with a recovery action. This is a separate
+attention state from missing or unreadable media. A present source awaiting its
+first local verification is pending, not a reason to relink. Analysis, preview,
+and export refuse changed bytes with `conflict` before using them. Tell the
+person which file changed and offer Assets → Relink… to choose a file, or
+Assets → Use the new file when the change was intentional. The latter requires
+the person's confirmation and calls `media.relink` with `use_current_path:true`
+and `expected_origin_path_sha256` from the shown project identity; a
+shorter new file warns about used clips and can proceed. Never silently accept
+a changed source or call `media.relink` from an Agent Chat turn.
+
 | What a person calls it | What the verb is called |
 |---|---|
+| Show me where a control is | `ui.open {panel}` returns a selector; `ui.highlight {selector,label}` points at it in the Cut window; `ui.state.highlight_targets.items` lists individual controls. `ui.select {clip_ids}` selects timeline clips only. |
 | Timeline contact sheet | `render.storyboard`; shot planning remains `generate.storyboard` |
 | Platform exports | `export.publish`; saves a local file without uploading |
 | Freeze at first frame | `edit.freeze` with omitted `at_ms` (defaults to `0`); audio continues |
-| Make a copy | `project.package_plan`, then `project.package_create`; includes used media |
+| Save project package | `project.package_plan`, then `project.package_create` with `format: "file"` |
+| Open project package | `project.package_unpack`, then `project.open` on the completed destination |
 | Remove pauses | `transcript.remove_silences` |
 | Remove filler words | `transcript.remove_fillers` |
 | Pause removal: Light / Standard / Strong | `aggressiveness`: `calm` / `natural` / `jumpy`; minimum pause 1200 / 700 / 350 ms, keeping 200 / 120 / 60 ms at each end |
 | Content type for quality checks | `render.final` / `export.publish` argument `profile`: `talking_head` or `silent_screen_demo` |
 | Trim silent start and end | `edit.trim_edges` |
-| Find highlights | `clip.candidates`; UI panel `clips` |
+| Find best moments for a reel | `clip.candidates`; UI panel `clips` |
 | Render history & checks | UI panel `receipts`; `verify.checks` reads render checks |
 | Original transcript for each imported file | `transcript.get`; Source view |
 | Speakers and dubbing | `media.diarize`, `audio.dub` |
-| Start, length & pause | `screen_record.start`, `screen_record.pause`, `screen_record.resume` |
+| Start, area, length & pause | `screen_record.start`, `screen_record.pause`, `screen_record.resume` — Pause and Resume act on every selected stream together; the camera stays on but saves nothing while paused. If no take runs, Start one first. |
 | Live scene controls / live timer controls | `screen_record.scene_activate`, `screen_record.scene_timer` |
 | Export review availability | `system.doctor` field `details.judge_ready`; review uses `verify.judge`; Agent Chat remains separate |
 | Check setup | `system.doctor`; Settings (Re-scan button) |
@@ -75,12 +90,12 @@ no licence acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate licence: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
-> **Engine v0.6.202 published.** v0.6.202 is the latest published release.
+<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
+> **Engine v0.6.203 candidate.** v0.6.202 is the latest published release.
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
-> the file): **337 verbs across 34 domains** under the public verb contract.
-> **`reference.md` is the full 337-verb table —
+> the file): **339 verbs across 34 domains** under the public verb contract.
+> **`reference.md` is the full 339-verb table —
 > consult it for any verb not detailed below.** A
 > capability-grouped public-safe feature inventory lives in
 > `docs/public/FEATURES.md`.
@@ -309,7 +324,7 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   `preview_capability` / `preview_start` / `preview_status` / `preview_frame` /
 >   `preview_pause` / `preview_resume` / `preview_hide` / `preview_stop` /
 >   `rehearsal_start` / `rehearsal_discard` / `start` /
->   `screen_record.status` / `screen_record.pause` / `screen_record.resume` / `stop` /
+>   `screen_record.status` / `screen_record.pause` / `screen_record.configure_paused` / `screen_record.resume` / `stop` /
 >   `recovery_status` / `active` / `pending` / `pending_dismiss` / `recover` /
 >   `studio_event` / `autoedit` / `polish` / `export` (live screen/audio
 >   capture, raw streams, auto-edit plan, content-addressed bake). Use the
@@ -319,16 +334,41 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   choices for an explicit Auto-edit recording. The admitted camera is
 >   finalized as a separate retained take with shared-clock evidence. Permission,
 >   busy-device, and no-frame failures never
->   fall back to another device. Preview Pause, Resume, Hide, and Stop each take
->   the latest positive `generation` and matching opaque `lease_nonce` returned
->   with that active lease by Start, Status, Frame, or a nonterminal Pause/Resume
->   result. A stale generation or nonce
->   is rejected without changing a newer or restarted-server preview; the nonce
->   changes on Cut-server restart and is neither auth nor a native target/ticket.
+>   fall back to another device. In a confirmed recording Pause, use
+>   `screen_record.configure_paused` to stage a display, window, region, camera
+>   device or layout, microphone, or system sound change for that take. Send
+>   the current paused `settings_revision` for Configure and for Resume with a
+>   staged draft. Start with `screen_record.status` for the exact capture and use
+>   Configure’s returned revision after staging. If a Pause or Resume reply is
+>   unclear, confirm a stable `pause.state` for the same capture before acting.
+>   The take reports a transition while an accepted command is still checking
+>   sources or awaiting confirmation. A camera
+>   must have been selected at Start. Turning it off ends its clip. Resume
+>   checks the sources and records from the first new picture. A failed Resume
+>   stays paused and supplies its cause and explicit choices. Choose a new
+>   source, select `mode:"camera_only"` when offered, or Stop and save.
+>   Agent Chat cannot configure these recording sources.
+>   Preview Pause, Resume, Hide, and Stop each require the latest positive `generation`
+>   and matching opaque `lease_nonce` returned with that active lease by Start,
+>   Status, Frame, or a nonterminal Pause/Resume result. The nonce changes on
+>   Cut-server restart and is neither auth nor a native target/ticket. Send the
+>   pair as `expected_generation` and `expected_lease_nonce`. A stale pair is
+>   rejected without changing a newer or restarted-server preview.
 >   Recording Scenes freezes named Screen and
 >   Presenter PiP presets at Start; `screen_record.scene_activate` and
 >   `screen_record.scene_timer` durably
->   save shared-clock transitions before acknowledging them.
+>   save transitions on the one recorded-time clock before acknowledging them.
+>   Paused time is excluded. During Pause or Resume transitions, or while paused,
+>   they refuse with "Resume to change the scene." or "Resume to change the timer.";
+>   call `screen_record.resume` and wait for recording state before retrying.
+>   Once the recording clock starts, a live marker sent through
+>   `screen_record.studio_event` uses the server's
+>   recorded-time stamp and excludes paused time. While paused or changing pause
+>   state it refuses with "Resume to add a marker."; resume the recording and
+>   wait for recording state before adding it. Preparing or saved/non-live metadata and
+>   camera/background events keep their supplied `t_ms`.
+>   The same 24-hour event-time limit applies to the server's marker stamp;
+>   after that limit, Stop this take and start another to add more markers.
 >   `unavailable_reason` appears only when Cut cannot prove it released a prior
 >   native preview; it requires restarting that process, not merely reopening
 >   Record.
@@ -429,6 +469,8 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   `audio_meters` read only the already-admitted mic/system
 >   streams; live, stale, device-lost, stopped, and unavailable are distinct, and
 >   status never opens a device or starts monitoring playback.
+>   A Windows `camera_notice` reports a camera problem during the take.
+>   Screen and selected sound continue. Use ordinary Stop to save them.
 >   When `screen_record.start{audio:true}` asks for microphone sound, a
 >   passive microphone readiness problem refuses Start before capture begins.
 >   This read does not open or test the microphone. Linux blocks only when a
@@ -449,6 +491,9 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   a nonempty `raw_path`. Failed, canceled, missing or timed-out jobs do not
 >   confirm a saved file. Saving cannot be canceled or abandoned by Quit.
 >   Linux, macOS and `reason:"app_exit"` wait for the completed Stop result.
+>   Stop signals the physical capture first, then waits for accepted Studio
+>   changes to finish saving before reading Studio artifacts. If that wait
+>   stalls, keep this take and retry Stop with the same `capture_id`.
 >   On Linux, `screen_share_cancelled` means the screen sharing question was
 >   closed without a choice. Start again, choose a screen or window, and press
 >   Share. No recording was made.
@@ -479,12 +524,20 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   `preview_capability`: `source_selection:"exact"` admits only an unchanged
 >   current Doctor monitor/window id, while `"portal"` admits only
 >   `{source:{kind:"portal"}}` and lets the Linux system picker choose. Poll
+>   Its separate `region_selection` reports `native_picker`, `portal_frame`, or
+>   `unavailable` only for an actually wired human selection route. For a
+>   current Doctor region row, `preview_start` also accepts
+>   `{source:{kind:"region",region:{monitor_id,geometry_id,rect}}}`; a desktop
+>   picker result uses `{source:{kind:"region",region:{selection_id}}}`. The
+>   preview borrows a ticket without consuming or renewing it; Start still
+>   needs the same live ticket. Never use a saved or browser-guessed rectangle.
+>   Poll
 >   `preview_status`/`preview_frame` slowly enough for the 10 FPS cap and bind
 >   pixels to `generation`; `ready` requires a real bounded memory-only BMP.
 >   Pause releases the native owner but remembers the exact opaque source;
 >   resume advances generation. Hide/Stop and ordinary recording Start release
 >   native preview ownership and pixels. Never infer a source from labels,
->   ordinals, coordinates, browser OS, or `getDisplayMedia`.
+>   ordinals, browser OS, or `getDisplayMedia`.
 >   The human Record HUD projects rolling mic/system peak and RMS from the
 >   already admitted capture streams. It never opens monitoring playback or a
 >   second input. Silence, stale packets, loss, clipping, and unsupported inputs
@@ -678,6 +731,8 @@ call `system.fetch_tool {"tool":"ffmpeg"}`.
 >   (auto-cut the program to the active-speaker angle).
 
 
+Linked timeline trims: `edit.slip`, `edit.roll` and `edit.slide_edit` take `linked` (default true for live calls). The picture and its exact sound partner change in one undoable operation. A locked or ambiguous partner refuses the edit with `cause` and `suggested_action`; unlock or align the linked neighbors first. Use `linked:false` only when intentionally editing one half. The result reports `linked_applied`, `linked_clips`, and `notice`; if no exact partner is found, the notice explains which half changed and how to align it. Existing project logs retain their original behavior.
+
 ## Current receipt, fix-loop, and repurposing capabilities
 
 - **Verify before you ship — the receipt family.** Beyond `verify.checks` (the
@@ -809,7 +864,7 @@ Register that same proxy with the exact packaged executable reported by
   `--dangerously-skip-permissions` just to test Cut.
 
 For every client, call `system.mcp_test {}` through the configured MCP server as
-the final proof of protocol negotiation, ping, all 337 tools, and same-engine
+the final proof of protocol negotiation, ping, all 339 tools, and same-engine
 resolution. Client-specific configuration commands never change Cut's verb or
 argument contract.
 
@@ -1020,7 +1075,8 @@ For multi-sequence projects, use `project.sequence_index {query?, asset?, kind?,
 sequence?, track_kind?, status?, limit?}` to search clips and markers across
 active and inactive timelines without switching through them. `status` can
 isolate `issues`, `offline`, `gaps`, `effects`, `hidden`, `locked`, or `muted`;
-offline is checked live, and issue rows never reveal source paths. Results carry
+offline and changed state are checked live; changed clips keep `offline:false` and
+carry `changed:true` plus `issues:["changed"]`. Issue rows never reveal source paths. Results carry
 stable sequence/track/item ids, laid timeline ranges, effect names,
 and track state. `at_ms` uses the same post-crossfade layout as the renderer and
 `ui.playhead`; `asset` is an exact media-id filter applied before `limit` for
@@ -1063,41 +1119,15 @@ Ctrl-Z promise. Preserve the `shellx-cut/media-relink-receipt/1` result for B6:
 it carries the project identity, revisions, plan hash, grouped op id, and each
 asset's expected hash/chosen path/disposition.
 
-### Portable package (B6)
+### Project packages
 
-Do not use Library “Keep a copy” or loop `media.relink` to make a package. A
-person can use Projects → Make a copy to include the used media. A copy of the
-project folder alone may still need the original linked media. Make a copy uses
-a native destination-folder picker, shows the full-SHA-256 preview, and
-requires an explicit create confirmation. For direct API work, first call
-`project.package_plan {destination,name,b5_receipt?}`. The normal Projects UI
-reconstructs the current receipt from the durable journal after reopen and
-passes it automatically when the current revision is the grouped B5 operation;
-any later revision clears it. Direct clients must preserve the exact current
-receipt themselves. The plan returns the exact
-`plan_hash`, byte totals, dedupe plan, current `target_status`, and B5 receipt
-digest. Pass the B5 receipt only when recovery repaired media; it must be the
-immutable result from the matching source revision. A plan refuses
-offline/symlinked sources, unsafe destinations, stale B5 evidence, and
-unsupported Motion-linked provenance. It also refuses (`conflict`) a media file
-outside the project folder that no longer matches the record made when it was
-added, or that has no record Cut can check on this computer. The refusal names
-the file, and its `suggested_action` tells to relink it or add it to the
-project again (a problem with Cut's own approval record names that repair
-first). A file inside the project folder is not compared, and a record of only
-a file's size, beginning and end does not notice a change in the middle of the
-file; the threat model (`docs/public/shellx-cut-threat-model.md`) says what the
-check does not notice. `library.add {asset}`, `library.add` with a path to the same source file as an asset in
-the open project (even under another name), and `assets.generate` references take their file by the same
-check, including when `library.add` links instead of copies.
+Use Projects → **Save project package…** or call `project.package_plan` with `destination`, `name`, and `format: "file"`. The preview lists project-referenced media, estimated disk space, any editable recordings that cannot travel, and the exact `plan_hash`. Review the source files before confirming. Cut verifies the full content of each file against the record from when the media was added or relinked. If a file needs a new record, relink or re-add it and wait for Cut to finish checking. If the current revision is a grouped B5 relink, pass its exact immutable `b5_receipt` to both commands.
 
-Then call `project.package_create {destination,name,plan_hash,b5_receipt?}` and
-wait on its `portable_package` job. It creates a new Cut-native `.cutproj` in a
-private same-parent stage, copies only referenced bytes, clears cache pointers,
-verifies a `package.manifest.json`, and publishes without replacement through
-the native Linux, macOS, or Windows no-clobber primitive. It does not append a
-source project op or change source paths/assets/media; unknown targets fail
-closed rather than substituting a weaker publish.
+External media named by a project received from someone else needs a local import or relink before Cut packages it. A matching digest in the received project does not choose that file on this computer. Verified members of a received package keep their package receipts. The preview names editable takes left out because their events or plans contain recorded typed keys; their referenced playable media remains in the package when it passes the media checks.
+
+Call `project.package_create` with the same arguments plus `plan_hash`. Poll `jobs.status` for the `portable_package` job and use its final `destination`. Omit `format` to use the existing editable folder-copy workflow. A copy keeps only verified referenced media and publishes without overwriting.
+
+Use Projects → **Open project package…** to restore a received file, or call `project.package_unpack {path,destination,name}`. Poll its `portable_package_unpack` job and pass the result's `destination` to `project.open`. This creates an ordinary working project with Cut's usual editing and Undo behavior. The received `.cutpackage` remains available for another handoff.
 
 ### Project cache lifecycle
 
@@ -1291,7 +1321,10 @@ markers, and metadata already stored by Cut. It never silently starts missing
 transcription, perception, or visual indexing. Then call
 `media.intelligence_search` with an evidence-kind and sequence scope. Treat each
 `EvidenceHit@1` as source-relative cited evidence: keep its source range,
-provenance, and live timeline occurrences distinct; stale evidence is excluded.
+provenance, and live timeline occurrences distinct. Index entries stale against
+project metadata are excluded; a checked source changed on disk remains listed
+with `changed:true`, `available:false`, `cause`, and `suggested_action`. Do not
+preview that hit until the person resolves the source in Assets.
 Creating visual embeddings is separate: `media.index` is an advanced explicit
 API operation, not a Find moment control and not an Agent Chat route. It needs
 the local perception runtime and SigLIP2 model; ordinary installed mode uses
@@ -1689,11 +1722,13 @@ an offset from a selected clip or range; honor an exact time in the request.
 - **Keep imported A/V aligned:** live `edit.move` and `edit.trim` calls infer one
   exact opposite-kind counterpart and mutate the linked pair atomically by
   default. Pass `linked:false` only for a deliberate independent move/trim;
-  ambiguity or a locked counterpart is an error rather than a silent desync.
+  Ambiguous matches are refused. Overwrite moves and ordinary trims also refuse a locked counterpart.
   A move has two modes, with the standard editors' names: **Overwrite**
   (`ripple:false`, default; a plain drag in the UI) replaces what is under the
   clip and moves nothing else; **Insert** (`ripple:true`; Alt-drag) pushes the
-  rest of every media track right. The result's `placement` names the mode.
+  rest of the editable media tracks right. The result's `placement` names the mode.
+  Ripples name locked tracks left in place and report signed `out_of_sync` offsets.
+  Use `edit.trim {ripple:true}` to trim while leaving a locked counterpart in place.
   In the human UI, Q trims from the playhead to the selected clip's start and W
   trims from the playhead to its end, closing the removed span for both halves.
 - **EQ the voice:** `edit.eq {clip, preset:"voice"}` cleans up a talking-head /
@@ -2090,9 +2125,22 @@ With the app window open, these `ui.*` verbs act on and describe the app window;
 - `ui.theme {theme:"dark"|"light"}` applies the selected window's appearance. Its reply has `window`; read `ui.state.theme` and `ui.state.state_window`. A current choice succeeds with `changed:false`.
 - `ui.keymap` reads and changes shortcuts in the selected window, applies presets, and transfers profile JSON without file paths. Its reply has `window`.
 - `ui.update` reads update status or asks the update server for the latest release. A check is rate-limited and never downloads or installs; changing update settings and installing need the person.
-- `ui.highlight {selector|clip|panel|clear:true}` confirms that a registered
-  target is visibly highlighted. Give the human a stable selector, clip, or
-  panel; `duration_ms:0` leaves the dismissible overlay open for guidance.
+- To show a person where a control is, bring Cut's window forward with
+  `ui.focus_window {}` if needed, then call `ui.open {panel:"assets"}`. Read
+  `result.selector` from its reply and pass that exact value to
+  `ui.highlight {selector:"[data-cut-left-tab=\"assets\"][aria-selected=\"true\"]",label:"Assets"}`.
+  The reply confirms `result.applied:true` only after a visible ring aligns
+  with the target. `ui.highlight {clear:true}` removes it; `duration_ms:0`
+  leaves it open until the person presses Escape or closes it. A known child
+  control can be targeted directly by its stable selector. For any rendered
+  control, read `ui.state.highlight_targets.items` and choose its `selector` by
+  `label`; `disabled` says whether it can act and `in_view` whether it is fully
+  visible. Offscroll controls can be revealed with `ui.highlight` (scrolling
+  defaults on). Read state again after switching views: selectors last for the
+  mounted node. The inventory reports `total` and `truncated` at its 400-control or 24 KiB
+  limit. `ui.open {panel:"export-menu"}` reveals the Export choices. `ui.select
+  {clip_ids}` changes timeline clip selection only; it does not point at a
+  control.
 - `debug.screenshot {inline?, monitor?, window?}` is the server-side visual
   verification path when no connected UI client is available. It captures the
   actual display/window through the compiled native recorder; use the opaque
@@ -2261,3 +2309,43 @@ When every delivery in `render.queue` fails, the queue job keeps the first refus
 When scene markers or capture markers cannot be added, inspect their `errors` for the cause and suggested action. If system audio import fails during `screen_record.polish`, the refusal keeps the import error details.
 
 `edit.insert` refuses an audio-track insert with `invalid_args` when the source probe explicitly says `has_audio:false`; choose a source with audio or a video track. Unknown audio facts are not treated as soundless. Existing projects with such clips can still open.
+
+The finished export's Sound check reads the saved file with FFmpeg/ffprobe,
+including when captions tools are not installed. Source silence predictions
+merge level-based spans and respect audio-track mute/solo; no speech does not
+mean no sound. A fully muted mix exports a full-length silent audio stream and
+returns `audio_mix:{state:"muted",message}` from `export.audio` and the completed
+`render.final` job. Preview clears stale sound while rebuilding and names a failed
+mix instead of continuing to play a previous edit. Multi-stream sources use the
+first audio stream consistently for render, waveform and proxy sound.
+<!-- generated:region-contract:start -->
+### Record an exact part of a display
+
+Read `screen_record.doctor` and use `region_selection.supported` and its reason on this system. Full Doctor returns current `region_selection.displays` rows; status mode leaves native geometry unchecked.
+
+The coordinates are physical pixels local to one display's top-left. Left, top, width and height must be integers divisible by 2; the minimum is 32 by 32. The area must fit wholly inside that current display. Cut refuses invalid or changed geometry with a sentence, cause and next action; it never rounds, clamps or records the whole display instead.
+
+A connected MCP/Debug agent may send exact geometry directly without a foreground picker:
+
+```json
+{
+  "region": {
+    "monitor_id": "<monitor_id from current Doctor region display row>",
+    "geometry_id": "<geometry_id from that same row>",
+    "rect": {
+      "left": 160,
+      "top": 120,
+      "width": 1280,
+      "height": 720
+    }
+  },
+  "fps": 30
+}
+```
+
+Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. The arms cannot be combined. Either arm excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
+
+A desktop selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once; after refusal, expiry, project change or server restart choose the area again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown.
+
+Windows uses native WGC crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; no full-display fallback is admitted. Linux crops before encoding. Native UI and installed recording qualification are separate release checks.
+<!-- generated:region-contract:end -->

@@ -1,5 +1,6 @@
-//! Public DTO guards for the bounded macOS pause-safe recorder.
+//! Public DTO guards for recording Pause and Resume.
 
+import { greyRuleFor } from '../../lib/availability/greyRules'
 import { recordingNotice, fmtElapsed } from './recordingUiModel'
 
 export interface RecordingPauseCapability {
@@ -14,11 +15,24 @@ export const NO_RECORDING_PAUSE_CAPABILITY: RecordingPauseCapability = {
   incompatible: [],
 }
 
-export type RecordingPauseState = 'idle' | 'recording' | 'pausing' | 'paused' | 'resuming' | 'error'
+export const CHECKING_RECORDING_LINE = greyRuleFor('record.pause-checking').sentence
+export const UNKNOWN_RECORDING_LINE = greyRuleFor('record.pause-unknown').sentence
 
-/** True while the take is paused, including the moment between pressing Resume and the recorder confirming it. */
+export type RecordingPauseState = 'idle' | 'recording' | 'pausing' | 'paused' | 'resuming' | 'unknown'
+
+export function recordingPauseConfirmed(state: RecordingPauseState): state is 'paused' | 'recording' {
+  return state === 'paused' || state === 'recording'
+}
+
+export function recordingPauseTransitionLabel(state: RecordingPauseState): string | undefined {
+  if (state === 'unknown') return 'Recording state unknown'
+  if (state === 'pausing' || state === 'resuming') return 'Checking recording'
+  return undefined
+}
+
+/** Hold the timer until the recorder confirms a running take. */
 export function recordingStandsStill(state: RecordingPauseState): boolean {
-  return state === 'paused' || state === 'resuming'
+  return state === 'paused' || state === 'resuming' || state === 'unknown'
 }
 
 /**
@@ -53,34 +67,100 @@ export function recordingPauseAcknowledgedLine(state: 'paused' | 'recording', ms
     : `Recording resumed at ${clock(ms)}.`
 }
 
+export type RecordingVideoStreams = 'screen' | 'screen_and_camera' | 'camera'
+
+function recordingVideoStreams(value: unknown): RecordingVideoStreams | undefined {
+  if (!Array.isArray(value)) return undefined
+  const screen = value.includes('screen_video')
+  const camera = value.includes('camera_video')
+  if (screen) return camera ? 'screen_and_camera' : 'screen'
+  return camera ? 'camera' : undefined
+}
+
 export interface RecordingTakePause {
   enabled: boolean
   state: RecordingPauseState
   message: string
+  settings?: RecordingPausedSettingsAccess
+  videoStreams?: RecordingVideoStreams
+}
+
+export interface RecordingPausedSettingsAccess {
+  revision: number
+  cameraChangeAllowed: boolean
+  cameraOnlyAvailable?: boolean
+  screenEnded: boolean
+  cameraPresentation?: 'separate' | 'baked'
+  portalChoiceAvailable: boolean
+}
+
+function pausedSettingsAccess(value: unknown): RecordingPausedSettingsAccess | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const { revision, camera_change_allowed: camera, screen_ended: screen, camera_presentation: presentation,
+    portal_choice_available: portalChoice, camera_only_available: cameraOnly } = value as Record<string, unknown>
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0
+    || typeof camera !== 'boolean' || typeof screen !== 'boolean') return undefined
+  return {
+    revision, cameraChangeAllowed: camera, screenEnded: screen, portalChoiceAvailable: portalChoice === true,
+    ...(cameraOnly === true ? { cameraOnlyAvailable: true } : {}),
+    ...(screen && (presentation === 'separate' || presentation === 'baked') ? { cameraPresentation: presentation } : {}),
+  }
 }
 
 /** Live facts belong to the exact capture, independently of the next Start form. */
 export function recordingTakePause(value: unknown, captureId: string): RecordingTakePause | null {
   if (!value || typeof value !== 'object') return null
   const status = value as Record<string, unknown>
-  if (status.capture_id !== captureId || !status.pause || typeof status.pause !== 'object') return null
+  if (status.capture_id !== captureId || status.terminal === true || !status.pause || typeof status.pause !== 'object') return null
   const pause = status.pause as Record<string, unknown>
+  const videoStreams = recordingVideoStreams(pause.selected_streams)
+  const streams = videoStreams ? { videoStreams } : {}
   if (pause.enabled === false && typeof pause.reason === 'string' && pause.reason.trim()) {
-    return { enabled: false, state: 'idle', message: recordingNotice(pause.reason, 'Pause and resume are unavailable for this take.') }
+    return { ...streams, enabled: false, state: 'idle', message: recordingNotice(pause.reason, 'Pause and resume are unavailable for this take.') }
   }
-  if (pause.enabled !== true || status.terminal === true) return null
+  if (pause.enabled !== true) return null
   const state = pause.state
   if (state !== 'recording' && state !== 'paused' && state !== 'pausing' && state !== 'resuming') return null
-  return { enabled: true, state, message: state === 'paused' ? PAUSED_STATUS_LINE
+  return { ...streams, enabled: true, state, settings: pausedSettingsAccess(pause.settings), message: state === 'paused' ? PAUSED_STATUS_LINE
     : state === 'pausing' ? 'Pausing the recording…'
       : state === 'resuming' ? 'Resuming the recording…' : 'Recording.' }
 }
 
+export type RecordingResumeChoice = 'choose_another_source' | 'camera_only' | 'stop'
+
+export interface RecordingResumeQuestionData {
+  message: string
+  choices: RecordingResumeChoice[]
+}
+
+/** Project the allowed answers from the recorder's refusal for this exact take. */
+export function recordingResumeQuestion(reply: unknown, captureId: string): RecordingResumeQuestionData | null {
+  if (!reply || typeof reply !== 'object') return null
+  const response = reply as { ok?: unknown; result?: Record<string, unknown>; error?: Record<string, unknown> }
+  const result = response.result
+  if (response.ok !== false || result?.capture_id !== captureId || result.action !== 'resume' || result.state !== 'paused'
+    || typeof result.generation !== 'number' || !Number.isSafeInteger(result.generation) || result.generation < 1
+    || !result.resume_refusal || typeof result.resume_refusal !== 'object') return null
+  const refusal = result.resume_refusal as Record<string, unknown>
+  if (typeof refusal.reason !== 'string' || typeof refusal.cause !== 'string' || !refusal.cause.trim()
+    || refusal.reason !== response.error?.message || refusal.cause !== response.error.cause
+    || !Array.isArray(refusal.allowed_choices) || refusal.allowed_choices.length > 3) return null
+  const message = recordingNotice(refusal.reason)
+  if (!message) return null
+  const choices = new Set<RecordingResumeChoice>()
+  for (const choice of refusal.allowed_choices) {
+    if (choice === 'retry' || choice === 'choose_another_source') choices.add('choose_another_source')
+    else if (choice === 'camera_only' || choice === 'stop') choices.add(choice)
+    else return null
+  }
+  return choices.size > 0 ? { message, choices: [...choices] } : null
+}
+
 export interface RecordingPauseAcknowledgement {
   action: 'pause' | 'resume'
-  saved: true
   state: 'paused' | 'recording'
   logical_media_time_ms: number
+  videoStreams?: RecordingVideoStreams
 }
 
 /** One live control response may update only the capture that issued it. */
@@ -153,12 +233,23 @@ export function recordingPauseCapability(value: unknown): RecordingPauseCapabili
 export function recordingPauseAcknowledged(
   value: unknown,
   action: 'pause' | 'resume',
+  captureId: string,
 ): RecordingPauseAcknowledgement | null {
   if (!value || typeof value !== 'object') return null
   const source = value as Record<string, unknown>
   const expectedState = action === 'pause' ? 'paused' : 'recording'
-  if (source.action !== action || source.saved !== true || source.state !== expectedState) return null
-  return typeof source.logical_media_time_ms === 'number' && Number.isFinite(source.logical_media_time_ms)
-    ? { action, saved: true, state: expectedState, logical_media_time_ms: source.logical_media_time_ms }
-    : null
+  if (source.capture_id !== captureId || source.action !== action || source.state !== expectedState) return null
+  const ms = source.logical_media_time_ms
+  if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0) return null
+
+  const { generation, selected_streams: selected, awaiting_streams: awaiting } = source
+  if (generation !== undefined || selected !== undefined || awaiting !== undefined) {
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1
+      || !Array.isArray(selected) || selected.length === 0 || !Array.isArray(awaiting) || awaiting.length !== 0) return null
+  } else if (source.saved !== true) {
+    // Older recorders return a saved boundary receipt in place of stream acknowledgements.
+    return null
+  }
+  const videoStreams = recordingVideoStreams(selected)
+  return { action, state: expectedState, logical_media_time_ms: ms, ...(videoStreams ? { videoStreams } : {}) }
 }

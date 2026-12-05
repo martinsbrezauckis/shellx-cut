@@ -13,12 +13,26 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use record_core::{error_codes, RecordError, Result};
-use record_recovery::{CheckpointFacts, PrivateStaging};
+use record_recovery::PrivateStaging;
 
 use crate::checkpoint::Checkpoints;
 use crate::windows_wgc_timing::WgcTimingRecorder;
 
 type CloseWriter = Box<dyn FnOnce() -> Result<()> + Send>;
+type PauseReply = mpsc::Sender<Result<()>>;
+
+enum Publication {
+    Part(RetiredPart),
+    Pause(RetiredPart, PauseReply),
+    Resume(u64, Option<record_recovery::SettingsCut>, PauseReply),
+    CameraOnlyResume(u64, u64, Option<record_recovery::SettingsCut>, PauseReply),
+    CameraOnlyPause(u64, PauseReply),
+    PreparePrevious(u64),
+    Finish,
+}
+
+mod publication;
+use publication::run_publication;
 
 pub(crate) enum WriterStage {
     /// The first writer uses the journal's initial reservation directly.
@@ -52,7 +66,7 @@ pub(crate) struct RetiredPart {
 pub(crate) type SubmissionError = (RecordError, Box<RetiredPart>);
 
 pub(crate) struct BackgroundWindowsPublisher {
-    sender: Option<SyncSender<RetiredPart>>,
+    sender: Option<SyncSender<Publication>>,
     worker: Option<JoinHandle<Result<Checkpoints>>>,
     first_failure: Arc<Mutex<Option<RecordError>>>,
     preparer: Option<PrepareWorker>,
@@ -87,8 +101,10 @@ impl BackgroundWindowsPublisher {
                     // After a publication failure, close any already queued
                     // writers. The caller sees `first_failure`, closes its
                     // sender, then joins. None of these parts is published.
-                    for part in receiver {
-                        let _ = (part.close_writer)();
+                    for command in receiver {
+                        if let Publication::Part(part) | Publication::Pause(part, _) = command {
+                            let _ = (part.close_writer)();
+                        }
                     }
                 }
                 result
@@ -112,21 +128,96 @@ impl BackgroundWindowsPublisher {
     }
 
     pub(crate) fn try_retire(&self, part: RetiredPart) -> std::result::Result<(), SubmissionError> {
+        self.submit(Publication::Part(part))
+    }
+
+    /// The reply follows encoder close, verified publication and journal sync.
+    pub(crate) fn try_pause(
+        &self,
+        part: RetiredPart,
+    ) -> std::result::Result<Receiver<Result<()>>, SubmissionError> {
+        let (reply, received) = mpsc::channel();
+        self.submit(Publication::Pause(part, reply))?;
+        Ok(received)
+    }
+
+    pub(crate) fn resume_with_settings(
+        &self,
+        at_ms: u64,
+        cut: Option<record_recovery::SettingsCut>,
+    ) -> Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.sender
+            .as_ref()
+            .ok_or_else(|| error("Windows checkpoint worker is closed"))?
+            .try_send(Publication::Resume(at_ms, cut, reply))
+            .map_err(|_| error("Windows resume could not queue its checkpoint"))?;
+        result
+            .recv()
+            .map_err(|_| error("Windows Resume checkpoint worker ended"))?
+    }
+
+    /// The screen remains sealed at the cut. Wait for the owner's journal
+    /// receipt before the camera-only clock can open.
+    pub(crate) fn camera_only_resume_with_settings(
+        &self,
+        at_ms: u64,
+        generation: u64,
+        cut: Option<record_recovery::SettingsCut>,
+    ) -> Result<()> {
+        self.send_camera_edge(|reply| Publication::CameraOnlyResume(at_ms, generation, cut, reply))
+    }
+
+    pub(crate) fn camera_only_pause(&self, at_ms: u64) -> Result<()> {
+        self.send_camera_edge(|reply| Publication::CameraOnlyPause(at_ms, reply))
+    }
+
+    fn send_camera_edge(&self, edge: impl FnOnce(PauseReply) -> Publication) -> Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.sender
+            .as_ref()
+            .ok_or_else(|| error("Windows checkpoint worker is closed"))?
+            .try_send(edge(reply))
+            .map_err(|_| error("The camera-only cut could not be queued."))?;
+        result
+            .recv()
+            .map_err(|_| error("The camera-only cut could not be saved."))?
+    }
+
+    pub(crate) fn prepare_previous(&self, next_media_start_ms: u64) -> bool {
+        self.sender.as_ref().is_some_and(|sender| {
+            sender
+                .try_send(Publication::PreparePrevious(next_media_start_ms))
+                .is_ok()
+        })
+    }
+
+    fn submit(&self, command: Publication) -> std::result::Result<(), SubmissionError> {
+        let return_part = |failure, command| {
+            let (Publication::Part(part) | Publication::Pause(part, _)) = command else {
+                unreachable!("only writer submissions use this helper")
+            };
+            (failure, Box::new(part))
+        };
         if let Some(failure) = self.failure() {
-            return Err((failure, Box::new(part)));
+            return Err(return_part(failure, command));
         }
         let Some(sender) = &self.sender else {
-            return Err((error("Windows checkpoint worker is closed"), Box::new(part)));
+            return Err(return_part(
+                error("Windows checkpoint worker is closed"),
+                command,
+            ));
         };
-        match sender.try_send(part) {
+        match sender.try_send(command) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(part)) => Err((
+            Err(TrySendError::Full(command)) => Err(return_part(
                 error("Windows checkpoint writer queue is full"),
-                Box::new(part),
+                command,
             )),
-            Err(TrySendError::Disconnected(part)) => {
-                Err((error("Windows checkpoint worker ended"), Box::new(part)))
-            }
+            Err(TrySendError::Disconnected(command)) => Err(return_part(
+                error("Windows checkpoint worker ended"),
+                command,
+            )),
         }
     }
 
@@ -140,7 +231,11 @@ impl BackgroundWindowsPublisher {
     /// Called after the terminal writer has been submitted. Waiting here is
     /// required before stitching; it does not belong in the frame callback.
     pub(crate) fn finish(mut self) -> Result<Checkpoints> {
-        self.sender.take();
+        if let Some(sender) = self.sender.take() {
+            // A paused take has no final writer. This ordered terminal marker
+            // also waits behind any already submitted publication, like join.
+            let _ = sender.send(Publication::Finish);
+        }
         let checkpoints = self
             .worker
             .take()
@@ -164,80 +259,6 @@ impl Drop for BackgroundWindowsPublisher {
             preparer.finish();
         }
     }
-}
-
-fn run_publication(
-    mut checkpoints: Checkpoints,
-    receiver: &Receiver<RetiredPart>,
-    first_path: PathBuf,
-    prepare: Option<SyncSender<PreparePart>>,
-) -> Result<Checkpoints> {
-    let mut logical = (0_u64, first_path);
-    let mut expected_start = 0_u64;
-    for part in receiver {
-        if part.reserved_start_ms != expected_start
-            || !valid_boundaries(part.reserved_start_ms, part.end_ms, part.next_start_ms)
-        {
-            let _ = (part.close_writer)();
-            return Err(error("Windows writer boundaries are out of order"));
-        }
-        let RetiredPart {
-            mut stage,
-            reserved_start_ms,
-            media_start_ms,
-            end_ms,
-            boundary_at,
-            next_start_ms,
-            next_media_start,
-            timing,
-            close_writer,
-        } = part;
-        if matches!(&stage, WriterStage::Journal) != (logical.0 == 0) {
-            let _ = close_writer();
-            return Err(error(
-                "Windows writer stage does not match its journal sequence",
-            ));
-        }
-        let close_result = close_writer();
-        // Retain the captured writer boundary rather than verifier completion.
-        timing.writer_sealed(boundary_at, close_result.is_ok());
-        close_result?;
-        install_closed_stage(&mut stage, &logical.1)?;
-        let start_ms =
-            placed_media_start_ms(media_start_ms, reserved_start_ms, logical.0, &timing)?;
-        if start_ms >= end_ms {
-            return Err(error("Windows writer has no positive media span"));
-        }
-        let facts = CheckpointFacts {
-            start_ms,
-            end_ms,
-            event_offset_ms: start_ms,
-            audio_offset_ms: None,
-        };
-        // Full decode, no-replace move, hash and append-only journal sync all
-        // complete before the next logical opening is allowed.
-        checkpoints.publish_windows_wgc(logical.0, &logical.1, facts, Some(&timing))?;
-        let _ = timing.persist();
-        if let Some(next_start_ms) = next_start_ms {
-            let prepare_start_ms = preparation_start(next_start_ms, next_media_start);
-            let (root, published) = checkpoints.published();
-            logical = checkpoints.begin_windows_wgc(next_start_ms)?;
-            expected_start = next_start_ms;
-            if let Some(preparer) = &prepare {
-                let _ = preparer.try_send(PreparePart {
-                    root,
-                    published: published.clone(),
-                    index: published.len() - 1,
-                    next_media_start_ms: prepare_start_ms,
-                });
-            }
-        } else {
-            return Ok(checkpoints);
-        }
-    }
-    Err(error(
-        "Windows checkpoint worker ended before the final writer",
-    ))
 }
 
 fn valid_boundaries(start_ms: u64, end_ms: u64, next_start_ms: Option<u64>) -> bool {

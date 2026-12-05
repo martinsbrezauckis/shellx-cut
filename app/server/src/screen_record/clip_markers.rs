@@ -104,7 +104,26 @@ fn jsonl_or_legacy_markers(capture_dir: &Path) -> Result<Vec<MarkerSeed>, CutErr
 }
 
 pub(crate) fn read_capture_markers(capture_dir: &Path) -> Vec<MarkerSeed> {
+    if !completed_pause_source_is_verified(capture_dir) {
+        return Vec::new();
+    }
     jsonl_or_legacy_markers(capture_dir).unwrap_or_default()
+}
+
+/// Called after recovery verified the source against its compact clock.
+pub(super) fn read_verified_recovered_markers(capture_dir: &Path) -> Vec<MarkerSeed> {
+    jsonl_or_legacy_markers(capture_dir).unwrap_or_default()
+}
+
+fn completed_pause_source_is_verified(capture_dir: &Path) -> bool {
+    // P0's completed source contract is the admission for already compacted
+    // event times. Interrupted folders keep the existing marker refusal.
+    super::paused_take_guard::verified_live_pauses(
+        capture_dir,
+        &capture_dir.join("source.mp4"),
+        true,
+    )
+    .is_ok()
 }
 
 /// Link a stopped take's muxed raw recording (saved in the project's exports
@@ -116,6 +135,9 @@ pub(crate) fn link_raw_take(
     capture_id: &str,
     raw_mp4: &Path,
 ) -> Option<String> {
+    if !completed_pause_source_is_verified(capture_dir) {
+        return Some(super::paused_take_guard::MESSAGE.into());
+    }
     let write = || -> Result<(), CutError> {
         let body = serde_json::to_vec_pretty(&RawLinkRecord {
             schema: RAW_LINK_SCHEMA.to_string(),
@@ -125,12 +147,7 @@ pub(crate) fn link_raw_take(
         replace_project_file(&capture_dir.join(RAW_LINK_FILE), &body)?;
         Ok(())
     };
-    write().err().map(|e| {
-        format!(
-            "The take's markers could not be linked to the raw recording, so they will not appear on its clip in Edit ({}).",
-            e.message
-        )
-    })
+    write().err().map(|_| "The take's markers could not be linked to the raw recording, so they will not appear on its clip in Edit.".into())
 }
 
 fn plural(n: usize) -> &'static str {
@@ -181,29 +198,25 @@ pub(crate) fn for_polish(
     plan_path: &Path,
     raw: bool,
 ) -> (usize, Option<String>) {
+    if !completed_pause_source_is_verified(source_dir) {
+        return (0, Some(super::paused_take_guard::MESSAGE.into()));
+    }
     let markers = match jsonl_or_legacy_markers(source_dir) {
         Ok(m) => m,
-        Err(e) => {
-            return (
-                0,
-                Some(format!(
-                    "The take's markers could not be read, so none were added to the polished clip ({}).",
-                    e.message
-                )),
-            )
-        }
+        Err(_) => return (
+            0,
+            Some(
+                "The take's markers could not be read, so none were added to the polished clip."
+                    .into(),
+            ),
+        ),
     };
     let baked_hash = match hash_file(baked) {
         Ok(h) => h,
-        Err(e) if !markers.is_empty() => {
+        Err(_) if !markers.is_empty() => {
             return (
                 0,
-                Some(format!(
-                    "{} take marker{} could not be added to the polished clip ({}).",
-                    markers.len(),
-                    plural(markers.len()),
-                    e.message
-                )),
+                Some("Take markers could not be added to the polished clip.".into()),
             )
         }
         Err(_) => return (0, None),
@@ -266,12 +279,8 @@ pub(crate) fn for_polish(
         )
     });
     let added = kept.len();
-    if let Err(e) = write_baked_sidecar(baked, baked_hash, kept, notice.clone()) {
-        notice = Some(format!(
-            "{added} take marker{} could not be added to the polished clip ({}).",
-            plural(added),
-            e.message
-        ));
+    if write_baked_sidecar(baked, baked_hash, kept, notice.clone()).is_err() {
+        notice = Some("Take markers could not be added to the polished clip.".into());
         return (0, notice);
     }
     (added, notice)
@@ -279,12 +288,20 @@ pub(crate) fn for_polish(
 
 /// The sentence for take markers that could not be written beside a file the
 /// timeline will read them from. `None` when there were no markers to lose.
-pub(crate) fn sidecar_failure_notice(count: usize, what: &str, error: &CutError) -> Option<String> {
+pub(crate) fn sidecar_failure_notice(
+    count: usize,
+    what: &str,
+    _error: &CutError,
+) -> Option<String> {
     (count > 0).then(|| {
+        let context = match what {
+            "the recovered recording" => "the recovered recording",
+            "the updated video" => "the updated video",
+            _ => "the recording",
+        };
         format!(
-            "{count} take marker{} could not be saved with {what} ({}), so {} may be missing from its clip. Check that the project folder has free space and is not read-only, then try again.",
+            "{count} take marker{} could not be saved with {context}, so {} may be missing from its clip. Check that the project folder has free space and is not read-only, then try again.",
             plural(count),
-            error.message,
             if count == 1 { "it" } else { "they" },
         )
     })
@@ -508,6 +525,7 @@ pub(crate) async fn commit_insert_dispatch(
     let op = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         crate::dispatch::safety::guard_call("edit.insert", || {
             apply_insert_with_markers(store, args, actor, rationale, explicit_markers)
         })?

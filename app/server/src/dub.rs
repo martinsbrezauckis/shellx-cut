@@ -157,6 +157,14 @@ pub(crate) async fn audio_dub(
         )
         .with_suggested_action("Pass a target_lang code such as \"lv\" to audio.dub."));
     }
+    let origin_pin =
+        crate::project_materialization::ProjectMaterializationPin::capture(state, "Audio dubbing")
+            .await?;
+    {
+        let _admission = origin_pin.lock_verified(state).await?;
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     let voice = a
         .voice
         .as_deref()
@@ -319,7 +327,28 @@ pub(crate) async fn audio_dub(
 
     // Import the dubbed WAV as a first-class asset (its own import op + probe),
     // skipping the video proxy (audio-only). Mirrors export_frame's sub-import.
-    let imp = crate::dispatch::media_import(
+    // Keep the original project selected through import admission. The import
+    // body uses this transition instead of recursively acquiring it.
+    let import_transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        let store = project.as_ref().ok_or_else(crate::dispatch::no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
+        let binding = origin_pin.origin_binding();
+        if crate::dispatch::path_free_project_identity(store)? != binding["project_identity"]
+            || serde_json::json!(store.log.current_revision()?) != binding["project_revision"]
+        {
+            return Err(CutError::new(
+                error_codes::CONFLICT,
+                "This edit belongs to a different project.",
+                "Cut could not match the edit to the open project.",
+            )
+            .with_suggested_action(
+                "Return to the project where you started the edit and try again.",
+            ));
+        }
+    }
+    let imp = crate::dispatch::media_import_under_transition(
         state,
         json!({
             "path": out_wav.display().to_string(),
@@ -327,8 +356,10 @@ pub(crate) async fn audio_dub(
             "rationale": format!("dubbed audio ({target_lang}, voice {voice}) for {asset_id}"),
         }),
         actor.clone(),
+        &import_transition,
     )
     .await?;
+    drop(import_transition);
     let dub_asset = imp
         .result
         .as_ref()
@@ -357,6 +388,23 @@ pub(crate) async fn audio_dub(
             .with_suggested_action("Check the project for the dubbed audio before trying again.")
         })?;
     wait_for_dub_import(state, import_job).await?;
+    // Import intentionally advanced this project's revision; pin that new
+    // revision for the final timeline edit, while retaining the original owner.
+    let placement_pin = crate::project_materialization::ProjectMaterializationPin::capture(
+        state,
+        "Audio dubbing placement",
+    )
+    .await?;
+    if placement_pin.origin_binding()["project_identity"]
+        != origin_pin.origin_binding()["project_identity"]
+    {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "This edit belongs to a different project.",
+            "Cut could not match the edit to the open project.",
+        )
+        .with_suggested_action("Return to the project where you started the edit and try again."));
+    }
 
     // Allocate a fresh `dub<N>` audio track (a new dub never reuses a prior one;
     // the original audio is kept → a mutable mix).
@@ -453,8 +501,10 @@ pub(crate) async fn audio_dub(
             "created_track": true,
         }),
     )];
+    let _commit_admission = placement_pin.lock_verified(state).await?;
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let op = crate::dispatch::guard_call("audio.dub", || {
         store.apply_lowered("audio.dub", args, actor, rationale, steps, extra)
     })?;

@@ -8,6 +8,7 @@ fn oversized_overlay_store() -> (tempfile::TempDir, ProjectStore) {
         .record_import(
             Some("a1".into()),
             cut_core::Asset {
+                full_file_digest: None,
                 path: "/testdata/title.mov".into(),
                 hash: "sha256:title".into(),
                 probe: Some(json!({"duration_ms": 100})),

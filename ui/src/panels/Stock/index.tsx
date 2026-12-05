@@ -229,6 +229,8 @@ export default function StockDrawer({ project, projectScope, importCoordinator }
     try {
       const args: Record<string, string> = { provider: hit.provider, id: hit.id, kind: hit.kind }
       if (session.dir) args.dir = session.dir
+      const origin = project.project_identity?.origin_path_sha256
+      if (origin) args.expected_project_origin_sha256 = origin
       const response = await callVerb('assets.fetch', args as never)
       if (!importCoordinator.isActive(projectScope, request)) return
       if (response.ok) {

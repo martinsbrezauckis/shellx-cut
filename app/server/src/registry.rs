@@ -102,7 +102,13 @@ impl VerbRegistry {
             .map_err(|error| format!("schema/verbs.json must parse: {error}"))?;
         validate_behavior_contract(&raw.verbs)?;
         for spec in &mut raw.verbs {
-            merge_mutation_controls(&mut spec.args, &raw.mutation_controls, &spec.name)?;
+            let origin_guard = crate::request_control::origin::supports(spec);
+            merge_mutation_controls(
+                &mut spec.args,
+                &raw.mutation_controls,
+                &spec.name,
+                origin_guard,
+            )?;
         }
         let validators = CompiledVerbSchemas::compile(&raw.verbs)?;
         let mut public_json: serde_json::Value = serde_json::from_str(source)
@@ -207,6 +213,7 @@ fn merge_mutation_controls(
     args: &mut serde_json::Value,
     controls: &serde_json::Map<String, serde_json::Value>,
     verb: &str,
+    origin_guard: bool,
 ) -> Result<(), String> {
     let args = args
         .as_object_mut()
@@ -217,6 +224,9 @@ fn merge_mutation_controls(
         .as_object_mut()
         .ok_or_else(|| format!("verb '{verb}' args.properties must be an object"))?;
     for (name, schema) in controls {
+        if name == "expected_project_origin_sha256" && !origin_guard {
+            continue;
+        }
         if properties.insert(name.clone(), schema.clone()).is_some() {
             return Err(format!(
                 "verb '{verb}' duplicates shared mutation control '{name}'"
@@ -243,7 +253,7 @@ mod tests {
         assert_eq!(reg.schema(), "shellx-cut/verbs/1");
         assert_eq!(
             reg.verbs.len(),
-            337,
+            339,
             "verb count is a deliberate-contract tripwire: bump this AND README + \
              skill/shellx-cut/reference.md when verbs.json changes"
         );

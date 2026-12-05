@@ -52,7 +52,7 @@ export function useCutOffText<E extends HTMLElement>(enabled = true): [RefCallba
 
 /** The tooltip content of a control: the caller's name text (or the cut-off
  * label) and its shortcut; null when there is nothing to say. `nameOnly`: the text is the control's own name (see the hook). */
-export function tipOf(label: string | undefined, shortcut: string | undefined, nameOnly = false): { label?: string; shortcut?: string; nameOnly?: boolean } | null {
+export function tipOf(label: ReactNode | undefined, shortcut: string | undefined, nameOnly = false): { label?: ReactNode; shortcut?: string; nameOnly?: boolean } | null {
   if (label === undefined && shortcut === undefined) return null
   return { ...(label !== undefined ? { label } : {}), ...(shortcut !== undefined ? { shortcut } : {}), ...(nameOnly ? { nameOnly } : {}) }
 }

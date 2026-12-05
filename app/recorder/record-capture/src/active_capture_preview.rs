@@ -169,6 +169,22 @@ impl ActiveCapturePreview {
         Some(state.generation)
     }
 
+    /// Carry a pixel sampled by the fresh provisional WGC session into the
+    /// promoted preview generation. That pixel was captured after gate open;
+    /// the previous physical session's preview is never reused here.
+    #[cfg(all(windows, feature = "capture-windows"))]
+    pub(crate) fn adopt_fresh_frame(&self, generation: u64, provisional: &Self) {
+        let (frame, received_at) = {
+            let source = provisional.lock();
+            (source.frame.clone(), source.received_at)
+        };
+        let mut state = self.lock();
+        if state.mode == Mode::Enabled && state.generation == generation {
+            state.frame = frame;
+            state.received_at = received_at;
+        }
+    }
+
     /// Clear pixels from a paused or sealed stream without ending this capture.
     /// A resumed physical stream must call begin_segment before publishing.
     pub fn clear_current_generation(&self) {
@@ -239,11 +255,7 @@ impl ActiveCapturePreview {
         true
     }
 
-    #[cfg(any(
-        test,
-        all(windows, feature = "capture-windows"),
-        all(target_os = "macos", feature = "capture-macos")
-    ))]
+    #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
     pub(crate) fn publish_bgra(
         &self,
         generation: u64,
@@ -339,26 +351,67 @@ impl ActiveCapturePreview {
         generation: u64,
         frame: &mut windows_capture::frame::Frame,
         started: Instant,
+        crop: Option<crate::region_geometry::NativePixelCrop>,
     ) {
         let now = Instant::now();
         if !self.claim_sample(generation, now) {
             return;
         }
-        // `frame.buffer()` maps the 4K GPU source to CPU memory. Latest-only
-        // sampling starts at up to 10 Hz and adapts downward if expensive.
-        // Native 4K qualification must still measure callback/encoder impact.
-        match frame.buffer() {
-            Ok(mut buffer) => self.publish_bgra(
+        // Region readback maps only a crop-sized staging buffer. The encoder
+        // and preview read the same bounds from the unmodified WGC source.
+        let buffer = if let Some(crop) = crop {
+            let Ok(bounds) = crate::windows_gpu_crop::source_box_for_frame(frame, crop) else {
+                self.mark_readback_unavailable(generation);
+                return;
+            };
+            frame.buffer_crop(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        } else {
+            frame.buffer()
+        };
+        match buffer {
+            Ok(mut buffer) => self.publish_wgc_buffer(
                 generation,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                buffer.width(),
-                buffer.height(),
+                (buffer.width(), buffer.height()),
                 usize::try_from(buffer.row_pitch()).unwrap_or(usize::MAX),
                 buffer.as_raw_buffer(),
+                crop.map(crate::region_geometry::NativePixelCrop::output_size),
             ),
             Err(_) => self.mark_readback_unavailable(generation),
         }
         self.record_sample_cost(generation, now.elapsed());
+    }
+
+    #[cfg(all(windows, feature = "capture-windows"))]
+    fn publish_wgc_buffer(
+        &self,
+        generation: u64,
+        at_ms: u64,
+        parent_size: (u32, u32),
+        stride: usize,
+        pixels: &[u8],
+        crop_output_size: Option<(u32, u32)>,
+    ) {
+        // Use the supplied row pitch even for a cropped staging buffer.
+        // The admitted prefix is the maximum preview extent.
+        let (width, height) = crop_output_size.unwrap_or(parent_size);
+        if width == 0 || height == 0 || width > parent_size.0 || height > parent_size.1 {
+            self.mark_readback_unavailable(generation);
+            return;
+        }
+        // The recording WGC session requests RGBA8 for both source types.
+        self.publish_native(
+            generation,
+            at_ms,
+            NativePreviewPixels {
+                width,
+                height,
+                stride,
+                offset: 0,
+                format: crate::source_preview_bitmap::SourcePreviewPixelFormat::Rgba,
+                pixels,
+            },
+        );
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {

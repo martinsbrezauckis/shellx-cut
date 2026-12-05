@@ -4,10 +4,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use record_core::{error_codes, RecordError, Result};
+use record_core::Result;
 use screencapturekit::prelude::*;
 
 use crate::checkpoint::Checkpoints;
@@ -20,70 +21,50 @@ use crate::macos_system_audio_spool::SystemAudioSpool;
 use crate::macos_system_tap::{SystemAudioResult, SystemAudioTap};
 use crate::CaptureConfig;
 
+mod audio_pause;
+pub(crate) use audio_pause::spawn_microphone;
+mod finish;
+mod fresh;
+use finish::{spool_new_sound, StopOnError};
+pub(crate) use fresh::FreshFrame;
+mod parts;
+use parts::compact_end;
+mod pause;
+mod resume;
+mod resume_source;
+mod startup;
+mod target;
+pub(crate) use startup::{stream_callbacks, SourceStatus, StreamAdmission};
+
 const SPOOL_EVERY: Duration = Duration::from_secs(1);
 
-pub(crate) struct SegmentRun<'a> {
-    pub(crate) stream: &'a mut SCStream,
-    pub(crate) writer: ScreenWriter,
-    pub(crate) writer_stage: Option<record_recovery::PrivateStaging>,
-    pub(crate) writer_size: (u32, u32, u32),
-    pub(crate) segment: Option<(u64, PathBuf)>,
-    pub(crate) checkpoints: &'a mut Option<Checkpoints>,
-    pub(crate) start: Instant,
-    pub(crate) cfg: &'a CaptureConfig,
-    pub(crate) stop: &'a AtomicBool,
-    pub(crate) sys_tap: &'a mut Option<SystemAudioTap>,
-    pub(crate) input: InputListener,
-    pub(crate) out_dir: &'a Path,
-    pub(crate) clear_preview: &'a mut dyn FnMut(),
-    pub(crate) ffmpeg: String,
-    pub(crate) ffprobe: String,
-}
-
-pub(crate) struct SegmentsDone {
-    pub(crate) duration_ms: u64,
-    pub(crate) sealed_input: InputSnapshot,
-    pub(crate) stopped_system_audio: Option<SystemAudioResult>,
-    pub(crate) spool: SystemAudioSpool,
-    pub(crate) notes: Vec<String>,
-}
-
-pub(crate) fn finish_error(context: &str, cause: impl std::fmt::Display) -> RecordError {
-    RecordError::new(error_codes::CAPTURE, context, cause.to_string()).with_action(
-        "start the recording again; if it fails the same way, quit and reopen ShellX Cut, then record once more",
-    )
-}
+mod types;
+pub(crate) use types::{finish_error, SegmentRun, SegmentsDone};
 
 fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// An encoder or publication error must stop every capture-side producer too.
-struct StopOnError<'a> {
-    stream: &'a SCStream,
-    stop: &'a AtomicBool,
-    armed: bool,
-}
-impl Drop for StopOnError<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.stop.store(true, Ordering::Release);
-            let _ = self.stream.stop_capture();
-        }
-    }
-}
-
 pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
     let SegmentRun {
         stream,
+        mut stream_admission,
+        mut region_mode,
         writer,
         mut writer_stage,
+        mut fresh_frame,
         writer_size,
         mut segment,
         checkpoints,
         start,
         cfg,
         stop,
+        source,
+        source_owner,
+        region_terminal,
+        input_source_change,
+        resume_monitor_id,
+        audio_ready,
         sys_tap,
         input,
         out_dir,
@@ -94,28 +75,53 @@ pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
     let mut stop_on_error = StopOnError {
         stream,
         stop,
+        clock: cfg.clock.clone().unwrap_or_default(),
         armed: true,
     };
     let mut input = Some(input);
     let mut spool = SystemAudioSpool::new(out_dir);
     let mut spooled_at = Instant::now();
     let mut notes = Vec::new();
+    let mut active_target = cfg.clone();
+    active_target.monitor_id = resume_monitor_id
+        .map(str::to_owned)
+        .or(active_target.monitor_id);
     let prepare = PrepareWorker::start(ffmpeg, ffprobe);
     let mut pending_prepare: Option<(usize, u64)> = None;
-    let full_end = cfg.duration_ms.unwrap_or(u64::MAX / 4);
+    let control = pause::PauseControl::register(cfg, &writer, stop)
+        .map_err(|e| finish_error("register screen pause controls", e))?;
+    if let Some(control) = &control {
+        control.observe_audio(audio_ready);
+    }
+    let mut full_end = cfg.duration_ms.unwrap_or(u64::MAX / 4);
     let interval = checkpoints.as_ref().map(Checkpoints::interval_ms);
     let mut checkpoint_end = interval.unwrap_or(full_end);
     let mut attached_ms = 0;
     loop {
         checkpoint_end = checkpoint_end.min(full_end);
-        while !stop.load(Ordering::Relaxed) && elapsed_ms(start) < checkpoint_end {
+        let mut pause_command = None;
+        while !stop.load(Ordering::Relaxed)
+            && (elapsed_ms(start) < checkpoint_end
+                || control.as_ref().is_some_and(|c| c.gate.is_paused()))
+        {
+            if region_mode.as_ref().is_some_and(|mode| !mode.check(None)) {
+                break;
+            }
+            fresh_frame.poll(&mut notes);
+            if let Some(control) = &control {
+                control.observe_audio(audio_ready);
+                if let Some(command) = control.screen.take() {
+                    pause_command = Some(command);
+                    break;
+                }
+            }
             thread::sleep(Duration::from_millis(20));
             if spooled_at.elapsed() >= SPOOL_EVERY {
                 spooled_at = Instant::now();
                 spool_new_sound(sys_tap.as_ref(), &mut spool);
             }
-            let window = writer
-                .window()
+            let window = source
+                .check_writer(&writer, cfg.clock.as_ref())
                 .map_err(|e| finish_error("write screen sample", e))?;
             if let (Some((index, previous_end)), Some(first)) = (pending_prepare, window.first_ms) {
                 if let Some(owner) = checkpoints.as_ref() {
@@ -125,11 +131,26 @@ pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
                 pending_prepare = None;
             }
         }
-        let final_segment = stop.load(Ordering::Relaxed) || elapsed_ms(start) >= full_end;
-        let window = writer
-            .window()
+        // A command can arrive while a prior part is being published. Its
+        // press instant, not this later poll, decides the active-time limit.
+        if pause_command.is_none() {
+            pause_command = control.as_ref().and_then(|c| c.screen.take());
+        }
+        if let Some(mode) = region_mode.as_ref() {
+            mode.check(None);
+        }
+        let pausing = pause_command.is_some();
+        let deadline_reached = pause_command.as_ref().map_or_else(
+            || elapsed_ms(start) >= full_end,
+            |command| {
+                command.at.saturating_duration_since(start).as_millis() >= u128::from(full_end)
+            },
+        );
+        let final_segment = stop.load(Ordering::Relaxed) || deadline_reached;
+        let window = source
+            .check_writer(&writer, cfg.clock.as_ref())
             .map_err(|e| finish_error("write screen sample", e))?;
-        if keep_output_open(final_segment, window) {
+        if keep_output_open(final_segment || pausing, window) {
             checkpoint_end = checkpoint_end.saturating_add(interval.unwrap_or(full_end));
             continue;
         }
@@ -149,7 +170,7 @@ pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
         // Prepare the next file while the old writer still accepts samples.
         // Its private stage is not recovery proof until the preceding segment
         // has been published and the journal can reserve its single next slot.
-        let next_stage = if final_segment {
+        let next_stage = if final_segment || pausing {
             None
         } else {
             Some(
@@ -165,108 +186,133 @@ pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
             .transpose()
             .map_err(|e| finish_error("create next screen writer", e))?;
         let stopped_system_audio = if final_segment {
-            if let Some(lifecycle) = cfg.source_lifecycle.as_ref() {
-                lifecycle.expect_terminal_close();
-            }
-            stop.store(true, Ordering::Relaxed);
-            clear_preview();
-            writer.request_stop();
-
-            let mut stop_error = None;
-            let sound = stop_audio_at_video_boundary(
-                || {
-                    stop_error = stream.stop_capture().err();
-                },
+            finish::active(
+                cfg,
+                stop_on_error.stream,
+                &writer,
                 sys_tap,
-                SystemAudioTap::finish,
-            );
-            crate::release_system_audio_lease(cfg);
-            if let Some(error) = stop_error {
-                return Err(finish_error("stop screen capture", error));
-            }
+                stop,
+                clear_preview,
+            )?
+        } else {
+            None
+        };
+        if pausing && !final_segment {
             writer
                 .drain()
-                .map_err(|e| finish_error("drain screen samples", e))?;
-            sound
-        } else {
-            None
-        };
-        let (old, boundary) = writer
-            .switch(next)
-            .map_err(|e| finish_error("switch screen writer", e))?;
+                .map_err(|e| finish_error("drain pictures before Pause", e))?;
+        }
+        let shared_stop_ms = control
+            .as_ref()
+            .filter(|_| final_segment)
+            .map(|control| control.gate.logical_elapsed_ms_at(Instant::now()));
+        let (old, boundary, sealed_input) = parts::switch_and_seal(
+            &writer,
+            next,
+            final_segment,
+            region_mode.as_ref(),
+            checkpoints,
+            shared_stop_ms,
+            &mut input,
+        )?;
         let capture_end_ms = boundary.elapsed_ms;
-        let sealed_input = if final_segment {
-            Some(
-                input
-                    .take()
-                    .expect("input remains owned until Stop")
-                    .seal(capture_end_ms)?,
-            )
-        } else {
-            None
-        };
         // Capture is already writing the next file while this completion and
         // publication run. No sample delivery depends on their duration.
 
-        let completion = old.finish(boundary.pts_ns);
-
-        match (checkpoints.as_mut(), segment.take()) {
-            (Some(owner), Some((sequence, staging))) => {
-                let (_, published) = owner.published();
-                let previous_end = published.last().map(|checkpoint| checkpoint.facts.end_ms);
-                let start_ms =
-                    segment_start_ms(boundary.window, attached_ms, previous_end, capture_end_ms);
-                let facts = |start_ms| record_recovery::CheckpointFacts {
-                    start_ms,
-                    end_ms: capture_end_ms,
-                    event_offset_ms: start_ms,
-                    audio_offset_ms: None,
-                };
-                let published = completion.and_then(|()| {
-                    let stage = writer_stage
-                        .as_ref()
-                        .ok_or("screen writer stage is missing")?;
-                    record_recovery::publish_new_synced(stage.path(), &staging)
-                        .map_err(|e| e.to_string())?;
-                    owner
-                        .publish_without_decode(sequence, &staging, facts(start_ms))
-                        .map(|_| ())
-                        .map_err(|e| e.cause)
-                });
-                if let Err(reason) = published {
-                    match unfinished(previous_end, boundary.window) {
-                        Unfinished::Fail => {
-                            return Err(finish_error("finalize screen checkpoint", reason))
-                        }
-                        Unfinished::Hold { start_ms, tell } => {
-                            owner.publish_held_frame(sequence, &staging, facts(start_ms))?;
-                            if tell {
-                                notes.push(format!(
-                                    "The screen from {:.1} s to {:.1} s could not be saved ({reason}), so the picture before it is shown for that time.",
-                                    start_ms as f64 / 1000.0, capture_end_ms as f64 / 1000.0,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            _ => completion.map_err(|e| finish_error("finalize screen recording", e))?,
-        }
-        // Release the native owner before cleaning its private stage.
-
-        drop(old);
+        let publish = if parts::failed_activation(cfg, start, attached_ms) {
+            parts::publish_after_activation_failure
+        } else {
+            parts::publish
+        };
+        notes.extend(publish(
+            checkpoints,
+            segment.take(),
+            writer_stage.as_ref(),
+            old,
+            &boundary,
+            attached_ms,
+            pausing,
+        )?);
         writer_stage = next_stage;
         if final_segment {
             prepare.finish(checkpoints.as_ref().map(Checkpoints::published));
 
             stop_on_error.armed = false;
             return Ok(SegmentsDone {
-                duration_ms: capture_end_ms,
+                duration_ms: compact_end(checkpoints, capture_end_ms, shared_stop_ms),
                 sealed_input: sealed_input.expect("Stop seals input"),
                 stopped_system_audio,
                 spool,
                 notes,
             });
+        }
+        if let Some(command) = pause_command {
+            let control = control.as_ref().expect("command has a registered owner");
+            control.screen.reply(&command, false);
+            let owner = checkpoints.as_mut().expect("pause requires checkpoints");
+            if let Some(last) = owner.published().1.last() {
+                pending_prepare = Some((owner.published().1.len() - 1, last.facts.end_ms));
+            }
+            let resumed = resume::wait(
+                control,
+                stop_on_error.stream,
+                &mut stream_admission,
+                &mut region_mode,
+                &region_terminal,
+                &input_source_change,
+                &writer,
+                writer_size,
+                &mut active_target,
+                start,
+                command.at,
+                stop,
+                source_owner,
+                owner,
+                &mut fresh_frame,
+                &mut || {
+                    control.observe_audio(audio_ready);
+                    if spooled_at.elapsed() >= SPOOL_EVERY {
+                        spooled_at = Instant::now();
+                        spool_new_sound(sys_tap.as_ref(), &mut spool);
+                    }
+                },
+                &mut notes,
+            )?;
+            if let Some(resumed) = resumed {
+                full_end = full_end.saturating_add(resumed.at_ms.saturating_sub(capture_end_ms));
+                checkpoint_end = resumed.at_ms.saturating_add(interval.unwrap_or(full_end));
+                attached_ms = resumed.at_ms;
+                segment = Some(resumed.segment);
+                writer_stage = Some(resumed.stage);
+                continue;
+            }
+            let done = finish::paused(
+                cfg,
+                stop_on_error.stream,
+                &writer,
+                sys_tap,
+                input.take().expect("input is owned until Stop"),
+                checkpoints,
+                if control.gate.screen_is_retired() {
+                    u64::try_from(
+                        control
+                            .gate
+                            .closed_at()
+                            .unwrap_or_else(Instant::now)
+                            .saturating_duration_since(start)
+                            .as_millis(),
+                    )
+                    .unwrap_or(u64::MAX)
+                } else {
+                    capture_end_ms
+                },
+                clear_preview,
+                prepare,
+                spool,
+                notes,
+            )?;
+            stop_on_error.armed = false;
+            return Ok(done);
         }
         let owner = checkpoints
             .as_mut()
@@ -293,19 +339,5 @@ pub(crate) fn record(run: SegmentRun<'_>) -> Result<SegmentsDone> {
         attached_ms = capture_end_ms;
         segment = Some(owner.begin(capture_end_ms)?);
         checkpoint_end = checkpoint_end.saturating_add(interval.unwrap_or(full_end));
-    }
-}
-
-fn spool_new_sound(tap: Option<&SystemAudioTap>, spool: &mut SystemAudioSpool) {
-    let Some(new) = tap.and_then(SystemAudioTap::copy_new) else {
-        return;
-    };
-    if let Some(samples) = new.samples.as_ref() {
-        spool.append(
-            samples.as_slice(),
-            new.channels,
-            new.rate,
-            new.first_packet_offset_ms,
-        );
     }
 }

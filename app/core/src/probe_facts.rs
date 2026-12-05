@@ -107,6 +107,7 @@ mod tests {
         project.assets.insert(
             "a1".into(),
             Asset {
+                full_file_digest: None,
                 path: "/m/a.mp4".into(),
                 hash: "sha256:aa".into(),
                 probe: Some(probe),

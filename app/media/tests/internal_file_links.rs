@@ -45,6 +45,7 @@ fn still_project(image: &Path) -> Project {
     p.assets.insert(
         "img".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: image.display().to_string(),
             hash: "sha256:still".into(),
             probe: Some(serde_json::json!({"kind": "image"})),

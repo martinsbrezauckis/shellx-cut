@@ -85,40 +85,78 @@ pub fn ffprobe_bin() -> OsString {
 /// routing the binary here means no render call site has to thread feature context.
 /// (Fixes the macOS caption-burn-in regression + the color-managed
 /// rec2020 exit-8 render failure.)
-fn ffmpeg_bin_for_args(args: &[String]) -> OsString {
+fn ffmpeg_bin_for_args(args: &[String]) -> Result<OsString, CutError> {
+    let mut filters = Vec::new();
+    let mut sdr_av1 = false;
+    for feature in render_features(args) {
+        match feature {
+            RenderFeature::Filter(filter) => filters.push(filter),
+            RenderFeature::SdrAv1 => sdr_av1 = true,
+        }
+    }
+    if sdr_av1 {
+        return crate::toolpath::ffmpeg_for_av1(&filters).ok_or_else(missing_av1_error);
+    }
+    Ok(if filters.is_empty() {
+        ffmpeg_bin()
+    } else {
+        crate::toolpath::ffmpeg_for(&filters)
+    })
+}
+
+fn missing_av1_error() -> CutError {
+    CutError::new(
+        error_codes::TOOL_MISSING,
+        "AV1 export needs FFmpeg with the libsvtav1 encoder",
+        "Cut could not find an allowed FFmpeg build with the AV1 encoder and the filters this export needs.",
+    )
+    .with_suggested_action(
+        "Choose or install an FFmpeg build with libsvtav1 in Settings > Video tool. If FFmpeg is configured externally, update that choice, then retry the export.",
+    )
+    .with_requirement("ffmpeg")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderFeature {
+    Filter(crate::toolpath::FfmpegFeature),
+    SdrAv1,
+}
+
+fn render_features(args: &[String]) -> Vec<RenderFeature> {
     use crate::toolpath::FfmpegFeature;
     let needs = |needle: &str| args.iter().any(|a| a.contains(needle));
     let mut feats = Vec::new();
     if needs("ass=filename=") || needs("subtitles=") {
-        feats.push(FfmpegFeature::Libass);
+        feats.push(RenderFeature::Filter(FfmpegFeature::Libass));
     }
     if needs("vidstab") {
-        feats.push(FfmpegFeature::Vidstab);
+        feats.push(RenderFeature::Filter(FfmpegFeature::Vidstab));
     }
     // A `zscale` colorspace hop is present ONLY for a color-managed render (working/
     // output/input space ≠ rec709). A default rec709 render emits no hop → no zscale
     // in args → plain ffmpeg_bin(), so it is never forced onto a zscale build.
     if needs("zscale") {
-        feats.push(FfmpegFeature::Zscale);
+        feats.push(RenderFeature::Filter(FfmpegFeature::Zscale));
     }
     if args
         .windows(2)
         .any(|a| a[0] == "-pix_fmt" && a[1] == "yuv420p10le")
     {
         if args.windows(2).any(|a| a[0] == "-c:v" && a[1] == "libx265") {
-            feats.push(FfmpegFeature::X26510Bit);
+            feats.push(RenderFeature::Filter(FfmpegFeature::X26510Bit));
         } else if args
             .windows(2)
             .any(|a| a[0] == "-c:v" && a[1] == "libsvtav1")
         {
-            feats.push(FfmpegFeature::SvtAv110Bit);
+            feats.push(RenderFeature::Filter(FfmpegFeature::SvtAv110Bit));
         }
+    } else if args
+        .windows(2)
+        .any(|a| a[0] == "-c:v" && a[1] == "libsvtav1")
+    {
+        feats.push(RenderFeature::SdrAv1);
     }
-    if feats.is_empty() {
-        ffmpeg_bin()
-    } else {
-        crate::toolpath::ffmpeg_for(&feats)
-    }
+    feats
 }
 
 /// Strip the Windows verbatim-path prefix before handing a path to ffmpeg.
@@ -155,8 +193,18 @@ fn has_image2_pattern_chars(arg: &str) -> bool {
 /// image2's private `-pattern_type none` option. An undecidable answer must
 /// stop the operation before FFmpeg can interpret the name as a sequence.
 fn probe_selects_image2(path: &Path) -> Result<bool, CutError> {
+    let control = process::bounded_current_control(std::time::Duration::from_secs(60));
+    let answer = probe_literal_format(path, &[], &control)?;
+    Ok(answer.split(',').any(|name| name == "image2"))
+}
+
+pub(crate) fn probe_literal_format(
+    path: &Path,
+    probe_args: &[&str],
+    control: &OwnedProcessControl,
+) -> Result<String, CutError> {
     let mut command = Command::new(ffprobe_bin());
-    command.args(["-v", "error"]);
+    command.args(["-v", "error"]).args(probe_args);
     push_ffprobe_literal_input(&mut command, path);
     command.args([
         "-show_entries",
@@ -164,21 +212,20 @@ fn probe_selects_image2(path: &Path) -> Result<bool, CutError> {
         "-of",
         "default=nw=1:nk=1",
     ]);
-    let control = process::bounded_current_control(std::time::Duration::from_secs(60))
+    let control = control
+        .clone()
         .with_output_cap(FORMAT_PROBE_OUTPUT_CAP_BYTES);
-    let output = with_render_process_control(&control, || {
-        run_bounded_command(&mut command, "identify literal media format")
-    })
-    .map_err(|e| {
-        if e.code == error_codes::RENDER_CANCELLED
-            || e.code == error_codes::TOOL_MISSING
-            || e.message == "operation timed out"
-        {
-            e
-        } else {
-            literal_input_error(path, format!("ffprobe could not inspect this file: {e}"))
-        }
-    })?;
+    let output = run_owned_command(&mut command, &control, "identify literal media format")
+        .map_err(|e| {
+            if e.code == error_codes::RENDER_CANCELLED
+                || e.code == error_codes::TOOL_MISSING
+                || e.message == "operation timed out"
+            {
+                e
+            } else {
+                literal_input_error(path, format!("ffprobe could not inspect this file: {e}"))
+            }
+        })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         return Err(literal_input_error(
@@ -207,15 +254,12 @@ fn probe_selects_image2(path: &Path) -> Result<bool, CutError> {
             (!first.is_empty() && lines.next().is_none()).then_some(first)
         })
         .ok_or_else(|| literal_input_error(path, "ffprobe gave no clear media format"))?;
-    if answer.split(',').any(|name| name == "image2") {
-        return Ok(true);
-    }
     if answer.split(',').any(|name| {
         LOCAL_INPUT_FORMATS
             .split(',')
             .any(|allowed| name == allowed)
     }) {
-        return Ok(false);
+        return Ok(answer.to_owned());
     }
     Err(literal_input_error(
         path,
@@ -589,7 +633,7 @@ fn render_command_governed(
     threads_override: Option<u32>,
 ) -> Result<(Command, graph_file::GraphFiles), CutError> {
     let normalized_args = normalize_ffmpeg_args(args)?;
-    let bin = ffmpeg_bin_for_args(&normalized_args);
+    let bin = ffmpeg_bin_for_args(&normalized_args)?;
     tracing::debug!(ffmpeg = ?bin, "selected FFmpeg for render");
     // After the build choice (it reads the graph): a long graph goes in a file,
     // owned by the caller until ffmpeg has exited.
@@ -674,7 +718,7 @@ fn stderr_cause(stderr: &[u8]) -> String {
 }
 
 fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
-    let bin = ffmpeg_bin_for_args(normalized_args);
+    let bin = ffmpeg_bin_for_args(normalized_args)?;
     let mut command = Command::new(&bin);
     let (normalized_args, _graphs) = graph_file::long_graphs_from_files(&bin, normalized_args)?;
     let normalized_args = &normalized_args; // `_graphs` lives until ffmpeg exits
@@ -852,8 +896,16 @@ pub fn escape_image2_pattern_dir(dir: &Path) -> String {
 /// Append a single literal FFmpeg input with local protocol/format whitelists
 /// and `-pattern_type none` when FFmpeg would select `image2`.
 pub fn push_ffmpeg_literal_input(command: &mut Command, path: &Path) -> Result<(), CutError> {
+    push_ffmpeg_literal_input_with_probe(command, path, probe_selects_image2)
+}
+
+pub(crate) fn push_ffmpeg_literal_input_with_probe(
+    command: &mut Command,
+    path: &Path,
+    selects_image2: impl FnOnce(&Path) -> Result<bool, CutError>,
+) -> Result<(), CutError> {
     let normalized = normalize_ffmpeg_arg(&path.to_string_lossy());
-    let image2 = should_disable_image2_pattern(None, false, &normalized)?;
+    let image2 = has_image2_pattern_chars(&normalized) && selects_image2(Path::new(&normalized))?;
     command.args([
         "-protocol_whitelist",
         LOCAL_INPUT_PROTOCOLS,
@@ -1119,6 +1171,101 @@ pub fn ffprobe_packet_counts(path: &Path) -> Result<Vec<(u32, u64)>, CutError> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn ordinary_av1_render_requests_an_eight_bit_encoder() {
+        use crate::toolpath::FfmpegFeature;
+
+        let sdr = vec![
+            "-c:v".into(),
+            "libsvtav1".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ];
+        let features = render_features(&sdr);
+        assert_eq!(features.len(), 1, "SDR AV1 needs a capable FFmpeg build");
+        assert_eq!(features, [RenderFeature::SdrAv1]);
+
+        let hdr = vec![
+            "-c:v".into(),
+            "libsvtav1".into(),
+            "-pix_fmt".into(),
+            "yuv420p10le".into(),
+            "-filter_complex".into(),
+            "zscale=t=linear".into(),
+        ];
+        assert_eq!(
+            render_features(&hdr),
+            [
+                RenderFeature::Filter(FfmpegFeature::Zscale),
+                RenderFeature::Filter(FfmpegFeature::SvtAv110Bit)
+            ]
+        );
+
+        let captioned = vec![
+            "-c:v".into(),
+            "libsvtav1".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-filter_complex".into(),
+            "ass=filename=caption.ass,zscale=t=linear".into(),
+        ];
+        assert_eq!(
+            render_features(&captioned),
+            [
+                RenderFeature::Filter(FfmpegFeature::Libass),
+                RenderFeature::Filter(FfmpegFeature::Zscale),
+                RenderFeature::SdrAv1
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_av1_encoder_has_an_actionable_refusal() {
+        let error = missing_av1_error();
+        assert_eq!(error.code, error_codes::TOOL_MISSING);
+        assert!(error.message.contains("libsvtav1"));
+        assert!(error.cause.contains("filters this export needs"));
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .is_some_and(|action| action.contains("Settings > Video tool")));
+        assert_eq!(
+            error
+                .requirement
+                .as_ref()
+                .map(|requirement| requirement.id.as_str()),
+            Some("ffmpeg")
+        );
+    }
+
+    #[test]
+    fn ordinary_av1_route_encodes_a_real_sdr_frame() {
+        if crate::toolpath::ffmpeg_for_av1(&[]).is_none() {
+            eprintln!("No AV1-capable FFmpeg build available for the native encode check");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("av1.mp4");
+        let args = [
+            "-f".to_string(),
+            "lavfi".into(),
+            "-i".into(),
+            "color=c=black:s=64x64:d=0.1".into(),
+            "-frames:v".into(),
+            "1".into(),
+            "-c:v".into(),
+            "libsvtav1".into(),
+            "-preset".into(),
+            "6".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            output.display().to_string(),
+        ];
+        run_ffmpeg(&args).expect("ordinary SDR AV1 encode");
+        let probe = ffprobe_json(&output).expect("inspect encoded AV1 frame");
+        assert_eq!(probe["streams"][0]["codec_name"], "av1");
+    }
 
     /// Locks in the verified ffmpeg filtergraph path escaping,
     ///. The ONLY form that parses on Windows ffmpeg is

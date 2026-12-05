@@ -29,6 +29,7 @@ fn overlay_shape_replay_undo_redo_and_validation() {
     s.record_import(
         None,
         Asset {
+            full_file_digest: None,
             path: "/camera.mp4".into(),
             hash: "sha256:shape".into(),
             probe: Some(json!({"duration_ms":1000})),

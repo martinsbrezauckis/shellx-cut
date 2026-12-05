@@ -8,6 +8,46 @@ use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 use std::time::Duration;
 
+fn run_native_camera_fixture(case: &str) {
+    let temporary = tempfile::tempdir().unwrap();
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/linux_camera_native_test.c"
+    );
+    let binary = temporary.path().join("linux-camera-native-test");
+    let flags = Command::new("pkg-config")
+        .args(["--cflags", "--libs", "gstreamer-1.0"])
+        .output()
+        .expect("GStreamer pkg-config fixture flags");
+    assert!(
+        flags.status.success(),
+        "{}",
+        String::from_utf8_lossy(&flags.stderr)
+    );
+    let flags = String::from_utf8(flags.stdout).expect("UTF-8 GStreamer flags");
+    let compile = Command::new("cc")
+        .args(["-std=c11", source, "-o"])
+        .arg(&binary)
+        .args(flags.split_whitespace())
+        .output()
+        .expect("compile standalone native camera fixture");
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&binary)
+        .arg(case)
+        .output()
+        .expect("run native camera fixture");
+    assert!(run.status.success(), "{case} exited with {}", run.status);
+}
+
+#[test]
+fn native_camera_stop_uses_shared_terminal_cut_after_delayed_screen_finalization() {
+    run_native_camera_fixture("delayed-stop");
+}
+
 #[test]
 fn actual_unnamed_mp4_is_probed_through_held_parent_descriptor() {
     let root = tempfile::tempdir().unwrap();
@@ -136,17 +176,15 @@ fn native_opened_fd_rejects_wrong_generation_and_non_camera_device() {
 
 #[test]
 fn actual_gstreamer_zero_frame_source_refuses_and_retires() {
-    let pointer = unsafe { sxc_linux_camera_test_empty() };
-    let pointer = NonNull::new(pointer).expect("core GStreamer fakesrc/fakesink must be installed");
-    let first = unsafe { sxc_linux_camera_first(pointer.as_ptr(), 200) };
-    assert_ne!(first, 0, "zero-buffer source cannot prove a camera frame");
-    let stop = unsafe { sxc_linux_camera_stop(pointer.as_ptr(), 200, FIRST_FRAME_MS) };
-    assert_ne!(stop, 0, "zero-buffer source cannot become sealed media");
-    assert_ne!(unsafe { sxc_linux_camera_retired(pointer.as_ptr()) }, 0);
-    unsafe { sxc_linux_camera_free(pointer.as_ptr()) };
+    run_native_camera_fixture("empty-source");
 }
 
 #[test]
 fn native_probe_handles_eos_frame_race_but_rejects_regression_and_stale_stop() {
-    assert_eq!(unsafe { sxc_linux_camera_test_timestamp_contract() }, 0);
+    run_native_camera_fixture("timestamp");
+}
+
+#[test]
+fn first_camera_only_picture_matches_across_the_encoder_timestamp_offset() {
+    run_native_camera_fixture("encoded-resume");
 }

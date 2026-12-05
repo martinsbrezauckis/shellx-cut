@@ -228,10 +228,13 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   // Another panel (a step of the rule `render.none-yet`) opens the Export menu through the shared surface route.
   useEffect(() => {
     const onOpenSurface = (e: Event) => {
-      if ((e as CustomEvent<{ id?: string }>).detail?.id === 'export-menu' && project) { setRenderOptsOpen(false); setMenuOpen(true) }
+      if ((e.type === 'cut:open-export-menu' || (e as CustomEvent<{ id?: string }>).detail?.id === 'export-menu') && project) { setRenderOptsOpen(false); setMenuOpen(true) }
     }
+    const closeMenus = () => { setMenuOpen(false); setRenderOptsOpen(false) }
     document.addEventListener('cut:open-ui-surface', onOpenSurface)
-    return () => document.removeEventListener('cut:open-ui-surface', onOpenSurface)
+    document.addEventListener('cut:open-export-menu', onOpenSurface)
+    document.addEventListener('cut:close-topbar-menus', closeMenus)
+    return () => { document.removeEventListener('cut:open-ui-surface', onOpenSurface); document.removeEventListener('cut:open-export-menu', onOpenSurface); document.removeEventListener('cut:close-topbar-menus', closeMenus) }
   }, [project])
 
   useEffect(() => {
@@ -404,17 +407,19 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
   const importOtio = useCallback(async () => {
     setMenuOpen(false)
     if (!isTauri()) { flash('Importing a timeline file needs the desktop app.'); return }
+    if (!project) { flash('Open a project before importing a timeline.'); return }
+    const origin = project.project_identity?.origin_path_sha256
     const path = await pickOtio()
     if (!path) return
     setOtioError(null)
     try {
-      const r = await callVerb('import.otio', { path, mode: 'preview' })
+      const r = await callVerb('import.otio', { path, mode: 'preview', expected_project_origin_sha256: origin })
       if (!r.ok) { flash(messageWithNextStep(r.error, 'The timeline could not be read. Try another file.')); return }
-      setOtioPreview(r.result as OtioImportPreview)
+      setOtioPreview({ ...(r.result as OtioImportPreview), projectOrigin: origin })
     } catch {
       flash('The timeline could not be read. The program could not be reached.')
     }
-  }, [flash])
+  }, [flash, project])
 
   useEffect(() => {
     const onImportOtio = () => void importOtio()
@@ -431,6 +436,7 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         path: otioPreview.path,
         mode: 'replace',
         expected_hash: otioPreview.source_hash,
+        expected_project_origin_sha256: otioPreview.projectOrigin,
         rationale: 'confirmed OTIO preview in the desktop app',
       })
       if (!r.ok) {
@@ -464,7 +470,11 @@ export default function TopBar({ project, renderQueueOwner, onOpenMusic, onOpenM
         // undefined = omit the arg (engine default), exactly like onRender.
         const r = await withAuthorizedOutputPath(explicitPath, async () =>
           opt.id === 'frame'
-            ? callVerb('export.frame', { at_ms: Math.max(0, Math.round(playheadMs ?? 0)), ...(explicitPath ? { path: explicitPath } : {}) })
+            ? callVerb('export.frame', {
+                at_ms: Math.max(0, Math.round(playheadMs ?? 0)),
+                ...(explicitPath ? { path: explicitPath } : {}),
+                expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
+              })
             : opt.group === 'publish' || opt.id === 'video'
               ? opt.run(explicitPath, profile === 'auto' ? undefined : profile)
               : opt.run(explicitPath))

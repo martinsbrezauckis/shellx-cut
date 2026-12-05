@@ -33,8 +33,46 @@ pub(crate) enum CameraStopOutcome {
 /// invokes one `stop(Cancelled)` cleanup and returns the original start error.
 pub(crate) trait CameraSessionBackend {
     fn readiness(&self, request: &CameraRequest) -> CameraReadiness;
+    /// Passive source check while another device in this same take is still
+    /// owned. It must not open a device or consume a permission prompt.
+    fn replacement_readiness(&self, request: &CameraRequest) -> CameraReadiness {
+        self.readiness(request)
+    }
     fn start(&mut self, intent: &CameraUseIntent, screen_origin: Instant) -> Result<()>;
     fn stop(&mut self, terminal_state: CameraTerminalState) -> Result<CameraStopOutcome>;
+
+    /// Reserve the next file in this take before a different device starts.
+    /// Backends that cannot preserve ordered output must refuse replacement.
+    fn set_run_offset(&mut self, _index: u32) -> Result<()> {
+        Err(invalid(
+            "camera backend cannot start an ordered replacement run",
+        ))
+    }
+
+    fn set_pause_gate(&mut self, _gate: crate::PauseGate) -> Result<()> {
+        Err(invalid("pause is unavailable for this camera backend"))
+    }
+
+    fn request_pause_boundary(
+        &mut self,
+        _boundary: &crate::StreamBoundary,
+        _at: Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        Err(invalid("pause is unavailable for this camera backend"))
+    }
+
+    #[cfg(windows)]
+    fn capture_failure(
+        &mut self,
+        _now: Instant,
+    ) -> Option<crate::private_camera_owner::CameraFailure> {
+        None
+    }
+
+    /// Ordered sealed prefixes; an empty final run cannot erase them.
+    fn take_completed_runs(&mut self) -> Vec<CameraArtifact> {
+        Vec::new()
+    }
 
     /// Drain only native samples that were delivered after the backend admitted
     /// its record path. The session applies them after native Stop has completed
@@ -52,6 +90,35 @@ pub(crate) trait CameraSessionBackend {
 }
 
 impl<T: CameraSessionBackend + ?Sized> CameraSessionBackend for Box<T> {
+    fn replacement_readiness(&self, request: &CameraRequest) -> CameraReadiness {
+        (**self).replacement_readiness(request)
+    }
+    fn set_run_offset(&mut self, index: u32) -> Result<()> {
+        (**self).set_run_offset(index)
+    }
+    fn set_pause_gate(&mut self, gate: crate::PauseGate) -> Result<()> {
+        (**self).set_pause_gate(gate)
+    }
+
+    fn request_pause_boundary(
+        &mut self,
+        boundary: &crate::StreamBoundary,
+        at: Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        (**self).request_pause_boundary(boundary, at)
+    }
+
+    #[cfg(windows)]
+    fn capture_failure(
+        &mut self,
+        now: Instant,
+    ) -> Option<crate::private_camera_owner::CameraFailure> {
+        (**self).capture_failure(now)
+    }
+
+    fn take_completed_runs(&mut self) -> Vec<CameraArtifact> {
+        (**self).take_completed_runs()
+    }
     fn readiness(&self, request: &CameraRequest) -> CameraReadiness {
         (**self).readiness(request)
     }
@@ -228,75 +295,10 @@ impl<B: CameraSessionBackend> CameraSession<B> {
             .take()
             .expect("camera session retains its backend until terminal hand-off")
     }
-
-    fn evidence(&self) -> Result<Option<CameraSessionEvidence>> {
-        let (terminal_state, seal) = match &self.stop_state {
-            CameraStopState::Live => {
-                return Err(invalid("camera session must stop before sealing"));
-            }
-            CameraStopState::Stopped {
-                terminal_state: _,
-                outcome: CameraStopOutcome::NoMedia,
-            } => return Ok(None),
-            CameraStopState::Stopped {
-                terminal_state,
-                outcome: CameraStopOutcome::Sealed(seal),
-            } => (*terminal_state, seal),
-            CameraStopState::Failed(error) => return Err(error.clone()),
-        };
-        let frame_range = self.frame_range()?;
-        let artifact = CameraArtifact::new(
-            self.request.capture_id.clone(),
-            seal.artifact_id().to_owned(),
-            seal.video().to_owned(),
-            frame_range,
-            seal.media().clone(),
-            terminal_state,
-        )?;
-        Ok(Some(CameraSessionEvidence {
-            artifact,
-            bytes: seal.bytes(),
-        }))
-    }
-
-    fn frame_range(&self) -> Result<CameraClockRange> {
-        let first_frame_offset_ms = self
-            .first_frame_offset_ms
-            .ok_or_else(|| invalid("camera session has no observed first frame"))?;
-        let end_frame_offset_ms = self
-            .last_frame_end_offset_ms
-            .ok_or_else(|| invalid("camera session has no observed final frame"))?;
-        if end_frame_offset_ms <= first_frame_offset_ms {
-            return Err(invalid(
-                "camera session needs a non-empty measured frame interval before sealing",
-            ));
-        }
-        Ok(CameraClockRange {
-            first_frame_offset_ms,
-            end_frame_offset_ms,
-        })
-    }
-
-    /// The finalizer's native adapter proves its own exact sample-time contract.
-    /// This shared session boundary compares only the deterministic millisecond
-    /// floor projection carried by `CameraMediaFacts` and `CaptureClock`.
-    fn ensure_duration_projection_matches_observed_clock(
-        &self,
-        seal: &CameraMediaSeal,
-    ) -> Result<()> {
-        let range = self.frame_range()?;
-        let observed_duration_ms = range
-            .end_frame_offset_ms
-            .checked_sub(range.first_frame_offset_ms)
-            .ok_or_else(|| invalid("camera session observed frame range underflowed"))?;
-        if seal.media().duration_ms != observed_duration_ms {
-            return Err(invalid(
-                "finalized camera duration projection does not match the observed CaptureClock interval",
-            ));
-        }
-        Ok(())
-    }
 }
+
+#[path = "camera_session_projection.rs"]
+mod projection;
 
 impl<B: CameraSessionBackend> Drop for CameraSession<B> {
     fn drop(&mut self) {

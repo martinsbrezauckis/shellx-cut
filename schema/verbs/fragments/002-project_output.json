@@ -23,7 +23,7 @@
           }
         }
       },
-      "result": "{dir, destination, usable, problem, suggested_action} — the same status project.get_output_dir returns; {dir:null, destination:\"project_exports\", cleared:true} when cleared",
+      "result": "{dir, destination, usable, problem, suggested_action} — the preference and usability fields of project.get_output_dir; call project.get_output_dir for resolved_dir. {dir:null, destination:\"project_exports\", cleared:true} when cleared",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -46,13 +46,13 @@
     {
       "name": "project.get_output_dir",
       "domain": "project",
-      "description": "Read where exports + renders go when a verb isn't given an explicit `path`: the engine's one truth, the same value the status bar shows. `dir` is the chosen export folder or null; `destination` is `chosen` or `project_exports` (the open project's exports folder); `usable:false` with a plain `problem` and `suggested_action` when the chosen folder no longer exists or cannot be written (an export would be refused before it starts). Read-only; works with or without an open project; the `output_folder_changed` event announces changes.",
+      "description": "Read where exports + renders go when a verb isn't given an explicit `path`: the engine's one truth, the same value the status bar shows. `dir` is the chosen export folder or null; `resolved_dir` is the actual default destination, including the open project's exports folder, or null until a project opens; `authorized_roots` lists the canonical authorized export directories for the open project. `destination` is `chosen` or `project_exports`; `usable:false` includes a plain `problem` and `suggested_action` when a chosen folder cannot be written. Read-only; works with or without an open project; the `output_folder_changed` event announces changes.",
       "args": {
         "type": "object",
         "additionalProperties": false,
         "properties": {}
       },
-      "result": "{dir, destination, usable, problem, suggested_action}",
+      "result": "{dir, resolved_dir, authorized_roots, destination, usable, problem, suggested_action}",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {

@@ -349,6 +349,10 @@ pub struct EditPlan {
     pub background: Background,
     #[serde(default)]
     pub webcam: Option<WebcamOverlay>,
+    /// This screen plan already projects only the baked intervals of a camera
+    /// that also has an editable clip. Rebuilding the screen preserves them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub baked_camera_cuts: bool,
     /// A bounded recording-scene projection derived from the capture journal.
     /// This remains editable plan data; renderers consume the companion camera
     /// timeline rather than consulting any ambient clock.
@@ -358,6 +362,10 @@ pub struct EditPlan {
     pub reframe: Reframe,
     #[serde(default)]
     pub captions: Option<CaptionStyle>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl EditPlan {
@@ -420,6 +428,7 @@ impl EditPlan {
             frame: FrameStyle::default(),
             background: Background::default(),
             webcam: None,
+            baked_camera_cuts: false,
             scene_timeline: None,
             reframe: Reframe::None,
             captions: None,

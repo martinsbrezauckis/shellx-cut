@@ -1,7 +1,58 @@
 use super::*;
 use std::process::Command;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const BOUNDED_TEST_CHILD: &str = "SXC_BOUNDED_NATIVE_WRITER_TEST_CHILD";
+const BOUNDED_TEST_PROOF: &str = "SXC_BOUNDED_NATIVE_WRITER_TEST_PROOF";
+
+// VideoToolbox has once blocked indefinitely while AVAssetWriter was released
+// on a hosted virtual Mac. Run the affected checks in child test processes so
+// their parent can report the failure without leaving the whole crate stuck.
+fn run_bounded_native_writer_test(name: &str) -> bool {
+    if std::env::var_os(BOUNDED_TEST_CHILD).is_some() {
+        let proof = std::env::var_os(BOUNDED_TEST_PROOF).expect("bounded test proof path");
+        std::fs::write(proof, name).expect("mark bounded test entered");
+        return false;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let proof = temp.path().join("entered");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(BOUNDED_TEST_CHILD, "1")
+        .env(BOUNDED_TEST_PROOF, &proof)
+        .env("TMPDIR", temp.path())
+        .env("TEMP", temp.path())
+        .env("TMP", temp.path())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{name} child {pid} exited {status}");
+            assert_eq!(std::fs::read_to_string(&proof).unwrap(), name);
+            return true;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let reap_deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!(
+                        "{name} child {pid} exceeded 180 seconds (native writer teardown may be stuck); killed with {status}"
+                    );
+                }
+                assert!(
+                    Instant::now() < reap_deadline,
+                    "{name} child {pid} did not exit within five seconds of kill"
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
 
 fn frame(pts: i64, fps: u32, number: u32) -> CMSampleBuffer {
     let mut error = [0; ERROR_CAPACITY];

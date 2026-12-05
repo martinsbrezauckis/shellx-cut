@@ -4,7 +4,7 @@ import { Popover } from '../../ds/overlays'
 import { Select } from '../../ds/inputs'
 import { useControl } from '../../lib/availability'
 import { runUserVerb } from '../../lib/userActionFeedback'
-import { callVerb, type VerbArgs } from '../../lib/client'
+import { callVerb, currentEditorProjectOrigin, type VerbArgs } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import {
   activeVoiceoverOwner,
@@ -141,9 +141,15 @@ export function VoiceoverTrackControl({
   const acceptStatus = useCallback((next: VoiceoverStatus) => {
     setStatus(next)
     if (next.owner_claim) {
+      const origin = retryIdentity.current?.expected_project_origin_sha256 ?? currentEditorProjectOrigin()
+      if (!origin) {
+        setError('Wait for this project to finish loading, then reopen the voiceover controls.')
+        return
+      }
       const identity: VoiceoverReattachIdentity = {
         request_id: next.request_id,
         expected_revision: next.accepted_revision,
+        expected_project_origin_sha256: origin,
         audio_track: next.audio_track,
         start_ms: next.start_ms,
         out_ms: next.out_ms,
@@ -261,8 +267,11 @@ export function VoiceoverTrackControl({
     // loss retry must not even construct B from a moved playhead/range until
     // the coordinator explicitly proves A was not admitted.
     const reattach = retryIdentity.current
+    const projectOrigin = reattach?.expected_project_origin_sha256 ?? currentEditorProjectOrigin()
+    if (!projectOrigin) { setError('Wait for this project to finish loading, then record voiceover.'); return }
     const identity = reattach ?? selectVoiceoverStartIdentity(null, {
       projectRevision,
+      projectOrigin,
       audioTrack: trackId,
       startMs: exportRange ? exportRange[0] : playheadMs,
       outMs: exportRange?.[1] ?? null,
@@ -276,6 +285,7 @@ export function VoiceoverTrackControl({
       const response = await callVerb('voiceover.start', {
         request_id: identity.request_id,
         expected_revision: identity.expected_revision,
+        expected_project_origin_sha256: identity.expected_project_origin_sha256,
         audio_track: identity.audio_track,
         start_ms: identity.start_ms,
         ...(identity.out_ms === null ? {} : { out_ms: identity.out_ms }),

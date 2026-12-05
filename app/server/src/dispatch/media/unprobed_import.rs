@@ -79,6 +79,7 @@ mod tests {
         let store = guard.as_mut().expect("open project");
         let dir = store.dir.clone();
         let asset = cut_core::Asset {
+            full_file_digest: None,
             path: root.join("clip.mp4").display().to_string(),
             hash: "sha256:00".into(),
             probe: None,
@@ -140,6 +141,7 @@ mod tests {
         let id = {
             let mut guard = state.project.write().await;
             let asset = cut_core::Asset {
+                full_file_digest: None,
                 path: damaged_picture().display().to_string(),
                 hash: cut_core::hash_file(&damaged_picture()).unwrap(),
                 probe: Some(json!({"kind":"image", "width":320, "height":180})),
@@ -158,6 +160,13 @@ mod tests {
         let opened =
             crate::dispatch::dispatch(&state, "project.open", json!({"path":dir}), agent()).await;
         assert!(opened.ok, "{:?}", opened.error);
+        tokio::time::timeout(std::time::Duration::from_secs(120), async {
+            while state.source_verdicts.open_pass_running() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("open source verification should settle");
         let result = media_check(&state, json!({"asset":id})).await.unwrap();
         let value = serde_json::to_value(result).unwrap();
         assert_eq!(value["result"]["assets"][0]["exists"], true);

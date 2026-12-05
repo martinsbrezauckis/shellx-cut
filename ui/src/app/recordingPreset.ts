@@ -2,6 +2,7 @@ import { keystrokesUnavailableNotice, recordingInputUnavailable } from '../panel
 import type { ProjectIdentity } from '../lib/projectIdentity'
 import type { StudioBackground, StudioCameraShape } from '../panels/Record/studioTypes'
 import type { RecordingCountdownSeconds } from '../panels/Record/recordingCountdown'
+import { portalRegionDoctorFailure, regionSourceFailure, type PortalRegionRecordingSource, type RegionRecordingSource } from './regionRecordingSource'
 
 export interface RecordingStudioPreset {
   background: StudioBackground
@@ -10,7 +11,7 @@ export interface RecordingStudioPreset {
 
 export interface RecordingPreset {
   schema: 'shellx-cut/recording-preset/1'
-  source: { kind: 'display'; monitorId: string } | { kind: 'portal_display' } | { kind: 'window'; windowId: string }
+  source: { kind: 'display'; monitorId: string } | { kind: 'portal_display' } | { kind: 'window'; windowId: string } | RegionRecordingSource | PortalRegionRecordingSource
   fps: number
   durationMs: number | null
   startCountdownSeconds?: RecordingCountdownSeconds
@@ -46,7 +47,7 @@ export function normalizeRecordingPresetForStart(preset: RecordingPreset): Recor
 export function recordingPolishArgs(source: string, plan: string, preset: RecordingPreset) {
   return {
     source, plan, raw: false,
-    ...(preset.cameraId && !preset.raw && !preset.pause
+    ...(preset.cameraId && !preset.raw
       ? { camera: preset.cameraSeparate === false ? 'baked' as const : 'separate' as const } : {}),
   }
 }
@@ -57,6 +58,9 @@ export function parseRecordingPreset(value: unknown): RecordingPreset | null {
   if (!value || typeof value !== 'object') return null
   const p = value as Partial<RecordingPreset>
   if (p.schema !== 'shellx-cut/recording-preset/1') return null
+  // A native one-use selection is never admitted from local storage or a
+  // serialized preset, even when the rest of the settings are well formed.
+  if (p.source?.kind === 'region' || p.source?.kind === 'portal_region') return null
   if (!p.source || (p.source.kind === 'display'
     ? typeof p.source.monitorId !== 'string' || !p.source.monitorId.trim() || p.source.monitorId.trim() !== p.source.monitorId
     : p.source.kind === 'portal_display' ? false
@@ -109,6 +113,7 @@ export function loadRecordingPreset(): RecordingPreset | null {
 }
 
 export function saveRecordingPreset(preset: RecordingPreset): void {
+  if (preset.source.kind === 'region' || preset.source.kind === 'portal_region') return
   const safe = parseRecordingPreset(normalizeRecordingPresetForStart(preset))
   if (!safe) throw new Error('Cannot save an invalid recording setup')
   localStorage.setItem(KEY, JSON.stringify(safe))
@@ -175,23 +180,32 @@ export function validateRecordingPreset(preset: RecordingPreset, doctor: unknown
   if (readinessFailure) return readinessFailure
   const d = doctor as Record<string, unknown>
   const inputUnavailable = Array.isArray(d.cards) ? recordingInputUnavailable(d.cards) : null
-  if (preset.keys && !preset.raw && !preset.pause && inputUnavailable !== null) return keystrokesUnavailableNotice(inputUnavailable)
+  if (preset.keys && !preset.raw && inputUnavailable !== null) return keystrokesUnavailableNotice(inputUnavailable)
   if (preset.source.kind === 'portal_display') {
     if (!doctorAllowsPortalDisplay(d)) return 'The Linux screen-sharing portal is not available. Review Recorder setup.'
   } else if (preset.source.kind === 'display') {
     const id = preset.source.monitorId
     if (!Array.isArray(d.monitors) || !d.monitors.some((m: { id?: string }) => m.id === id)) return 'The saved display is no longer available. Choose a current display.'
-  } else {
+  } else if (preset.source.kind === 'window') {
     if (d.window_capture_supported === false) return 'Window capture is unavailable on this machine. Open Record and choose Display.'
     const id = preset.source.windowId
     if (!Array.isArray(d.windows) || !d.windows.some((w: { id?: string }) => w.id === id)) return 'The saved window is no longer available. Choose a current window.'
+  } else if (preset.source.kind === 'region') {
+    const regionFailure = regionSourceFailure(preset.source, preset.source.projectIdentity)
+    if (regionFailure) return regionFailure
+    const region = d.region_selection as { supported?: boolean; detail?: string } | undefined
+    if (region?.supported !== true) return region?.detail ?? 'Recording an area is unavailable. Choose area again in the desktop app.'
+  } else {
+    const regionFailure = regionSourceFailure(preset.source, preset.source.projectIdentity)
+    if (regionFailure) return regionFailure
+    const geometryFailure = portalRegionDoctorFailure(preset.source, d)
+    if (geometryFailure) return geometryFailure
   }
   if (preset.quality && !(d.quality as { supported?: boolean } | undefined)?.supported) return 'The selected recording quality is unavailable on this machine.'
   if (preset.cameraId) {
     const camera = d.camera as { supported?: boolean; devices?: Array<{ id?: string }> } | undefined
     if (!camera?.supported || !camera.devices?.some((device) => device.id === preset.cameraId)) return 'The saved camera is no longer available. Choose a current camera.'
   }
-  if (preset.pause && !(d.pause as { supported?: boolean } | undefined)?.supported) return 'Pause and resume is unavailable on this machine.'
   if (preset.scenes && !(d.scenes as { supported?: boolean } | undefined)?.supported) return 'Recording scenes are unavailable. Review the setup.'
   return null
 }

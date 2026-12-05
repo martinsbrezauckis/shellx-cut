@@ -145,9 +145,9 @@ pub(super) fn apply_to_edit_plan(
     receipt
         .timeline
         .apply_to_edit_plan(plan, source, clock)
-        .map_err(|error| receipt_error(format!("apply Recording Scenes timeline: {error}")))?;
+        .map_err(|_| receipt_error("The recording information could not be read."))?;
     plan.validate()
-        .map_err(|error| receipt_error(format!("validate Recording Scenes EditPlan: {error}")))
+        .map_err(|_| receipt_error("The recording information could not be read."))
 }
 
 fn verify_receipt(
@@ -172,7 +172,7 @@ fn verify_receipt(
     }
     let bytes = read_bounded(path)?;
     let receipt: RecordingSceneReceipt = serde_json::from_slice(&bytes)
-        .map_err(|error| receipt_error(format!("parse Recording Scenes receipt: {error}")))?;
+        .map_err(|_| receipt_error("The recording information could not be read."))?;
     if receipt.schema != RECORDING_SCENE_RECEIPT_SCHEMA
         || receipt.capture_id != expected_capture_id
         || receipt.screen_output != "source.mp4"
@@ -187,7 +187,7 @@ fn verify_receipt(
     receipt
         .projection
         .validate()
-        .map_err(|error| receipt_error(format!("validate Recording Scenes projection: {error}")))?;
+        .map_err(|_| receipt_error("The recording information could not be read."))?;
     let source = super::plain_existing_file_under_dir(
         capture_dir,
         &capture_dir.join("source.mp4"),
@@ -213,7 +213,7 @@ fn verify_receipt(
         receipt.projection.logical_media_time_ms(),
         receipt.projection.journal_sha256(),
     )
-    .map_err(|error| receipt_error(format!("replay Recording Scenes receipt: {error}")))?;
+    .map_err(|_| receipt_error("The recording information could not be read."))?;
     if timeline.terminal != *receipt.projection.scene() {
         return Err(receipt_error(
             "Recording Scenes receipt terminal projection differs from its replay timeline",
@@ -277,12 +277,12 @@ pub(super) fn receipt_error(detail: impl Into<String>) -> CutError {
     .with_suggested_action(RETRY_CAPTURE_ACTION)
 }
 
-pub(super) fn cut_io_error(error: std::io::Error) -> CutError {
-    receipt_error(format!("read Recording Scenes receipt output: {error}"))
+pub(super) fn cut_io_error(_error: std::io::Error) -> CutError {
+    receipt_error("The recording information could not be read.")
 }
 
-fn cut_root_error(error: record_recovery::ManifestError) -> CutError {
-    receipt_error(format!("resolve Recording Scenes receipt owner: {error}"))
+fn cut_root_error(_error: record_recovery::ManifestError) -> CutError {
+    receipt_error("The recording folder could not be accessed.")
 }
 
 fn capture_id_from_dir(capture_dir: &Path) -> Result<String, CutError> {

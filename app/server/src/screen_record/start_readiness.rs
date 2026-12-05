@@ -15,41 +15,68 @@ pub(super) fn start_allowed(cards: &[RecordCard]) -> bool {
 }
 
 pub(super) fn ensure_start_ready(cards: &[RecordCard], keys: bool) -> Result<(), CutError> {
-    ensure_start_ready_for_platform(cards, cfg!(target_os = "linux"), keys)
+    ensure_start_ready_for_platform(cards, std::env::consts::OS, keys)
 }
 
 fn ensure_start_ready_for_platform(
     cards: &[RecordCard],
-    is_linux: bool,
+    platform: &str,
     keys: bool,
 ) -> Result<(), CutError> {
     // Admission always uses a full check, so a "checked at start" card never
     // admits here.
-    let blocked = blocked_cards(cards, is_linux, false, keys);
+    let blocked = blocked_cards(cards, platform == "linux", false, keys);
     if blocked.is_empty() {
         return Ok(());
     }
-    // Name the first missing requirement for the registry (the cause lists all).
+    if blocked.len() == 1 && blocked[0].starts_with("gstreamer=") {
+        if let Some(card) = cards.iter().find(|card| card.name == "gstreamer") {
+            return Err(CutError::new(
+                "capture",
+                "The screen recording check did not pass",
+                &card.detail,
+            )
+            .with_suggested_action("Try recording again after the check passes."));
+        }
+    }
     let input_blocked = blocked
         .iter()
         .any(|item| item.starts_with("wayland_input="));
-    let requirement = if blocked.iter().any(|item| item.starts_with("ffmpeg=")) {
-        "ffmpeg"
-    } else {
-        "screen_permission"
-    };
+    let ffmpeg_blocked = blocked.iter().any(|item| item.starts_with("ffmpeg="));
+    let screen_blocked = blocked
+        .iter()
+        .any(|item| item.starts_with("screen_capture="));
     let action = if input_blocked {
         "Turn off Show keystrokes for a plain recording, or run sudo usermod -aG input $USER and log out and back in before recording keystrokes"
+    } else if ffmpeg_blocked {
+        "Install FFmpeg or check where ShellX Cut finds it, then try again."
+    } else if screen_blocked {
+        screen_permission_action(platform)
     } else {
-        "Tell the person what the cause names and where to provide it (for screen recording permission: System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen ShellX Cut), then start the recording again"
+        "Check the recording setup, then try again."
     };
-    Err(CutError::new(
+    let error = CutError::new(
         error_codes::NOT_FOUND,
         "screen recording is not ready on this system",
         blocked.join("; "),
     )
-    .with_requirement(requirement)
-    .with_suggested_action(action))
+    .with_suggested_action(action);
+    if ffmpeg_blocked {
+        Err(error.with_requirement("ffmpeg"))
+    } else if screen_blocked {
+        Err(error.with_requirement("screen_permission"))
+    } else {
+        Err(error)
+    }
+}
+
+pub(super) fn screen_permission_action(platform: &str) -> &'static str {
+    match platform {
+        "linux" => "Allow the screen-sharing request from your desktop, then try again.",
+        "windows" => "Check that the selected display or window is available in Windows, then try again.",
+        "macos" => "Allow ShellX Cut in System Settings > Privacy & Security > Screen & System Audio Recording (Screen Recording on older macOS), then quit and reopen the app.",
+        _ => "Check screen capture access for ShellX Cut, then try again.",
+    }
 }
 
 fn start_allowed_for_platform(cards: &[RecordCard], is_linux: bool) -> bool {
@@ -136,11 +163,11 @@ mod tests {
         ));
         assert!(!super::super::ready_rollup(&cards));
         assert!(!start_allowed_for_platform(&cards, false));
-        assert!(ensure_start_ready_for_platform(&cards, false, false).is_err());
+        assert!(ensure_start_ready_for_platform(&cards, "macos", false).is_err());
         cards.last_mut().unwrap().status = "ok".into();
         assert!(super::super::ready_rollup(&cards));
         assert!(start_allowed_for_platform(&cards, false));
-        assert!(ensure_start_ready_for_platform(&cards, false, false).is_ok());
+        assert!(ensure_start_ready_for_platform(&cards, "macos", false).is_ok());
     }
 
     #[test]
@@ -157,7 +184,7 @@ mod tests {
         ];
         assert!(!super::super::ready_rollup(&cards));
         assert!(start_allowed_for_platform(&cards, false));
-        assert!(ensure_start_ready_for_platform(&cards, false, false).is_err());
+        assert!(ensure_start_ready_for_platform(&cards, "macos", false).is_err());
         cards.pop();
         assert!(super::super::ready_rollup(&cards));
         assert!(start_allowed_for_platform(&cards, false));
@@ -167,7 +194,7 @@ mod tests {
     fn linux_prompt_deferred_portal_unknown_allows_only_start() {
         let cards = linux_cards("unknown", RecordStartAdmission::LinuxPortalPromptDeferred);
         assert!(start_allowed_for_platform(&cards, true));
-        assert!(ensure_start_ready_for_platform(&cards, true, false).is_ok());
+        assert!(ensure_start_ready_for_platform(&cards, "linux", false).is_ok());
         assert!(!start_allowed_for_platform(&cards, false));
         assert!(!super::super::ready_rollup(&cards));
     }
@@ -184,7 +211,7 @@ mod tests {
                 !start_allowed_for_platform(&cards, true),
                 "screen_capture={status} must not reach native start"
             );
-            assert!(ensure_start_ready_for_platform(&cards, true, false).is_err());
+            assert!(ensure_start_ready_for_platform(&cards, "linux", false).is_err());
         }
     }
 
@@ -193,7 +220,7 @@ mod tests {
         let mut cards = linux_cards("unknown", RecordStartAdmission::LinuxPortalPromptDeferred);
         cards[0].status = "unknown".into();
         assert!(!start_allowed_for_platform(&cards, true));
-        assert!(ensure_start_ready_for_platform(&cards, true, false).is_err());
+        assert!(ensure_start_ready_for_platform(&cards, "linux", false).is_err());
     }
 
     #[test]
@@ -208,8 +235,22 @@ mod tests {
             card("input_hook", "ok", RecordStartAdmission::Strict),
         ];
         assert!(start_allowed_for_platform(&cards, false));
-        let error = ensure_start_ready_for_platform(&cards, false, false).unwrap_err();
-        assert!(error.suggested_action.unwrap().contains("System Settings"));
+        for (platform, expected) in [
+            (
+                "linux",
+                "Allow the screen-sharing request from your desktop",
+            ),
+            ("windows", "available in Windows"),
+            (
+                "macos",
+                "System Settings > Privacy & Security > Screen & System Audio Recording",
+            ),
+        ] {
+            let error = ensure_start_ready_for_platform(&cards, platform, false).unwrap_err();
+            let action = error.suggested_action.unwrap();
+            assert!(action.contains(expected), "{platform}: {action}");
+            assert_eq!(action.contains("System Settings"), platform == "macos");
+        }
     }
 
     #[test]
@@ -221,7 +262,7 @@ mod tests {
             start_allowed_for_platform(&cards, true),
             "plain video must reach consent"
         );
-        assert!(ensure_start_ready_for_platform(&cards, true, false).is_ok());
+        assert!(ensure_start_ready_for_platform(&cards, "linux", false).is_ok());
         assert!(
             !super::super::ready_rollup(&cards),
             "Doctor must retain the missing input fact"
@@ -233,7 +274,7 @@ mod tests {
         let mut cards = linux_cards("unknown", RecordStartAdmission::LinuxPortalPromptDeferred);
         cards[4].status = "degraded".into();
         cards[4].detail = "sudo usermod -aG input $USER, then re-login".into();
-        let error = ensure_start_ready_for_platform(&cards, true, true).unwrap_err();
+        let error = ensure_start_ready_for_platform(&cards, "linux", true).unwrap_err();
         assert!(error.cause.contains("wayland_input=degraded"));
         assert!(error
             .suggested_action
@@ -247,7 +288,7 @@ mod tests {
                 "{}",
                 blocked[index].name
             );
-            assert!(ensure_start_ready_for_platform(&blocked, true, false).is_err());
+            assert!(ensure_start_ready_for_platform(&blocked, "linux", false).is_err());
         }
     }
 

@@ -94,6 +94,18 @@ pub(super) async fn project_sequence_index(
     };
     project.ensure_sequence_bank();
     project.sync_active_sequence();
+    let mut source_status = std::collections::BTreeMap::new();
+    for (id, asset) in &project.assets {
+        let status = crate::dispatch::inspect_asset_record_cached(
+            state,
+            &project_dir,
+            id,
+            &asset.path,
+            &asset.hash,
+        )
+        .await?;
+        source_status.insert(id.clone(), status.kind);
+    }
     if let Some(id) = args.sequence.as_deref() {
         if !project.sequences.iter().any(|sequence| sequence.id == id) {
             return Err(CutError::new(
@@ -121,7 +133,7 @@ pub(super) async fn project_sequence_index(
         terms: &terms,
         include_gaps: matches!(args.status.as_str(), "issues" | "gaps") || query_requests_gaps,
     };
-    let mut rows = collect_rows(&project_dir, &project, filters);
+    let mut rows = collect_rows(&project, &source_status, filters);
     rows.sort_by(|left, right| {
         (left.0, left.1, left.2, &left.3).cmp(&(right.0, right.1, right.2, &right.3))
     });

@@ -6,6 +6,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use record_core::Result;
+use record_recovery::camera_timing::{
+    camera_resume_pending, clear_camera_resume_marker, CameraTimingPin,
+};
 use windows::Win32::Media::MediaFoundation::{IMFByteStream, MFCreateMFByteStreamOnStream};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
@@ -165,28 +168,49 @@ impl WindowsNoReplaceCameraStage {
         self.keep_unfinalized = true;
     }
 
+    /// A gated writer that stopped successfully without accepting any record
+    /// sample has no camera media. Remove only this handle-owned provisional
+    /// MP4 leaf so a later explicit camera choice may reuse its run index.
+    pub(crate) fn discard_verified_no_media(&mut self) -> Result<()> {
+        self.verify_anchored_handles()?;
+        self.keep_unfinalized = false;
+        Ok(())
+    }
+
     pub(super) fn mark_finalized(&mut self) {
         self.finalized = true;
     }
 
-    fn discard(&self) {
+    fn discard(&self) -> bool {
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: this marks only the retained CREATE_NEW leaf for deletion on
         // close; no pathname is resolved and no pre-existing leaf can be hit.
-        let _ = unsafe {
+        unsafe {
             SetFileInformationByHandle(
                 raw_handle(&self.file),
                 FileDispositionInfo,
                 &disposition as *const _ as _,
                 std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
             )
-        };
+        }
+        .is_ok()
     }
 }
 
 impl Drop for WindowsNoReplaceCameraStage {
     fn drop(&mut self) {
-        if !self.finalized && !self.keep_unfinalized {
+        if self.finalized {
+            return;
+        }
+        let leaf = self.video.strip_prefix("camera/").expect("validated route");
+        let media = self.camera.physical_path.join(leaf);
+        if camera_resume_pending(&media) {
+            let discarded = self.discard();
+            let timing = CameraTimingPin::discard(&self.root.physical_path, leaf);
+            if discarded && timing.is_ok() {
+                let _ = clear_camera_resume_marker(&media);
+            }
+        } else if !self.keep_unfinalized {
             self.discard();
         }
     }

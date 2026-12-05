@@ -22,8 +22,9 @@ async fn project_with_pictures(root: &Path, count: usize) -> AppState {
         store.project.assets.insert(
             format!("picture-{i:03}"),
             cut_core::Asset {
+                full_file_digest: None,
                 path: source.display().to_string(),
-                hash: "fixture".into(),
+                hash: cut_core::hash_file(&source).unwrap(),
                 probe: Some(json!({"kind":"image"})),
                 transcript: None,
                 perception: None,
@@ -151,8 +152,9 @@ async fn reopening_the_same_project_reuses_picture_verdicts() {
             .record_import(
                 None,
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.display().to_string(),
-                    hash: "fixture".into(),
+                    hash: cut_core::hash_file(&source).unwrap(),
                     probe: Some(json!({"kind":"image"})),
                     transcript: None,
                     perception: None,
@@ -307,8 +309,9 @@ async fn measured_many_pictures_find_the_damaged_fixture_in_bounded_passes() {
         guard.as_mut().unwrap().project.assets.insert(
             "picture-500".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: damaged.display().to_string(),
-                hash: "damaged fixture".into(),
+                hash: cut_core::hash_file(&damaged).unwrap(),
                 probe: Some(json!({"kind":"image"})),
                 transcript: None,
                 perception: None,

@@ -35,6 +35,7 @@
     "fragments/026-audio.json",
     "fragments/027-edit.json",
     "fragments/028-edit.json",
+    "fragments/028-edit_trim_modes.json",
     "fragments/029-edit.json",
     "fragments/030-audio.json",
     "fragments/031-transcript.json",

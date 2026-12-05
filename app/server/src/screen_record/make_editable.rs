@@ -97,138 +97,16 @@ fn plain_refusal(
     CutError::new(code, message.into(), cause.into()).with_suggested_action(action)
 }
 
-fn relative_display(project_dir: &Path, path: &Path) -> String {
-    let clean_proj = super::strip_verbatim_prefix(project_dir);
-    let clean_path = super::strip_verbatim_prefix(path);
-    if let Ok(rel) = clean_path.strip_prefix(&clean_proj) {
-        let s = rel.to_string_lossy().replace('\\', "/");
-        if !s.is_empty() {
-            return s;
-        }
+fn sanitize_error(fallback_cause: &str, mut error: CutError) -> CutError {
+    if super::take_edit::recording_track_lock_refusal(&mut error) {
+        return error;
     }
-    let proj_norm = clean_proj
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string();
-    let path_norm = clean_path.to_string_lossy().replace('\\', "/");
-    if let Some(rest) = path_norm
-        .strip_prefix(&proj_norm)
-        .and_then(|s| s.strip_prefix('/'))
-    {
-        if !rest.is_empty() {
-            return rest.to_string();
-        }
-    }
-    if let Some((_, _, name)) = asset_cache_tail(&path_norm) {
-        if !name.is_empty() && !name.contains(['/', '\\', ':']) {
-            return format!("cache/screen_record/{name}");
-        }
-    }
-    path_norm
-        .rsplit('/')
-        .find(|s| !s.is_empty() && !s.ends_with(':'))
-        .unwrap_or("recording")
-        .to_string()
-}
-
-fn token_is_absolute_or_external_path(token: &str) -> bool {
-    let t = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '`' | ',' | ';'));
-    let bytes = t.as_bytes();
-    t.starts_with('/')
-        || t.starts_with("~/")
-        || t.starts_with('\\')
-        || t.contains('\\')
-        || t.contains("=/")
-        || t.contains(":/")
-        || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
-}
-
-fn contains_any_path_like_token(text: &str) -> bool {
-    text.split_whitespace().any(|token| {
-        let t = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '`' | ',' | ';'));
-        token_is_absolute_or_external_path(token) || t.contains('/')
-    })
-}
-
-fn scrub_project_roots(
-    text: &str,
-    project_dir: &Path,
-    canonical_project_dir: Option<&Path>,
-) -> String {
-    let mut out = text.to_string();
-    let mut roots: Vec<String> = Vec::new();
-    for root in std::iter::once(project_dir).chain(canonical_project_dir) {
-        for candidate in [root.to_path_buf(), super::strip_verbatim_prefix(root)] {
-            let raw = candidate.to_string_lossy().into_owned();
-            let fwd = raw.replace('\\', "/");
-            for variant in [raw, fwd] {
-                let trimmed = variant.trim_end_matches(['/', '\\']).to_string();
-                if !trimmed.is_empty() && !roots.contains(&trimmed) {
-                    roots.push(trimmed);
-                }
-            }
-        }
-    }
-    // Replace longest root spellings first so canonical/verbatim prefixes match before shorter ones.
-    roots.sort_by_key(|b| std::cmp::Reverse(b.len()));
-    for root in roots {
-        let with_slash = format!("{root}/");
-        let with_backslash = format!("{root}\\");
-        out = out.replace(&with_slash, "");
-        out = out.replace(&with_backslash, "");
-        out = out.replace(&root, "project folder");
-    }
-    out.replace('\\', "/")
-}
-
-fn sanitize_error(
-    project_dir: &Path,
-    canonical_project_dir: Option<&Path>,
-    fallback_cause: &str,
-    error: CutError,
-) -> CutError {
-    tracing::warn!(
-        code = %error.code,
-        message = %error.message,
-        cause = %error.cause,
-        suggested_action = ?error.suggested_action,
-        "screen_record.make_editable refused"
+    error.message = "The recording files could not be prepared for editing.".into();
+    error.cause = fallback_cause.into();
+    error.suggested_action = Some(
+        "Check the recording files in this project, or keep using the existing video as-is.".into(),
     );
-    let scrubbed_msg = scrub_project_roots(&error.message, project_dir, canonical_project_dir);
-    let message = if scrubbed_msg
-        .split_whitespace()
-        .any(token_is_absolute_or_external_path)
-    {
-        "Recording file could not be accessed inside cache/screen_record".to_string()
-    } else {
-        scrubbed_msg
-    };
-    let cause = if error.cause.trim().is_empty() || contains_any_path_like_token(&error.cause) {
-        fallback_cause.to_string()
-    } else {
-        error.cause
-    };
-    let suggested_action = error.suggested_action.map(|action| {
-        let scrubbed = scrub_project_roots(&action, project_dir, canonical_project_dir);
-        if scrubbed
-            .split_whitespace()
-            .any(token_is_absolute_or_external_path)
-        {
-            "Check the recording files inside cache/screen_record, or keep using the existing video as-is.".to_string()
-        } else {
-            scrubbed
-        }
-    });
-    CutError {
-        code: error.code,
-        message,
-        clip_id: error.clip_id,
-        at_ms: error.at_ms,
-        cause,
-        suggested_action,
-        requirement: error.requirement,
-    }
+    error
 }
 
 fn collect_clip_ids(project: &cut_core::Project, asset_id: &str) -> Vec<String> {
@@ -320,39 +198,30 @@ fn find_matching_capture_and_plan(
         std::fs::symlink_metadata(&candidate_baked),
         Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
     ) {
-        let rel_name = relative_display(project_dir, &candidate_baked);
-        tracing::warn!(
-            path = %candidate_baked.display(),
-            relative = %rel_name,
-            "screen_record.make_editable: missing polished video file"
-        );
         return Err(plain_refusal(
             error_codes::NOT_FOUND,
-            format!("The recording video file '{rel_name}' could not be found"),
+            "The recording video file could not be found.",
             "the expected polished video file is missing from the recording cache",
-            "Restore or relink the recording video file inside cache/screen_record, then try Make editable again.",
+            "Restore or relink the recording video file in the recording cache, then try Make editable again.",
         ));
     }
     super::capture_files::plain_existing_file_under_dir(
         cache,
         &candidate_baked,
         "polished recording video",
-        "restore or relink the recording video inside this project's cache/screen_record folder, then try again",
+        "restore or relink the recording video in this project's recording cache, then try again",
     )
     .map_err(|err| {
         sanitize_error(
-            project_dir,
-            None,
             "the polished recording video must stay a plain file inside the recording cache",
             err,
         )
     })?;
 
-    let entries = std::fs::read_dir(cache).map_err(|error| {
-        tracing::warn!(cache = %cache.display(), %error, "screen_record.make_editable: could not inspect cache/screen_record");
+    let entries = std::fs::read_dir(cache).map_err(|_| {
         CutError::new(
             error_codes::IO,
-            "Could not inspect cache/screen_record",
+            "Could not inspect the recording cache",
             "reading the recording cache folder failed",
         ).with_suggested_action("check that the project folder is accessible and restore its recording files from backup, then call screen_record.make_editable")
     })?;
@@ -364,8 +233,7 @@ fn find_matching_capture_and_plan(
     let mut saw_unsafe_source_link = false;
 
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            tracing::warn!(cache = %cache.display(), %error, "screen_record.make_editable: could not read recording cache entry");
+        let entry = entry.map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "Could not read recording cache entry",
@@ -393,13 +261,11 @@ fn find_matching_capture_and_plan(
                         &entry_path,
                         &src,
                         "recording source",
-                        "keep source.mp4 as a plain file inside its capture folder",
+                        "keep the recording source as a plain file inside its capture folder",
                     )
                     .map_err(|err| {
                         sanitize_error(
-                            project_dir,
-                            None,
-                            "source.mp4 must stay a plain file inside its capture folder",
+                            "the recording source must stay a plain file inside its capture folder",
                             err,
                         )
                     })?;
@@ -422,12 +288,7 @@ fn find_matching_capture_and_plan(
             if is_hashed_plan_name(&name) {
                 saw_hashed_plan = true;
                 let tag = super::polish::plan_cache_tag(&entry_path).map_err(|err| {
-                    sanitize_error(
-                        project_dir,
-                        None,
-                        "the recording edit plan file could not be read",
-                        err,
-                    )
+                    sanitize_error("the recording edit plan file could not be read", err)
                 })?;
                 if tag == parsed.plan_tag {
                     matching_plans.push(entry_path);
@@ -441,20 +302,20 @@ fn find_matching_capture_and_plan(
             error_codes::CONFLICT,
             "Multiple capture folders match this recording",
             "more than one capture folder has the same source video hash",
-            "Remove duplicate capture folders from cache/screen_record before making this recording editable.",
+            "Remove duplicate capture folders from the recording cache before making this recording editable.",
         ));
     }
     let Some(capture_dir) = matching_captures.pop() else {
         let cause = if saw_unsafe_source_link {
-            "the capture folder's source.mp4 is a link outside the project"
+            "the capture folder's source video is a link outside the project"
         } else {
-            "the original source.mp4 capture folder is missing from the recording cache"
+            "the original source video capture folder is missing from the recording cache"
         };
         return Err(plain_refusal(
             error_codes::NOT_FOUND,
             "Recording files could not be found",
             cause,
-            "Restore the original capture folder into cache/screen_record, or keep using the existing video as-is.",
+            "Restore the original capture folder into the recording cache, or keep using the existing video as-is.",
         ));
     };
 
@@ -466,21 +327,19 @@ fn find_matching_capture_and_plan(
         return Err(plain_refusal(
             error_codes::NOT_FOUND,
             "Recording files could not be found",
-            "events.json is missing from the recording's capture folder",
-            "Restore events.json from backup, or keep using the existing video as-is.",
+            "the event journal is missing from the recording's capture folder",
+            "Restore the event journal from backup, or keep using the existing video as-is.",
         ));
     }
     let events_path = super::capture_files::plain_existing_file_under_dir(
         &capture_dir,
         &events_candidate,
         "recording event journal",
-        "keep events.json as a plain file inside the capture folder, then retry",
+        "keep the event journal as a plain file inside the capture folder, then retry",
     )
     .map_err(|err| {
         sanitize_error(
-            project_dir,
-            None,
-            "events.json must remain a plain regular file inside the capture folder",
+            "the event journal must remain a plain regular file inside the capture folder",
             err,
         )
     })?;
@@ -489,8 +348,8 @@ fn find_matching_capture_and_plan(
         return Err(plain_refusal(
             error_codes::CONFLICT,
             "Multiple edit plans match this recording",
-            "more than one plan-*.json snapshot matches this recording's plan tag",
-            "Remove duplicate plan files from cache/screen_record and retry.",
+            "more than one plan snapshot matches this recording's plan tag",
+            "Remove duplicate plan files from the recording cache and retry.",
         ));
     }
     let Some(plan_path) = matching_plans.pop() else {
@@ -498,7 +357,7 @@ fn find_matching_capture_and_plan(
             return Err(plain_refusal(
                 error_codes::INVALID_ARGS,
                 "This recording was made with an older version and cannot be made editable",
-                "recordings made before 0.6.116 did not keep a per-take plan snapshot (plan-*.json)",
+                "recordings made before 0.6.116 did not keep a per-take plan snapshot",
                 "Keep using this video clip as-is, or record a new take to edit its zooms and camera.",
             ));
         }
@@ -506,7 +365,7 @@ fn find_matching_capture_and_plan(
             error_codes::NOT_FOUND,
             "Recording plan file could not be found",
             "the matching plan snapshot is missing from the recording cache",
-            "Restore the missing plan file into cache/screen_record, or keep using the existing video as-is.",
+            "Restore the missing plan file into the recording cache, or keep using the existing video as-is.",
         ));
     };
 
@@ -752,15 +611,9 @@ pub(crate) async fn handle(
         ));
     }
     let Some(parsed_asset) = parse_polished_asset_location(&asset_path) else {
-        let display_name = relative_display(&project_dir, Path::new(&asset_path));
-        tracing::warn!(
-            clip_id = %clip_id,
-            asset_path = %asset_path,
-            "screen_record.make_editable: clip asset is not an earlier polished screen recording"
-        );
         return Err(plain_refusal(
             error_codes::INVALID_ARGS,
-            format!("This clip ('{display_name}') is not an earlier polished screen recording"),
+            "This clip is not an earlier polished screen recording.",
             "the clip asset is not a polished recording in the recording cache",
             "Only earlier polished screen recordings (0.6.116-0.6.118) can be made editable here.",
         ));
@@ -768,8 +621,6 @@ pub(crate) async fn handle(
 
     let Some(cache) = super::containment::existing_cache_dir(&project_dir).map_err(|err| {
         sanitize_error(
-            &project_dir,
-            None,
             "the project's recording cache directory could not be opened safely",
             err,
         )
@@ -779,16 +630,11 @@ pub(crate) async fn handle(
             error_codes::NOT_FOUND,
             "Recording files could not be found in this project",
             "the project's recording cache directory is missing",
-            "Restore the project's cache/screen_record folder from backup, or keep using the existing video as-is.",
+            "Restore the project's recording cache from backup, or keep using the existing video as-is.",
         ));
     };
 
-    let canonical_project_dir = project_dir.canonicalize().map_err(|error| {
-        tracing::warn!(
-            project_dir = %project_dir.display(),
-            %error,
-            "screen_record.make_editable: could not resolve project folder"
-        );
+    let canonical_project_dir = project_dir.canonicalize().map_err(|_| {
         CutError::new(
             error_codes::IO,
             "Could not resolve project folder",
@@ -796,16 +642,13 @@ pub(crate) async fn handle(
         ).with_suggested_action("reconnect the drive containing the project and open it again before calling screen_record.make_editable")
     })?;
     let resolved =
-        find_matching_capture_and_plan(&canonical_project_dir, &cache, &asset_path, &parsed_asset)
-            .map_err(|err| {
-                sanitize_error(
-                    &project_dir,
-                    Some(&canonical_project_dir),
-                    "the recording files could not be verified inside the recording cache",
-                    err,
-                )
-            })?;
+        find_matching_capture_and_plan(&canonical_project_dir, &cache, &asset_path, &parsed_asset)?;
 
+    super::paused_take_guard::verified_live_pauses(
+        &resolved.capture_dir,
+        &resolved.capture_dir.join("source.mp4"),
+        true,
+    )?;
     let mut plan = super::polish::load_plan(&resolved.plan_path).map_err(|e| {
         let e = if e.suggested_action.is_some() {
             e
@@ -814,12 +657,7 @@ pub(crate) async fn handle(
                 "Keep using the existing video as-is, or restore the recording's plan file.",
             )
         };
-        sanitize_error(
-            &project_dir,
-            Some(&canonical_project_dir),
-            "the recording edit plan file could not be read",
-            e,
-        )
+        sanitize_error("the recording edit plan file could not be read", e)
     })?;
     let events = super::polish::load_events(&resolved.events_path)
         .map_err(|e| {
@@ -829,8 +667,6 @@ pub(crate) async fn handle(
                 e.with_suggested_action("Restore an intact events.json file in the capture folder, or keep using the existing video as-is.")
             };
             sanitize_error(
-                &project_dir,
-                Some(&canonical_project_dir),
                 "the recording event journal file could not be read",
                 e,
             )
@@ -870,27 +706,12 @@ pub(crate) async fn handle(
                 "Keep using the existing video as-is, or restore an undamaged plan file.",
             )
         })
-        .map_err(|err| {
-            sanitize_error(
-                &project_dir,
-                Some(&canonical_project_dir),
-                "the recording edit plan is invalid",
-                err,
-            )
-        })?;
-    super::camera_look::validate_camera_timeline(&plan).map_err(|err| {
-        sanitize_error(
-            &project_dir,
-            Some(&canonical_project_dir),
-            "the recording camera timeline is invalid",
-            err,
-        )
-    })?;
+        .map_err(|err| sanitize_error("the recording edit plan is invalid", err))?;
+    super::camera_look::validate_camera_timeline(&plan)
+        .map_err(|err| sanitize_error("the recording camera timeline is invalid", err))?;
     super::plan_inputs::admit(&canonical_project_dir, &project_snapshot, &mut plan).map_err(
         |err| {
             sanitize_error(
-                &project_dir,
-                Some(&canonical_project_dir),
                 "the recording edit plan references an outside or invalid media file",
                 err,
             )
@@ -910,14 +731,7 @@ pub(crate) async fn handle(
         &resolved.plan_path,
         &plan,
     )
-    .map_err(|err| {
-        sanitize_error(
-            &project_dir,
-            Some(&canonical_project_dir),
-            "the recording camera files could not be verified",
-            err,
-        )
-    })?;
+    .map_err(|err| sanitize_error("the recording camera files could not be verified", err))?;
 
     let capture_relative = resolved
         .capture_dir
@@ -937,6 +751,7 @@ pub(crate) async fn handle(
 
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(crate::dispatch::no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let Some((track_id, idx)) = store.project.find_clip(&clip_id) else {
         return Err(plain_refusal(
             error_codes::CONFLICT,
@@ -1008,6 +823,7 @@ pub(crate) async fn handle(
         events: resolved.events_path.to_string_lossy().into_owned(),
         pending_plan: pending_plan.to_string_lossy().into_owned(),
         applied_plan: applied_plan.to_string_lossy().into_owned(),
+        member_sha256: Default::default(),
         clip_ids,
         asset: asset_id,
         camera_artifact,
@@ -1026,8 +842,6 @@ pub(crate) async fn handle(
         )
         .map_err(|err| {
             sanitize_error(
-                &project_dir,
-                Some(&canonical_project_dir),
                 "could not save the editable recording operation to the project",
                 err,
             )

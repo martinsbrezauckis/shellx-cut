@@ -32,6 +32,37 @@ pub fn require_unlocked(track: &Track) -> Result<(), CutError> {
     .with_suggested_action(action))
 }
 
+/// Transcript cleanup promises a cut across the whole timeline. Refuse before
+/// the first cut if a locked track would make that cleanup incomplete.
+pub fn guard_transcript_ripple(project: &Project, at_ms: u64) -> Result<(), CutError> {
+    for track in project
+        .tracks
+        .iter()
+        .filter(|track| track.locked && ripple_touches(track, at_ms, true))
+    {
+        require_unlocked(track).map_err(|mut error| {
+            error.code = codes::GUARDRAIL.into();
+            error
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn ripple_touches(track: &Track, at: u64, delete: bool) -> bool {
+    track.duration_ms() > at
+        || (track.kind == crate::TrackKind::Caption
+            && !delete
+            && track
+                .clips
+                .iter()
+                .any(|clip| matches!(clip, crate::Clip::Caption(c) if c.range_ms[1] == at)))
+        || (delete
+            && track
+                .gain_windows
+                .iter()
+                .any(|window| window.range_ms[1] > at))
+}
+
 fn track_id(project: &Project, id: &str) -> Result<(), CutError> {
     if let Some(track) = project.track(id) {
         require_unlocked(track)?;
@@ -119,6 +150,11 @@ pub(crate) fn guard(project: &Project, verb: &str, args: &Value) -> Result<(), C
             "track"
         };
         if let Some(id) = args.get(key).and_then(Value::as_str) {
+            track_id(project, id)?;
+        }
+    }
+    if verb == "edit.ripple_delete" && args["ripple"].as_bool().unwrap_or(true) {
+        if let Some(id) = args["track"].as_str() {
             track_id(project, id)?;
         }
     }

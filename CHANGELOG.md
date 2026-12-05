@@ -1,5 +1,58 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.203 - 2026-12-05
+
+**New**
+
+- Record part of a display. Choose an area, review the crop, and adjust it before you start recording.
+- On Windows and macOS, use the keyboard to move or resize the selected area.
+- On GNOME Wayland, share a display first, then choose the area in Cut.
+- In Projects, save one package with the media your edit uses and open a received package as an editable project.
+- A ripple edit leaves locked tracks in place and marks clips that fall out of sync.
+
+**Easier**
+
+- A file that changed on disk is marked Changed. Relink it or confirm that you want to use the new file.
+- Slip, Slide and Roll move linked sound with the picture.
+- The Razor tooltip shows the shortcuts from your current keymap.
+- In Find, click a result under In timeline or press Enter to jump to it.
+- The Tools rail shows whether it is pinned or floating over the editor.
+- Export receipts show the destination and label the desktop button “Show in folder.”
+- Cut refuses an edit when the open project differs from the one where it began.
+- A still picture used as a replacement fills the clip’s full slot, including clips with a speed ramp.
+- Source Monitor explains why an insert was refused and what to do next.
+- Chat shows when an assistant needs sign-in and explains what to try when a request fails.
+- The Manual keeps a menu you reopened and restores a drawer it temporarily replaced.
+- The Manual covers Duplicate, screen recording permission, connected agent actions, and more Record and timeline controls. Its pictures and editing instructions match the current interface.
+
+**Export and media**
+
+- AV1 exports can use another installed video tool when your selection lacks AV1 support.
+- If a still picture is too large to open, Cut asks for a smaller copy. Messages for damaged pictures in imports and Stock keep local file locations private.
+- Exports with loudness normalization leave more room for peaks after encoding.
+- Timeline XML exports remove invalid characters from clip and asset names so other editors can read them.
+- On Windows, export-folder errors show familiar drive names. Older recording renders on network shares show paths relative to the project.
+
+**Recording**
+
+- On Windows and GNOME Wayland, change the window while paused and keep the recording in one video clip. On macOS, you can change the window while paused and finish the take after resuming.
+- On Windows and GNOME Wayland, Resume starts with a new picture.
+- On Windows and GNOME Wayland, a pause is a cut in the same take. While paused, Cut records nothing from the screen, the camera or typed keys. Sound from the pause is left out for sound devices that report capture times.
+- If a Pause or Resume reply is lost, the Record page says Cut is checking the recording while it confirms the state.
+- On GNOME Wayland, a long pause doesn’t fill the recording’s sound file with silence.
+- On Linux, if a recording gets stuck finishing, Cut stops waiting and keeps the saved parts for recovery.
+- On Windows and GNOME Wayland, Recover can add the saved picture and sound of a recording interrupted while paused.
+- On Windows, Cut shows where to find retained camera footage after an older version recovered the screen and sound.
+- On Windows, camera recordings keep the camera in step with the screen, also after Pause and Resume.
+- On Windows, Cut warns when the camera stops working and keeps recording the screen and sound.
+- On Windows, Recover and exports also work when Cut's data folder has Modify access.
+
+**Downloads**
+
+- Each release includes a signed checksum list, so you can verify Linux and other downloads (see Check a download in the README).
+
+- Smaller fixes.
+
 ## 0.6.202 - 2026-12-01
 **New**
 - Generate (AI): click a take to use it for Insert or Replace.

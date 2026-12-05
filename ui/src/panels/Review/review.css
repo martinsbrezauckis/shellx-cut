@@ -5,6 +5,8 @@
    2px --cut top edge. */
 
 .rr { height: 100%; }
+.app__rail > .rr--collapsed { flex: none; height: auto; min-height: 0; }
+.rr--collapsed > :not(.rr__header):not(.rr__undo) { display: none; }
 /* the scope shows its own top edge when focused; keyboard focus also gets the focus ring, inside the panel */
 .rr:focus { outline: none; }
 .rr:focus-visible { outline: var(--focus-width) solid var(--focus); outline-offset: calc(var(--focus-offset) * -1); }
@@ -727,6 +729,13 @@
 .rr-rc__judge--stub .ds-empty__actions { flex-wrap: wrap; }
 /* the Download link sits after the receipt facts with a gap */
 .rr-rc__meta .ds-btn { margin-left: var(--space-2); }
+.rr-rc__folder {
+  display: block;
+  color: var(--ink-3);
+  font: var(--type-mono-micro);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 /* the two main buttons of Quality checks wrap to a second row instead of cutting their names */
 .qc__bar { flex-wrap: wrap; }
 .qc__bar .ds-btn { flex: none; }

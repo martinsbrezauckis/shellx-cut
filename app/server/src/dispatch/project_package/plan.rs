@@ -1,13 +1,31 @@
+#[cfg(test)]
 async fn prepare(
     state: &AppState,
     destination: String,
     name: String,
     b5_receipt: Option<Value>,
 ) -> Result<PreparedPackage, CutError> {
+    prepare_for_format(state, destination, name, b5_receipt, PackageFormat::Folder).await
+}
+
+async fn prepare_for_format(
+    state: &AppState,
+    destination: String,
+    name: String,
+    b5_receipt: Option<Value>,
+    format: PackageFormat,
+) -> Result<PreparedPackage, CutError> {
     validate_package_name(&name)?;
     let destination = validate_destination(PathBuf::from(destination))?;
-    let target = destination.join(format!("{name}.cutproj"));
+    let extension = match format {
+        PackageFormat::Folder => "cutproj",
+        PackageFormat::File => "cutpackage",
+    };
+    let target = destination.join(format!("{name}.{extension}"));
     let snapshot = snapshot_source(state).await?;
+    if format == PackageFormat::File {
+        archive::check_supported_project(&snapshot.project)?;
+    }
     let b5_receipt_sha256 = validate_b5_receipt(b5_receipt.as_ref(), &snapshot)?;
     let for_blocking = snapshot.clone();
     run_blocking("project.package_plan", move || {
@@ -24,7 +42,8 @@ async fn snapshot_source(state: &AppState) -> Result<PackageSourceSnapshot, CutE
             error_codes::CONFLICT,
             "Save the project before making a portable copy",
             "the open project has no saved version to copy",
-        ).with_suggested_action("Save or reopen the project, then make the portable copy again.")
+        )
+        .with_suggested_action("Save or reopen the project, then make the portable copy again.")
     })?;
     let ops = store.log.read_all()?;
     let current_b5_receipt = store.current_relink_receipt()?;
@@ -38,7 +57,10 @@ async fn snapshot_source(state: &AppState) -> Result<PackageSourceSnapshot, CutE
             error_codes::CONFLICT,
             "This project has external Motion links that cannot travel in a portable copy",
             "the project history contains links to external Motion files",
-        ).with_suggested_action("Use a project without external Motion links for this portable copy."));
+        )
+        .with_suggested_action(
+            "Use a project without external Motion links for this portable copy.",
+        ));
     }
     Ok(PackageSourceSnapshot {
         project: store.project.clone(),
@@ -47,6 +69,13 @@ async fn snapshot_source(state: &AppState) -> Result<PackageSourceSnapshot, CutE
         project_revision,
         ops,
         current_b5_receipt,
+        checking_assets: store
+            .project
+            .assets
+            .keys()
+            .filter(|id| state.jobs.media_digest_pending(id))
+            .cloned()
+            .collect(),
     })
 }
 
@@ -81,6 +110,7 @@ fn build_prepared_with_recordings(
     let mut recording_files = Vec::new();
     let recordings_not_carried = add_recordings(&source, &mut recording_files);
     let referenced = referenced_asset_ids(&source.project, &recordings_not_carried)?;
+    let choices = crate::project_copy_source::ProjectSourceChoices::load(&source.project_dir);
     let mut raw = Vec::with_capacity(referenced.len());
     for asset_id in referenced {
         let asset = source.project.assets.get(&asset_id).ok_or_else(|| {
@@ -90,9 +120,22 @@ fn build_prepared_with_recordings(
                 format!("asset '{asset_id}' is missing from this project"),
             ).with_suggested_action(format!("Reopen the project and try again; if asset '{asset_id}' is still missing, report that id."))
         })?;
-        let (canonical, stamp, bytes, sha256) =
-            inspect_asset_source(&source.project_dir, &asset.path, &asset.hash)?;
-        raw.push((asset_id, canonical, PathBuf::from(&asset.path), stamp, bytes, sha256));
+        let span = tracing::info_span!("project_package_source", asset_id = %asset_id);
+        let _source_span = span.enter();
+        let (canonical, stamp, bytes, sha256) = inspect_asset_source(
+            &choices,
+            &source.project_dir,
+            asset,
+            source.checking_assets.contains(&asset_id),
+        )?;
+        raw.push((
+            asset_id,
+            canonical,
+            PathBuf::from(&asset.path),
+            stamp,
+            bytes,
+            sha256,
+        ));
     }
     let mut extension_by_hash = BTreeMap::<String, String>::new();
     for (_, path, _, _, _, sha256) in &raw {
@@ -212,21 +255,32 @@ fn referenced_asset_ids(
 }
 
 fn validate_destination(destination: PathBuf) -> Result<PathBuf, CutError> {
-    let metadata = fs::symlink_metadata(&destination).map_err(|error| {
+    let metadata = fs::symlink_metadata(&destination).map_err(|_| {
         CutError::new(
             error_codes::NOT_FOUND,
             "The portable copy folder is unavailable",
-            format!("{}: {error}", destination.display()),
-        ).with_suggested_action("Choose an existing folder you can access, then make the portable copy again.")
+            "The selected parent folder could not be accessed.",
+        )
+        .with_suggested_action(
+            "Choose an existing folder you can access, then make the portable copy again.",
+        )
     })?;
     if !is_plain_dir(&metadata) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "Choose a normal local folder for the portable copy",
-            format!("{} is a link or is not a folder", destination.display()),
-        ).with_suggested_action("Choose a normal local folder for the portable copy."));
+            "The selected location is linked or is not a folder.",
+        )
+        .with_suggested_action("Choose a normal local folder for the portable copy."));
     }
-    destination.canonicalize().map_err(Into::into)
+    destination.canonicalize().map_err(|_| {
+        CutError::new(
+            error_codes::IO,
+            "The portable copy folder is unavailable",
+            "Cut could not check the location of the selected folder.",
+        )
+        .with_suggested_action("Choose an existing folder you can access, then try again.")
+    })
 }
 
 /// Report a destination leaf as occupied whenever it exists in the directory
@@ -237,10 +291,10 @@ fn package_target_status(target: &Path) -> Result<&'static str, CutError> {
     match fs::symlink_metadata(target) {
         Ok(_) => Ok("occupied"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("available"),
-        Err(error) => Err(CutError::new(
+        Err(_) => Err(CutError::new(
             error_codes::IO,
             "portable package destination could not be inspected",
-            error.to_string(),
+            "Cut could not check whether that name is available.",
         )
         .with_suggested_action(
             "resolve access to the selected destination folder, then preview the copy again",
@@ -277,17 +331,22 @@ fn source_path(project_dir: &Path, value: &str) -> PathBuf {
 
 fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
     let canonical = path.canonicalize().map_err(|error| {
+        log_package_io_error(&error);
+        let name = source_name(path);
         CutError::new(
             error_codes::NOT_FOUND,
-            format!("{} is not where it was.", source_name(path)),
-            format!("{} could not be opened: {error}", path.display()),
-        ).with_suggested_action(format!("Restore access to {}, then make the portable copy again.", path.display()))
+            format!("{name} is not where it was."),
+            format!("{name} could not be opened."),
+        )
+        .with_suggested_action(format!(
+            "Restore access to {name}, then make the portable copy again."
+        ))
     })?;
     ensure_not_state_source(&canonical)?;
     let mut file = open_plain_regular(&canonical)?;
-    let before = file_stamp(&file.metadata()?);
+    let before = file_stamp(&file.metadata().map_err(package_read_error)?);
     let (bytes, sha256) = stream_sha256(&mut file, None)?;
-    let after = file_stamp(&file.metadata()?);
+    let after = file_stamp(&file.metadata().map_err(package_read_error)?);
     if before != after {
         return Err(source_changed(&canonical));
     }
@@ -295,18 +354,21 @@ fn inspect_source(path: &Path) -> Result<(PathBuf, FileStamp, u64, String), CutE
 }
 
 fn inspect_asset_source(
+    choices: &crate::project_copy_source::ProjectSourceChoices,
     project_dir: &Path,
-    recorded_path: &str,
-    recorded_hash: &str,
+    asset: &cut_core::Asset,
+    checking_now: bool,
 ) -> Result<(PathBuf, FileStamp, u64, String), CutError> {
-    let admitted = crate::project_copy_source::admit(
+    let admitted = crate::project_copy_source::admit_for_package(
+        choices,
         project_dir,
-        recorded_path,
-        recorded_hash,
-        "Relink this file or add it to the project again, then make the portable copy.",
+        &asset.path,
+        &asset.hash,
+        asset.full_file_digest.as_deref(),
+        checking_now,
     )?;
     let inspected = inspect_source(&admitted.canonical)
-        .map_err(|error| name_source_error(error, &admitted.canonical, Path::new(recorded_path)))?;
+        .map_err(|error| name_source_error(error, &admitted.canonical, Path::new(&asset.path)))?;
     admitted.verify_with_full_digest(&inspected.3)?;
     Ok(inspected)
 }
@@ -317,13 +379,25 @@ fn verify_source(
 ) -> Result<(), CutError> {
     let mut input = open_plain_regular(&file.source)
         .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
-    let before = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
+    let before = file_stamp(&input.metadata().map_err(|error| {
+        name_source_error(
+            source_unreadable(&file.source, &error),
+            &file.source,
+            &file.recorded_path,
+        )
+    })?);
     if before != file.stamp {
         return Err(source_changed(&file.recorded_path));
     }
     let (bytes, sha256) = stream_sha256(&mut input, cancel)
         .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
-    let after = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
+    let after = file_stamp(&input.metadata().map_err(|error| {
+        name_source_error(
+            source_unreadable(&file.source, &error),
+            &file.source,
+            &file.recorded_path,
+        )
+    })?);
     let expected_hash = file
         .rewritten
         .as_ref()

@@ -8,7 +8,6 @@ import { useAppRecordingSession } from './RecordingSessionContext'
 function useRecordingDelivery(project: Project | null) {
   const session = useAppRecordingSession()
   const [format, setFormat] = useState<'mp4' | 'gif'>('mp4')
-  const [exportNote, setExportNote] = useState('')
   const activeIdentity = project?.project_identity
   const digest = activeIdentity?.origin_path_sha256
   const projectKey = digest && digest.trim() === digest ? digest : null
@@ -38,23 +37,23 @@ function useRecordingDelivery(project: Project | null) {
     addPendingRef.current = addOwner
     setAddStatus({ owner: addOwner, note: 'Adding to the timeline…' })
     try {
-      const added = await addRawRecordingToTimeline(rawPath)
+      const added = await addRawRecordingToTimeline(rawPath, { projectOrigin: projectKey ?? undefined })
       if (!current()) return false
       setAddStatus({ owner: addOwner, note: added.ok ? 'Added to the timeline' : `add failed: ${added.reason}` })
       return added.ok
     } finally {
       if (addPendingRef.current === addOwner) addPendingRef.current = null
     }
-  }, [addOwner, rawPath])
+  }, [addOwner, projectKey, rawPath])
   const ownerKey = projectKey && result.resultCaptureId && capture
     ? JSON.stringify([projectKey, result.resultCaptureId, capture.source, capture.plan]) : null
   const exportDelivery = useRecordingExport({
-    capture, projectKey, ownerKey, format, outputPath: null, setNote: setExportNote,
+    capture, projectKey, ownerKey, format, outputPath: null,
   })
   const rawCopy = useRawRecordingCopy(rawPath, projectKey, ownsResult ? result.resultCaptureId : null)
   const addNote = addStatus?.owner === addOwner ? addStatus.note : ''
-  return { format, setFormat, exportNote: addNote || exportNote, setExportNote,
-    addRawToTimeline, ownsResult, ...exportDelivery, rawCopy }
+  return { format, setFormat, addRawToTimeline, ownsResult, ...exportDelivery,
+    exportNote: addNote || exportDelivery.exportNote, rawCopy }
 }
 
 type RecordingDelivery = ReturnType<typeof useRecordingDelivery>

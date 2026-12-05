@@ -103,6 +103,7 @@ fn add_video_asset(project: &mut Project, id: &str, path: &Path) {
     project.assets.insert(
         id.into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: path.display().to_string(),
             hash: format!("sha256:{id}"),
             probe: Some(json!({"kind": "video", "width": 320, "height": 240, "fps": 30.0})),

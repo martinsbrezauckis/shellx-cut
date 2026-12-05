@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -130,7 +130,7 @@ test('manual packaging refuses to overwrite the historical canonical source', ()
   assert.match(result.stderr, /refusing to write inside docs\/public\/site|refusing to overwrite the historical/i)
 })
 
-test('manual packaging refuses output replacement and symbolic-link destination paths', async () => {
+test('manual packaging refuses output replacement and linked destination paths', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'shellx-cut-manual-destination-test-'))
   try {
     const existingOutput = join(scratch, 'existing', 'manual', 'cut')
@@ -143,7 +143,17 @@ test('manual packaging refuses output replacement and symbolic-link destination 
 
     const danglingManualRoot = join(scratch, 'dangling-parent', 'manual')
     await mkdir(dirname(danglingManualRoot), { recursive: true })
-    await symlink('missing-manual-root', danglingManualRoot)
+    // An ordinary Windows account can make a junction to a directory. Remove
+    // its target to retain the dangling-link case without requiring privileges.
+    const manualLinkTarget = join(scratch, 'manual-link-target')
+    if (process.platform === 'win32') await mkdir(manualLinkTarget)
+    await symlink(
+      process.platform === 'win32' ? manualLinkTarget : 'missing-manual-root',
+      danglingManualRoot,
+      process.platform === 'win32' ? 'junction' : undefined,
+    )
+    if (process.platform === 'win32') await rm(manualLinkTarget, { recursive: true })
+    assert.equal((await lstat(danglingManualRoot)).isSymbolicLink(), true)
     const buildRootsBeforeSymlinkDestination = await viteBuildTempRoots()
     const danglingParentResult = run(['--output', join(danglingManualRoot, 'cut')])
     assert.notEqual(danglingParentResult.status, 0)
@@ -152,7 +162,15 @@ test('manual packaging refuses output replacement and symbolic-link destination 
 
     const danglingOutput = join(scratch, 'dangling-output', 'manual', 'cut')
     await mkdir(dirname(danglingOutput), { recursive: true })
-    await symlink('missing-candidate-root', danglingOutput)
+    const outputLinkTarget = join(scratch, 'output-link-target')
+    if (process.platform === 'win32') await mkdir(outputLinkTarget)
+    await symlink(
+      process.platform === 'win32' ? outputLinkTarget : 'missing-candidate-root',
+      danglingOutput,
+      process.platform === 'win32' ? 'junction' : undefined,
+    )
+    if (process.platform === 'win32') await rm(outputLinkTarget, { recursive: true })
+    assert.equal((await lstat(danglingOutput)).isSymbolicLink(), true)
     const danglingOutputResult = run(['--output', danglingOutput])
     assert.notEqual(danglingOutputResult.status, 0)
     assert.match(danglingOutputResult.stderr, /output candidate directory must be absent, not a symbolic-link or dangling-link replacement/i)

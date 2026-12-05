@@ -20,17 +20,16 @@ import type { CameraRead } from './recordingSettingsProps'
 import { configLockConditions, recordLockOf } from './recordLock'
 import { StudioPreview } from './StudioPreview'
 import { RecordingVideoTimerControl } from './RecordingVideoTimerControl'
-import { Availability, AvailabilityGroup, availabilitySentence, explainIfUnavailable, useAvailability, useControl } from '../../lib/availability'
+import { AvailabilityGroup, availabilitySentence, explainIfUnavailable, useAvailability, useControl } from '../../lib/availability'
 import { Button, Segmented, Switch } from '../../ds/controls'
 import { Notice } from '../../ds/feedback'
 import { rehearseConditions, startConditions, startSentence, type StartFacts } from './recordingStartAnswer'
-import { RecordingPauseControl } from './RecordingPauseControl'
 import { RegionPickerOverlay } from './RegionPickerOverlay'
+import { RecordingRegionControl } from './RecordingRegionControl'
+import { useRecordRegionSource } from './useRecordRegionSource'
+import { LinuxRegionPicker } from './LinuxRegionPicker'
 import type { MonitorInfo, WindowInfo } from './RecordingSourceControl'
-import {
-  REGION_PICKER_UNAVAILABLE,
-  type RecordingSourceKind,
-} from './regionPickerModel'
+import type { RecordingSourceKind } from './regionPickerModel'
 import { MicInputControl } from './MicInputControl'
 import { SystemAudioProbeControl } from './SystemAudioProbeControl'
 import { RecordFrameRateControl } from './RecordFrameRateControl'
@@ -41,8 +40,10 @@ import { RecordingCountdownOverlay } from './RecordingCountdownOverlay'
 import { RecordingRehearsal } from './RecordingRehearsal'
 import { RecordingReadinessSummary } from './RecordingReadinessSummary'
 import { RecordingLiveControls } from './RecordingLiveControls'
+import { RecordingResumeQuestion } from './RecordingResumeQuestion'
+import { usePausedRecordingDraft } from './usePausedRecordingDraft'
+import { pausedSettingsRevision, recordingPausedRegionSource } from './recordingResumeSettings'
 import { useRecordedElapsed } from './useRecordedElapsed'
-import { recordingStandsStill } from './recordingPause'
 import { RecordingAudioMeters } from './RecordingAudioMeters'
 import { RecordingCaptureSafetyStatus } from './RecordingCaptureSafetyStatus'
 import { RecordingSourceSetup } from './RecordingSourceSetup'
@@ -98,7 +99,6 @@ import {
 } from './recordingScenes'
 import { useRecordingScenes } from './useRecordingScenes'
 import { useRecordingAudioMeters } from './useRecordingAudioMeters'
-import { useRecordingSourcePreview } from './useRecordingSourcePreview'
 import type { ScreenCheck } from './recordDoctorRead'
 import { recordDoctorRead } from './recordDoctorRead'
 import './record.css'
@@ -174,12 +174,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   const [monitors, setMonitors] = useState<MonitorInfo[]>([])
   const [monitorIdx, setMonitorIdx] = useState<number | null>(draftView?.monitorIdx ?? null)
   const [monitorTargetId, setMonitorTargetId] = useState<string | null>(draftView?.monitorTargetId ?? null)
-  // Source is intentionally first-level: choose Display or Window before its
-  // exact target. Region joins that choice only after the private native path
-  // receives compiled/native qualification for its one-use exact ticket.
+  // Region selections are transient; only the native picker can issue a ticket.
   const [sourceKind, setSourceKind] = useState<RecordingSourceKind>(draftView?.sourceKind ?? 'display')
-  const [regionPickerOpen, setRegionPickerOpen] = useState(false)
-  const regionPickerCapability = REGION_PICKER_UNAVAILABLE
   // Window picker: the doctor's enumerated app windows and the chosen opaque
   // native target id. A Window source with null has an explicit no-selection
   // state; it must never silently fall back to Display capture.
@@ -193,19 +189,11 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     && windowTargetId !== null
     && !windows.some((window) => window.id === windowTargetId)
 
-  // A region state can only arrive from a future capability-backed bridge. If
-  // a stale restored state somehow reaches this candidate, repair the visible
-  // source immediately; `start` still refuses it during this render.
   useEffect(() => {
-    if (sourceKind !== 'region' || regionPickerCapability.availability !== 'unavailable') return
-    setSourceKind('display')
-    setRegionPickerOpen(false)
-  }, [sourceKind, regionPickerCapability.availability])
-  useEffect(() => {
-    if (windowCaptureSupported !== false || sourceKind !== 'window') return
+    if (session.state.phase === 'recording' || windowCaptureSupported !== false || sourceKind !== 'window') return
     setSourceKind('display')
     setWindowTargetId(null)
-  }, [windowCaptureSupported, sourceKind])
+  }, [windowCaptureSupported, sourceKind, session.state.phase])
   // `capMs === null` = open-ended (the default). Otherwise it is the cap in ms.
   const [capMs, setCapMs] = useState<number | null>(draftView?.durationMs ?? null)
   const [fps, setFps] = useState(draftView?.fps ?? 30)
@@ -234,7 +222,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   useEffect(() => {
     const saved = savedPresetRef.current
     if (!saved || draftViewRef.current) return
-    setSourceKind(saved.source.kind === 'portal_display' ? 'display' : saved.source.kind)
+    setSourceKind(saved.source.kind === 'portal_display' ? 'display' : saved.source.kind === 'portal_region' ? 'region' : saved.source.kind)
     if (saved.source.kind === 'window') setWindowTargetId(saved.source.windowId)
     else if (saved.source.kind === 'display') setMonitorTargetId(saved.source.monitorId)
     setFps(saved.fps)
@@ -299,7 +287,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   const [stopRetryRequired, setStopRetryRequired] = useState(false)
   const delivery = useAppRecordingDelivery()
   const { format: exportFmt, setFormat: setExportFmt, exportNote,
-    exportRunning, exportCancelable, exportClip, cancelExport, rawCopy } = delivery
+    exportRunning, exportCancelable, exportBlocked, exportClip, cancelExport, rawCopy } = delivery
   // Seconds elapsed in the finalize/bake phase, so the wait is not opaque.
   const [finalizeSec, setFinalizeSec] = useState(0)
   const [phase, setPhase] = useState<Phase>('idle')
@@ -374,18 +362,108 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     else if (saved?.cameraId && !saved.raw) void selectScene('presenter-corner')
   }, [selectScene])
   const recordingPause = session.recordingPause
-  const sourcePreview = useRecordingSourcePreview({
-    sourceKind,
-    monitors: sourceKind === 'display' && monitorTargetId && !selectedMonitorCurrent ? [] : monitors,
-    monitorIdx,
-    windows,
-    windowTargetId,
-    recording: phase === 'recording',
-  })
+  const pausedSettings = phase === 'recording' && recordingPause.state === 'paused' ? recordingPause.settings : undefined
+  const [screenOffAtCut, setScreenOffAtCut] = useState(false)
+  const [pausedMicDevice, setPausedMicDevice] = useState<string>()
+  const [portalChoiceBusy, setPortalChoiceBusy] = useState(false)
+  const [portalChoiceKind, setPortalChoiceKind] = useState<'display' | 'window' | null>(null)
+  const portalChoicePending = useRef(false)
+  const pausedSettingsCurrent = useRef(Boolean(pausedSettings))
+  pausedSettingsCurrent.current = Boolean(pausedSettings)
   useEffect(() => {
-    session.setPreviewRelease(async () => { await sourcePreview.stop() })
-    return () => session.setPreviewRelease(null)
-  }, [session.setPreviewRelease, sourcePreview.stop])
+    if (recordingPause.state === 'recording' || !session.state.captureId) {
+      setPausedMicDevice(undefined)
+      setScreenOffAtCut(false)
+      setPortalChoiceKind(null)
+    }
+  }, [recordingPause.state, session.state.captureId])
+  const panelRef = useRef<HTMLElement>(null)
+  const chooseResumeSource = () => {
+    setScreenOffAtCut(false)
+    recordingPause.dismissQuestion()
+    requestAnimationFrame(() => {
+      const source = panelRef.current?.querySelector<HTMLElement>('[data-cut-rec-source-kind-button][aria-pressed="true"]')
+      source?.focus()
+    })
+  }
+  const { sourcePreview, nativeRegion, portalRegion, usesPortalRegion, region, regionSource } = useRecordRegionSource({
+    project, session, sourceKind,
+    monitors: sourceKind === 'display' && monitorTargetId && !selectedMonitorCurrent ? [] : monitors,
+    monitorIdx, windows, windowTargetId, recording: phase === 'recording',
+    pausedCaptureId: pausedSettings ? session.state.captureId : null,
+  })
+  const controlWithRegionHandoff = useCallback(async (request?: Parameters<typeof recordingPause.control>[0]) => {
+    if (portalChoicePending.current) return false
+    const portalSelection = request?.mode !== 'camera_only' && Boolean(pausedSettings)
+      && sourceKind === 'region' && usesPortalRegion && portalRegion.confirmed
+    if (!portalSelection) return recordingPause.control(request)
+    try {
+      sourcePreview.beginPortalRegionHandoff()
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Choose the recording area again.')
+      return false
+    }
+    const accepted = await recordingPause.control(request)
+    portalRegion.consume(accepted)
+    return accepted
+  }, [pausedSettings, sourceKind, usesPortalRegion, portalRegion, sourcePreview, recordingPause.control])
+  const { stage: stagePausedSettings, run: runPauseControl, adoptConfiguredSource } = usePausedRecordingDraft(
+    session.state.captureId, recordingPause.state, recordingPause.settings, controlWithRegionHandoff, setErr,
+  )
+  const choosePausedPortalSource = async (portalKind: 'display' | 'window') => {
+    const captureId = session.state.captureId
+    if (!captureId || !pausedSettings?.portalChoiceAvailable || portalChoicePending.current) return
+    portalChoicePending.current = true
+    setPortalChoiceBusy(true)
+    setErr(null)
+    try {
+      await sourcePreview.stop()
+      region.cancel()
+      const reply = await callVerb('screen_record.configure_paused', {
+        capture_id: captureId,
+        settings_revision: pausedSettings.revision,
+        settings: { source: { kind: 'portal', portal_kind: portalKind } },
+      })
+      if (captureRef.current !== captureId || !pausedSettingsCurrent.current) return
+      const revision = reply.ok ? pausedSettingsRevision(reply.result, captureId) : undefined
+      if (revision === undefined) {
+        setErr(recordingNotice(reply.error?.message ?? '', 'Could not choose a sharing source. The recording is still paused.'))
+        return
+      }
+      recordingPause.adoptSettingsRevision(captureId, revision)
+      adoptConfiguredSource(revision)
+      setPortalChoiceKind(portalKind)
+      setSourceKind(portalKind)
+      setWindowTargetId(null)
+    } catch (error) {
+      if (captureRef.current === captureId && pausedSettingsCurrent.current) {
+        setErr(recordingNotice(error instanceof Error ? error.message : '', 'Could not choose a sharing source. The recording is still paused.'))
+      }
+    } finally {
+      portalChoicePending.current = false
+      setPortalChoiceBusy(false)
+    }
+  }
+  const lastPausedRegionSelection = useRef<{ captureId: string; key: string } | null>(null)
+  useEffect(() => {
+    const captureId = session.state.captureId
+    if (!captureId || !pausedSettings || sourceKind !== 'region') {
+      lastPausedRegionSelection.current = null
+      return
+    }
+    const identity = project?.project_identity
+    const currentProject = identity ? {
+      schema: 'shellx-cut/project-identity/1' as const,
+      origin_path_sha256: identity.origin_path_sha256,
+      project_name: identity.project_name,
+    } : null
+    const source = recordingPausedRegionSource(regionSource, currentProject)
+    const key = source ? JSON.stringify(source) : ''
+    if (lastPausedRegionSelection.current?.captureId === captureId
+      && lastPausedRegionSelection.current.key === key) return
+    lastPausedRegionSelection.current = { captureId, key }
+    stagePausedSettings(source ? { source } : {}, !source)
+  }, [session.state.captureId, pausedSettings, sourceKind, regionSource, project, stagePausedSettings])
   const recordingAudioMeters = useRecordingAudioMeters(sceneCaptureId, phase === 'recording')
   const admittedSceneCaptureRef = useRef<string | null>(null)
   useEffect(() => {
@@ -489,9 +567,33 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     void emitStudioEvent({ source: 'background', kind: 'style', background })
   }, [emitStudioEvent, updateStudio])
 
+  const stagePausedCamera = useCallback((camera: StudioState['camera'], deviceId: string | null, separate: boolean) => {
+    if (!pausedSettings?.cameraChangeAllowed) return
+    if (!camera.enabled) {
+      stagePausedSettings({ camera: { enabled: false } })
+    } else if (deviceId) {
+      const { x, y, size, shape } = camera
+      stagePausedSettings({ camera: { enabled: true, device_id: deviceId, layout: { x, y, size, shape, presentation: pausedSettings.cameraPresentation ?? (separate ? 'separate' : 'baked') } } })
+    }
+  }, [pausedSettings, stagePausedSettings])
+
   const setStudioCameraEnabled = useCallback((enabled: boolean) => {
+    if (recordingPause.state === 'paused') {
+      if (!pausedSettings?.cameraChangeAllowed) return
+      const next = updateStudio((current) => ({ ...current, camera: { ...current.camera, enabled } }))
+      stagePausedCamera(next.camera, cameraDeviceId, cameraSeparate)
+      return
+    }
     void selectSceneRef.current?.(enabled ? 'presenter-corner' : 'screen')
-  }, [])
+  }, [recordingPause.state, pausedSettings, updateStudio, stagePausedCamera, cameraDeviceId, cameraSeparate])
+
+  const saveCameraTransform = useCallback((camera: StudioState['camera']) => {
+    if (recordingPause.state === 'paused') {
+      stagePausedCamera(camera, cameraDeviceId, cameraSeparate)
+      return
+    }
+    void emitStudioEvent({ source: 'camera', kind: 'transform', x: camera.x, y: camera.y, size: camera.size, shape: camera.shape })
+  }, [recordingPause.state, stagePausedCamera, cameraDeviceId, cameraSeparate, emitStudioEvent])
 
   const setStudioCameraPosition = useCallback((position: StudioCameraPosition) => {
     cameraLayoutCustomizedRef.current = true
@@ -499,12 +601,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       const placement = placementForPosition(position, current.camera.size)
       return { ...current, camera: { ...current.camera, ...placement, position } }
     })
-    const { camera } = next
-    void emitStudioEvent({
-      source: 'camera', kind: 'transform', x: camera.x, y: camera.y,
-      size: camera.size, shape: camera.shape,
-    })
-  }, [emitStudioEvent, updateStudio])
+    saveCameraTransform(next.camera)
+  }, [saveCameraTransform, updateStudio])
 
   const setStudioCameraShape = useCallback((shape: StudioCameraShape) => {
     cameraLayoutCustomizedRef.current = true
@@ -512,12 +610,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       ...current,
       camera: { ...current.camera, shape },
     }))
-    const { camera } = next
-    void emitStudioEvent({
-      source: 'camera', kind: 'transform', x: camera.x, y: camera.y,
-      size: camera.size, shape: camera.shape,
-    })
-  }, [emitStudioEvent, updateStudio])
+    saveCameraTransform(next.camera)
+  }, [saveCameraTransform, updateStudio])
 
   const setStudioCameraSize = useCallback((value: number) => {
     cameraLayoutCustomizedRef.current = true
@@ -526,18 +620,18 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       const placement = placementForPosition(current.camera.position, size)
       return { ...current, camera: { ...current.camera, ...placement, size } }
     })
-    const { camera } = next
-    void emitStudioEvent({
-      source: 'camera', kind: 'transform', x: camera.x, y: camera.y,
-      size: camera.size, shape: camera.shape,
-    })
-  }, [emitStudioEvent, updateStudio])
+    saveCameraTransform(next.camera)
+  }, [saveCameraTransform, updateStudio])
 
   const resetStudioCamera = useCallback(() => {
     cameraLayoutCustomizedRef.current = false
-    updateStudio((current) => resetCameraLayoutForRecordingScene(selectedSceneRef.current, current))
+    const next = updateStudio((current) => resetCameraLayoutForRecordingScene(selectedSceneRef.current, current))
+    if (recordingPause.state === 'paused') {
+      saveCameraTransform(next.camera)
+      return
+    }
     void emitStudioEvent({ source: 'camera', kind: 'reset' })
-  }, [emitStudioEvent, updateStudio])
+  }, [recordingPause.state, saveCameraTransform, emitStudioEvent, updateStudio])
 
   const addRecordingMarker = useCallback(() => {
     const captureId = captureRef.current
@@ -726,9 +820,11 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   // Start a capture. Open-ended by default (no duration_ms); a chosen cap is passed
   // as an upper bound AND drives a local countdown that auto-finalizes at the bound.
   const buildPreset = useCallback((): RecordingPreset | null => {
-    if (sourceKind === 'region' || (sourceKind === 'window' && !windowCaptureSupported)) return null
+    if (sourceKind === 'window' && !windowCaptureSupported) return null
     const portalDisplay = doctorAllowsPortalDisplay({ start_allowed: startAllowed, monitors, cards })
-    const source = sourceKind === 'window'
+    const source = sourceKind === 'region'
+      ? regionSource
+      : sourceKind === 'window'
       ? (windowTargetId ? { kind: 'window' as const, windowId: windowTargetId } : null)
       : selectedMonitorCurrent && monitorTargetId
         ? { kind: 'display' as const, monitorId: monitorTargetId }
@@ -737,27 +833,25 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     return normalizeRecordingPresetForStart({
       schema: 'shellx-cut/recording-preset/1', source, fps, durationMs: capMs,
       startCountdownSeconds: session.countdownSeconds,
-      audio, systemAudio, keys: !rawCapture && !recordingPause.enabled && keys,
+      audio, systemAudio, keys: !rawCapture && keys,
       raw: rawCapture,
       cameraSeparate,
-      ...(qualityRequest && !recordingPause.enabled ? { quality: qualityRequest } : {}),
-      ...(studio.camera.enabled && cameraDeviceId && !rawCapture && !recordingPause.enabled ? { cameraId: cameraDeviceId } : {}),
-      ...(sceneStartConfig && !recordingPause.enabled ? { scenes: sceneStartConfig } : {}),
-      ...(recordingPause.enabled ? { pause: { mode: 'enabled' as const } } : {}),
+      ...(qualityRequest ? { quality: qualityRequest } : {}),
+      ...(studio.camera.enabled && cameraDeviceId && !rawCapture ? { cameraId: cameraDeviceId } : {}),
+      ...(sceneStartConfig ? { scenes: sceneStartConfig } : {}),
       studio: {
         background: studio.background,
-        ...(studio.camera.enabled && cameraDeviceId && !rawCapture && !recordingPause.enabled
+        ...(studio.camera.enabled && cameraDeviceId && !rawCapture
           ? { camera: { x: studio.camera.x, y: studio.camera.y, size: studio.camera.size, shape: studio.camera.shape } }
           : {}),
       },
     })
-  }, [sourceKind, windowCaptureSupported, monitorIdx, monitors, cards, startAllowed, monitorTargetId, selectedMonitorCurrent, windowTargetId, fps, capMs, audio, systemAudio, keys, rawCapture, recordingPause.enabled, qualityRequest, studio, cameraDeviceId, cameraSeparate, sceneStartConfig, session.countdownSeconds])
+  }, [regionSource, sourceKind, windowCaptureSupported, monitorIdx, monitors, cards, startAllowed, monitorTargetId, selectedMonitorCurrent, windowTargetId, fps, capMs, audio, systemAudio, keys, rawCapture, qualityRequest, studio, cameraDeviceId, cameraSeparate, sceneStartConfig, session.countdownSeconds])
 
   // The facts that decide Start, read each render; the button, Rehearse and the F9 guard all use them.
-  const pauseSelectedDisplay = monitorIdx === null ? undefined : monitors.find((monitor) => monitor.index === monitorIdx)
   const sourceMissing = (sourceKind === 'window' && (!windowCaptureSupported || selectedWindowMissing || !windowTargetId))
     || (sourceKind === 'display' && !selectedMonitorCurrent && !doctorAllowsPortalDisplay({ start_allowed: startAllowed, monitors, cards }))
-    || sourceKind === 'region'
+    || (sourceKind === 'region' && (!region.confirmed || !region.selection))
   const startFacts: StartFacts = {
     starting: session.state.phase === 'countdown' || session.state.phase === 'starting',
     admissionUnknown: startAdmissionUnknown,
@@ -766,12 +860,12 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     checksRunning: startAllowed === null,
     permissionNeeded: startAllowed === false && screenCheck === 'permission_needed',
     notReady: startAllowed === false,
-    keysNeedAccess: !rawCapture && !recordingPause.enabled && keys && inputUnavailable !== null,
+    keysNeedAccess: !rawCapture && keys && inputUnavailable !== null,
     sourceMissing,
-    pauseNeedsDisplay: recordingPause.enabled && recordingPause.capability.supported
-      && (sourceKind !== 'display' || !pauseSelectedDisplay?.id),
+    regionNeedsArea: sourceKind === 'region' && (!region.confirmed || !region.selection),
+    pauseNeedsDisplay: false,
     cameraUnusable: cameraSelectionError(
-      cameraCapability, !recordingPause.enabled && studio.camera.enabled, cameraDeviceId, rawCapture,
+      cameraCapability, studio.camera.enabled, cameraDeviceId, rawCapture,
     ) !== null,
   }
   const startConditionList = startConditions(startFacts)
@@ -781,29 +875,25 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   const modeAutoAnswer = useControl('record-mode-auto')
   const modeRawAnswer = useControl('record-mode-raw')
   const keysAnswer = useControl('record-keys', {
-    'record.keys-pause': recordingPause.enabled,
+    'record.keys-pause': phase === 'recording' && recordingPause.state === 'paused',
     'record.keys-raw': rawCapture,
     'record.keys-no-access': inputUnavailable !== null && !keys,
   })
   // Conditions that no control can reach (the page repairs them) keep their plain sentence as a last guard.
   const residualStartError = (): string | null => {
     if (studio.camera.enabled && selectedScene.layout.kind !== 'presenter_pip') return 'Wait a moment for the camera scene, then try again.'
-    if (recordingPause.enabled) {
-      if (!recordingPause.capability.supported) return recordingNotice(recordingPause.capability.detail)
-      if (!Number.isInteger(fps)) return 'Choose a whole-number frame rate for Pause and resume.'
-    }
     return null
   }
   const preflightStartError = useCallback((): string | null => {
     return startSentence(startConditionList) ?? residualStartError()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(startConditionList), studio.camera.enabled, selectedScene.layout.kind, recordingPause.enabled, recordingPause.capability, fps])
+  }, [JSON.stringify(startConditionList), studio.camera.enabled, selectedScene.layout.kind])
   useLayoutEffect(() => {
     session.setDraft(preflightStartError() ? null : buildPreset(), {
       sourceKind, monitorIdx, monitorTargetId, windowTargetId, fps, customFps,
       durationMs: capMs, audio, systemAudio, keys, raw: rawCapture,
       cameraSeparate, cameraDeviceId, studio, cameraLayoutCustomized: cameraLayoutCustomizedRef.current,
-      sceneId: selectedScene?.id ?? null, pauseEnabled: recordingPause.enabled,
+      sceneId: selectedScene?.id ?? null, pauseEnabled: true,
       outputSize, qualityProfile: profile,
     })
   })
@@ -850,7 +940,12 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
 
   const busy = countdown.active || countdown.starting || phase === 'recording' || phase === 'finalizing'
   // The one lock the settings are under (wp16b reads it as `lock`; the sentences come from the shared rules).
-  const settingsLock = recordLockOf({ countdownActive: countdown.active, countdownStarting: countdown.starting, phase })
+  const lockFacts = { countdownActive: countdown.active, countdownStarting: countdown.starting, phase,
+    pauseState: recordingPause.state, pausedSettingsAvailable: Boolean(pausedSettings) }
+  const settingsLock = recordLockOf(lockFacts)
+  const pausedSetupLock = portalChoiceBusy ? 'recording' : recordLockOf(lockFacts, 'source')
+  const sourceLock = pausedSettings?.screenEnded || screenOffAtCut ? settingsLock : pausedSetupLock
+  const cameraLock = pausedSettings && !pausedSettings.cameraChangeAllowed ? settingsLock : pausedSetupLock
   const cameraRead: CameraRead = doctorReadError ? 'failed' : ready === null ? 'checking' : 'read'
   const sceneControlsDisabled = countdown.active || countdown.starting || phase === 'finalizing'
   useEffect(() => {
@@ -949,8 +1044,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
         status={sceneTimerStatus}
         recording={phase === 'recording'}
         lock={settingsLock}
-        pauseOn={recordingPause.enabled}
-        onTurnOffPause={() => recordingPause.setPauseEnabled(false)}
+        pauseOn={false}
         liveSupported={sceneCapability.supported}
         onTimerChange={selectSceneTimer}
         onTimerControl={(action) => { void controlSceneTimer(action) }}
@@ -967,28 +1061,6 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
     <AvailabilityGroup id="record-timing" conditions={configLockConditions(settingsLock)} blocked="grey" linePlace="end">
       <RecordingCaptureLengthControl capMs={capMs} availability={captureLengthAnswer} onChange={setCapMs} />
       <RecordingCountdownControl value={countdown.seconds} lock={settingsLock} onValueChange={countdown.setSeconds} />
-      <Availability rule="record.pause">
-      <div className="rec__field rec__field--pause">
-        <span className="rec__label">Pause capture</span>
-        <RecordingPauseControl
-          capability={recordingPause.capability}
-          enabled={recordingPause.enabled}
-          state={recordingPause.state}
-          message={recordingPause.message}
-          lock={settingsLock}
-          onEnabled={(enabled) => {
-            recordingPause.setPauseEnabled(enabled)
-            if (!enabled) return
-            setSourceKind('display')
-            setWindowTargetId(null)
-            setRegionPickerOpen(false)
-            setKeys(false)
-            updateStudio((current) => ({ ...current, camera: { ...current.camera, enabled: false } }))
-          }}
-          onControl={() => { void recordingPause.control() }}
-        />
-      </div>
-      </Availability>
     </AvailabilityGroup>
   )
   const videoQualityControl = (
@@ -1002,22 +1074,36 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
         <RecordingQualityControl
           capability={qualityCapability} outputSize={outputSize} profile={profile}
           resolution={qualityResolution} cadence={captureCadence} lock={settingsLock}
-          unavailableReason={recordingPause.enabled ? 'Quality is unavailable while Pause & resume is enabled.' : null}
           onOutputSizeChange={setOutputSize} onProfileChange={setProfile}
         />
       ) : <Notice tone="neutral" live="off" className="rec__source-note">Video quality choices are unavailable on this machine.</Notice>}
     </AvailabilityGroup>
   )
   const hasCaptureResult = Boolean(delivery.ownsResult && session.state.rawPath) || session.state.phase === 'recovery'
-  const recordingLayoutLabel = `${sourceKind === 'window' ? 'Window' : 'Screen'}${studio.camera.enabled && !rawCapture ? ' + camera' : ''}`
-  const recordedDurationMs = probedRecordingDurationMs(session.state.cadence)
+  const screenSourceLabel = sourceKind === 'window' ? 'Window' : sourceKind === 'region' ? 'Region' : 'Screen'
+  const setupLayoutLabel = `${screenSourceLabel}${studio.camera.enabled && !rawCapture ? ' + camera' : ''}`
+  const liveStreams = recordingPause.videoStreams
+  const cameraOnly = liveStreams === 'camera'
+  const microphoneState = recordingAudioMeters.meters?.microphone.state
+  const microphoneRecording = microphoneState === 'live' || microphoneState === 'awaiting_samples' || microphoneState === 'stale'
+  const recordingLayoutLabel = phase !== 'recording' ? setupLayoutLabel
+    : cameraOnly ? 'Camera only'
+      : liveStreams === 'screen_and_camera' ? `${screenSourceLabel} + camera`
+        : liveStreams === 'screen' ? screenSourceLabel : 'Recording source'
+  const editExtent = session.state.editExtent
+  const recordedDurationMs = editExtent ? editExtent.durationMs : probedRecordingDurationMs(session.state.cadence)
   const resultDuration = recordedDurationMs === null ? null : fmtElapsed(Math.round(recordedDurationMs / 1000))
+  const screenDuration = editExtent?.screenMs == null ? null : fmtElapsed(Math.round(editExtent.screenMs / 1000))
   return (
     <section
+      ref={panelRef}
       className="rec"
       data-cut-panel="record"
+      data-cut-rec-region-available={region.capability.available ? 'true' : 'false'}
+      data-cut-rec-region-recording={sourceKind === 'region' && phase === 'recording' ? 'true' : undefined}
       data-cut-record-mode={rawCapture ? 'quick' : 'studio'}
       data-cut-record-phase={displayPhase}
+      data-cut-rec-settings-unlocked={pausedSettings ? 'true' : undefined}
       data-cut-rec-result-view={hasCaptureResult ? 'true' : 'false'}
       data-cut-rec-start-admission={startAdmissionUnknown ? 'unknown' : 'none'}
       data-cut-record-hotkey-scope={recordHotkeyCapability?.scope ?? 'unknown'}
@@ -1048,6 +1134,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                 raw={session.state.raw}
                 message={session.state.message}
                 duration={resultDuration}
+                shorterScreenDuration={screenDuration !== resultDuration ? screenDuration : null}
                 rawSaved={Boolean(session.state.rawPath)}
                 polishedClipSaved={Boolean(session.state.clipId)}
                 hasMic={session.state.rawHasMic}
@@ -1061,6 +1148,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                 exportFormat={exportFmt}
                 exportRunning={exportRunning}
                 exportCancelable={exportCancelable}
+                exportBlocked={exportBlocked}
                 rawCopyRunning={rawCopy.running}
                 rawCopyCancelable={rawCopy.cancelable}
                 exportNote={exportNote}
@@ -1084,7 +1172,11 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               studio={studio}
               phase={displayPhase}
               activeCaptureId={phase === 'recording' ? session.state.captureId : null}
-              paused={recordingStandsStill(recordingPause.state)}
+              pauseState={recordingPause.state}
+              cameraOnly={cameraOnly}
+              microphoneRecording={microphoneRecording}
+              regionSize={sourceKind === 'region' ? region.selection?.rect ?? region.activeArea?.rect ?? null : null}
+              portalCrop={usesPortalRegion ? portalRegion.croppedPreview : null}
               elapsed={studioElapsed}
               sceneName={recordingLayoutLabel}
               sceneState={sceneStatus.state}
@@ -1095,8 +1187,8 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               actions={{
                 cameraCapability,
                 rawCapture,
-                lock: settingsLock,
-                pauseOn: recordingPause.enabled,
+                lock: cameraLock,
+                pauseOn: false,
                 onCameraEnabled: setStudioCameraEnabled,
                 onCameraPosition: setStudioCameraPosition,
                 onCameraShape: setStudioCameraShape,
@@ -1132,9 +1224,18 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               </>
             )}
             </div>
+            {pausedSettings && !pausedSettings.cameraChangeAllowed && (
+              <Notice tone="neutral" live="off" data-cut-rec-camera-paused-unavailable>
+                Only a camera that is still part of this take can change. Start another recording to add a camera.
+              </Notice>
+            )}
             <StudioControls
-              cameraSeparate={cameraSeparate}
-              onCameraSeparate={setCameraSeparate}
+              cameraSeparate={pausedSettings?.cameraPresentation ? pausedSettings.cameraPresentation === 'separate' : cameraSeparate}
+              cameraPresentationFixed={pausedSettings?.screenEnded}
+              onCameraSeparate={(separate) => {
+                setCameraSeparate(separate)
+                stagePausedCamera(studio.camera, cameraDeviceId, separate)
+              }}
               videoTimerControl={videoTimerControl}
               captureTimingControl={captureTimingControl}
               videoQualityControl={videoQualityControl}
@@ -1145,16 +1246,19 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               configurationDisabled={busy}
               liveAdjustDisabled={sceneControlsDisabled}
               lock={settingsLock}
+              cameraLock={cameraLock}
               cameraRead={cameraRead}
-              pauseOn={recordingPause.enabled}
+              pauseOn={false}
               onRefreshSources={() => { void refreshCaptureSetup() }}
-              onTurnOffPause={() => recordingPause.setPauseEnabled(false)}
               onChoosePolished={() => setRawCapture(false)}
               onStopRecording={stop}
               onCancelCountdown={countdown.cancel}
               rawCapture={rawCapture}
               onCameraEnabled={setStudioCameraEnabled}
-              onCameraDevice={setCameraDeviceId}
+              onCameraDevice={(deviceId) => {
+                setCameraDeviceId(deviceId)
+                stagePausedCamera(studio.camera, deviceId, cameraSeparate)
+              }}
               onCameraPosition={setStudioCameraPosition}
               onCameraShape={setStudioCameraShape}
               onCameraSize={setStudioCameraSize}
@@ -1176,27 +1280,80 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
               </span>
             </div>
             <div className="rec__settings-primary">
-              <AvailabilityGroup id="record-setup" conditions={configLockConditions(settingsLock)} blocked="grey" linePlace="end">
+              <AvailabilityGroup id="record-setup" conditions={configLockConditions(pausedSetupLock)} blocked="grey" linePlace="end">
+              {pausedSettings?.cameraOnlyAvailable && (
+                <Switch
+                  label="Record screen after resume"
+                  data-cut-action="record-paused-screen"
+                  checked={!screenOffAtCut}
+                  availability={portalChoiceBusy
+                    ? { state: 'not-now', rule: 'operation.running', reason: 'Finish the system sharing choice first.' }
+                    : { state: 'ready' }}
+                  onChange={(event) => setScreenOffAtCut(!event.target.checked)}
+                />
+              )}
               <RecordingSourceSetup
-                selection={{ sourceKind, monitors, monitorIdx, windows, windowTargetId, selectedWindowMissing }}
-                lock={settingsLock}
-                pauseEnabled={recordingPause.enabled}
+                selection={{ sourceKind, monitors, monitorIdx, windows, windowTargetId, selectedWindowMissing, portalChoiceKind }}
+                lock={sourceLock}
+                pauseEnabled={false}
                 onRefreshStatus={() => { void probe() }}
-                windowCaptureSupported={windowCaptureSupported === true}
-                regionCapability={regionPickerCapability}
-                onRefresh={refreshCaptureSetup}
-                onSourceKindChange={(next) => { setSourceKind(next); setRegionPickerOpen(next === 'region' && regionPickerCapability.availability === 'available') }}
-                onMonitorChange={(index) => { setMonitorIdx(index); setMonitorTargetId(monitors.find((monitor) => monitor.index === index)?.id ?? null) }}
-                onWindowChange={setWindowTargetId}
+                windowCaptureSupported={windowCaptureSupported === true || portalChoiceKind === 'window'}
+                regionCapability={region.capability}
+                onRefresh={pausedSettings ? () => probe() : refreshCaptureSetup}
+                onSourceKindChange={(next) => {
+                  setPortalChoiceKind(null)
+                  session.clearTransientRegionDraft()
+                  setSourceKind(next)
+                  if (next === 'window' && windowTargetId) stagePausedSettings({ source: { kind: 'window', window: windowTargetId } }, false)
+                  else if (next === 'display' && monitorTargetId) stagePausedSettings({ source: { kind: 'display', monitor_id: monitorTargetId } }, false)
+                  else stagePausedSettings({}, true)
+                }}
+                onMonitorChange={(index) => {
+                  setPortalChoiceKind(null)
+                  setMonitorIdx(index)
+                  const id = monitors.find((monitor) => monitor.index === index)?.id ?? null
+                  setMonitorTargetId(id)
+                  stagePausedSettings(id ? { source: { kind: 'display', monitor_id: id } } : {}, !id)
+                }}
+                onWindowChange={(id) => {
+                  setPortalChoiceKind(null)
+                  setWindowTargetId(id)
+                  stagePausedSettings(id ? { source: { kind: 'window', window: id } } : {}, !id)
+                }}
               />
+              {pausedSettings?.portalChoiceAvailable && !pausedSettings.screenEnded && !screenOffAtCut && (
+                <div className="rec__source-portal-actions" data-cut-rec-paused-portal-choices>
+                  <Button size="sm" variant="secondary" busy={portalChoiceBusy}
+                    availability={portalChoiceBusy ? { state: 'not-now', rule: 'operation.running', reason: 'Finish the system sharing choice first.' } : { state: 'ready' }}
+                    data-cut-action="record-paused-portal-display" onClick={() => { void choosePausedPortalSource('display') }}>
+                    Choose shared display
+                  </Button>
+                  <Button size="sm" variant="secondary" busy={portalChoiceBusy}
+                    availability={portalChoiceBusy ? { state: 'not-now', rule: 'operation.running', reason: 'Finish the system sharing choice first.' } : { state: 'ready' }}
+                    data-cut-action="record-paused-portal-window" onClick={() => { void choosePausedPortalSource('window') }}>
+                    Choose shared window
+                  </Button>
+                </div>
+              )}
+              {sourceKind === 'region' && <RecordingRegionControl region={region} lock={sourceLock} paused={Boolean(pausedSettings)} />}
               <MicInputControl
                 refreshSequence={microphoneRefreshSequence}
                 audio={audio}
-                lock={settingsLock}
+                lock={pausedSetupLock}
+                pausedChoice={pausedSettings ? {
+                  value: pausedMicDevice,
+                  onChange: (device) => {
+                    setPausedMicDevice(device)
+                    stagePausedSettings({ microphone: { enabled: audio, device } })
+                  },
+                } : undefined}
                 otherTestRunning={audioProbeRunning}
                 onStopRecording={stop}
                 idle={phase === 'idle'}
-                onAudioChange={setAudio}
+                onAudioChange={(enabled) => {
+                  setAudio(enabled)
+                  stagePausedSettings({ microphone: { enabled, ...(pausedMicDevice ? { device: pausedMicDevice } : {}) } })
+                }}
                 onTestingChange={setMicTestRunning}
               />
               <div data-cut-rec-system-audio-toggle>
@@ -1208,10 +1365,15 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                   tooltip="Capture the desktop/app sound (e.g. a game) onto its OWN audio track, separate from the mic"
                   checked={systemAudio}
                   availability={systemAudioAnswer}
-                  onChange={(e) => setSystemAudio(e.target.checked)}
+                  onChange={(e) => {
+                    setSystemAudio(e.target.checked)
+                    stagePausedSettings({ system_audio: e.target.checked })
+                  }}
                 />
               </div>
               <SystemAudioProbeControl lock={settingsLock} otherTestRunning={micTestRunning} onRunningChange={setAudioProbeRunning} hostOs={hostOs} />
+              </AvailabilityGroup>
+              <AvailabilityGroup id="record-mode-setup" conditions={configLockConditions(settingsLock)} blocked="grey" linePlace="end">
               {/* MODE: polished clip in Edit (record, then a polished clip on the timeline) vs a raw MP4
                   (the recording exactly as captured, no auto-edit, no polish). The same source, length,
                   frame rate, microphone and system-audio options apply to BOTH modes. */}
@@ -1248,9 +1410,9 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                     data-cut-rec-keys-toggle-input
                     label="Show keystrokes"
                     tooltip="Keystrokes can reveal passwords — off by default"
-                    checked={recordingPause.enabled || rawCapture ? false : keys}
+                    checked={rawCapture ? false : keys}
                     availability={keysAnswer}
-                    onNext={recordingPause.enabled ? () => recordingPause.setPauseEnabled(false) : rawCapture ? () => setRawCapture(false) : undefined}
+                    onNext={rawCapture ? () => setRawCapture(false) : undefined}
                     onChange={(event) => setKeys(event.target.checked)}
                   />
                 </div>
@@ -1291,13 +1453,19 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
                   pauseEnabled={recordingPause.activeEnabled}
                   pauseState={recordingPause.state}
                   pauseMessage={recordingPause.message}
+                  pauseAvailability={portalChoiceBusy ? { state: 'not-now', rule: 'operation.running', reason: 'Finish the system sharing choice first.' } : undefined}
                   markerPending={markerPending}
                   markerConfirmation={markerConfirmation}
                   stopRetry={stopRetryRequired}
                   onMarker={addRecordingMarker}
-                  onPauseControl={() => { void recordingPause.control() }}
+                  onPauseControl={() => runPauseControl(screenOffAtCut ? 'camera_only' : undefined)}
                   onStop={stop}
                 />
+                {recordingAudioMeters.cameraNotice && (
+                  <Notice tone="warning" className="rec__hint" data-cut-rec-camera-notice>
+                    {recordingAudioMeters.cameraNotice}
+                  </Notice>
+                )}
               </>
             ) : phase === 'finalizing' ? (
               <div className="rec__hud rec__hud--finalize" data-cut-rec-finalizing data-cut-rec-finalize-sec={finalizeSec}>
@@ -1343,17 +1511,22 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
           </div>
         </>
       )}
-      {regionPickerOpen && regionPickerCapability.availability === 'available' && (
-        <RegionPickerOverlay
-          capability={regionPickerCapability}
-          onCancel={() => setRegionPickerOpen(false)}
-          onConfirm={() => {
-            // Fail closed: this source slice has no desktop/server bridge that
-            // can turn a rendered rectangle into the native one-use ticket.
-            setRegionPickerOpen(false)
-            setSourceKind('display')
-            setErr('Recording a selected area is unavailable in this version. Choose a screen or window instead.')
-          }}
+      {usesPortalRegion && portalRegion.reviewOpen && <LinuxRegionPicker
+        frame={portalRegion.frame} currentGeometryId={portalRegion.currentGeometryId} currentGeneration={portalRegion.currentGeneration}
+        onConfirm={portalRegion.confirm} onCancel={portalRegion.cancel} />}
+      {!usesPortalRegion && nativeRegion.reviewOpen && nativeRegion.selection && (
+        <RegionPickerOverlay key={nativeRegion.selection.selectionId} selection={nativeRegion.selection}
+          preview={sourcePreview.presentation} previewError={sourcePreview.statusError}
+          busy={region.busy} expiresIn={region.expiresIn} onCancel={region.cancel}
+          onConfirm={nativeRegion.confirm} onAdjust={nativeRegion.adjust} />
+      )}
+      {phase === 'recording' && recordingPause.state === 'paused' && recordingPause.question && (
+        <RecordingResumeQuestion
+          question={recordingPause.question}
+          onChooseSource={chooseResumeSource}
+          onCameraOnly={() => runPauseControl('camera_only')}
+          onStop={() => { recordingPause.dismissQuestion(); stop() }}
+          onDismiss={recordingPause.dismissQuestion}
         />
       )}
       {countdown.active && (

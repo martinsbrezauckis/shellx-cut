@@ -18,6 +18,7 @@ import {
   recordingSourcePreviewLeaseMatches,
 } from '../src/panels/Record/recordingSourcePreviewLease'
 import type {
+  ScreenRecordLiveFrameResult,
   ScreenRecordSourcePreviewFrame,
   ScreenRecordSourcePreviewStatus,
 } from '../src/lib/clientResults'
@@ -229,9 +230,37 @@ assert.match(studio, /data-cut-rec-native-preview-frame/, 'the native image has 
 assert.match(studio, /rec-studio-preview__camera/, 'camera composition remains over the source image')
 const studioProps = {
   studio: defaultStudioState(), phase: 'idle' as const, elapsed: '0:00', sceneName: 'Screen only',
-  sceneState: 'ready', onSourcePreviewStart: () => {},
+  sceneState: 'ready', pauseState: 'idle' as const, cameraOnly: false, microphoneRecording: false,
+  onSourcePreviewStart: () => {},
 }
-const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, entries: [] }, server: { middlewareMode: true }, appType: 'custom' })
+const liveFrameFixture = 'virtual:record-source-preview-live-frame'
+const vite = await createServer({
+  configFile: false,
+  optimizeDeps: { noDiscovery: true, entries: [] },
+  server: { middlewareMode: true },
+  appType: 'custom',
+  plugins: [{
+    name: 'record-source-preview-live-frame',
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if (id === liveFrameFixture || (id === './useRecordingLiveFrame' && importer?.endsWith('/StudioPreview.tsx'))) {
+        return '\0' + liveFrameFixture
+      }
+    },
+    load(id) {
+      if (id !== '\0' + liveFrameFixture) return
+      return `
+        import { awaitingRecordingLiveFrame, recordingLiveFramePresentation } from '/src/panels/Record/recordingLiveFramePresentation.ts'
+        let frameReply = null
+        export function setLiveFrame(reply) { frameReply = reply }
+        export function useRecordingLiveFrame(captureId) {
+          if (!captureId) return null
+          return frameReply ? recordingLiveFramePresentation(captureId, frameReply) : awaitingRecordingLiveFrame(captureId)
+        }
+      `
+    },
+  }],
+})
 const { StudioPreview } = await vite.ssrLoadModule('/src/panels/Record/StudioPreview.tsx') as typeof import('../src/panels/Record/StudioPreview')
 const { RecordingSourcePreview } = await vite.ssrLoadModule('/src/panels/Record/RecordingSourcePreview.tsx') as typeof import('../src/panels/Record/RecordingSourcePreview')
 const idlePreview = { available: true, state: 'idle' as const, detail: 'Choose one current source to begin preview.', frameUrl: null }
@@ -244,6 +273,41 @@ assert.equal((idleHtml.match(/data-cut-action="record-source-preview"/g) ?? []).
 assert.match(idleHtml, />(?:<[^>]*>)*Preview source<\/(?:span|button)>/, 'the preview action uses the approved label')
 assert.doesNotMatch(renderStudio({ ...idlePreview, state: 'ready', frameUrl: 'data:image/bmp;base64,Qk0B' }), /data-cut-action="record-source-preview"/, 'real native pixels replace the idle action')
 assert.doesNotMatch(renderStudio({ ...idlePreview, state: 'paused' }), /data-cut-action="record-source-preview"/, 'paused preview retains its Resume route without an extra start action')
+const renderLiveStudio = (cameraOnly: boolean, pauseState: 'recording' | 'paused') => renderToStaticMarkup(createElement(StudioPreview, {
+  ...studioProps, phase: 'recording', pauseState, activeCaptureId: 'live-take', sourcePreview: idlePreview,
+  cameraOnly, microphoneRecording: true, sceneName: cameraOnly ? 'Camera only' : 'Screen + camera',
+}))
+const cameraOnlyHtml = renderLiveStudio(true, 'recording')
+assert.match(cameraOnlyHtml, /<span>Recording source · camera only<\/span><small>The screen part has ended<\/small>/)
+assert.match(cameraOnlyHtml, /<strong>Camera only<\/strong><span>The camera and microphone are still recording\.<\/span>/)
+assert.match(cameraOnlyHtml, /data-cut-rec-native-preview-state="connecting"/)
+const pausedCameraHtml = renderLiveStudio(true, 'paused')
+assert.match(pausedCameraHtml, /<span>Recording source · paused<\/span><small>Nothing is recorded until you resume<\/small>/)
+assert.match(pausedCameraHtml, /<strong>Recording paused<\/strong><span>Resume to continue recording\.<\/span>/)
+const screenAndCameraHtml = renderLiveStudio(false, 'recording')
+assert.match(screenAndCameraHtml, /<span>Recording source · live<\/span><small>Live source pixels from this capture<\/small>/)
+assert.match(screenAndCameraHtml, /<strong>Waiting for recording preview<\/strong><span>Waiting for frames from this recording\.<\/span>/)
+const { setLiveFrame } = await vite.ssrLoadModule(liveFrameFixture) as {
+  setLiveFrame: (reply: ScreenRecordLiveFrameResult) => void
+}
+// A 1 × 1 BMP stands in for the last screen picture still offered by the recorder.
+const screenBmp = Buffer.from('424d3a0000000000000036000000280000000100000001000000010018000000000004000000130b0000130b00000000000000000000ff000000', 'hex')
+setLiveFrame({
+  capture_id: 'live-take', state: 'ready', reason: null, generation: 7,
+  frame_age_ms: 20, last_sample_cost_ms: 3, max_sample_cost_ms: 30,
+  recursion: 'none', controller_exclusion: 'not_applicable',
+  frame: { mime: 'image/bmp', bytes: screenBmp.length, generation: 7, captured_at_ms: 42, base64: screenBmp.toString('base64') },
+})
+const cameraOnlyWithReadyFrame = renderLiveStudio(true, 'recording')
+assert.doesNotMatch(cameraOnlyWithReadyFrame, /<img[^>]*data-cut-rec-native-preview-frame/, 'camera-only hides the ended screen picture')
+assert.match(cameraOnlyWithReadyFrame, /data-cut-rec-native-preview-state="ready" data-cut-rec-native-preview-kind="unavailable"/)
+assert.match(cameraOnlyWithReadyFrame, /<span>Recording source · camera only<\/span><small>The screen part has ended<\/small>/)
+assert.match(cameraOnlyWithReadyFrame, /<strong>Camera only<\/strong><span>The camera and microphone are still recording\.<\/span>/)
+const screenAndCameraWithReadyFrame = renderLiveStudio(false, 'recording')
+assert.match(screenAndCameraWithReadyFrame, /data-cut-rec-native-preview-state="ready" data-cut-rec-native-preview-kind="recording"/)
+assert.match(screenAndCameraWithReadyFrame, /<img[^>]*data-cut-rec-native-preview-frame/)
+assert.ok(screenAndCameraWithReadyFrame.includes(`src="data:image/bmp;base64,${screenBmp.toString('base64')}"`))
+assert.match(screenAndCameraWithReadyFrame, /<span class="rec-studio-preview__screen-label">Recording source · live<\/span>/)
 const lifecycleHtml = renderToStaticMarkup(createElement(RecordingSourcePreview, {
   preview: idlePreview, status: { ...ready, state: 'paused', has_frame: false }, target: null,
   statusError: null, onPause: () => {}, onResume: () => {}, onHide: () => {}, onStop: () => {},
@@ -255,7 +319,8 @@ assert.doesNotMatch(lifecycleHtml, /data-cut-action="record-source-preview"/)
 await vite.close()
 assert.doesNotMatch(sourceControl, /navigator\.(platform|userAgent)/,
   'Screen & sound does not infer a preview backend from the browser platform')
-assert.match(record, /useRecordingSourcePreview\(/, 'Record mounts the bounded native preview owner')
+assert.match(record, /useRecordRegionSource\(/, 'Record mounts the bounded source and region owner')
+assert.match(readFileSync(fileURLToPath(new URL('../src/panels/Record/useRecordRegionSource.ts', import.meta.url)), 'utf8'), /useRecordingSourcePreview\(/, 'the source and region owner mounts one ordinary native preview owner')
 assert.match(record, /<RecordingSourceSetup/, 'Record mounts the single source setup field')
 assert.match(sourceSetup, /<RecordingSourceControl/, 'Screen & sound keeps the only source selector')
 assert.doesNotMatch(sourceSetup, /<RecordingSourcePreview/, 'preview actions are not duplicated in Screen & sound')

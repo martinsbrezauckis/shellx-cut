@@ -1,11 +1,13 @@
 //! Bounded, cancellable Screen Record ffmpeg process ownership.
 
+mod pipe_reader;
 mod process_tree;
 
-use std::io::{self, Read};
+use std::io;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -14,12 +16,17 @@ use record_core::{error_codes, RecordError, Result};
 
 use super::ff_err;
 
+#[cfg(all(test, unix))]
+use pipe_reader::OUTPUT_CAP_BYTES;
+#[cfg(test)]
+use pipe_reader::STDERR_TAIL_BYTES;
+pub(super) use pipe_reader::{read_capped, read_stderr_tail, Reader};
+
 const PROCESS_POLL: Duration = Duration::from_millis(20);
 const STOP_GRACE: Duration = Duration::from_millis(250);
 // Match cut-media: a reaped tree leaves only worker scheduling/EOF, not a
 // process to stop. Allow scheduler delay, but bound an externally held pipe.
 const PIPE_CLOSE_GRACE: Duration = Duration::from_secs(5);
-pub(super) const OUTPUT_CAP_BYTES: usize = 512 * 1024;
 
 /// One deadline shared by every child in a recording export, plus its job's
 /// cooperative cancellation probe.
@@ -281,34 +288,6 @@ fn spawn_watcher(
             thread::sleep(PROCESS_POLL);
         }
     })
-}
-
-pub(super) struct Reader {
-    done: Receiver<io::Result<Vec<u8>>>,
-    handle: Option<JoinHandle<()>>,
-}
-
-pub(super) fn read_capped<R: Read + Send + 'static>(mut input: R) -> Reader {
-    let (tx, done) = mpsc::sync_channel(1);
-    let handle = thread::spawn(move || {
-        let mut kept = Vec::with_capacity(OUTPUT_CAP_BYTES);
-        let mut buffer = [0_u8; 8192];
-        let result = loop {
-            match input.read(&mut buffer) {
-                Ok(0) => break Ok(kept),
-                Ok(count) => {
-                    let room = OUTPUT_CAP_BYTES.saturating_sub(kept.len());
-                    kept.extend_from_slice(&buffer[..count.min(room)]);
-                }
-                Err(error) => break Err(error),
-            }
-        };
-        let _ = tx.send(result);
-    });
-    Reader {
-        done,
-        handle: Some(handle),
-    }
 }
 
 pub(super) fn finish_reader(

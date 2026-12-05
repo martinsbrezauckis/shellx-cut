@@ -40,7 +40,7 @@ import {
   // ── ui chrome / nav ──
   Plus, Minus, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   ChevronsLeft, ChevronsRight, MoreHorizontal, MoreVertical, Settings,
-  GripVertical, Eye, Lock, Link2, Copy, Trash2, Pencil, Undo2, Redo2,
+  GripVertical, Eye, Lock, Pin, PinOff, Link2, Copy, Trash2, Pencil, Undo2, Redo2,
   LayoutGrid, List, Grid3x3, PanelRight, PanelLeft, Cpu, Zap, Maximize,
   ClipboardPaste, Paperclip, Sun, Moon,
 } from "lucide-react";
@@ -92,7 +92,7 @@ export const REGISTRY = {
   chevronLeft: ChevronLeft, chevronRight: ChevronRight, chevronDown: ChevronDown,
   chevronUp: ChevronUp, collapseLeft: ChevronsLeft, collapseRight: ChevronsRight,
   moreH: MoreHorizontal, moreV: MoreVertical, settings: Settings, drag: GripVertical,
-  eye: Eye, lock: Lock, link: Link2, copy: Copy, trash: Trash2, edit: Pencil,
+  eye: Eye, lock: Lock, pin: Pin, pinOff: PinOff, link: Link2, copy: Copy, trash: Trash2, edit: Pencil,
   // clipboard intents: `cut` reuses the scissors glyph (intent = remove-to-
   // clipboard), `paste` is the clipboard-paste glyph. `copy` above doubles as
   // the copy intent.

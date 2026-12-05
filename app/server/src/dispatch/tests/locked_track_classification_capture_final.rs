@@ -449,6 +449,7 @@ async fn legacy_camera_project() -> (tempfile::TempDir, AppState, String) {
             .apply_atomic_media_insert_plan(
                 &"1".repeat(64),
                 vec![cut_core::Asset {
+            full_file_digest: None,
                     path: baked.to_string_lossy().into_owned(),
                     hash: baked_hash,
                     probe: Some(json!({"kind":"video","duration_ms":duration_ms,"width":1920,"height":1080})),
@@ -482,6 +483,7 @@ async fn legacy_camera_project() -> (tempfile::TempDir, AppState, String) {
             .apply_atomic_media_insert_plan(
                 &"2".repeat(64),
                 vec![cut_core::Asset {
+                    full_file_digest: None,
                     path: camera.to_string_lossy().into_owned(),
                     hash: cut_core::hash_file(&camera).unwrap(),
                     probe: Some(

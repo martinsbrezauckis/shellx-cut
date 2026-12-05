@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn stop_diagnostic_never_returns_project_log_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("record.log"),
+        b"/private/MARKER_RECORD_ROOT MARKER_RECORD_DETAIL",
+    )
+    .unwrap();
+    let observed = diagnostic(dir.path());
+    assert!(!observed.contains("MARKER_RECORD_ROOT"));
+    assert!(!observed.contains("MARKER_RECORD_DETAIL"));
+}
+
+#[test]
 fn stop_diagnostic_reads_bounded_unicode_tail_and_preserves_last_600_characters() {
     let dir = tempfile::tempdir().unwrap();
     let text = format!(
@@ -11,9 +24,9 @@ fn stop_diagnostic_reads_bounded_unicode_tail_and_preserves_last_600_characters(
     std::fs::write(dir.path().join("record.log"), text.as_bytes()).unwrap();
     assert_eq!(tail(dir.path()).unwrap(), "é界".repeat(300));
     std::fs::write(dir.path().join("record.log"), b" \n").unwrap();
-    assert!(diagnostic(dir.path()).contains("is empty"));
+    assert!(diagnostic(dir.path()).contains("not finished"));
     std::fs::write(dir.path().join("record.log"), b"actual terminal error\n").unwrap();
-    assert!(diagnostic(dir.path()).ends_with("actual terminal error"));
+    assert!(!diagnostic(dir.path()).contains("actual terminal error"));
 }
 
 #[cfg(unix)]
@@ -26,7 +39,7 @@ fn stop_diagnostic_refuses_linked_logs_without_disclosing_outside_text() {
     std::fs::write(&sentinel, b"outside private diagnostic sentinel").unwrap();
     let log = dir.path().join("record.log");
     symlink(&sentinel, &log).unwrap();
-    assert_eq!(diagnostic(dir.path()), "record.log diagnostic unavailable");
+    assert!(diagnostic(dir.path()).contains("not finished"));
     std::fs::remove_file(&log).unwrap();
     std::fs::hard_link(&sentinel, &log).unwrap();
     assert!(tail(dir.path()).is_none());

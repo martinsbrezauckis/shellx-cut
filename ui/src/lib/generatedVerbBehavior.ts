@@ -325,6 +325,24 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "risk": "external",
     "facets": []
   },
+  "project.package_unpack": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": true,
+      "process": false,
+      "network": false,
+      "ui": false
+    },
+    "dispatch": "project_package_unpack",
+    "project_state": "optional",
+    "idempotency": "none",
+    "replayability": "not_replayable",
+    "async_job": "media",
+    "ui_exposure": "human",
+    "agent_chat": "deny",
+    "risk": "external",
+    "facets": []
+  },
   "project.sequence_delete": {
     "mutation_class": "project_metadata",
     "side_effects": {
@@ -5617,6 +5635,24 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     },
     "dispatch": "screen_record_pause",
     "project_state": "none",
+    "idempotency": "none",
+    "replayability": "not_applicable",
+    "async_job": "none",
+    "ui_exposure": "human",
+    "agent_chat": "deny",
+    "risk": "external",
+    "facets": []
+  },
+  "screen_record.configure_paused": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": false,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "screen_record_configure_paused",
+    "project_state": "required",
     "idempotency": "none",
     "replayability": "not_applicable",
     "async_job": "none",

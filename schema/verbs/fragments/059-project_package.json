@@ -5,7 +5,7 @@
     {
       "name": "project.package_plan",
       "domain": "project",
-      "description": "Preview a project copy with its used media (verb `project.package_plan`). The Projects > Make a copy flow and direct API both hash every referenced media source with full SHA-256, include tracks from every sequence, resolve media paths to their canonical targets, refuse offline media and unsupported Motion-linked provenance, and return a content/destination/B5-evidence-bound plan_hash. It admits a source only when it is inside this project, has an unchanged full-file import digest, or is a large outside file added or relinked on this computer with a matching local approval. An unapproved large outside file is refused before its size, digest, or media probe is returned. It writes no package and does not mutate source project operations, assets, caches, or media. A B5 shellx-cut/media-relink-receipt/1 is optional only when no offline media was repaired; if the current project revision is a B5 grouped relink, its exact durable receipt is required. When supplied it must be immutable, journal-backed, and match the current source revision exactly.",
+      "description": "Preview a project package with its used media. Cut checks each referenced media source against a previously recorded full SHA-256, includes every sequence, refuses offline or unsupported linked media, and returns a content- and destination-bound plan_hash. File packages include a disk-space estimate and current available bytes. Preview changes no project or media. If the current revision is a grouped relink, supply its exact immutable B5 receipt.",
       "args": {
         "type": "object",
         "required": [
@@ -17,21 +17,29 @@
           "destination": {
             "type": "string",
             "minLength": 1,
-            "description": "Existing plain local parent directory for the new <name>.cutproj package. Symlink and reparse-point destinations refuse."
+            "description": "Existing plain local parent directory for the new package. Linked directories are refused."
           },
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Cross-platform package name: ASCII letters, digits, spaces, hyphens, or underscores; becomes <name>.cutproj."
+            "description": "Cross-platform base name using 1 to 80 ASCII letters, digits, spaces, hyphens, or underscores."
           },
           "b5_receipt": {
             "type": "object",
             "description": "Optional immutable shellx-cut/media-relink-receipt/1 returned by B5 for media repaired before packaging. It is validated against the source journal but its source paths are not emitted in the package."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "folder",
+              "file"
+            ],
+            "description": "Use folder for an editable .cutproj directory (default), or file for one sendable .cutpackage file. Use the same format in preview and create."
           }
         }
       },
-      "result": "{plan:shellx-cut/portable-package-plan/1:{project_identity,project_revision,destination,name,target,target_status:'available'|'occupied',b5_receipt_sha256?,assets:[{asset,source_path,bytes,sha256,package_path}],total_source_bytes,total_package_bytes,source_file_count,unique_media_count,policy},plan_hash:'sha256:<full>'} — a dry run only; source_path is the exact canonical Unicode path of each referenced asset for review and is bound into plan_hash, but is not written into the package manifest; non-Unicode source paths refuse; target_status is current preview truth and creation rechecks without replacement; duplicate full-content media are represented once in total_package_bytes",
+      "result": "{plan:shellx-cut/portable-package-plan/1:{project_identity,project_revision,destination,name,target,target_status:'available'|'occupied',b5_receipt_sha256?,assets:[{asset,source_path,bytes,sha256,package_path}],total_source_bytes,total_package_bytes,source_file_count,unique_media_count,policy},plan_hash:'sha256:<full>'} — a dry run only; source_path is the exact canonical Unicode path of each referenced asset for review and is bound into plan_hash, but is not written into the package manifest; non-Unicode source paths refuse; target_status is current preview truth and creation rechecks without replacement; duplicate full-content media are represented once in total_package_bytes. A file preview adds estimated_required_bytes and available_bytes (null when unavailable). Those disk readings do not change plan_hash.",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {
@@ -54,7 +62,7 @@
     {
       "name": "project.package_create",
       "domain": "project",
-      "description": "Save a project copy with its used media (verb `project.package_create`) after an explicit Projects > Make a copy confirmation or a direct API call. It recomputes the supplied full-SHA-256 plan, copies only referenced media into a private same-parent stage, clears derived-cache pointers, creates a replayable Cut-native portable baseline, verifies every manifest member checksum, then atomically publishes a new destination without replacement. Linux, macOS, and Windows each use their native no-replace directory primitive; unverified targets fail closed. The source project's op log, project cache, asset paths, and media are never changed; source-local job status is the only operational record. It never searches/relinks missing media: repaired source evidence must be B5's immutable receipt.",
+      "description": "Save a project copy with its used media after an explicit preview. Cut checks the plan again, copies the referenced media into a private stage, clears derived cache pointers, and verifies all copied bytes. It safely publishes a .cutproj directory by default or a single .cutpackage file when format is file. The source project and media are unchanged. Existing destinations are refused.",
       "args": {
         "type": "object",
         "required": [
@@ -83,10 +91,18 @@
           "b5_receipt": {
             "type": "object",
             "description": "The same optional immutable B5 receipt supplied to project.package_plan."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "folder",
+              "file"
+            ],
+            "description": "Use folder for an editable .cutproj directory (default), or file for one sendable .cutpackage file. Use the same format in preview and create."
           }
         }
       },
-      "result": "{job_id,plan_hash,source_revision,target,status:'queued'} — poll jobs.status; successful result is {status:'published'|'published_with_warnings',destination,manifest_sha256,source_revision,file_count,bytes,warnings?}. The warning status is only possible after final publication, when a post-publication durability or private-stage cleanup warning is retained for the operator. Existing destinations, stale plan/source/B5 evidence, offline media, checksums, cancellation, and unsupported hosts fail without publishing a final package.",
+      "result": "{job_id,plan_hash,source_revision,target,status:'queued'} — poll jobs.status; successful result is {status:'published'|'published_with_warnings',destination,manifest_sha256,source_revision,file_count,bytes,warnings?}. The warning status is only possible after final publication, when a post-publication durability or private-stage cleanup warning is retained for the operator. Existing destinations, stale plan/source/B5 evidence, offline media, checksums, cancellation, and unsupported hosts fail without publishing a final package. For a file package, bytes is its on-disk length, file_count counts media members, and manifest_sha256 is the package header checksum.",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -97,6 +113,57 @@
         },
         "dispatch": "project_package_create",
         "project_state": "required",
+        "idempotency": "none",
+        "replayability": "not_replayable",
+        "async_job": "media",
+        "ui_exposure": "human",
+        "agent_chat": "deny",
+        "risk": "external",
+        "facets": []
+      }
+    },
+    {
+      "name": "project.package_unpack",
+      "domain": "project",
+      "description": "Restore a received .cutpackage into a new editable .cutproj directory. Cut verifies the project snapshot, paths and every media checksum, creates a fresh journal and safely publishes without overwriting. This works with no project open. Use project.open on the completed destination to switch to it.",
+      "args": {
+        "type": "object",
+        "required": [
+          "path",
+          "destination",
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute local path of the received .cutpackage file."
+          },
+          "destination": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Existing plain local parent folder where the editable project will be restored."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Cross-platform project name for the new .cutproj directory."
+          }
+        }
+      },
+      "result": "{job_id,target,status:'queued'} — poll jobs.status; successful result is {destination,warnings}. The active project remains open until an explicit project.open.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": true,
+          "process": false,
+          "network": false,
+          "ui": false
+        },
+        "dispatch": "project_package_unpack",
+        "project_state": "optional",
         "idempotency": "none",
         "replayability": "not_replayable",
         "async_job": "media",

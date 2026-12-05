@@ -105,7 +105,7 @@
     {
       "name": "media.intelligence_search",
       "domain": "media",
-      "description": "Search the current, rebuildable MediaEvidenceIndex@1 and return cursor-bounded EvidenceHit@1 citations. Exact transcript, marker, and metadata matches remain distinct from structural scene/beat matches and semantic visual similarity; scores from different evidence systems are never presented as one universal confidence. Each hit carries an opaque evidence id, sanitized excerpt, exact source range/anchor, current availability, authoritative provenance hashes, and bounded live timeline occurrences. Stale evidence is excluded, not returned with a warning. Visual similarity reads the existing media.index through the local text encoder; non-visual results remain usable when visual coverage/runtime is absent. Read-only and never moves the playhead, inserts media, or sends an agent turn.",
+      "description": "Search the current, rebuildable MediaEvidenceIndex@1 and return cursor-bounded EvidenceHit@1 citations. Exact transcript, marker, and metadata matches remain distinct from structural scene/beat matches and semantic visual similarity; scores from different evidence systems are never presented as one universal confidence. Each hit carries an opaque evidence id, sanitized excerpt, exact source range/anchor, current availability, authoritative provenance hashes, and bounded live timeline occurrences. Index entries stale against project metadata are excluded. Evidence from a source that later changed on disk remains listed as unavailable with a changed reason, so it cannot be previewed as current media. Visual similarity reads the existing media.index through the local text encoder; non-visual results remain usable when visual coverage/runtime is absent. Read-only and never moves the playhead, inserts media, or sends an agent turn. A hit from a checked changed source has changed:true, available:false, cause, and suggested_action.",
       "args": {
         "type": "object",
         "required": [
@@ -167,7 +167,7 @@
           }
         }
       },
-      "result": "EvidenceSearchResult@1 {schema, query, index_id, complete, stale_excluded, warnings, count, hits:[EvidenceHit@1 {evidence_id, asset_id, source_start_ms, source_end_ms, anchor_ms, kind, excerpt, match, relevance?, provenance:{kind,sha256}, available, occurrence_count, occurrences:[{sequence_id,clip_id,track_id,timeline_start_ms,timeline_end_ms}]}], next_cursor?}",
+      "result": "EvidenceSearchResult@1 {schema, query, index_id, complete, stale_excluded, warnings, count, hits:[EvidenceHit@1 {evidence_id, asset_id, source_start_ms, source_end_ms, anchor_ms, kind, excerpt, match, relevance?, provenance:{kind,sha256}, available, changed, cause?, suggested_action?, occurrence_count, occurrences:[{sequence_id,clip_id,track_id,timeline_start_ms,timeline_end_ms}]}], next_cursor?}",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {

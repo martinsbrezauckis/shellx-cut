@@ -1037,39 +1037,9 @@ const JUDGE_RUNGS: &[(&str, &str, &str)] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Chat-agent state (3-level: absent / present-but-unauthenticated / ready)
+// Chat readiness is separate from render-judge admission. Installation and
+// containment are checked independently of a provider's active sign-in.
 // ---------------------------------------------------------------------------
-//
-// The agent-selection dropdown needs more than "is the binary present": an auth
-// FILE existing is NOT proof of a live session (grok's ~/.grok/auth.json persists
-// while its token expires). So per chat agent we report a 3-level state — installed
-// (resolve_agent), wired (chat::is_wired), authenticated (BEST-EFFORT, see below),
-// ready (installed && wired && auth confirmed) — plus the informational security
-// posture tag. This folds into the existing judge cards (no new verb / schema churn).
-
-/// `HOME`/`USERPROFILE` joined with `rel` — used to check an agent's auth-file
-/// presence without hardcoding the home dir. `None` if neither env var is set.
-fn home_join(rel: &str) -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| PathBuf::from(h).join(rel))
-}
-
-/// Run `<prog> <args…>` with stdin CLOSED (so a prompt-on-stdin can never block),
-/// bounded by `timeout` (kill on overrun — never hangs the scan). Returns
-/// `(exit_success, captured_text)` where text is stdout (or stderr if stdout is
-/// empty). The auth-probe analogue of `version_line`, but it returns the FULL
-/// captured output + the exit status so the caller can parse a status payload.
-fn run_capture(prog: &std::ffi::OsStr, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    let owned_args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let mut command = crate::gen::agent_std_command(Path::new(prog), &owned_args).ok()?;
-    let out = run_doctor_command(&mut command, timeout, "check agent authentication").ok()?;
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if text.trim().is_empty() {
-        text = String::from_utf8_lossy(&out.stderr).into_owned();
-    }
-    Some((out.status.success(), text))
-}
 
 fn run_capture_provider(
     provider: &crate::gen::ProviderChildCommand,
@@ -1083,49 +1053,11 @@ fn run_capture_provider(
     provider_command_output(provider, &arguments, timeout, "check agent authentication")
 }
 
-/// Auth-file / env-key fallback when the live status probe could not run (agent
-/// absent, or the probe spawn failed/timed out). Credentials PRESENT but
-/// unverified → "unknown" (honest: present ≠ a valid session); nothing found →
-/// "no". Never reports "yes" off a file alone — a false positive is worse than
-/// "unknown" (the reactive `agent_chat` path is the real validator).
-fn auth_file_fallback(
-    agent: &str,
-    rel_files: &[&str],
-    env_keys: &[&str],
-) -> (&'static str, String) {
-    let file = rel_files
-        .iter()
-        .any(|r| home_join(r).map(|p| p.exists()).unwrap_or(false));
-    let env = env_keys.iter().any(|k| std::env::var_os(k).is_some());
-    if file || env {
-        (
-            "unknown",
-            format!(
-                "{agent}'s credentials are present but a live session could not be confirmed \
-                 non-interactively — if a chat fails with an auth error, re-run the agent's login."
-            ),
-        )
-    } else {
-        (
-            "no",
-            format!("no {agent} credentials found — sign in to use it for agent chat."),
-        )
-    }
-}
-
 fn claude_auth_status(output: &str) -> Option<(&'static str, String)> {
     if let Ok(value) = serde_json::from_str::<Value>(output) {
         match value.get("loggedIn").and_then(|entry| entry.as_bool()) {
             Some(true) => {
-                let who = value
-                    .get("subscriptionType")
-                    .and_then(|entry| entry.as_str())
-                    .or_else(|| value.get("authMethod").and_then(|entry| entry.as_str()))
-                    .unwrap_or("account");
-                return Some((
-                    "yes",
-                    format!("`claude auth status` reports logged in ({who})."),
-                ));
+                return Some(("yes", "Claude reports that you are signed in.".into()));
             }
             Some(false) => {
                 return Some((
@@ -1163,68 +1095,24 @@ fn codex_auth_status(output: &str) -> Option<(&'static str, String)> {
     }
 }
 
-/// BEST-EFFORT, non-interactive auth state for a chat agent: `("yes"|"no"|"unknown",
-/// detail)`. NEVER prompts or hangs — each path is either a cheap LOCAL status
-/// subcommand (bounded, stdin closed) or a pure file-presence check.  On any
-/// ordinary-route probe miss it degrades to `auth_file_fallback` rather than
-/// guessing.
-fn chat_auth_state(agent: &str, resolved: Option<&Path>) -> (&'static str, String) {
-    match agent {
-        "claude" => {
-            if let Some(path) = resolved {
-                if let Some((_ok, output)) =
-                    run_capture(path.as_os_str(), &["auth", "status"], Duration::from_secs(8))
-                {
-                    if let Some(status) = claude_auth_status(&output) {
-                        return status;
-                    }
-                }
-            }
-            auth_file_fallback(
-                "claude",
-                &[".claude/.credentials.json", ".claude.json"],
-                &["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
-            )
-        }
-        "codex" => {
-            if let Some(path) = resolved {
-                if let Some((_ok, output)) =
-                    run_capture(path.as_os_str(), &["login", "status"], Duration::from_secs(8))
-                {
-                    if let Some(status) = codex_auth_status(&output) {
-                        return status;
-                    }
-                }
-            }
-            auth_file_fallback("codex", &[".codex/auth.json"], &["OPENAI_API_KEY"])
-        }
-        "grok" => {
-            let present = home_join(".grok/auth.json")
-                .map(|path| path.exists())
-                .unwrap_or(false)
-                || std::env::var_os("GROK_API_KEY").is_some()
-                || std::env::var_os("XAI_API_KEY").is_some();
-            if present {
-                (
-                    "unknown",
-                    "grok's auth file is present, but its stored token can expire while the file \
-                     remains — the session can't be verified non-interactively. If a chat fails \
-                     with an auth error, run `grok login`."
-                        .into(),
-                )
-            } else {
-                (
-                    "no",
-                    "no grok credentials found — run `grok login` to sign in.".into(),
-                )
-            }
-        }
-        "antigravity" => (
+/// Ask the already selected command for read-only status where supported.
+fn chat_auth_state(
+    agent: &str,
+    selected: Option<&crate::gen::ProviderChildCommand>,
+    context_rejected: bool,
+) -> (&'static str, String) {
+    if context_rejected {
+        return (
             "unknown",
-            "Antigravity authentication cannot be confirmed non-interactively; the existing canonical CLI session is validated by the real turn."
-                .into(),
+            format!("The provider runtime context did not admit {agent}."),
+        );
+    }
+    match selected {
+        Some(command) => admitted_chat_auth_state(agent, command),
+        None => (
+            "unknown",
+            format!("Cut could not verify sign-in for {agent}."),
         ),
-        _ => ("unknown", "no auth probe for this agent.".into()),
     }
 }
 
@@ -1238,31 +1126,17 @@ fn admitted_chat_auth_state(
     match agent {
         "claude" => run_capture_provider(provider, &["auth", "status"], Duration::from_secs(8))
             .and_then(|(_ok, output)| claude_auth_status(&output))
-            .unwrap_or_else(|| {
-                (
-                    "unknown",
-                    "Claude authentication could not be verified through the admitted provider environment."
-                        .into(),
-                )
-            }),
+            .unwrap_or_else(|| ("unknown", "Cut could not verify sign-in for Claude.".into())),
         "codex" => run_capture_provider(provider, &["login", "status"], Duration::from_secs(8))
             .and_then(|(_ok, output)| codex_auth_status(&output))
-            .unwrap_or_else(|| {
-                (
-                    "unknown",
-                    "Codex authentication could not be verified through the admitted provider environment."
-                        .into(),
-                )
-            }),
+            .unwrap_or_else(|| ("unknown", "Cut could not verify sign-in for Codex.".into())),
         "grok" => (
             "unknown",
-            "Grok authentication has no safe non-interactive status probe in the admitted provider environment."
-                .into(),
+            "Cut cannot verify Grok sign-in before a chat turn.".into(),
         ),
         "antigravity" => (
             "unknown",
-            "Antigravity authentication cannot be confirmed non-interactively; the existing canonical CLI session is validated by the real turn."
-                .into(),
+            "Cut cannot verify Antigravity sign-in before a chat turn.".into(),
         ),
         _ => ("unknown", "no auth probe for this agent.".into()),
     }
@@ -1275,56 +1149,6 @@ pub(crate) fn generation_auth_state(
     provider: &crate::gen::ProviderChildCommand,
 ) -> &'static str {
     admitted_chat_auth_state(agent, provider).0
-}
-
-/// The chat-agent state block for a judge card's `details`, or `Value::Null` for a
-/// judge rung that is not a chat agent. 3-level: installed (resolved)
-/// → authenticated (best-effort) → ready, plus the provider's launch posture.
-fn chat_agent_block(
-    provider: &str,
-    found: bool,
-    resolved: Option<&Path>,
-    selected: Option<&crate::gen::ProviderChildCommand>,
-    context_error: Option<&str>,
-    capability_verified: bool,
-) -> Value {
-    if !crate::chat::CHAT_AGENTS.contains(&provider) {
-        return Value::Null;
-    }
-    // Every version banner stays informational. Readiness is earned only by a
-    // successful required-help probe that advertises every provider flag.
-    let wired = crate::chat::is_wired(provider) && capability_verified;
-    let (authenticated, auth_detail) = if let Some(error) = context_error {
-        (
-            "unknown",
-            format!(
-                "provider runtime context did not admit {provider}: {error}. Doctor did not run an unadmitted status probe or inspect credential locations."
-            ),
-        )
-    } else {
-        match selected.filter(|command| command.admitted_environment().is_some()) {
-            Some(command) => admitted_chat_auth_state(provider, command),
-            None => chat_auth_state(provider, resolved),
-        }
-    };
-    // READY = installed && wired containment route && CONFIRMED auth. An
-    // An installed CLI without verified required flags remains disabled.
-    let ready = found && wired && authenticated == "yes";
-    let posture = if found && !capability_verified {
-        Some("disabled: required Agent Chat capability flags are unavailable")
-    } else {
-        crate::chat::security_posture(provider)
-    };
-    json!({
-        "installed": found,
-        "resolved": resolved.map(|p| p.display().to_string()),
-        "wired": wired,
-        "authenticated": authenticated,
-        "auth_detail": auth_detail,
-        "ready": ready,
-        "capability_verified": capability_verified,
-        "posture": posture,
-    })
 }
 
 /// Why a judge rung cannot be admitted while the captions runtime is absent.
@@ -1424,24 +1248,9 @@ fn judge_cli_probe(
                 .unwrap_or(false)
         });
         let j_auth = scope.spawn(|| {
-            if !crate::chat::CHAT_AGENTS.contains(&provider) {
-                return None;
-            }
-            if let Some(error) = context_error.as_deref() {
-                Some((
-                    "unknown",
-                    format!(
-                        "provider runtime context did not admit {provider}: {error}. Doctor did not run an unadmitted status probe or inspect credential locations."
-                    ),
-                ))
-            } else {
-                Some(
-                    match selected.filter(|command| command.admitted_environment().is_some()) {
-                        Some(command) => admitted_chat_auth_state(provider, command),
-                        None => chat_auth_state(provider, resolved.as_deref()),
-                    },
-                )
-            }
+            crate::chat::CHAT_AGENTS
+                .contains(&provider)
+                .then(|| chat_auth_state(provider, selected, context_error.is_some()))
         });
         (
             j_ver.join().unwrap_or(None),
@@ -1471,15 +1280,6 @@ fn judge_cli_probe(
             })
         }
     };
-    let _ = chat_agent_block
-        as fn(
-            &str,
-            bool,
-            Option<&Path>,
-            Option<&crate::gen::ProviderChildCommand>,
-            Option<&str>,
-            bool,
-        ) -> Value;
     JudgeCliProbeResult {
         discovered,
         context_error,
@@ -2408,7 +2208,7 @@ mod tests {
         ] {
             assert!(facts[key].is_boolean(), "missing fixed fact: {key}");
         }
-        assert_eq!(facts["pause"], cfg!(target_os = "macos"));
+        assert_eq!(facts["pause"], true);
         assert_eq!(
             facts["camera"],
             cfg!(any(windows, target_os = "macos", target_os = "linux"))
@@ -2786,10 +2586,19 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_auth_is_capability_driven_not_credential_path_pinned() {
-        let (state, detail) = chat_auth_state("antigravity", Some(std::path::Path::new("agy")));
-        assert_eq!(state, "unknown");
-        assert!(detail.contains("real turn"));
+    fn provider_status_distinguishes_signed_in_signed_out_and_unknown() {
+        assert_eq!(claude_auth_status(r#"{"loggedIn":true}"#).unwrap().0, "yes");
+        assert_eq!(claude_auth_status(r#"{"loggedIn":false}"#).unwrap().0, "no");
+        assert_eq!(
+            codex_auth_status("Logged in using ChatGPT").unwrap().0,
+            "yes"
+        );
+        assert_eq!(codex_auth_status("Not logged in").unwrap().0, "no");
+        assert!(claude_auth_status("Status unavailable").is_none());
+        assert!(codex_auth_status("Status unavailable").is_none());
+        for provider in ["claude", "codex", "grok", "antigravity"] {
+            assert_eq!(chat_auth_state(provider, None, false).0, "unknown");
+        }
     }
 
     #[cfg(unix)]
@@ -2846,19 +2655,10 @@ mod tests {
         context.flush().unwrap();
         let _context =
             crate::provider_runtime::install_test_provider_context(context.path().as_os_str());
-        let context_error = crate::chat::provider_child_command("claude")
-            .expect_err("selected Claude must be absent from the valid Antigravity context");
-
-        let block = chat_agent_block(
-            "claude",
-            false,
-            Some(&executable),
-            None,
-            Some(&context_error),
-            false,
-        );
-        assert_eq!(block["authenticated"], "unknown");
-        assert!(block["auth_detail"]
+        assert!(crate::chat::provider_child_command("claude").is_err());
+        let probe = judge_cli_probe("claude", "claude", "--version");
+        assert_eq!(probe.chat["authenticated"], "unknown");
+        assert!(probe.chat["auth_detail"]
             .as_str()
             .unwrap()
             .contains("did not admit claude"));

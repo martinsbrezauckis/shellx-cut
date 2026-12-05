@@ -152,7 +152,7 @@
       {
         "id": "silent_output",
         "name": "Sound",
-        "when": "before_export",
+        "when": "finished_file",
         "mode": "automatic",
         "state": "checked",
         "reason_code": "clear",

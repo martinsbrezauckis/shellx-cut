@@ -62,6 +62,7 @@ fn keyframe_inner(
             kind == TrackKind::Video
         }
         KfParam::Volume => kind == TrackKind::Audio,
+        KfParam::CornerRadius => false,
     };
     if !ok {
         let need = match param {
@@ -71,6 +72,7 @@ fn keyframe_inner(
             }
             KfParam::Scale => "a video-track clip (scale animates the clip zoom)",
             KfParam::Volume => "an audio-track clip (volume animates the audio gain)",
+            KfParam::CornerRadius => "a layout change at a paused recording cut",
         };
         return Err(CutError::new(
             codes::INVALID_ARGS,

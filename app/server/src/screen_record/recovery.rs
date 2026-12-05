@@ -76,6 +76,10 @@ pub(crate) fn begin(
 }
 
 pub(crate) fn complete(capture_dir: &Path, source: &Path) -> Result<(), CutError> {
+    // A live paused take may publish Complete only after P0's joiner has
+    // verified the pause-free source against the durable checkpoint journal.
+    // Interrupted recovery still follows the separate fail-closed guard.
+    super::paused_take_guard::verified_live_pauses(capture_dir, source, false)?;
     let manifest = read_manifest(capture_dir)
         .map_err(|error| checkpoint_error("read checkpoint manifest", error))?;
     let receipt = RecoveryReceipt {
@@ -150,6 +154,10 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
                 .push("capture-id-unavailable: invalid_capture_id".into());
             continue;
         }
+        if super::paused_take_guard::check(&root).is_err() {
+            scan.deferred.push(id);
+            continue;
+        }
         match pause_session_ownership(&root) {
             Ok(PauseSessionOwnership::Present) => {
                 scan.pause_session_deferred.push(id.clone());
@@ -168,13 +176,11 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
         }
         let manifest = match read_manifest(&root) {
             Ok(manifest) => manifest,
-            Err(error) => {
-                let quarantine = quarantine_invalid_manifest(&root);
+            Err(_) => {
+                let _ = quarantine_invalid_manifest(&root);
                 tracing::warn!(
                     capture_id = %id,
-                    error = %error,
-                    quarantine_error = ?quarantine.as_ref().err(),
-                    "screen-record manifest rejected during recovery scan"
+                    code = "manifest_invalid"
                 );
                 scan.failed_closed.push(format!("{id}: manifest_invalid"));
                 continue;
@@ -226,11 +232,11 @@ pub(crate) async fn recovery_status_handler(
         args.after.as_deref(),
         args.limit.unwrap_or(50),
     )?;
-    let result = serde_json::to_value(page).map_err(|error| {
+    let result = serde_json::to_value(page).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not show recording recovery status",
-            error.to_string(),
+            "Recording recovery status could not be shown.",
         )
         .with_suggested_action(
             "Report this message to support, then call screen_record.recovery_status again.",
@@ -266,24 +272,24 @@ fn quarantine_invalid_manifest(root: &Path) -> Result<std::path::PathBuf, std::i
     Ok(target)
 }
 
-fn checkpoint_error(stage: &str, error: impl std::fmt::Display) -> CutError {
+fn checkpoint_error(_stage: &str, _error: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not {stage}: {error}"),
+        "Recording checkpoints could not be safely published.",
         "recording checkpoints were not safely published",
     )
     .with_suggested_action("check that the project cache is writable, then retry recording")
 }
 
-fn failed_closed(scan: &mut RecoveryScan, id: &str, code: &str, error: &impl std::fmt::Display) {
-    tracing::warn!(capture_id = %id, failure_code = code, error = %error, "screen-record recovery failed closed");
+fn failed_closed(scan: &mut RecoveryScan, id: &str, code: &str, _error: &impl std::fmt::Display) {
+    tracing::warn!(capture_id = %id, failure_code = code);
     scan.failed_closed.push(format!("{id}: {code}"));
 }
 
 fn recovery_failed(scan: &mut RecoveryScan, id: &str, error: &record_recovery::ManifestError) {
-    if matches!(error, record_recovery::ManifestError::StitchLimit(_)) {
-        tracing::warn!(capture_id = %id, error = %error, "screen-record recovery stopped at stitch limit");
-        scan.failed_closed.push(format!("{id}: {error}"));
+    if let record_recovery::ManifestError::StitchLimit(reason) = error {
+        tracing::warn!(capture_id = %id, failure_code = "stitch_limit");
+        scan.failed_closed.push(format!("{id}: {reason}"));
     } else {
         failed_closed(scan, id, "recovery_failed", error);
     }

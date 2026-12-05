@@ -190,6 +190,7 @@ fn one_clip_project(asset_path: &Path) -> Project {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: asset_path.display().to_string(),
             hash: "sha256:staging".into(),
             probe: None,

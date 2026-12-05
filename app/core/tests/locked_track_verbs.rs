@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 fn session(parent: &std::path::Path) -> ProjectStore {
     let mut store = ProjectStore::create(parent, "lock-test", None).unwrap();
     let asset = Asset {
+        full_file_digest: None,
         path: "/testdata/clip.mp4".into(),
         hash: "sha256:test".into(),
         probe: Some(json!({"duration_ms": 10000, "width": 1920, "height": 1080})),
@@ -249,20 +250,14 @@ fn clip_edits_refuse_locked_tracks_and_succeed_when_unlocked() {
         let saved_before = std::fs::read(locked.dir.join("project.json")).unwrap();
         let log_before = std::fs::read(locked.dir.join("ops.jsonl")).unwrap();
         let error = apply_case(&mut locked, verb, args).expect_err(verb);
-        if verb == "edit.ripple_delete" {
-            assert_eq!(error.code, "guardrail", "{verb}");
-            assert!(error.cause.contains(track), "{verb}");
-        } else {
-            assert_eq!(error.code, "conflict", "{verb}");
-            assert_eq!(error.cause, format!("Track '{track}' is locked."), "{verb}");
-        }
+        assert_eq!(error.code, "conflict", "{verb}");
+        assert_eq!(error.cause, format!("Track '{track}' is locked."), "{verb}");
         let action = error.suggested_action.unwrap();
         assert!(
             action.contains("edit.track_lock")
                 && action.contains(track)
                 && action.contains("on:false")
-                && (action.contains("another track")
-                    || (verb == "edit.ripple_delete" && action.contains("without ripple"))),
+                && action.contains("another track"),
             "{verb}: {action}"
         );
         assert_eq!(
@@ -283,25 +278,26 @@ fn clip_edits_refuse_locked_tracks_and_succeed_when_unlocked() {
     }
 }
 
-fn assert_ripple_refused(store: &mut ProjectStore, verb: &str, args: Value) {
-    let before = serde_json::to_vec(&store.project).unwrap();
-    let error = store
+fn assert_ripple_kept(
+    store: &mut ProjectStore,
+    verb: &str,
+    args: Value,
+    track: &str,
+) -> cut_core::OpRecord {
+    let before = store.project.track(track).unwrap().clone();
+    let op = store
         .apply(verb, args, Actor::system(), None)
-        .expect_err("locked track must refuse ripple");
-    assert_eq!(error.code, "guardrail");
-    assert!(error.cause.contains("v1"), "{}", error.cause);
-    let action = error.suggested_action.unwrap();
-    assert!(
-        action.contains("edit.track_lock")
-            && action.contains("v1")
-            && action.contains("on:false")
-            && action.contains("without ripple")
-    );
-    assert_eq!(before, serde_json::to_vec(&store.project).unwrap());
+        .expect("ripple should succeed");
+    assert_eq!(store.project.track(track).unwrap(), &before);
+    assert!(op
+        .effects
+        .iter()
+        .any(|e| e.detail.get("locked_tracks_unchanged") == Some(&json!([track]))));
+    op
 }
 
 #[test]
-fn ripple_insert_on_another_track_refuses_and_changes_nothing() {
+fn ripple_insert_on_another_track_keeps_locked_track() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -314,7 +310,7 @@ fn ripple_insert_on_another_track_refuses_and_changes_nothing() {
         .unwrap();
     let args =
         json!({"asset":"a1", "track":"a1t", "at_ms":0, "src_range_ms":[0,1000], "ripple":true});
-    assert_ripple_refused(&mut store, "edit.insert", args.clone());
+    assert_ripple_kept(&mut store, "edit.insert", args.clone(), "v1");
     store
         .apply(
             "edit.track_lock",
@@ -530,7 +526,7 @@ fn deleting_an_inactive_sequence_allows_locked_clips() {
 }
 
 #[test]
-fn ripple_insert_through_a_locked_clip_refuses_and_changes_nothing() {
+fn ripple_insert_through_a_locked_clip_keeps_it_intact() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -541,10 +537,11 @@ fn ripple_insert_through_a_locked_clip_refuses_and_changes_nothing() {
             None,
         )
         .unwrap();
-    assert_ripple_refused(
+    assert_ripple_kept(
         &mut store,
         "edit.insert",
         json!({"asset":"a1","track":"a1t","at_ms":5000,"src_range_ms":[0,1000],"ripple":true}),
+        "v1",
     );
 }
 
@@ -617,7 +614,7 @@ fn replacing_the_timeline_refuses_locked_clips() {
 }
 
 #[test]
-fn ripple_insert_through_a_ramped_locked_clip_refuses_and_changes_nothing() {
+fn ripple_insert_through_a_ramped_locked_clip_keeps_it_intact() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store.apply("edit.speed_ramp", json!({"clip":"c1","points":[{"at_ms":0,"factor":1.0},{"at_ms":5000,"factor":4.0},{"at_ms":10000,"factor":1.0}],"segments":40}), Actor::system(), None).unwrap();
@@ -629,10 +626,11 @@ fn ripple_insert_through_a_ramped_locked_clip_refuses_and_changes_nothing() {
             None,
         )
         .unwrap();
-    assert_ripple_refused(
+    assert_ripple_kept(
         &mut store,
         "edit.insert",
         json!({"asset":"a1","track":"a1t","at_ms":1000,"src_range_ms":[0,1000],"ripple":true}),
+        "v1",
     );
 }
 
@@ -754,7 +752,7 @@ fn ripple_duplicate_refuses_a_ramped_sibling_without_changes() {
 }
 
 #[test]
-fn ripple_refuses_to_separate_linked_media_on_a_locked_track() {
+fn ripple_reports_the_offset_of_linked_media_on_a_locked_track() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -773,24 +771,21 @@ fn ripple_refuses_to_separate_linked_media_on_a_locked_track() {
             None,
         )
         .unwrap();
-    let before = serde_json::to_vec(&store.project).unwrap();
-    let error = store
-        .apply(
-            "edit.insert",
-            json!({"asset":"a1","track":"a1t","at_ms":0,"src_range_ms":[0,1000],"ripple":true}),
-            Actor::system(),
-            None,
-        )
-        .expect_err("linked media must stay together");
-    assert_eq!(error.code, "guardrail");
-    assert!(error.cause.contains("v1") && error.cause.contains("a1t"));
-    let action = error.suggested_action.unwrap();
-    assert!(action.contains("unlock") && action.contains("ripple"));
-    assert_eq!(before, serde_json::to_vec(&store.project).unwrap());
+    let op = assert_ripple_kept(
+        &mut store,
+        "edit.insert",
+        json!({"asset":"a1","track":"a1t","at_ms":0,"src_range_ms":[0,1000],"ripple":true}),
+        "v1",
+    );
+    let note = op.effects.last().unwrap();
+    assert_eq!(
+        note.detail["out_of_sync"],
+        json!([{"video_clip":"c1","audio_clip":"c2","offset_ms":-1000}])
+    );
 }
 
 #[test]
-fn all_track_ripple_delete_refuses_and_changes_nothing() {
+fn all_track_ripple_delete_refuses_when_only_locked_content_would_move() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -802,7 +797,12 @@ fn all_track_ripple_delete_refuses_and_changes_nothing() {
         )
         .unwrap();
     let args = json!({"range_ms":[1000,2000],"ripple":true});
-    assert_ripple_refused(&mut store, "edit.ripple_delete", args.clone());
+    let before = store.project.clone();
+    let error = store
+        .apply("edit.ripple_delete", args.clone(), Actor::system(), None)
+        .unwrap_err();
+    assert!(error.cause.contains("v1"));
+    assert_eq!(store.project, before);
     store
         .apply(
             "edit.track_lock",
@@ -817,7 +817,7 @@ fn all_track_ripple_delete_refuses_and_changes_nothing() {
 }
 
 #[test]
-fn ripple_move_and_duplicate_refuse_and_succeed_when_unlocked() {
+fn ripple_move_and_duplicate_keep_locked_sibling_tracks() {
     for verb in ["edit.move", "edit.duplicate"] {
         let dir = tempfile::tempdir().unwrap();
         let mut store = session(dir.path());
@@ -835,7 +835,7 @@ fn ripple_move_and_duplicate_refuse_and_succeed_when_unlocked() {
         } else {
             json!({"clip":"c2","ripple":true})
         };
-        assert_ripple_refused(&mut store, verb, args.clone());
+        assert_ripple_kept(&mut store, verb, args.clone(), "v1");
         store
             .apply(
                 "edit.track_lock",
@@ -876,7 +876,7 @@ fn ripple_insert_ignores_locked_track_ending_before_the_point() {
 }
 
 #[test]
-fn lowered_ripple_refuses_and_changes_nothing() {
+fn lowered_ripple_preserves_and_records_the_locked_track() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -887,8 +887,8 @@ fn lowered_ripple_refuses_and_changes_nothing() {
             None,
         )
         .unwrap();
-    let before = serde_json::to_vec(&store.project).unwrap();
-    let error = store
+    let before = store.project.track("v1").unwrap().clone();
+    let op = store
         .apply_lowered(
             "edit.insert_linked",
             json!({}),
@@ -900,35 +900,18 @@ fn lowered_ripple_refuses_and_changes_nothing() {
             }],
             vec![],
         )
-        .expect_err("locked track must refuse");
-    assert_eq!(error.code, "guardrail");
-    assert!(error.cause.contains("v1"));
-    assert_eq!(before, serde_json::to_vec(&store.project).unwrap());
-    store
-        .apply(
-            "edit.track_lock",
-            json!({"track":"v1","on":false}),
-            Actor::system(),
-            None,
-        )
-        .unwrap();
-    store
-        .apply_lowered(
-            "edit.insert_linked",
-            json!({}),
-            Actor::system(),
-            None,
-            vec![InverseOp {
-                verb: "edit._ripple_open_gap".into(),
-                args: json!({"exclude_tracks":["a1t"],"at_ms":1000,"duration_ms":1000}),
-            }],
-            vec![],
-        )
-        .expect("unlocked ripple succeeds");
+        .expect("lowered ripple should skip the locked track");
+    assert_eq!(store.project.track("v1").unwrap(), &before);
+    let lowered = op.effects.last().unwrap().detail.get("lowered").unwrap();
+    assert_eq!(lowered[0]["args"]["_ripple_kept_tracks"], json!(["v1"]));
+    assert_eq!(
+        cut_core::rebuild_from_log(&store.log.read_all().unwrap()).unwrap(),
+        store.project
+    );
 }
 
 #[test]
-fn ripple_refuses_locked_captions_and_gain_windows() {
+fn ripple_preserves_locked_captions_and_gain_windows() {
     for caption in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let mut store = session(dir.path());
@@ -953,11 +936,12 @@ fn ripple_refuses_locked_captions_and_gain_windows() {
             });
             track.locked = true;
         }
-        let before = serde_json::to_vec(&store.project).unwrap();
-        let error = store.apply("edit.insert", json!({"asset":"a1","track":"a1t","at_ms":1000,"src_range_ms":[0,1000],"ripple":true}), Actor::system(), None).expect_err("locked content");
-        assert_eq!(error.code, "guardrail");
-        assert!(error.cause.contains(if caption { "cap1" } else { "v1" }));
-        assert_eq!(before, serde_json::to_vec(&store.project).unwrap());
+        assert_ripple_kept(
+            &mut store,
+            "edit.insert",
+            json!({"asset":"a1","track":"a1t","at_ms":1000,"src_range_ms":[0,1000],"ripple":true}),
+            if caption { "cap1" } else { "v1" },
+        );
     }
 }
 
@@ -983,7 +967,7 @@ fn lowered_ripple_refuses_a_sibling_speed_ramp() {
 }
 
 #[test]
-fn all_track_delete_refuses_a_locked_gain_window_without_clips() {
+fn all_track_delete_preserves_a_locked_gain_window_without_clips() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     let track = store.project.track_mut("a1t").unwrap();
@@ -993,22 +977,16 @@ fn all_track_delete_refuses_a_locked_gain_window_without_clips() {
         attack_ms: 0,
     });
     track.locked = true;
-    let before = serde_json::to_vec(&store.project).unwrap();
-    let error = store
-        .apply(
-            "edit.ripple_delete",
-            json!({"range_ms":[1000,2000]}),
-            Actor::system(),
-            None,
-        )
-        .expect_err("gain window would move");
-    assert_eq!(error.code, "guardrail");
-    assert!(error.cause.contains("a1t"));
-    assert_eq!(before, serde_json::to_vec(&store.project).unwrap());
+    assert_ripple_kept(
+        &mut store,
+        "edit.ripple_delete",
+        json!({"range_ms":[1000,2000]}),
+        "a1t",
+    );
 }
 
 #[test]
-fn single_track_delete_refuses_to_separate_locked_linked_media() {
+fn single_track_delete_keeps_locked_linked_media() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     store
@@ -1027,10 +1005,11 @@ fn single_track_delete_refuses_to_separate_locked_linked_media() {
             None,
         )
         .unwrap();
-    assert_ripple_refused(
+    assert_ripple_kept(
         &mut store,
         "edit.ripple_delete",
         json!({"track":"a1t","range_ms":[1000,2000]}),
+        "v1",
     );
 }
 
@@ -1296,6 +1275,7 @@ fn undo_refuses_removing_an_asset_used_only_inside_an_inactive_nest() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = ProjectStore::create(dir.path(), "motion-nest", None).unwrap();
     let asset = Asset {
+        full_file_digest: None,
         path: "/testdata/clip.mp4".into(),
         hash: "sha256:test".into(),
         probe: Some(json!({"duration_ms":10000, "width":1920, "height":1080})),
@@ -1420,7 +1400,7 @@ fn locked_track_disclosure_caps_rows_and_cleans_names() {
 }
 
 #[test]
-fn ripple_refusal_bounds_many_locked_track_names() {
+fn ripple_notice_bounds_many_locked_track_names() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
     let original = store.project.tracks[0].clone();
@@ -1430,10 +1410,15 @@ fn ripple_refusal_bounds_many_locked_track_names() {
         track.locked = true;
         store.project.tracks.push(track);
     }
-    let error = store.apply("edit.insert", json!({"asset":"a1", "track":"a1t", "at_ms":5000, "src_range_ms":[0,1000], "ripple":true}), Actor::system(), None).unwrap_err();
-    assert!(error.cause.len() < 600, "{} bytes", error.cause.len());
-    assert!(error.cause.contains("and 25 more"), "{}", error.cause);
-    assert!(error.suggested_action.unwrap().len() < 600);
+    let op = store.apply("edit.insert", json!({"asset":"a1", "track":"a1t", "at_ms":5000, "src_range_ms":[0,1000], "ripple":true}), Actor::system(), None).unwrap();
+    let detail = &op.effects.last().unwrap().detail;
+    let message = detail["ripple_notice"].as_str().unwrap();
+    assert!(message.len() < 450);
+    assert!(message.contains("and 25 more"), "{message}");
+    assert_eq!(
+        detail["locked_tracks_unchanged"].as_array().unwrap().len(),
+        30
+    );
 }
 
 #[test]
@@ -1482,7 +1467,8 @@ fn project_model_changes_require_an_asset_reference_census() {
         (
             "types.rs",
             include_str!("../src/types.rs"),
-            "cf85b07a0f582c3541c3b9e409005186d6d51cd9a2c36214b1aaaca7936cfb3f",
+            // Sync links identify surviving clips. The numeric radius and media digest add no live asset references.
+            "6f5edc5c5244b1dc4684fe9bba223dc651ef9817f5a39bab9bed791438246b5b",
         ),
         (
             "types/speed_ramp.rs",
@@ -1492,12 +1478,14 @@ fn project_model_changes_require_an_asset_reference_census() {
         (
             "recording.rs",
             include_str!("../src/recording.rs"),
-            "9507015ab972d30b8d2fa4616f3dd9739d27f2f1fbf1dda089448dad7ba445f8",
+            // Recording member keys are file paths and their values are digests.
+            "18fae35dc811094999c4acbaa08edaec380462a8cfa4f3c274142b37f549f13d",
         ),
         (
             "clip_markers.rs",
             include_str!("../src/clip_markers.rs"),
-            "5e532c80c48fe5872b628fce7640e162c516cf8a054c7e697a9239c2012d2899",
+            // Duplication passes ripple exclusions through without changing clip-marker ownership.
+            "ed56164438b9437c7d7b50735c467631e3150e502d386b045680c18bb8b400a5",
         ),
         (
             "keyframe_window.rs",
@@ -1577,8 +1565,18 @@ fn relinking_multiple_assets_counts_each_clip_once() {
 fn serialized_project_keeps_every_asset_use_in_the_census() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = session(dir.path());
+    let camera_radius = cut_core::Keyframe {
+        param: cut_core::KfParam::CornerRadius,
+        lead_in: None,
+        points: vec![cut_core::KfPoint {
+            t_ms: 0,
+            value: 0.125,
+        }],
+        interp: cut_core::KfInterp::Hold,
+    };
     if let Clip::Media(clip) = &mut store.project.tracks[0].clips[0] {
         clip.asset = "source-marker".into();
+        clip.keyframes.push(camera_radius.clone());
         clip.matte = Some(
             serde_json::from_value(
                 json!({"mode":"replace", "bg":{"type":"asset", "asset":"background-marker"}}),
@@ -1598,6 +1596,10 @@ fn serialized_project_keeps_every_asset_use_in_the_census() {
         });
     let roundtrip: cut_core::Project =
         serde_json::from_slice(&serde_json::to_vec(&store.project).unwrap()).unwrap();
+    let Clip::Media(clip) = &roundtrip.tracks[0].clips[0] else {
+        panic!("the camera mask belongs to the serialized media clip");
+    };
+    assert_eq!(clip.keyframes.as_slice(), &[camera_radius]);
     for id in [
         "source-marker",
         "background-marker",

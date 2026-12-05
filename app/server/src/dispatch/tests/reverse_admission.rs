@@ -39,6 +39,7 @@ async fn reversing_video_follows_only_its_linked_audio_and_replays() {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.display().to_string(),
                     hash: "sha256:received".into(),
                     probe: Some(json!({"kind": "video", "duration_ms": 2_000})),
@@ -225,6 +226,7 @@ async fn a_received_video_probe_cannot_refuse_audio_reverse() {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.display().to_string(),
                     hash: "sha256:received-audio".into(),
                     probe: Some(json!({

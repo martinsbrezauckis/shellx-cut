@@ -244,7 +244,7 @@ fn canonical_linux_portal_card_gets_typed_start_admission() {
 
 #[test]
 fn capture_access_failure_degrades_ready_card_with_recovery_guidance() {
-    let mut cards = vec![
+    let cards = vec![
         RecordCard {
             name: "ffmpeg".into(),
             status: "ok".into(),
@@ -264,15 +264,32 @@ fn capture_access_failure_degrades_ready_card_with_recovery_guidance() {
             start_admission: RecordStartAdmission::Strict,
         },
     ];
-    apply_capture_access_failure(&mut cards);
-    let capture = cards
-        .iter()
-        .find(|card| card.name == "screen_capture")
-        .unwrap();
-    assert_eq!(capture.status, "degraded");
-    assert!(capture.detail.contains("Privacy & Security"));
-    assert!(capture.detail.contains("quit and reopen"));
-    assert!(!ready_rollup(&cards));
+    for (platform, expected) in [
+        (
+            "linux",
+            "Allow the screen-sharing request from your desktop",
+        ),
+        ("windows", "available in Windows"),
+        (
+            "macos",
+            "System Settings > Privacy & Security > Screen & System Audio Recording",
+        ),
+    ] {
+        let mut projected = cards.clone();
+        apply_capture_access_failure(&mut projected, platform);
+        let capture = &projected[1];
+        assert_eq!(capture.status, "degraded");
+        assert!(
+            capture.detail.contains(expected),
+            "{platform}: {}",
+            capture.detail
+        );
+        assert_eq!(
+            capture.detail.contains("System Settings"),
+            platform == "macos"
+        );
+        assert!(!ready_rollup(&projected));
+    }
 }
 
 #[test]
@@ -293,22 +310,76 @@ fn capture_settings_reject_invalid_duration_and_fps() {
 }
 
 #[test]
-fn record_err_maps_all_fields() {
-    let re =
-        record_core::RecordError::new("ffmpeg", "boom", "bad pipe").with_action("install ffmpeg");
+fn recording_tool_tail_is_escaped_in_the_engine_log_and_absent_from_the_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(std::sync::Mutex::new(std::fs::File::create(&path).unwrap()))
+        .finish();
+
+    let cause = format!(
+        "DISCARDED_HEAD{}\nFORGED_LINE\x1b[2J private.mp4",
+        "é".repeat(2200)
+    );
+    let reply = tracing::subscriber::with_default(subscriber, || {
+        #[cfg(not(windows))]
+        log_recording_tool_failure("decode failed", &cause);
+        record_err(record_core::RecordError::new(
+            "ffmpeg",
+            "decode failed",
+            cause,
+        ))
+    });
+    let log = std::fs::read_to_string(path).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains(r"\nFORGED_LINE\u{1b}[2J private.mp4"));
+    assert!(!log.contains("DISCARDED_HEAD"));
+    assert!(log.len() < 4500);
+
+    let reply = serde_json::to_value(reply).unwrap();
+    assert_eq!(
+        reply["message"],
+        "The video tool could not finish the recording."
+    );
+    assert!(!reply.to_string().contains("FORGED_LINE"));
+    assert!(!reply.to_string().contains("private.mp4"));
+}
+
+#[test]
+fn record_err_keeps_code_but_never_exposes_native_text() {
+    let re = record_core::RecordError::new(
+        "ffmpeg",
+        "boom /private/MARKER_RECORD_ROOT",
+        "bad pipe MARKER_RECORD_DETAIL",
+    )
+    .with_action("install ffmpeg at /private/MARKER_RECORD_ROOT");
     let ce = record_err(re);
-    // CutError serializes {code,message,cause,suggested_action} — round-trip check.
     let v = serde_json::to_value(&ce).unwrap();
     assert_eq!(v["code"], "ffmpeg");
-    assert_eq!(v["message"], "boom");
-    assert_eq!(v["cause"], "bad pipe");
-    assert_eq!(v["suggested_action"], "install ffmpeg");
-    assert!(
-        record_err(record_core::RecordError::new("io", "failed", "unavailable"))
-            .suggested_action
-            .unwrap()
-            .contains("report the message")
-    );
+    let text = v.to_string();
+    assert!(!text.contains("MARKER_RECORD_ROOT"));
+    assert!(!text.contains("MARKER_RECORD_DETAIL"));
+    assert!(text.contains("video tool") || text.contains("Video tool"));
+    let cancelled = record_err(record_core::RecordError::new(
+        "screen_share_cancelled",
+        "/private/MARKER_RECORD_ROOT",
+        "MARKER_RECORD_DETAIL",
+    ));
+    assert!(cancelled.message.contains("screen sharing"));
+    assert!(!serde_json::to_string(&cancelled)
+        .unwrap()
+        .contains("MARKER_RECORD"));
+    let hostile_code = record_err(record_core::RecordError::new(
+        "MARKER_RECORD_CODE /private/MARKER_RECORD_ROOT",
+        "MARKER_RECORD_DETAIL",
+        "MARKER_RECORD_DETAIL",
+    ));
+    assert_eq!(hostile_code.code, record_core::error_codes::CAPTURE);
+    assert!(!serde_json::to_string(&hostile_code)
+        .unwrap()
+        .contains("MARKER_RECORD"));
 }
 
 /// cutd-RESTART fallback: stopping a capture id that was never registered (or
@@ -343,6 +414,8 @@ async fn status_and_microphone_doctor_never_run_a_screen_capture_check() {
     );
     assert!(status["screen_check"].is_string());
     assert!(status["cards"].is_array());
+    assert_eq!(status["pause"]["supported"], true);
+    assert_eq!(status["pause"]["incompatible"], json!([]));
 
     let access = record_capture::native_screen_access_attempts();
     let microphone = screen_record_doctor(json!({"mode": "microphone"}))

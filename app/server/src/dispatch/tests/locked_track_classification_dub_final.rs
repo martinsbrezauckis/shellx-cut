@@ -57,6 +57,7 @@ async fn transcribed_empty_timeline(root: &std::path::Path, name: &str) -> AppSt
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+            full_file_digest: None,
                     path: "/fixture/retained-source.mp4".into(),
                     hash: format!("sha256:{name}"),
                     probe: Some(json!({"kind":"video","width":320,"height":180,"duration_ms":2000,"has_audio":true})),
@@ -252,6 +253,7 @@ async fn drafted_trim_fixture(root: &std::path::Path, name: &str) -> (AppState, 
         guard.as_mut().unwrap().record_import(
             Some("a1".into()),
             cut_core::Asset {
+            full_file_digest: None,
                 path: "/fixture/clip.mp4".into(),
                 hash: format!("sha256:{name}"),
                 probe: Some(json!({"kind":"video","width":320,"height":180,"duration_ms":2000,"has_audio":false})),

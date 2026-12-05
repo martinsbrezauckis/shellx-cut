@@ -1,0 +1,6 @@
+# The validated engine-served UI may name a render id, or ask for the current
+# default export folder. The shell re-reads both locations from cutd.
+[[permission]]
+identifier = "allow-reveal-export-folder"
+description = "Allows the validated ShellX Cut UI to open an engine-owned export folder."
+commands.allow = ["reveal_export_folder"]

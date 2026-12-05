@@ -46,6 +46,7 @@
 //
 // Callers: App.tsx. Dependencies: lib/client (verbs), layout.ts, timeline-chrome.css, timeline-clips.css, timeline-popovers.css.
 
+import { runLinkedTrim } from './linkedTrimFeedback'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { matchesAction } from '../../lib/keymap'
 import { shouldIgnoreGlobalShortcut } from '../../lib/dom'
@@ -283,10 +284,20 @@ export default function Timeline(props: TimelineProps) {
   const assetLabels = useMemo(() => new Map(
     Object.entries(project?.assets ?? {}).map(([id, asset]) => [id, mediaBasename(asset.path)]),
   ), [project])
-  const laidTracks = useMemo(
-    () => (project ? project.tracks.map((t) => ({ track: t, items: layoutTrack(t, imageAssets) })) : []),
-    [project, imageAssets],
-  )
+  const laidTracks = useMemo(() => {
+    const offsets = new Map<string, NonNullable<LaidItem['syncOffsets']>>()
+    for (const { video_clip, audio_clip, offset_ms } of project?.out_of_sync ?? []) {
+      offsets.set(video_clip, [...offsets.get(video_clip) ?? [], { partner: audio_clip, ms: offset_ms }])
+      offsets.set(audio_clip, [...offsets.get(audio_clip) ?? [], { partner: video_clip, ms: -offset_ms }])
+    }
+    return (project?.tracks ?? []).map((track) => ({
+      track,
+      items: layoutTrack(track, imageAssets).map((clip) => {
+        const syncOffsets = offsets.get(clip.id)
+        return syncOffsets ? { ...clip, syncOffsets } : clip
+      }),
+    }))
+  }, [project, imageAssets])
   // Media↔media seams per track are the crossfade affordance points.
   // Keyed by track id so each lane draws its own seam handles.
   const seamsByTrack = useMemo(() => {
@@ -784,16 +795,16 @@ export default function Timeline(props: TimelineProps) {
           setGhost((gh) => (gh ? { ...gh, pending: true } : gh))
           const secs = `${by >= 0 ? '+' : '−'}${Math.abs(by / 1000).toFixed(2)}s`
           if (g.mode === 'slip') {
-            void runUserVerb('edit.slip', { clip: it.id, by_ms: by, rationale: `user slip drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slipped')).then((result) => { if (!result?.ok) setGhost(null) })
+            void runLinkedTrim('edit.slip', { linked: true, clip: it.id, by_ms: by, rationale: `user slip drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slipped')).then((result) => { if (!result?.ok) setGhost(null) })
           } else if (g.mode === 'slide') {
-            void runUserVerb('edit.slide_edit', { clip: it.id, by_ms: by, rationale: `user slide drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slid')).then((result) => { if (!result?.ok) setGhost(null) })
+            void runLinkedTrim('edit.slide_edit', { linked: true, clip: it.id, by_ms: by, rationale: `user slide drag: ${it.id} ${secs}` }, couldNotBe(clipPhraseById(it.id, c.allItems, c.names), 'slid')).then((result) => { if (!result?.ok) setGhost(null) })
           } else {
             // edit.roll keys the cut on EDITORIAL time (cumulative clip-
             // duration sum, app/core/src/trim_edit.rs roll) — the laid edge
             // (drawn position) drifts left of it after an upstream crossfade.
             // The live HUD/snap-line during the drag stays laid (display).
             const seam = g.mode === 'roll-l' ? it.editorialStartMs : it.editorialStartMs + it.durMs
-            void runUserVerb('edit.roll', { track: it.trackId, at_ms: seam, by_ms: by, rationale: `user roll drag: cut @ ${timecode(seam)} ${secs}` }, SENTENCES.editNotRolled).then((result) => { if (!result?.ok) setGhost(null) })
+            void runLinkedTrim('edit.roll', { linked: true, track: it.trackId, at_ms: seam, by_ms: by, rationale: `user roll drag: cut @ ${timecode(seam)} ${secs}` }, SENTENCES.editNotRolled).then((result) => { if (!result?.ok) setGhost(null) })
           }
         } else setGhost(null)
       } else setGhost(null)

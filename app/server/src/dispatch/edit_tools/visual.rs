@@ -423,7 +423,7 @@ pub(in crate::dispatch) async fn edit_color_space(
 /// read lock; it does NO decode (the slow ffmpeg sample runs after the lock
 /// drops). Errors actionably when the id is missing, is not a media clip
 /// (gaps/captions have no pixels), or its source asset is absent.
-fn resolve_clip_asset_path(store: &ProjectStore, id: &str) -> Result<(PathBuf, f64), CutError> {
+fn resolve_clip_asset_id(store: &ProjectStore, id: &str) -> Result<(String, f64), CutError> {
     let (tid, idx) = store.project.find_clip(id).ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
@@ -444,19 +444,15 @@ fn resolve_clip_asset_path(store: &ProjectStore, id: &str) -> Result<(PathBuf, f
         .with_clip(id)
         .with_suggested_action("Choose an image or video clip id from project.state for edit.color_match or edit.auto_balance."));
     };
-    let asset = store.project.assets.get(&mc.asset).ok_or_else(|| {
+    store.project.assets.get(&mc.asset).ok_or_else(|| {
         CutError::new(
             error_codes::NOT_FOUND,
             format!("asset {} for clip '{id}' is missing", mc.asset),
             "the clip refers to media that this project no longer lists",
         ).with_suggested_action("Choose another media clip from project.state, or restore a project copy that still contains this clip's source media.")
     })?;
-    let mut path = PathBuf::from(&asset.path);
-    if path.is_relative() {
-        path = store.dir.join(path);
-    }
     let mid_s = ((mc.src_in_ms + mc.src_out_ms) as f64 / 2.0) / 1000.0;
-    Ok((path, mid_s))
+    Ok((mc.asset.clone(), mid_s))
 }
 
 pub(in crate::dispatch) async fn edit_color_match(
@@ -474,13 +470,15 @@ pub(in crate::dispatch) async fn edit_color_match(
     let a: Args = parse_args(args.clone())?;
     let strength = a.strength.unwrap_or(1.0).clamp(0.0, 1.0);
 
-    let (target_path, target_s, ref_path, ref_s) = {
+    let (target_id, target_s, ref_id, ref_s) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
-        let (tp, ts) = resolve_clip_asset_path(store, &a.clip)?;
-        let (rp, rs) = resolve_clip_asset_path(store, &a.reference)?;
+        let (tp, ts) = resolve_clip_asset_id(store, &a.clip)?;
+        let (rp, rs) = resolve_clip_asset_id(store, &a.reference)?;
         (tp, ts, rp, rs)
     };
+    let target_path = verified_asset_info(state, &target_id).await?.0;
+    let ref_path = verified_asset_info(state, &ref_id).await?.0;
 
     // Sample both frames + derive the grade (NO lock held; decodes via ffmpeg).
     let mc =
@@ -556,11 +554,12 @@ pub(in crate::dispatch) async fn edit_auto_balance(
 
     // Resolve the clip → (asset path, representative mid-clip source time) under
     // the read lock; the slow ffmpeg decode runs after the lock drops.
-    let (clip_path, clip_s) = {
+    let (clip_id, clip_s) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
-        resolve_clip_asset_path(store, &a.clip)?
+        resolve_clip_asset_id(store, &a.clip)?
     };
+    let clip_path = verified_asset_info(state, &clip_id).await?.0;
 
     // Sample the frame + derive the auto-balance grade (NO lock held).
     let ab = cut_media::color_match::auto_balance(&clip_path, clip_s, mode, strength)?;
@@ -725,7 +724,7 @@ pub(in crate::dispatch) async fn edit_matte(
                 "Choose an image or video clip id from project.state for edit.matte.",
             ));
         };
-        let asset = store.project.assets.get(&mc.asset).ok_or_else(|| {
+        let _asset = store.project.assets.get(&mc.asset).ok_or_else(|| {
             CutError::new(
                 error_codes::NOT_FOUND,
                 format!("asset {} for clip '{}' is missing", mc.asset, a.clip),
@@ -773,10 +772,6 @@ pub(in crate::dispatch) async fn edit_matte(
                 Some(cut_core::MatteBg::Color { .. }) => {}
             }
         }
-        let mut path = PathBuf::from(&asset.path);
-        if path.is_relative() {
-            path = store.dir.join(path);
-        }
         let m = cut_core::ClipMatte {
             mode,
             model: a.model.unwrap_or_default(),
@@ -784,7 +779,13 @@ pub(in crate::dispatch) async fn edit_matte(
             quality: a.quality.unwrap_or_default(),
             seed: a.seed.clone(),
         };
-        Some((store.dir.clone(), path, asset.hash.clone(), m))
+        let background_id = match m.bg.as_ref() {
+            Some(cut_core::MatteBg::Asset { asset }) if m.mode == cut_core::MatteMode::Replace => {
+                Some(asset.clone())
+            }
+            _ => None,
+        };
+        Some((store.dir.clone(), mc.asset.clone(), background_id, m))
     } else {
         None
     };
@@ -793,7 +794,13 @@ pub(in crate::dispatch) async fn edit_matte(
     // sidecar failure fails the verb cleanly — never a matte op pointing at a
     // missing alpha. Runs with NO lock held.
     let receipt = match bake_input {
-        Some((dir, path, hash, m)) => Some(crate::matte::ensure_baked(&dir, &path, &hash, &m)?),
+        Some((dir, subject_id, background_id, m)) => {
+            let (path, hash) = verified_asset_info(state, &subject_id).await?;
+            if let Some(background_id) = background_id {
+                verified_asset_info(state, &background_id).await?;
+            }
+            Some(crate::matte::ensure_baked(&dir, &path, &hash, &m)?)
+        }
         None => None,
     };
 

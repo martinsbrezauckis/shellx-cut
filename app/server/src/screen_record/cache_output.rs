@@ -22,9 +22,18 @@ fn checked_destination(path: &Path) -> Result<(), CutError> {
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| unsafe_leaf("missing project"))?;
-    let relative = dir.strip_prefix(project).map_err(unsafe_leaf)?;
+    let relative = dir
+        .strip_prefix(project)
+        .map_err(|_| unsafe_leaf("The recording work folder is outside the project."))?;
     if !root.ends_with("cache/screen_record")
-        || crate::output_paths::ensure_plain_project_relative_dir(project, relative)? != dir
+        || crate::output_paths::ensure_plain_project_relative_dir(project, relative).map_err(
+            |error| {
+                let mut fixed =
+                    unsafe_leaf("The recording work folder could not be opened safely.");
+                fixed.code = error.code;
+                fixed
+            },
+        )? != dir
     {
         return Err(unsafe_leaf("destination is outside cache/screen_record"));
     }
@@ -32,11 +41,11 @@ fn checked_destination(path: &Path) -> Result<(), CutError> {
     Ok(())
 }
 
-fn unsafe_leaf(cause: impl std::fmt::Display) -> CutError {
+fn unsafe_leaf(cause: &str) -> CutError {
     CutError::new(
         error_codes::IO,
         "a recording work file cannot be used safely",
-        cause.to_string(),
+        cause,
     )
     .with_suggested_action(
         "Keep the project folder and report this message to support before trying again.",
@@ -45,11 +54,12 @@ fn unsafe_leaf(cause: impl std::fmt::Display) -> CutError {
 
 fn plain_leaf(path: &Path) -> Result<bool, CutError> {
     #[cfg(windows)]
-    cut_core::store::plain_file_state_detailed(path).map_err(|error| {
-        CutError::new(error_codes::IO, "a recording work file cannot be read", error.to_string())
+    cut_core::store::plain_file_state_detailed(path).map_err(|_| {
+        CutError::new(error_codes::IO, "a recording work file cannot be read", "The recording folder could not be accessed.")
             .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, keep the project folder and report this message to support.")
     })?;
-    cut_core::matte_cache::plain_file_exists(path).map_err(unsafe_leaf)
+    cut_core::matte_cache::plain_file_exists(path)
+        .map_err(|_| unsafe_leaf("The recording work file could not be read safely."))
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), CutError> {
@@ -60,7 +70,11 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), CutError> {
 
 pub(crate) fn cache_hit(path: &Path) -> Result<bool, CutError> {
     checked_destination(path)?;
-    Ok(plain_leaf(path)? && std::fs::metadata(path)?.len() > 0)
+    Ok(plain_leaf(path)?
+        && std::fs::metadata(path)
+            .map_err(|_| unsafe_leaf("The recording work file could not be inspected."))?
+            .len()
+            > 0)
 }
 
 pub(crate) struct StagedOutput {
@@ -74,7 +88,8 @@ impl StagedOutput {
         checked_destination(final_path)?;
         let directory = tempfile::Builder::new()
             .prefix(".cut-recorder-")
-            .tempdir_in(final_path.parent().unwrap())?;
+            .tempdir_in(final_path.parent().unwrap())
+            .map_err(|_| unsafe_leaf("The recording work folder could not be created."))?;
         let extension = final_path
             .extension()
             .and_then(|s| s.to_str())
@@ -92,20 +107,29 @@ impl StagedOutput {
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), CutError> {
-        cut_core::matte_cache::require_plain_directory(self._directory.path())?;
+        cut_core::matte_cache::require_plain_directory(self._directory.path())
+            .map_err(|_| unsafe_leaf("The recording work folder could not be opened safely."))?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&self.path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+            .open(&self.path)
+            .map_err(|_| unsafe_leaf("The recording work file could not be created."))?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|_| unsafe_leaf("The recording work file could not be written."))?;
         Ok(())
     }
 
     pub(crate) fn validate(&self) -> Result<(), CutError> {
         checked_destination(&self.final_path)?;
-        cut_core::matte_cache::require_plain_directory(self._directory.path())?;
-        if !plain_leaf(&self.path)? || std::fs::metadata(&self.path)?.len() == 0 {
+        cut_core::matte_cache::require_plain_directory(self._directory.path())
+            .map_err(|_| unsafe_leaf("The recording work folder could not be opened safely."))?;
+        if !plain_leaf(&self.path)?
+            || std::fs::metadata(&self.path)
+                .map_err(|_| unsafe_leaf("The recording work file could not be inspected."))?
+                .len()
+                == 0
+        {
             return Err(CutError::new(
                 error_codes::IO,
                 "the recording edit produced no usable video",
@@ -122,7 +146,11 @@ impl StagedOutput {
         self.validate()?;
         // This replaces a directory entry rather than opening/truncating the
         // old inode. Existing linked leaves are refused even before replacement.
-        crate::output_paths::publish_output_atomic(&self.path, &self.final_path)
+        crate::output_paths::publish_output_atomic(&self.path, &self.final_path).map_err(|error| {
+            let mut fixed = unsafe_leaf("The recording work file could not be saved.");
+            fixed.code = error.code;
+            fixed
+        })
     }
 }
 

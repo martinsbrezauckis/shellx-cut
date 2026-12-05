@@ -35,10 +35,10 @@ pub(super) fn capability() -> Value {
                     },
                 })
             }
-            Err(error) => json!({
+            Err(_) => json!({
                 "supported": supported(),
                 "devices": [],
-                "detail": format!("Camera discovery is unavailable: {}", error.message),
+                "detail": "Camera discovery is unavailable. Check camera access and try again.",
             }),
         }
     }
@@ -89,21 +89,29 @@ fn readiness(device_id: &str) -> CameraReadiness {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn device_projection(device: &CameraDevice, readiness: CameraReadiness) -> Value {
     let (state, detail) = readiness_parts(&readiness);
-    json!({
+    let mut row = json!({
         "id": device.id,
         "label": device.label,
         "state": state,
         "detail": detail,
-    })
+    });
+    let offer_privacy_settings = (cfg!(target_os = "macos")
+        && matches!(readiness, CameraReadiness::PermissionRequired { .. }))
+        || (cfg!(any(windows, target_os = "macos"))
+            && matches!(readiness, CameraReadiness::PermissionDenied { .. }));
+    if offer_privacy_settings {
+        row["action"] = json!("open_privacy_settings");
+    }
+    row
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn readiness_error(device: &CameraDevice, readiness: &CameraReadiness) -> CutError {
-    let (state, detail) = readiness_parts(readiness);
+fn readiness_error(_device: &CameraDevice, readiness: &CameraReadiness) -> CutError {
+    let (state, _) = readiness_parts(readiness);
     CutError::new(
         error_codes::INVALID_ARGS,
-        format!("{} is not ready for recording", device.label),
-        detail,
+        "The selected camera is not ready for recording.",
+        "The selected camera is not ready for recording.",
     )
     .with_suggested_action(match state {
         "permission_denied" => "allow Camera access in system privacy settings, then retry",
@@ -113,21 +121,68 @@ fn readiness_error(device: &CameraDevice, readiness: &CameraReadiness) -> CutErr
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn readiness_parts(readiness: &CameraReadiness) -> (&'static str, String) {
+fn readiness_parts(readiness: &CameraReadiness) -> (&'static str, &'static str) {
     match readiness {
-        CameraReadiness::Missing { detail } => ("missing", detail.clone()),
-        CameraReadiness::Enumerated { detail, .. } => ("enumerated", detail.clone()),
-        CameraReadiness::PermissionRequired { detail, .. } => {
-            ("permission_required", detail.clone())
+        CameraReadiness::Missing { .. } => ("missing", "The selected camera is unavailable."),
+        CameraReadiness::Enumerated { .. } => ("enumerated", "The selected camera is available."),
+        // Linux and Windows defer opening an enumerated device until Start.
+        // On macOS this state comes from the native authorization check.
+        CameraReadiness::PermissionRequired { .. } => (
+            "permission_required",
+            if cfg!(target_os = "macos") {
+                "Camera access is needed to continue."
+            } else {
+                "Start recording to open and check this camera."
+            },
+        ),
+        CameraReadiness::PermissionDenied { .. } => {
+            ("permission_denied", "Camera access was denied.")
         }
-        CameraReadiness::PermissionDenied { detail, .. } => ("permission_denied", detail.clone()),
-        CameraReadiness::Busy { detail } => ("busy", detail.clone()),
-        CameraReadiness::NoFrame { detail, .. } => ("no_frame", detail.clone()),
-        CameraReadiness::Ready { detail, .. } => ("ready", detail.clone()),
+        CameraReadiness::Busy { .. } => ("busy", "The selected camera is in use."),
+        CameraReadiness::NoFrame { .. } => (
+            "no_frame",
+            "The selected camera has not delivered a picture.",
+        ),
+        CameraReadiness::Ready { .. } => ("ready", "The selected camera is ready."),
     }
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn record_error(error: record_core::RecordError) -> CutError {
     super::record_err(error)
+}
+
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unopened_camera_projects_platform_guidance_and_action() {
+        let device = CameraDevice {
+            id: "camera-test".into(),
+            label: "Test camera".into(),
+        };
+        let row = device_projection(
+            &device,
+            CameraReadiness::PermissionRequired {
+                device: device.clone(),
+                detail: "Native readiness detail".into(),
+            },
+        );
+
+        assert_eq!(row["state"], "permission_required");
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(row["detail"], "Camera access is needed to continue.");
+            assert_eq!(row["action"], "open_privacy_settings");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                row["detail"],
+                "Start recording to open and check this camera."
+            );
+            assert!(row.get("action").is_none());
+        }
+    }
 }

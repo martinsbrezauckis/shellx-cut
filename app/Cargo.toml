@@ -9,6 +9,7 @@ members = [
     "core",
     "media",
     "native-runtime-context",
+    "connection-auth",
     "perception",
     "server",
     "export",
@@ -21,6 +22,7 @@ members = [
 ]
 
 [workspace.dependencies]
+getrandom = "0.3"
 # Shared, version-pinned once here; member crates use { workspace = true }.
 serde = { version = "1", features = ["derive"] }
 # Recorder plans rely on exact f64 JSON round-trips for deterministic reloads
@@ -83,6 +85,6 @@ items_after_test_module = "allow"
 # the doctor card shows on the installed app). Bump in lockstep with the desktop
 # shell version (app/desktop/src-tauri/Cargo.toml + tauri.conf.json) so the
 # doctor card identifies the running build correctly on every platform.
-version = "0.6.202"
+version = "0.6.203"
 edition = "2021"
 license = "MIT"

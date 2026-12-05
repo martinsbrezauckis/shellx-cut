@@ -476,6 +476,14 @@ pub(super) async fn run_resolved_recipe(
         })));
     }
 
+    // Register the job while the project owning its checkpoint is still attached.
+    let _transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+        project.as_ref().ok_or_else(no_project)?;
+    }
+
     // Auto-checkpoint: the whole run reverts to here in ONE step.
     let cp_rationale = match &run_rationale {
         Some(r) => format!("recipe {}: {r}", recipe.name),

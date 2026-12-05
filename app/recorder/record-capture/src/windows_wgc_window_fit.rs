@@ -111,6 +111,26 @@ impl WindowFrameFitter {
             frame.as_raw_texture(),
             (frame.width(), frame.height()),
             output,
+            None,
+        )
+    }
+
+    pub(crate) fn snapshot_region(
+        &mut self,
+        frame: &Frame<'_>,
+        crop: crate::region_geometry::NativePixelCrop,
+        output: (u32, u32),
+    ) -> Result<(IDirect3DSurface, WindowFrameFit), Error> {
+        if self.device.as_raw() != frame.device().as_raw() {
+            return Err("Region fitting device changed during capture".into());
+        }
+        let source_box = crate::windows_gpu_crop::source_box_for_frame(frame, crop)?;
+        self.fit_texture(
+            frame.device_context(),
+            frame.as_raw_texture(),
+            crop.output_size(),
+            output,
+            Some(source_box),
         )
     }
 
@@ -120,6 +140,7 @@ impl WindowFrameFitter {
         source: &ID3D11Texture2D,
         size: (u32, u32),
         output: (u32, u32),
+        crop: Option<D3D11_BOX>,
     ) -> Result<(IDirect3DSurface, WindowFrameFit), Error> {
         let fit = WindowFrameFit::new(size, output).ok_or("invalid full-window fit dimensions")?;
         let level = unsafe { self.device.GetFeatureLevel() };
@@ -192,7 +213,7 @@ impl WindowFrameFitter {
             .as_ref()
             .ok_or("window fitting input not initialized")?;
         let (left, top, width, height) = fit.destination();
-        let source_box = D3D11_BOX {
+        let full_source_box = D3D11_BOX {
             left: 0,
             top: 0,
             front: 0,
@@ -200,6 +221,7 @@ impl WindowFrameFitter {
             bottom: size.1,
             back: 1,
         };
+        let source_box = crop.unwrap_or(full_source_box);
         // SAFETY: source bounds were validated against the actual texture;
         // resources belong to this device. Each output is owned by one sample.
         // Private deferred state prevents shader bindings leaking into preview.
@@ -390,7 +412,7 @@ mod tests {
         let mut previous: Option<(IDirect3DSurface, Vec<u8>)> = None;
         for size in [(900, 650), (640, 400), (601, 901)] {
             let input = corner_texture(&device, size)?;
-            let (surface, fit) = fitter.fit_texture(&context, &input, size, (800, 600))?;
+            let (surface, fit) = fitter.fit_texture(&context, &input, size, (800, 600), None)?;
             let pixels = read_pixels(&device, &context, &surface)?;
             for (origin, color) in [
                 (0, 0),
@@ -426,6 +448,38 @@ mod tests {
     }
 
     #[test]
+    fn gpu_region_crop_fits_inside_fixed_canvas_with_clean_bars() -> Result<(), Error> {
+        crate::windows_runtime::pin_process_mta()?;
+        let (device, context) = windows_capture::d3d11::create_d3d_device()?;
+        let mut fitter = WindowFrameFitter::new(&device)?;
+        let input = corner_texture(&device, (900, 650))?;
+        let crop = D3D11_BOX {
+            left: 0,
+            top: 0,
+            front: 0,
+            right: 450,
+            bottom: 650,
+            back: 1,
+        };
+        let (surface, fit) =
+            fitter.fit_texture(&context, &input, (450, 650), (800, 600), Some(crop))?;
+        let pixels = read_pixels(&device, &context, &surface)?;
+        let (left, top, width, height) = fit.destination();
+        assert!(left > 0 && top == 0 && width < 800 && height == 600);
+        let pixel = |x: u32, y: u32| {
+            let offset = ((y * 800 + x) * 4) as usize;
+            &pixels[offset..offset + 4]
+        };
+        assert_eq!(&pixel(0, 300)[..3], &[0, 0, 0]);
+        assert_eq!(&pixel(799, 300)[..3], &[0, 0, 0]);
+        let red = pixel(left + 3, 3);
+        assert!(red[0] > 170 && red[1] < 60 && red[2] < 60, "{red:?}");
+        let blue = pixel(left + 3, 596);
+        assert!(blue[2] > 170 && blue[0] < 60 && blue[1] < 60, "{blue:?}");
+        Ok(())
+    }
+
+    #[test]
     fn gpu_fit_restores_shared_immediate_viewport() -> Result<(), Error> {
         crate::windows_runtime::pin_process_mta()?;
         let (device, context) = windows_capture::d3d11::create_d3d_device()?;
@@ -442,7 +496,7 @@ mod tests {
             context.RSSetViewports(Some(&[original]));
         }
         let input = corner_texture(&device, (900, 650))?;
-        let _ = fitter.fit_texture(&context, &input, (900, 650), (800, 600))?;
+        let _ = fitter.fit_texture(&context, &input, (900, 650), (800, 600), None)?;
         let mut count = 1;
         let mut actual = D3D11_VIEWPORT::default();
         unsafe {
@@ -468,7 +522,7 @@ mod tests {
         let mut fitter = WindowFrameFitter::new(&device)?;
         let input = corner_texture(&device, (800, 600))?;
         assert!(fitter
-            .fit_texture(&context, &input, (900, 650), (800, 600))
+            .fit_texture(&context, &input, (900, 650), (800, 600), None)
             .is_err());
         Ok(())
     }

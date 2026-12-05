@@ -135,6 +135,7 @@ async fn a_received_strip_pointer_never_names_another_place() {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().unwrap();
         let asset = cut_core::Asset {
+            full_file_digest: None,
             path: media.display().to_string(),
             hash: "sha256:fixture".into(),
             probe: Some(json!({"kind": "video", "duration_ms": 1000})),
@@ -172,6 +173,7 @@ async fn another_assets_proxy_is_not_given_to_this_asset() {
         let store = guard.as_mut().unwrap();
         for id in ["a1", "a2"] {
             let asset = cut_core::Asset {
+                full_file_digest: None,
                 path: root.path().join(format!("{id}.mp4")).display().to_string(),
                 hash: "sha256:fixture".into(),
                 probe: None,

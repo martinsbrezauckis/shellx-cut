@@ -52,6 +52,7 @@ impl JobManager {
             job_id: format!("job_{:03}", inner.next_seq),
             kind: kind.to_string(),
             display_name: None,
+            asset_id: None,
             state: JobState::Queued,
             completion: None,
             outcome: None,

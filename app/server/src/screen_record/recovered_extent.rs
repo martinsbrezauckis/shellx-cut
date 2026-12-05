@@ -137,7 +137,9 @@ pub(crate) fn measure(capture_dir: &Path, video: bool, sounds: &[Option<&Path>])
     ) == cut_core::store::PlainFileState::Plain;
     let (kept, committed, open) = manifest.as_ref().map_or((0, 0, None), |manifest| {
         let recorded = |clock_ms: u64| {
-            if paused_take {
+            if manifest.has_pauses() {
+                manifest.pause_spans().compact(clock_ms)
+            } else if paused_take {
                 recorded_ms_at(&manifest.checkpoints, clock_ms)
             } else {
                 clock_ms

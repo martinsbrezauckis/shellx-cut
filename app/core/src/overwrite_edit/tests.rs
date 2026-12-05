@@ -8,6 +8,7 @@ use serde_json::json;
 
 fn asset(duration_ms: u64) -> Asset {
     Asset {
+        full_file_digest: None,
         path: "/testdata/source.mp4".into(),
         hash: format!("sha256:{duration_ms}"),
         probe: Some(json!({"duration_ms": duration_ms, "kind": "video", "has_audio": true})),

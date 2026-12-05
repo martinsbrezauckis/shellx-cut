@@ -46,14 +46,12 @@ pub(crate) use adapter_python::ENV_ADAPTER_PYTHON;
 #[cfg(test)]
 use adapter_python::{adapter_python_for_platform, find_python_on_path};
 
-/// Dispatch one verb. `actor` records who/which surface for the op-log.
-/// Returns the universal envelope; never panics on bad input. A refusal that
-/// names a missing tool or condition gets its name and way forward from
-/// schema/requirements.json on the way out.
+/// Dispatch a verb and complete its reply with recovery guidance from the requirements contract.
 pub async fn dispatch(state: &AppState, name: &str, args: Value, actor: Actor) -> VerbResult {
-    let result = crate::requirements::complete_result(
+    let mut result = crate::requirements::complete_result(
         Box::pin(dispatch_unfilled(state, name, args, actor)).await,
     );
+    placement_feedback::redact_result(name, &mut result);
     if result
         .error
         .as_ref()
@@ -69,10 +67,7 @@ async fn dispatch_unfilled(state: &AppState, name: &str, args: Value, actor: Act
     let Some(spec) = state.registry.get(name) else {
         return VerbResult::err(safety::unknown_verb(name));
     };
-    // Compile-once input contract gate. This runs before every route, including
-    // nested recipe/plugin dispatch, so REST, CLI and MCP cannot diverge.
-    // Then media verbs refuse before any handler when ffmpeg is missing.
-    let validated = state.registry.validate_args(spec, &args);
+    let validated = screen_record_routes::validate_args(state, spec, &args);
     if let Err(e) = crate::media_tool_gate::admit(state, name, &args, validated).await {
         return VerbResult::err(e);
     }
@@ -81,32 +76,23 @@ async fn dispatch_unfilled(state: &AppState, name: &str, args: Value, actor: Act
         Ok(prepared) => prepared,
         Err(error) => return VerbResult::err(error),
     };
-    if prepared.controlled {
-        let _request = state.request_gate.lock().await;
-        match crate::request_control::preflight(state, name, &prepared.actor).await {
-            Ok(Some(response)) => return response,
-            Ok(None) => {}
-            Err(error) => return VerbResult::err(error),
-        }
-        return Box::pin(dispatch_validated(
-            state,
-            name,
-            dispatch_target,
-            prepared.args,
-            prepared.actor,
-            true,
-        ))
-        .await;
+    let mut admission = match crate::request_control::origin::admit(state, spec, &prepared).await {
+        Ok(admission) => admission,
+        Err(error) => return VerbResult::err(error),
+    };
+    if let Some(response) = admission.replayed.take() {
+        return response;
     }
-    Box::pin(dispatch_validated(
+    let action = dispatch_validated(
         state,
         name,
         dispatch_target,
         prepared.args,
         prepared.actor,
-        false,
-    ))
-    .await
+        prepared.controlled,
+    );
+    crate::request_control::origin::with_expected_origin(prepared.expected_origin, Box::pin(action))
+        .await
 }
 
 async fn dispatch_validated(
@@ -131,12 +117,16 @@ async fn dispatch_validated(
                 let mut project = state.project.write().await;
                 project
                     .as_mut()
+                    .filter(|store| {
+                        crate::request_control::origin::ensure_current_origin(Some(store)).is_ok()
+                    })
                     .map(|store| store.take_commit_warnings(&op_ids))
                     .unwrap_or_default()
             };
             result = result.with_warnings(warnings);
         }
     }
+    placement_feedback::redact_warnings(name, &mut result);
     crate::request_control::finalize(
         state,
         name,
@@ -150,8 +140,6 @@ async fn dispatch_validated(
 
 type VerbFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = VerbResult> + Send + 'a>>;
 
-/// Box one handler's future: `verb!(handler(state, args))` awaits the handler
-/// and converts its result into the envelope.
 macro_rules! verb {
     ($handler:expr) => {
         Box::pin(async move { $handler.await.into() })
@@ -186,6 +174,7 @@ fn route_verb<'a>(
         DispatchTarget::ProjectSave => verb!(project_save(state)),
         DispatchTarget::ProjectPackagePlan => verb!(project_package_plan(state, args)),
         DispatchTarget::ProjectPackageCreate => verb!(project_package_create(state, args)),
+        DispatchTarget::ProjectPackageUnpack => verb!(project_package_unpack(state, args)),
         DispatchTarget::ProjectState => verb!(project_state(state, args, actor)),
         DispatchTarget::ProjectHealth => verb!(project_health(state, args)),
         DispatchTarget::ProjectCachePreview => verb!(project_cache_preview(state)),
@@ -210,7 +199,7 @@ fn route_verb<'a>(
             verb!(crate::output_paths::project_set_output_dir(state, args))
         }
         DispatchTarget::ProjectGetOutputDir => {
-            verb!(crate::output_paths::project_get_output_dir())
+            verb!(crate::output_paths::project_get_output_dir(state))
         }
         DispatchTarget::CommentAdd => verb!(comment_add(state, args, actor)),
         DispatchTarget::CommentExport => verb!(comment_export(state, args)),
@@ -569,6 +558,7 @@ fn route_verb<'a>(
         | DispatchTarget::ScreenRecordStart
         | DispatchTarget::ScreenRecordSceneActivate
         | DispatchTarget::ScreenRecordSceneTimer
+        | DispatchTarget::ScreenRecordConfigurePaused
         | DispatchTarget::ScreenRecordPause
         | DispatchTarget::ScreenRecordResume
         | DispatchTarget::ScreenRecordRecoveryStatus
@@ -686,6 +676,17 @@ where
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
     resolve(&store.project, &mut args);
+    commit_core_locked(state, store, verb, args, actor)
+}
+
+fn commit_core_locked(
+    state: &AppState,
+    store: &mut ProjectStore,
+    verb: &str,
+    args: Value,
+    actor: Actor,
+) -> Result<VerbResult, CutError> {
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     let rationale = args
         .get("rationale")
         .and_then(|r| r.as_str())
@@ -1058,6 +1059,9 @@ pub(crate) fn shape_core_result(verb: &str, op: &OpRecord, include_legacy_invers
                 "windows": d0["windows"],
             })
         }
+        "edit.slip" | "edit.roll" | "edit.slide_edit" => {
+            edit_tools::trim_edit_result(op, d0.clone())
+        }
         "edit.add_marker" => json!({"marker_id": d0["added_marker"]["id"]}),
         "edit.remove_marker" => json!({"removed": d0["removed_marker"]["id"]}),
         // detail (tip): {restored_op, undid_verb}. detail (rebase mode):
@@ -1075,7 +1079,7 @@ pub(crate) fn shape_core_result(verb: &str, op: &OpRecord, include_legacy_invers
         _ => json!({}),
     };
     result["op"] = op_for_result(op, include_legacy_inverse);
-    result
+    edit_tools::with_ripple_result(result, op)
 }
 
 /// Commit one HIGHER-LAYER verb (transcript.*, captions.*) via its lowered
@@ -1184,7 +1188,7 @@ use project_workspace::{
     project_sequence_switch, project_state, project_undo,
 };
 mod project_package;
-use project_package::{project_package_create, project_package_plan};
+use project_package::{project_package_create, project_package_plan, project_package_unpack};
 mod group_review;
 use group_review::{project_group_preview, project_group_reject};
 mod sequence_index;
@@ -1195,9 +1199,14 @@ mod review_handoff;
 use review_handoff::{comment_export, comment_import};
 mod media;
 pub(crate) use media::{
-    adopt_first_clip_format, asset_info, asset_source_path, media_import, project_paths,
-    proxy_binding, spawn_plain_import_chain, update_asset, verify_attested_media_source,
-    PlacementTurns, ANALYSIS_MAX_RUNNING,
+    adopt_first_clip_format, asset_info, media_import, media_import_under_transition,
+    project_paths, proxy_binding, spawn_plain_import_chain, update_asset,
+    verify_attested_media_source, PlacementTurns, SourceVerdicts, ANALYSIS_MAX_RUNNING,
+};
+#[allow(unused_imports)]
+pub(crate) use media::{
+    inspect_asset_record_cached, verified_asset_info, verified_asset_record, SourceVerdictStatus,
+    VerdictKind,
 };
 use media::{
     media_bin_delete, media_bin_list, media_bin_save, media_check, media_filmstrip,
@@ -1223,6 +1232,7 @@ use media_intelligence::{
 };
 
 mod edit_tools;
+mod placement_feedback;
 #[cfg(test)]
 use edit_tools::resolve_slide;
 use edit_tools::{

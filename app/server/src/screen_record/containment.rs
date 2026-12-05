@@ -58,18 +58,24 @@ fn root(project_dir: &Path) -> Result<CaptureRoot, CutError> {
         .map_err(|error| containment_error("prepare the screen-record capture root", error))
 }
 
-fn containment_error(stage: &str, error: ManifestError) -> CutError {
-    // A project folder that refuses new files is a permission problem, not an
-    // unsafe link: name the folder and say it cannot be written.
-    if let ManifestError::Io { path, source } = &error {
+fn containment_error(_stage: &str, error: ManifestError) -> CutError {
+    // Keep permission denial distinct from an unsafe link without naming the
+    // private project folder in the reply.
+    if let ManifestError::Io { source, .. } = &error {
         if source.kind() == std::io::ErrorKind::PermissionDenied {
-            let folder = path.parent().unwrap_or(path.as_path());
-            return cut_media::folder_access::folder_error("recording folder", folder, source);
+            return CutError::new(
+                error_codes::IO,
+                "recording folder cannot be written",
+                "The recording folder could not be written.",
+            )
+            .with_suggested_action(
+                "choose a folder you can write to, or give your user account write access to this folder",
+            );
         }
     }
     CutError::new(
         error_codes::IO,
-        format!("could not {stage}: {error}"),
+        "The recording folder could not be accessed.",
         "screen-record files must stay in local plain directories under the open project",
     )
     .with_suggested_action("remove the unsafe cache link or reparse point, then retry")
@@ -80,7 +86,7 @@ mod permission_tests {
     use super::*;
 
     #[test]
-    fn project_that_refuses_new_files_is_named_and_not_called_an_unsafe_link() {
+    fn project_that_refuses_new_files_is_not_called_an_unsafe_link() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
             return;
@@ -97,11 +103,9 @@ mod permission_tests {
             "{}",
             error.message
         );
-        assert!(
-            error.message.contains("locked.cutproj"),
-            "{}",
-            error.message
-        );
+        assert!(!serde_json::to_string(&error)
+            .unwrap()
+            .contains("locked.cutproj"));
         assert_ne!(
             error.suggested_action.as_deref(),
             Some("remove the unsafe cache link or reparse point, then retry")
@@ -114,17 +118,11 @@ mod caller_tests {
     use super::*;
 
     #[test]
-    fn containment_error_uses_shared_recording_folder_error_for_permission_denied() {
-        let (capture_path, expected_folder) = if cfg!(windows) {
-            (
-                PathBuf::from(r"\\?\C:\work\locked.cutproj\.capture"),
-                r"C:\work\locked.cutproj",
-            )
+    fn containment_error_keeps_permission_kind_without_project_path() {
+        let capture_path = if cfg!(windows) {
+            PathBuf::from(r"\\?\C:\work\locked.cutproj\.capture")
         } else {
-            (
-                PathBuf::from("/work/locked.cutproj/.capture"),
-                "/work/locked.cutproj",
-            )
+            PathBuf::from("/work/locked.cutproj/.capture")
         };
         let err = containment_error(
             "prepare the screen-record capture root",
@@ -134,10 +132,10 @@ mod caller_tests {
             },
         );
         assert_eq!(err.code, error_codes::IO);
-        assert_eq!(
-            err.message,
-            format!("recording folder cannot be written: {expected_folder} (access is denied)")
-        );
+        assert_eq!(err.message, "recording folder cannot be written");
+        assert!(!serde_json::to_string(&err)
+            .unwrap()
+            .contains("locked.cutproj"));
         assert_eq!(
             err.suggested_action.as_deref(),
             Some("choose a folder you can write to, or give your user account write access to this folder")

@@ -725,6 +725,7 @@ mod mono_tests {
     #[test]
     fn mono_source_plays_on_both_channels_at_unity() {
         let asset = |channels: u64| cut_core::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({"raw": {"streams": [

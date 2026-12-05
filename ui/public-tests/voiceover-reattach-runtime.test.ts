@@ -31,6 +31,7 @@ test('voiceover persists a non-secret retry identity before start so a reload ca
   const identity = {
     request_id: 'voiceover-retry-after-lost-response',
     expected_revision: 'project-revision-19',
+    expected_project_origin_sha256: `sha256:${'a'.repeat(64)}`,
     audio_track: 'audio-track-2',
     start_ms: 11_000,
     out_ms: 14_000,
@@ -51,7 +52,7 @@ test('voiceover persists a non-secret retry identity before start so a reload ca
     const startSend = control.indexOf("callVerb('voiceover.start'")
     assert.ok(persistBeforeSend >= 0 && persistBeforeSend < startSend, 'identity is persisted before the first voiceover.start send')
     assert.match(control, /useRef<VoiceoverReattachIdentity \| null>\(readVoiceoverReattach\(\)\)/)
-    assert.match(control, /const reattach = retryIdentity\.current[\s\S]{0,240}const identity = reattach \?\? selectVoiceoverStartIdentity\(null/)
+    assert.match(control, /const reattach = retryIdentity\.current[\s\S]{0,450}const identity = reattach \?\? selectVoiceoverStartIdentity\(null/)
     assert.match(control, /if \(releaseTerminal\(next\)\) \{[\s\S]{0,120}clearVoiceoverOwner\(\)/)
     assert.match(control, /if \(!response\.ok\) \{[\s\S]{0,120}if \(voiceoverStartRetryWasRejected\(response\.error\)\) \{[\s\S]{0,120}retryIdentity\.current = null[\s\S]{0,120}clearVoiceoverOwner\(\)/)
     assert.match(control, /if \(!response\.result\) \{[\s\S]{0,180}retries the same request/)
@@ -77,12 +78,14 @@ test('a known refusal releases A for B while a transport-unknown reload retries 
   const a = {
     request_id: 'voiceover-a',
     expected_revision: 'project-revision-19',
+    expected_project_origin_sha256: `sha256:${'a'.repeat(64)}`,
     audio_track: 'audio-track-2',
     start_ms: 11_000,
     out_ms: 14_000,
   }
   const b = {
     projectRevision: 'project-revision-20',
+    projectOrigin: `sha256:${'b'.repeat(64)}`,
     audioTrack: 'audio-track-3',
     startMs: 22_000,
     outMs: 25_000,
@@ -116,6 +119,7 @@ test('a known refusal releases A for B while a transport-unknown reload retries 
     assert.deepEqual(next, {
       request_id: 'voiceover-b',
       expected_revision: b.projectRevision,
+      expected_project_origin_sha256: b.projectOrigin,
       audio_track: b.audioTrack,
       start_ms: b.startMs,
       out_ms: b.outMs,

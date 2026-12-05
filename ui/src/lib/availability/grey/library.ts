@@ -21,6 +21,7 @@ export const libraryAssetsProjectsGreyRules: readonly GreyRule[] = [
   { id: 'library.projects-no-destination', state: 'not-now', sentence: 'Choose a destination folder first.' },
   { id: 'library.projects-copy-name-invalid', state: 'not-now', sentence: 'Fix the copy name first.', next: { label: 'Show field' } },
   { id: 'library.projects-copy-name-taken', state: 'not-now', sentence: 'That name already exists in this folder.' },
+  { id: 'library.projects-insufficient-space', state: 'not-now', sentence: 'Choose a destination with more free space.' },
   { id: 'library.projects-sources-not-reviewed', state: 'not-now', sentence: 'Confirm you reviewed the source files first.' },
 ]
 

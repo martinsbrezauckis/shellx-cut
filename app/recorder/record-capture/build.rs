@@ -6,26 +6,43 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=src/linux_camera_native.c");
+    println!("cargo:rerun-if-changed=src/linux_gst_region_native.c");
+    println!("cargo:rerun-if-changed=src/linux_gst_region_native.h");
+    println!("cargo:rerun-if-changed=src/linux_camera_probe.h");
+    println!("cargo:rerun-if-changed=src/linux_camera_native_queries.h");
     println!("cargo:rerun-if-changed=src/linux_camera_native_test_support.h");
+    println!("cargo:rerun-if-changed=src/linux_camera_native_test.c");
+    println!("cargo:rerun-if-changed=src/linux_gst_capture_native.c");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && std::env::var("CARGO_FEATURE_CAPTURE_LINUX").is_ok()
     {
         let gst = pkg_config::Config::new()
             .atleast_version("1.20")
             .probe("gstreamer-1.0")
-            .expect("Linux camera capture needs GStreamer core development headers >= 1.20");
+            .expect("Linux capture needs GStreamer development headers");
         let mut build = cc::Build::new();
         build.file("src/linux_camera_native.c");
         for include in gst.include_paths {
             build.include(include);
         }
+        // The screen capture source enforces its GStreamer 1.24 header requirement.
         build
+            .file("src/linux_gst_region_native.c")
+            .file("src/linux_gst_capture_native.c")
             .flag_if_supported("-std=c11")
             .compile("sxc_linux_camera_native");
     }
     println!("cargo:rerun-if-changed=src/mac_systemaudio.mm");
     println!("cargo:rerun-if-changed=src/mic_endpoint/macos.mm");
     println!("cargo:rerun-if-changed=src/macos_camera_native.mm");
+    for source in [
+        "macos_camera_paused.h",
+        "macos_camera_paused_core.mm",
+        "macos_camera_paused_file_core.mm",
+        "macos_camera_paused_api.mm",
+    ] {
+        println!("cargo:rerun-if-changed=src/{source}");
+    }
     for source in [
         "macos_screen_writer.mm",
         "macos_screen_samples.mm",
@@ -81,7 +98,10 @@ fn main() {
         // picker itself out of the capture child: it must never present UI.
         let topology = "../../server/src/screen_record/windows_region_topology.cpp";
         println!("cargo:rerun-if-changed={topology}");
-        println!("cargo:rerun-if-changed=../../server/src/screen_record/windows_region_topology.h");
+        let topology_header = "../../server/src/screen_record/windows_region_topology.h";
+        println!("cargo:rerun-if-changed={topology_header}");
+        let topology_facts = "../../server/src/screen_record/windows_region_topology_facts.h";
+        println!("cargo:rerun-if-changed={topology_facts}");
         cc::Build::new()
             .file(topology)
             .cpp(true)
@@ -95,5 +115,6 @@ fn main() {
         println!("cargo:rustc-link-lib=user32");
         println!("cargo:rustc-link-lib=gdi32");
         println!("cargo:rustc-link-lib=bcrypt");
+        println!("cargo:rustc-link-lib=shcore");
     }
 }

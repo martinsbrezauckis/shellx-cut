@@ -5,7 +5,7 @@
     {
       "name": "export.frame",
       "domain": "export",
-      "description": "Extract a STILL FRAME: render the composed frame at at_ms at FULL project resolution and save it to the default export folder as frame_<ms>.jpg. By default (to_asset) ALSO imports the saved image as a new asset, so the frame shows in the Assets tray (draggable / insertable) AND is a real file on disk importable into another project. NON-DESTRUCTIVE — nothing on the timeline changes. The agent/UI passes at_ms (e.g. the playhead). Stills are composed with even sides: for an older project with an odd size (e.g. 641x361) the still is 640x360 and the result carries a `note` saying so; it is not refused (video exports at an odd project size are, with code odd_project_size).",
+      "description": "Extract a STILL FRAME: render the composed frame at at_ms at FULL project resolution and save it to the default export folder as frame_<ms>.jpg. By default (to_asset) ALSO imports the saved image as a new asset, so the frame shows in the Assets tray (draggable / insertable) AND is a real file on disk importable into another project. NON-DESTRUCTIVE — nothing on the timeline changes. The agent/UI passes at_ms (e.g. the playhead). Stills are composed with even sides: for an older project with an odd size (e.g. 641x361) the still is 640x360 and the result carries a `note` saying so; it is not refused (video exports at an odd project size are, with code odd_project_size). If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -51,7 +51,7 @@
     {
       "name": "export.range",
       "domain": "export",
-      "description": "Save a timeline range as an MP4 with all effects included; import it as a reusable asset by default. The timeline is unchanged. Checks memory before starting using render.final's out_of_memory refusal and memory_short warning. See resources for the estimate and thread choice.",
+      "description": "Save a timeline range as an MP4 with all effects included; import it as a reusable asset by default. The timeline is unchanged. Checks memory before starting using render.final's out_of_memory refusal and memory_short warning. See resources for the estimate and thread choice. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -106,7 +106,7 @@
     {
       "name": "export.audio",
       "domain": "export",
-      "description": "Export the timeline's MIXED AUDIO as an audio-only file. Renders the same audio graph as render.final (per-track mix with gains/fades/speed) WITHOUT video, into <project>/exports/audio.<ext> (downloadable via /api/export). Synchronous like the other export.* verbs. format: mp3 (lossy, universal) | m4a/aac (lossy, Apple) | wav (uncompressed PCM) | flac (lossless) | opus (modern lossy, best at low bitrate); default mp3. An explicit FENCED path must use the selected container suffix (aac uses .m4a).",
+      "description": "Export the timeline's MIXED AUDIO as an audio-only file. Renders the same audio graph as render.final (per-track mix with gains/fades/speed) WITHOUT video, into <project>/exports/audio.<ext> (downloadable via /api/export). Synchronous like the other export.* verbs. format: mp3 (lossy, universal) | m4a/aac (lossy, Apple) | wav (uncompressed PCM) | flac (lossless) | opus (modern lossy, best at low bitrate); default mp3. An explicit FENCED path must use the selected container suffix (aac uses .m4a). When audio clips exist but every audio track is muted or soloed out, exports a silent audio stream for the full timeline length. The result audio_mix names that state; per-track stems still ignore mute and solo. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [],
@@ -148,7 +148,7 @@
           }
         }
       },
-      "result": "{path, format, duration_ms, hash, track} (+ {asset_id, job_id} when to_asset) — the exported audio file (in exports/, downloadable via /api/export); track echoes the stem id (null for the full mix)",
+      "result": "{path, format, duration_ms, hash, track, audio_mix:{state:no_audio|audible|muted,message}} (+ {asset_id, job_id} when to_asset) — the exported audio file (in exports/, downloadable via /api/export); track echoes the stem id (null for the full mix)",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {
@@ -171,7 +171,7 @@
     {
       "name": "export.publish",
       "domain": "export",
-      "description": "Platform exports (verb `export.publish`): save a video file locally for YouTube, TikTok, Instagram or X; no upload is performed. Resolves a platform id to its 2026-researched encoding spec (output geometry, video + audio bitrate, H.264/mp4) and delegates to render.final with those args — reusing the full render path (background job, auto-run check battery, receipt). The optional `profile` passes through verbatim to render.final's content-type quality checks (omit = render.final's default). Vertical platforms (tiktok/reels) output 9:16 via explicit geometry + cover fit; YouTube/X output 16:9. The result carries the chosen platform spec under `publish`, plus render.final's {job_id, render_id}. This is convenience over render.final — an agent can equally call render.final{width,height,bitrate,format,...} directly. fps comes from the project settings (a platform export does not resample fps). For SUBJECT-AWARE vertical reframing use render.reframe instead.",
+      "description": "Platform exports (verb `export.publish`): save a video file locally for YouTube, TikTok, Instagram or X; no upload is performed. Resolves a platform id to its 2026-researched encoding spec (output geometry, video + audio bitrate, H.264/mp4) and delegates to render.final with those args — reusing the full render path (background job, auto-run check battery, receipt). The optional `profile` passes through verbatim to render.final's content-type quality checks (omit = render.final's default). Vertical platforms (tiktok/reels) output 9:16 via explicit geometry + cover fit; YouTube/X output 16:9. The result carries the chosen platform spec under `publish`, plus render.final's {job_id, render_id}. This is convenience over render.final — an agent can equally call render.final{width,height,bitrate,format,...} directly. fps comes from the project settings (a platform export does not resample fps). For SUBJECT-AWARE vertical reframing use render.reframe instead. A changed source is refused with conflict before rendering; the error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -256,7 +256,7 @@
     {
       "name": "export.gif",
       "domain": "export",
-      "description": "Save a short timeline range as a looping GIF; import it as an asset by default. Defaults: first 15 s, 12 fps, 480 px wide; maximum 30 s. Checks both stages' memory before starting using render.final's out_of_memory refusal and memory_short warning. See resources.",
+      "description": "Save a short timeline range as a looping GIF; import it as an asset by default. Defaults: first 15 s, 12 fps, 480 px wide; maximum 30 s. Checks both stages' memory before starting using render.final's out_of_memory refusal and memory_short warning. See resources. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [],

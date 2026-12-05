@@ -1,6 +1,6 @@
 use super::{
     fixed_source_from_stored, generic_label, outcome, preference, selected_preference_from_token,
-    source_from_stored, tokens, PublicMicrophone,
+    source_from_resume_token, source_from_stored, tokens, PublicMicrophone,
 };
 use serde_json::json;
 
@@ -86,6 +86,46 @@ fn selected_token_is_resolved_to_private_storage_before_the_ui_mutation_returns(
 }
 
 #[test]
+fn paused_cut_can_replace_a_microphone_without_changing_the_start_preference() {
+    let first = record_capture::MicrophoneSource::SystemDefault;
+    let second = record_capture::MicrophoneEndpointRef::Windows {
+        endpoint_id: "replacement-private-endpoint".into(),
+    };
+    let token = tokens::issue(&second).expect("OS CSPRNG issues capability");
+    assert_eq!(
+        source_from_resume_token(Some(&first), Some(&token)).unwrap(),
+        record_capture::MicrophoneSource::Selected(second)
+    );
+    assert_eq!(
+        source_from_resume_token(Some(&first), None).unwrap(),
+        first,
+        "no device request keeps the active source"
+    );
+    assert!(tokens::consume(&token).is_none(), "the choice is one use");
+}
+
+#[test]
+fn paused_cut_can_add_a_microphone_to_a_silent_start() {
+    let selected = record_capture::MicrophoneEndpointRef::Windows {
+        endpoint_id: "late-private-endpoint".into(),
+    };
+    let token = tokens::issue(&selected).expect("OS CSPRNG issues capability");
+    assert_eq!(
+        source_from_resume_token(None, Some(&token)).unwrap(),
+        record_capture::MicrophoneSource::Selected(selected)
+    );
+}
+
+#[test]
+fn invalid_paused_microphone_choice_never_falls_back_to_the_old_device() {
+    let active = record_capture::MicrophoneSource::SystemDefault;
+    assert!(source_from_resume_token(Some(&active), Some("expired"))
+        .expect_err("expired token must refuse")
+        .message
+        .contains("microphone token"));
+}
+
+#[test]
 fn unavailable_selected_preference_refuses_start_without_default_fallback() {
     let stored = preference::Stored {
         schema: preference::SCHEMA.into(),
@@ -125,4 +165,18 @@ fn an_oversized_microphone_outcome_reads_as_unavailable() {
     body.resize(64 * 1024 + 1, b' ');
     std::fs::write(&path, &body).unwrap();
     assert_eq!(outcome::projection(dir.path())["status"], "unavailable");
+}
+
+#[test]
+fn paused_microphone_can_explicitly_return_to_system_default() {
+    let old = record_capture::MicrophoneSource::Selected(
+        record_capture::MicrophoneEndpointRef::Windows {
+            endpoint_id: "old-input".into(),
+        },
+    );
+    assert_eq!(
+        source_from_resume_token(Some(&old), Some("system_default")).unwrap(),
+        record_capture::MicrophoneSource::SystemDefault,
+    );
+    assert_eq!(source_from_resume_token(Some(&old), None).unwrap(), old);
 }

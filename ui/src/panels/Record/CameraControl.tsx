@@ -26,6 +26,7 @@ export interface CameraDeviceInfo {
   label: string
   state: CameraDeviceState
   detail: string
+  action?: 'open_privacy_settings'
 }
 
 export interface CameraCapability {
@@ -46,6 +47,7 @@ interface CameraControlProps {
   onChoosePolished?: () => void
   onTurnOffPause?: () => void
   cameraSeparate?: boolean
+  cameraPresentationFixed?: boolean
   onCameraSeparate?: (separate: boolean) => void
   capability: CameraCapability
   enabled: boolean
@@ -87,12 +89,14 @@ const SHAPES = [['circle', 'Circle'], ['rounded_rect', 'Rounded rectangle']] as 
 
 interface BodyProps {
   onStopRecording?: () => void
+  showReadiness: boolean
   config: GreyConditions
   live: GreyConditions
   capability: CameraCapability
   enabled: boolean
   deviceId: string | null
   cameraSeparate: boolean
+  cameraPresentationFixed: boolean
   layout: StudioCameraState
   onEnabled: (enabled: boolean) => void
   onCameraSeparate?: (separate: boolean) => void
@@ -104,7 +108,7 @@ interface BodyProps {
 }
 
 /** Drawn only when the tab shows its controls, so a replaced tab holds no answer in the registry. */
-function CameraBody({ onStopRecording, config, live, capability, enabled, deviceId, cameraSeparate, layout, onEnabled, onCameraSeparate, onDevice, onPosition, onShape, onSize, onReset }: BodyProps) {
+function CameraBody({ onStopRecording, showReadiness, config, live, capability, enabled, deviceId, cameraSeparate, cameraPresentationFixed, layout, onEnabled, onCameraSeparate, onDevice, onPosition, onShape, onSize, onReset }: BodyProps) {
   const selected = capability.devices.find((device) => device.id === deviceId)
   const state = selected?.state ?? (capability.devices.length ? 'missing' : 'unavailable')
   return (
@@ -116,7 +120,7 @@ function CameraBody({ onStopRecording, config, live, capability, enabled, device
     >
       <AvailabilityGroup id="record-camera-config" blocked="grey" conditions={config} onNext={onStopRecording} linePlace="end">
         <CameraSwitch config={config} enabled={enabled} onEnabled={onEnabled} />
-        {enabled && <CameraOptions config={config} capability={capability} deviceId={deviceId} cameraSeparate={cameraSeparate} state={state} onCameraSeparate={onCameraSeparate} onDevice={onDevice} />}
+        {(enabled || cameraPresentationFixed) && <CameraOptions showReadiness={showReadiness} config={config} capability={capability} deviceId={deviceId} cameraSeparate={cameraSeparate} cameraPresentationFixed={cameraPresentationFixed} state={state} onCameraSeparate={onCameraSeparate} onDevice={onDevice} />}
       </AvailabilityGroup>
       {enabled && (
         <AvailabilityGroup id="record-camera-layout" blocked="grey" conditions={live} linePlace="end">
@@ -144,21 +148,21 @@ function CameraSwitch({ config, enabled, onEnabled }: { config: GreyConditions; 
 }
 
 /** "Edit later" and the source list: drawn only while the camera is on. */
-function CameraOptions({ config, capability, deviceId, cameraSeparate, state, onCameraSeparate, onDevice }: {
+function CameraOptions({ showReadiness, config, capability, deviceId, cameraSeparate, cameraPresentationFixed, state, onCameraSeparate, onDevice }: {
+  showReadiness: boolean
   config: GreyConditions
   capability: CameraCapability
   deviceId: string | null
   cameraSeparate: boolean
+  cameraPresentationFixed: boolean
   state: string
   onCameraSeparate?: (separate: boolean) => void
   onDevice: (deviceId: string) => void
 }) {
   const selected = capability.devices.find((device) => device.id === deviceId)
-  const separate = useControl('rec-camera-separate', config)
+  const separate = useControl('rec-camera-separate', { 'record.camera-presentation-fixed': cameraPresentationFixed, ...config })
   const device = useControl('rec-camera-device', config)
   const [privacyLine, setPrivacyLine] = useState<string | null>(null)
-  // A missing camera permission: the step that opens the system's privacy page, at the sentence that names it.
-  const permissionMissing = selected?.state === 'permission_denied' || selected?.state === 'permission_required'
   const openPrivacy = async () => {
     const reply = await openPermissionSettings('camera')
     setPrivacyLine(reply.status === 'opened'
@@ -190,11 +194,15 @@ function CameraOptions({ config, capability, deviceId, cameraSeparate, state, on
           data-cut-rec-camera-device
           onChange={(value) => onDevice(value)}
         />
-        <small data-cut-rec-camera-state={state}>{recordingNotice(selected?.detail ?? 'Choose an available camera source.', 'The camera is unavailable. Check its connection and system permissions.')}</small>
-        {permissionMissing && (
+        {showReadiness && (
           <>
-            <Button size="sm" data-cut-action="record-camera-privacy-settings" data-cut-rec-permission-settings="camera" onClick={() => void openPrivacy()}>Open privacy settings</Button>
-            {privacyLine && <small role="status" data-cut-rec-permission-settings-result="camera">{privacyLine}</small>}
+            <small data-cut-rec-camera-state={state}>{recordingNotice(selected?.detail ?? 'Choose an available camera source.', 'The camera is unavailable. Check its connection and system permissions.')}</small>
+            {selected?.action === 'open_privacy_settings' && (
+              <>
+                <Button size="sm" data-cut-action="record-camera-privacy-settings" data-cut-rec-permission-settings="camera" onClick={() => void openPrivacy()}>Open privacy settings</Button>
+                {privacyLine && <small role="status" data-cut-rec-permission-settings-result="camera">{privacyLine}</small>}
+              </>
+            )}
           </>
         )}
       </div>
@@ -281,6 +289,7 @@ function CameraLayout({ live, layout, onPosition, onShape, onSize, onReset }: {
 export function CameraControl({
   lock, cameraRead = 'read', pauseOn = false, onRefreshSources, onStopRecording, onChoosePolished, onTurnOffPause,
   cameraSeparate = true,
+  cameraPresentationFixed = false,
   onCameraSeparate,
   capability,
   enabled,
@@ -296,24 +305,26 @@ export function CameraControl({
   onSize,
   onReset,
 }: CameraControlProps) {
-  const noCamera = cameraRead !== 'checking' && (!capability.supported || capability.devices.length === 0)
-  return (
-    <Availability rule="record.camera" replacement={<Notice tone="neutral" className="rec-settings-tabs__note">{availabilitySentence('record.camera')}</Notice>}>
-    {cameraRead === 'checking' ? <Loading label="Looking for cameras" /> : (
+  const noCamera = !cameraPresentationFixed && cameraRead !== 'checking' && (!capability.supported || capability.devices.length === 0)
+  const controls = cameraRead === 'checking' && !cameraPresentationFixed ? <Loading label="Looking for cameras" /> : (
     <AvailabilityGroup id="record-camera-none" blocked="replace" conditions={{ 'record.camera-none': noCamera }} onNext={onRefreshSources}>
-    {/* Raw mode and Pause and resume: the page's own group replaces this tab first; this one only keeps the tab honest on its own. */}
-    <AvailabilityGroup id="record-camera-mode" blocked="replace" conditions={{ 'record.pause-on': pauseOn, 'record.raw-mode': rawCapture }} onNext={pauseOn ? onTurnOffPause : onChoosePolished}>
+    {/* After the screen has ended, the live take owns the camera presentation. The next take's setup may be different. */}
+    <AvailabilityGroup id="record-camera-mode" blocked="replace" conditions={{ 'record.pause-on': pauseOn && !cameraPresentationFixed, 'record.raw-mode': rawCapture && !cameraPresentationFixed }} onNext={pauseOn ? onTurnOffPause : onChoosePolished}>
       <CameraBody
         config={configLockConditions(lock, disabled)}
         live={liveLockConditions(lock, liveAdjustDisabled)}
         onStopRecording={lock === 'recording' ? onStopRecording : undefined}
-        capability={capability} enabled={enabled} deviceId={deviceId} cameraSeparate={cameraSeparate} layout={layout}
+        showReadiness={lock !== 'recording' && lock !== 'checking' && lock !== 'unknown'}
+        capability={capability} enabled={enabled} deviceId={deviceId} cameraSeparate={cameraSeparate} cameraPresentationFixed={cameraPresentationFixed} layout={layout}
         onEnabled={onEnabled} onCameraSeparate={onCameraSeparate} onDevice={onDevice}
         onPosition={onPosition} onShape={onShape} onSize={onSize} onReset={onReset}
       />
     </AvailabilityGroup>
     </AvailabilityGroup>
-    )}
+  )
+  return cameraPresentationFixed ? controls : (
+    <Availability rule="record.camera" replacement={<Notice tone="neutral" className="rec-settings-tabs__note">{availabilitySentence('record.camera')}</Notice>}>
+      {controls}
     </Availability>
   )
 }

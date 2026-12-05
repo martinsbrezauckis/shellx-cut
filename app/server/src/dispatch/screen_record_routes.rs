@@ -8,8 +8,27 @@
 use super::{screen_record_polish, screen_record_stop};
 use crate::registry::verb_contract::DispatchTarget;
 use crate::state::AppState;
-use cut_core::{Actor, VerbResult};
+use cut_core::{Actor, CutError, VerbResult};
 use serde_json::Value;
+
+pub(super) fn validate_args(
+    state: &AppState,
+    spec: &crate::registry::VerbSpec,
+    args: &Value,
+) -> Result<(), CutError> {
+    if spec.behavior.dispatch == DispatchTarget::ScreenRecordConfigurePaused
+        && args
+            .as_object()
+            .is_some_and(|args| !args.contains_key("settings_revision"))
+    {
+        // Validate the rest of the advertised schema, then let the live take
+        // refuse the original arguments with its actual settings revision.
+        let mut shape = args.clone();
+        shape["settings_revision"] = Value::from(0);
+        return state.registry.validate_args(spec, &shape);
+    }
+    state.registry.validate_args(spec, args)
+}
 
 pub(super) async fn dispatch(
     target: DispatchTarget,
@@ -76,8 +95,13 @@ pub(super) async fn dispatch(
         DispatchTarget::ScreenRecordStart => start(state, args, actor).await,
         DispatchTarget::ScreenRecordSceneActivate => scene_activate(state, args).await,
         DispatchTarget::ScreenRecordSceneTimer => scene_timer(state, args).await,
+        DispatchTarget::ScreenRecordConfigurePaused => {
+            crate::screen_record::live_controls::configure_paused(state, args)
+                .await
+                .into()
+        }
         DispatchTarget::ScreenRecordPause => pause(args).await,
-        DispatchTarget::ScreenRecordResume => resume(args).await,
+        DispatchTarget::ScreenRecordResume => resume(state, args).await,
         DispatchTarget::ScreenRecordRecoveryStatus => recovery_status(state, args).await,
         DispatchTarget::ScreenRecordStatus => status(args).await,
         DispatchTarget::ScreenRecordActive => {
@@ -102,11 +126,11 @@ pub(super) async fn dispatch(
         }
         DispatchTarget::ScreenRecordLiveFrame => live_frame(args),
         DispatchTarget::ScreenRecordPreviewCapability => preview_capability(args),
-        DispatchTarget::ScreenRecordPreviewStart => preview_start(args),
-        DispatchTarget::ScreenRecordPreviewStatus => preview_status(args),
-        DispatchTarget::ScreenRecordPreviewFrame => preview_frame(args),
+        DispatchTarget::ScreenRecordPreviewStart => preview_start(state, args).await,
+        DispatchTarget::ScreenRecordPreviewStatus => preview_status(state, args).await,
+        DispatchTarget::ScreenRecordPreviewFrame => preview_frame(state, args).await,
         DispatchTarget::ScreenRecordPreviewPause => preview_pause(args),
-        DispatchTarget::ScreenRecordPreviewResume => preview_resume(args),
+        DispatchTarget::ScreenRecordPreviewResume => preview_resume(state, args).await,
         DispatchTarget::ScreenRecordPreviewHide => preview_hide(args),
         DispatchTarget::ScreenRecordPreviewStop => preview_stop(args),
         DispatchTarget::ScreenRecordStop => stop(state, args, actor).await,
@@ -169,8 +193,8 @@ pub(super) async fn pause(args: Value) -> VerbResult {
         .into()
 }
 
-pub(super) async fn resume(args: Value) -> VerbResult {
-    crate::screen_record::live_controls::resume(args)
+pub(super) async fn resume(state: &AppState, args: Value) -> VerbResult {
+    crate::screen_record::live_controls::resume_in_project(state, args)
         .await
         .into()
 }
@@ -195,24 +219,32 @@ pub(super) fn preview_capability(args: Value) -> VerbResult {
     crate::screen_record::source_preview_capability_handler(args).into()
 }
 
-pub(super) fn preview_start(args: Value) -> VerbResult {
-    crate::screen_record::source_preview_start_handler(args).into()
+pub(super) async fn preview_start(state: &AppState, args: Value) -> VerbResult {
+    crate::screen_record::source_preview_start_handler(state, args)
+        .await
+        .into()
 }
 
-pub(super) fn preview_status(args: Value) -> VerbResult {
-    crate::screen_record::source_preview_status_handler(args).into()
+pub(super) async fn preview_status(state: &AppState, args: Value) -> VerbResult {
+    crate::screen_record::source_preview_status_handler(state, args)
+        .await
+        .into()
 }
 
-pub(super) fn preview_frame(args: Value) -> VerbResult {
-    crate::screen_record::source_preview_frame_handler(args).into()
+pub(super) async fn preview_frame(state: &AppState, args: Value) -> VerbResult {
+    crate::screen_record::source_preview_frame_handler(state, args)
+        .await
+        .into()
 }
 
 pub(super) fn preview_pause(args: Value) -> VerbResult {
     crate::screen_record::source_preview_pause_handler(args).into()
 }
 
-pub(super) fn preview_resume(args: Value) -> VerbResult {
-    crate::screen_record::source_preview_resume_handler(args).into()
+pub(super) async fn preview_resume(state: &AppState, args: Value) -> VerbResult {
+    crate::screen_record::source_preview_resume_handler(state, args)
+        .await
+        .into()
 }
 
 pub(super) fn preview_hide(args: Value) -> VerbResult {

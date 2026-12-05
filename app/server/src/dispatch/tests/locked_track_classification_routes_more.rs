@@ -19,6 +19,7 @@ async fn project_with_clip(name: &str) -> (tempfile::TempDir, AppState) {
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/clip.mp4".into(),
                     hash: "sha256:clip".into(),
                     probe: Some(json!({"kind":"video","duration_ms":2000})),

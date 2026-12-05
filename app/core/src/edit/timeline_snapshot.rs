@@ -28,6 +28,8 @@ pub(crate) fn apply_set_timeline(
         recordings: Option<Vec<RecordingTake>>,
         #[serde(default)]
         transcript_ignores: Option<Vec<TranscriptIgnore>>,
+        #[serde(default)]
+        sync_links: Option<Vec<crate::ripple_sync::SyncLink>>,
     }
     let s: Snapshot = serde_json::from_value(args.clone())?;
     let effective_adjustments = s.adjustments.as_deref().unwrap_or(&project.adjustments);
@@ -61,6 +63,9 @@ pub(crate) fn apply_set_timeline(
     }
     if let Some(recordings) = s.recordings {
         project.recordings = recordings;
+    }
+    if let Some(sync_links) = s.sync_links {
+        project.sync_links = sync_links;
     }
     if let Some(transcript_ignores) = s.transcript_ignores {
         project.transcript_ignores = transcript_ignores;

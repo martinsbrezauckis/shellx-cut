@@ -55,12 +55,20 @@ test('Codex model override survives leaving Chat for Timeline and reaches agent.
     const errors = []
     page.on('pageerror', error => errors.push(String(error)))
     const requests = []
+    const failureReason = 'The codex CLI exited with an error. Try again or choose another ready agent.'
     await page.route('**/api/verb/**', async route => {
       const name = new URL(route.request().url()).pathname.split('/').at(-1)
       if (name === 'agent.chat') requests.push(route.request().postDataJSON())
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        ok: true, result: name === 'system.doctor' ? { cards: [] } : name === 'agent.chat' ? { ok: false, reason: 'fixture response', agent: 'codex' } : {},
-      }) })
+      const result = name === 'system.doctor' ? { cards: [] } : name === 'agent.chat' ? {
+        ok: false,
+        agent: 'codex',
+        error: 'cli_error',
+        reason: failureReason,
+        reply: failureReason,
+        agent_message: null,
+        detail: null,
+      } : {}
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result }) })
     })
     await page.addInitScript(() => localStorage.setItem('cut.chatAgent', 'codex'))
     await page.goto(new URL('/__chat_model_remount__', server.resolvedUrls.local[0]).href)
@@ -79,7 +87,10 @@ test('Codex model override survives leaving Chat for Timeline and reaches agent.
     assert.equal(await model.inputValue(), 'gpt-6-sol')
     await page.locator('[data-cut-chat-input]').fill('Add a marker at the playhead')
     await page.locator('[data-cut-chat-send]').click()
-    await page.waitForFunction(() => document.querySelector('[data-cut-chat-log]')?.textContent?.includes('fixture response'))
+    const failedTurn = page.locator('[data-cut-chat-error="cli_error"]')
+    await failedTurn.waitFor({ timeout: 10_000 })
+    assert.equal(await failedTurn.locator('.chat__bubble').textContent(), failureReason)
+    assert.equal(await failedTurn.locator('[data-cut-chat-agent-said]').count(), 0)
     assert.equal(requests.length, 1)
     assert.equal(requests[0].agent, 'codex')
     assert.equal(requests[0].model, 'gpt-6-sol')

@@ -14,10 +14,16 @@ use pw::spa::pod::serialize::PodSerializer;
 use pw::spa::pod::{Pod, Value};
 use pw::{properties::properties, spa};
 
+use crate::linux_region_session_geometry::RegionFrameGeometry;
 use crate::source_preview::SOURCE_PREVIEW_MIN_FRAME_INTERVAL_MS;
 use crate::source_preview_bitmap::SourcePreviewPixelFormat;
 use crate::source_preview_native::{NativeSourcePreviewPixels, SourcePreviewMailbox};
 use crate::wayland_pw::valid_chunk_data;
+
+#[path = "linux_region_pipewire_identity.rs"]
+mod identity;
+#[path = "source_preview_linux_memfd.rs"]
+mod memfd;
 
 pub(crate) struct PipewirePreviewRequest {
     pub pw_fd: OwnedFd,
@@ -33,11 +39,26 @@ struct PreviewState {
     format: Option<SourcePreviewPixelFormat>,
     last_frame_at_ms: Option<u64>,
     mailbox: SourcePreviewMailbox,
+    region_geometry: Option<RegionFrameGeometry>,
 }
 
 /// Runs on its own blocking thread: PipeWire's loop, stream, and listener stay
 /// thread-local; only the bounded mailbox crosses back to the recorder owner.
 pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
+    preview_inner(request, None)
+}
+
+pub(crate) fn preview_region(
+    request: PipewirePreviewRequest,
+    geometry: RegionFrameGeometry,
+) -> Result<(), String> {
+    preview_inner(request, Some(geometry))
+}
+
+fn preview_inner(
+    request: PipewirePreviewRequest,
+    region_geometry: Option<RegionFrameGeometry>,
+) -> Result<(), String> {
     pw::init();
     let mainloop =
         pw::main_loop::MainLoopRc::new(None).map_err(|error| format!("pw mainloop: {error}"))?;
@@ -46,6 +67,19 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
     let core = context
         .connect_fd_rc(request.pw_fd, None)
         .map_err(|error| format!("pw connect_fd: {error}"))?;
+    let serial_watch = if let Some(geometry) = region_geometry.as_ref() {
+        Some(identity::resolve_preview_source(
+            &core,
+            &mainloop,
+            request.node,
+            request.stop.as_ref(),
+            geometry.clone(),
+        )?)
+    } else {
+        None
+    };
+    let terminal_mailbox = request.mailbox.clone();
+    let terminal_geometry = region_geometry.clone();
     let state = Rc::new(RefCell::new(PreviewState {
         start: Instant::now(),
         width: 0,
@@ -53,22 +87,45 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
         format: None,
         last_frame_at_ms: None,
         mailbox: request.mailbox,
+        region_geometry,
     }));
-    let stream = pw::stream::StreamBox::new(
-        &core,
-        "shellx-source-preview",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Video",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_ROLE => "Screen",
-        },
-    )
-    .map_err(|error| format!("pw stream: {error}"))?;
+    let mut stream_props = properties! {
+        *pw::keys::MEDIA_TYPE => "Video",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Screen",
+    };
+    if let Some((serial, _)) = serial_watch.as_ref() {
+        stream_props.insert("target.object", serial.to_string());
+        stream_props.insert("node.dont-fallback", "true");
+        stream_props.insert("node.dont-reconnect", "true");
+        stream_props.insert("node.dont-move", "true");
+    }
+    let stream = pw::stream::StreamBox::new(&core, "shellx-source-preview", stream_props)
+        .map_err(|error| format!("pw stream: {error}"))?;
 
     let parameter_state = state.clone();
     let process_state = state.clone();
+    let connection_stop = request.stop.clone();
+    let connection_loop = mainloop.downgrade();
+    let parameter_loop = mainloop.downgrade();
+    let mut unmapped_frame = Vec::new();
     let _listener = stream
         .add_local_listener_with_user_data(())
+        .state_changed(move |_, _, old, new| {
+            if !connection_stop.load(Ordering::Acquire)
+                && (matches!(new, pw::stream::StreamState::Error(_))
+                    || (old != pw::stream::StreamState::Unconnected
+                        && matches!(new, pw::stream::StreamState::Unconnected)))
+            {
+                terminal_mailbox.mark_source_lost();
+                if let Some(geometry) = terminal_geometry.as_ref() {
+                    geometry.source_lost();
+                }
+                if let Some(mainloop) = connection_loop.upgrade() {
+                    mainloop.quit();
+                }
+            }
+        })
         .param_changed(move |_, _, id, param| {
             let Some(param) = param else { return };
             if id != ParamType::Format.as_raw() {
@@ -85,10 +142,23 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
             let width = info.size().width;
             let height = info.size().height;
             if width == 0 || height == 0 {
+                if let Some(geometry) = parameter_state.borrow().region_geometry.as_ref() {
+                    geometry.observe(width, height);
+                }
                 parameter_state.borrow().mailbox.mark_unavailable();
                 return;
             }
             let mut state = parameter_state.borrow_mut();
+            if let Some(geometry) = state.region_geometry.as_ref() {
+                geometry.observe(width, height);
+                if geometry.invalidated() {
+                    state.mailbox.mark_source_lost();
+                    if let Some(mainloop) = parameter_loop.upgrade() {
+                        mainloop.quit();
+                    }
+                    return;
+                }
+            }
             state.width = width;
             state.height = height;
             state.format = Some(format);
@@ -100,6 +170,13 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
             let Ok(mut state) = process_state.try_borrow_mut() else {
                 return;
             };
+            if state
+                .region_geometry
+                .as_ref()
+                .is_some_and(RegionFrameGeometry::invalidated)
+            {
+                return;
+            }
             let Some(format) = state.format else { return };
             let captured_at_ms =
                 u64::try_from(state.start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -116,15 +193,31 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
                 return;
             }
             let chunk = data.chunk();
-            let (Some(size), Some(offset), Some(stride), Some(mapped)) = (
-                usize::try_from(chunk.size()).ok(),
-                usize::try_from(chunk.offset()).ok(),
-                usize::try_from(chunk.stride().max(0)).ok(),
-                data.data(),
+            let (Ok(size), Ok(offset), Ok(stride)) = (
+                usize::try_from(chunk.size()),
+                usize::try_from(chunk.offset()),
+                // Never reinterpret a reversed row direction as packed video.
+                usize::try_from(chunk.stride()),
             ) else {
                 return;
             };
-            let Some(valid) = valid_chunk_data(mapped, offset, size) else {
+            let pixels = if data.as_raw().data.is_null() {
+                memfd::read_frame(
+                    data,
+                    (width, height),
+                    format.bytes_per_pixel(),
+                    stride,
+                    offset,
+                    size,
+                    &mut unmapped_frame,
+                )
+                .map(|pixels| (pixels, 0))
+            } else {
+                data.data()
+                    .and_then(|mapped| valid_chunk_data(mapped, offset, size))
+                    .map(|pixels| (pixels, offset))
+            };
+            let Some((valid, offset)) = pixels else {
                 return;
             };
             if state
@@ -155,7 +248,10 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
     stream
         .connect(
             spa::utils::Direction::Input,
-            Some(request.node),
+            serial_watch
+                .as_ref()
+                .map(|_| None)
+                .unwrap_or(Some(request.node)),
             pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
             &mut params,
         )
@@ -170,10 +266,13 @@ pub(crate) fn preview(request: PipewirePreviewRequest) -> Result<(), String> {
             }
         }
     });
-    let _ = timer.update_timer(
-        Some(Duration::from_millis(25)),
-        Some(Duration::from_millis(25)),
-    );
+    timer
+        .update_timer(
+            Some(Duration::from_millis(25)),
+            Some(Duration::from_millis(25)),
+        )
+        .into_result()
+        .map_err(|error| format!("pw preview stop timer: {error}"))?;
     mainloop.run();
     Ok(())
 }

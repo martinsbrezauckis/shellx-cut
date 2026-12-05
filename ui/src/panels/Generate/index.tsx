@@ -31,6 +31,7 @@ import { useOfflineMedia } from '../../app/OfflineMediaContext'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   callVerb,
+  mediaClipTimelineDurationMs,
   type AssetsGenerateJobResult,
   type AssetsGenerateResult,
   type GeneratedAssetRecord,
@@ -48,7 +49,6 @@ import { Notice } from '../../ds/feedback'
 import { renderNoProject } from '../GenerateTemplates/NoProjectState'
 import GenerationHistory from './GenerationHistory'
 import { RequestOptions, RunControls, type PlacementMode } from './GenerateControls'
-import { replacementSlotDuration } from '../../lib/replaceSource'
 import { generationHistoryMatchesScope, generationJobStorageKey, generationProjectKey, readStoredGenerationJob, type StoredGenerationJob } from './generationProjectScope'
 import { GenerateRequestScopeGuard } from '../GenerateTemplates/generateRequestScope'
 import './generate.css'
@@ -87,7 +87,7 @@ function selectedVideoMedia(project: Project | null, clipId?: string | null) {
       clipId,
       trackId: track.id,
       locked: track.locked === true,
-      durationMs: replacementSlotDuration(clip),
+      durationMs: 'speed_ramp' in clip && clip.speed_ramp ? undefined : mediaClipTimelineDurationMs(clip),
     }
   }
   return null
@@ -192,9 +192,9 @@ export default function GenerateDrawer({
     ? baseVideoTrackId(project.tracks) ?? videoTracks[0]?.id ?? ''
     : ''
   const insertTrackReady = videoTracks.some((track) => track.id === insertTrack && track.locked !== true)
-  const { offlineAssetIds, healthKnown } = useOfflineMedia()
+  const { offlineAssetIds, changedAssetIds, healthKnown } = useOfflineMedia()
   const historyScope = project
-    ? `${project.name}\u0000${Object.entries(project.assets ?? {}).map(([id, asset]) => `${id}:${asset.hash}:${asset.path}`).sort().join('\u0000')}\u0000${healthKnown}:${[...offlineAssetIds].sort().join(',')}`
+    ? `${project.name}\u0000${Object.entries(project.assets ?? {}).map(([id, asset]) => `${id}:${asset.hash}:${asset.path}`).sort().join('\u0000')}\u0000${healthKnown}:${[...offlineAssetIds].sort().join(',')}:${[...changedAssetIds].sort().join(',')}`
     : ''
 
   const meta = PROVIDERS.find((p) => p.id === provider)!
@@ -422,6 +422,7 @@ export default function GenerateDrawer({
       const placement = requestedPlacement()
       const r = await callVerb('assets.generate', {
         prompt: prompt.trim(),
+        expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
         provider,
         kind,
         model: model.trim() || undefined,
@@ -512,6 +513,7 @@ export default function GenerateDrawer({
       const response = mode === 'insert'
         ? await callVerb('edit.insert', {
           asset: record.asset_id,
+          expected_project_origin_sha256: project.project_identity?.origin_path_sha256,
           track: insertTrack,
           at_ms: Math.max(0, Math.round(playheadMs)),
           duration_ms: record.kind === 'image' ? Math.max(1, Math.round(insertDurationMs)) : undefined,
@@ -520,7 +522,8 @@ export default function GenerateDrawer({
         : await callVerb('edit.replace', {
           target_clip: selectedMedia?.clipId ?? '',
           asset: record.asset_id,
-          source_out_ms: record.kind === 'image' ? selectedMedia?.durationMs : undefined,
+          expected_project_origin_sha256: project.project_identity?.origin_path_sha256,
+          fill_still_slot: record.kind === 'image' ? true : undefined,
           link_audio: false,
           rationale: `human: replace with generated take ${record.generation_id}`,
         })

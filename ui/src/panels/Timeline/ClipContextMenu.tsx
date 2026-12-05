@@ -111,7 +111,7 @@ function MediaClipMenu({
   speedItem, crossfadeAdjacent, muteItem, cleanVoiceItem, blurFacesItem, detachAudioItem, splitEditItem, replaceClipSource,
   fitToFillAdjacent, nestSelection, duplicateItem, it,
 }: ClipContextMenuProps & { it: LaidItem }) {
-  const { offlineAssetIds } = useOfflineMedia()
+  const { offlineAssetIds, changedAssetIds } = useOfflineMedia()
   const desktop = useAvailability('shell.desktop')
   const contract = clipContextMenuContract(it, allItems)
   const tracks = project?.tracks ?? []
@@ -136,6 +136,7 @@ function MediaClipMenu({
   const nest = nestRule(nestSel.length, isContiguousRun(nestSel, allItems))
   const mappedFrame = contract.isFootage ? sourceFrameMatch(project, playheadMs, { clipId: it.id }) : null
   const frameOffline = !!mappedFrame?.source && offlineAssetIds.has(mappedFrame.source.asset)
+  const frameChanged = !!mappedFrame?.source && changedAssetIds.has(mappedFrame.source.asset)
   const { sourceAssetId, sourceOffline, revealInSurface, revealSourceFile } = sourceRevealActions({
     allowsSourceEdits: contract.allowsSourceEdits,
     clipAssetId: it.asset,
@@ -167,7 +168,7 @@ function MediaClipMenu({
     gain: useControl('clip-menu-gain', conditionsOf(soundInside)),
     mute: useControl('clip-menu-mute', conditionsOf(soundInside)),
     cleanVoice: useControl('clip-menu-clean-voice', conditionsOf(soundInside)),
-    matchFrame: useControl('match-frame', conditionsOf(matchFrameRule(mappedFrame, frameOffline))),
+    matchFrame: useControl('match-frame', conditionsOf(matchFrameRule(mappedFrame, frameOffline, frameChanged))),
     revealProject: useControl('reveal-source-project', conditionsOf(contract.allowsSourceEdits ? revealRule(sourceAssetId) : null)),
     revealLibrary: useControl('reveal-source-library', conditionsOf(contract.allowsSourceEdits ? revealRule(sourceAssetId) : null)),
     revealFile: useControl('reveal-source-file', conditionsOf(contract.allowsSourceEdits && desktop.state !== 'absent' ? revealFileRule(sourceAssetId, sourceOffline) : null)),

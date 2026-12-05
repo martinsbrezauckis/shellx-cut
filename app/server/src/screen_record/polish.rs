@@ -22,10 +22,10 @@ pub(super) fn read_bounded_json(
     max_bytes: u64,
     suggested_action: &str,
 ) -> Result<Vec<u8>, CutError> {
-    let file = std::fs::File::open(path).map_err(|e| {
+    let file = std::fs::File::open(path).map_err(|_| {
         CutError::new(
             error_codes::NOT_FOUND,
-            format!("cannot read the {label} at {}: {e}", path.display()),
+            format!("could not read the {label}"),
             format!("the {label} path must point at an existing JSON file"),
         )
         .with_suggested_action(suggested_action)
@@ -33,10 +33,10 @@ pub(super) fn read_bounded_json(
     let mut bytes = Vec::new();
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!("cannot read the {label} at {}: {e}", path.display()),
+                format!("could not read the {label}"),
                 format!("reading the {label} JSON failed"),
             )
             .with_suggested_action(suggested_action)
@@ -45,8 +45,7 @@ pub(super) fn read_bounded_json(
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             format!(
-                "the {label} at {} exceeds the {} MiB limit",
-                path.display(),
+                "the {label} exceeds the {} MiB limit",
                 max_bytes / (1024 * 1024)
             ),
             format!("the {label} JSON is too large to process safely"),
@@ -74,7 +73,6 @@ pub(crate) async fn screen_record_autoedit(
     }
     let a: Args = parse_args(args)?;
     let (_project, _edl, dir, _at) = snapshot(state).await?;
-    let cache = screen_record_cache_dir(&dir)?;
     let camera_clock = a
         .camera_artifact
         .as_ref()
@@ -91,6 +89,23 @@ pub(crate) async fn screen_record_autoedit(
         "recording events file",
         "run screen_record.stop first and pass the returned events path",
     )?;
+    if let Some(capture_dir) = track_path.parent() {
+        if super::paused_take_guard::verified_live_pauses(
+            capture_dir,
+            &capture_dir.join("source.mp4"),
+            true,
+        )?
+        .is_some()
+            && track_path.file_name() != Some(std::ffi::OsStr::new("events.json"))
+        {
+            return Err(CutError::new(
+                error_codes::CONFLICT,
+                "The paused recording's events could not be verified.",
+                "Autoedit needs the events.json returned by Stop for this take.",
+            ));
+        }
+    }
+    let cache = screen_record_cache_dir(&dir)?;
     let scene_receipt = a
         .scene_receipt
         .as_deref()
@@ -103,7 +118,10 @@ pub(crate) async fn screen_record_autoedit(
     } else {
         None
     };
-    let stage = super::plan_output::PlanStage::new(&cache)?;
+    let capture_id = track_path
+        .parent()
+        .and_then(|capture_dir| super::plan_output::capture_id_for_plan(&cache, capture_dir));
+    let stage = super::plan_output::PlanStage::new(&cache, capture_id)?;
     let out = stage.path();
     let config = parse_autoedit_config(a.config)?;
     let mut summary = autoedit(&track_path, out, &config)?;
@@ -136,22 +154,19 @@ pub(crate) async fn screen_record_autoedit(
         )?;
         super::cache_output::write(
             out,
-            &serde_json::to_vec_pretty(&plan).map_err(|e| {
+            &serde_json::to_vec_pretty(&plan).map_err(|_| {
                 CutError::new(
                     error_codes::IO,
                     "could not prepare the Recording Scenes edit",
-                    e.to_string(),
+                    "The recording edit could not be prepared.",
                 )
                 .with_suggested_action("Report this message to support, then try screen_record.autoedit again.")
             })?,
         )
-        .map_err(|e| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!(
-                    "could not write the Recording Scenes edit to {}: {e}",
-                    out.display()
-                ),
+                "could not write the Recording Scenes edit",
                 "writing the plan file failed after applying Recording Scenes",
             )
             .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
@@ -174,22 +189,19 @@ pub(crate) async fn screen_record_autoedit(
         )?;
         super::cache_output::write(
             out,
-            &serde_json::to_vec_pretty(&plan).map_err(|e| {
+            &serde_json::to_vec_pretty(&plan).map_err(|_| {
                 CutError::new(
                     error_codes::IO,
                     "could not prepare the Studio recording edit",
-                    e.to_string(),
+                    "The recording edit could not be prepared.",
                 )
                 .with_suggested_action("Report this message to support, then try screen_record.autoedit again.")
             })?,
         )
-        .map_err(|e| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
-                format!(
-                    "could not write the Studio recording edit to {}: {e}",
-                    out.display()
-                ),
+                "could not write the Studio recording edit",
                 "writing the plan file failed after applying Studio events",
             )
             .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
@@ -256,26 +268,27 @@ pub(super) fn parse_autoedit_config(
             allowed.join(", ")
         )));
     }
-    let mut merged = serde_json::to_value(record_engine::EngineConfig::default()).map_err(|e| {
-        CutError::new(
-            error_codes::IO,
-            "could not prepare the default recording settings",
-            e.to_string(),
-        )
-        .with_suggested_action(
-            "Report this message to support, then try screen_record.autoedit again.",
-        )
-    })?;
+    let mut merged =
+        serde_json::to_value(record_engine::EngineConfig::default()).map_err(|_| {
+            CutError::new(
+                error_codes::IO,
+                "could not prepare the default recording settings",
+                "The recording edit could not be prepared.",
+            )
+            .with_suggested_action(
+                "Report this message to support, then try screen_record.autoedit again.",
+            )
+        })?;
     if let Value::Object(base) = &mut merged {
         for (key, value) in obj {
             base.insert(key.clone(), value.clone());
         }
     }
-    let cfg: record_engine::EngineConfig = serde_json::from_value(merged).map_err(|e| {
+    let cfg: record_engine::EngineConfig = serde_json::from_value(merged).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "screen_record.autoedit config has an invalid value",
-            e.to_string(),
+            "The recording edit could not be prepared.",
         )
         .with_suggested_action("Correct the named config value or omit it to use the default, then call screen_record.autoedit again.")
     })?;
@@ -348,13 +361,10 @@ pub(super) fn load_plan(plan_path: &Path) -> Result<record_core::EditPlan, CutEr
         MAX_EDIT_PLAN_JSON_BYTES,
         "run screen_record.autoedit first to produce the plan",
     )?;
-    serde_json::from_slice(&bytes).map_err(|e| {
+    serde_json::from_slice(&bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "the recording edit plan at {} is not valid JSON: {e}",
-                plan_path.display()
-            ),
+            "the recording edit plan is not valid JSON",
             "the plan file is not a valid recording edit plan",
         )
         .with_suggested_action("Run screen_record.autoedit again to make a new plan, then retry.")
@@ -368,13 +378,10 @@ pub(super) fn load_events(track_path: &Path) -> Result<record_core::EventTrack, 
         MAX_EVENT_TRACK_JSON_BYTES,
         "run screen_record.stop to write events.json first",
     )?;
-    serde_json::from_slice(&bytes).map_err(|e| {
+    serde_json::from_slice(&bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!(
-                "the recording events file at {} is not valid JSON: {e}",
-                track_path.display()
-            ),
+            "the recording events file is not valid JSON",
             "the events file is not valid recording data",
         )
         .with_suggested_action(
@@ -393,23 +400,20 @@ pub fn autoedit(
 ) -> Result<String, CutError> {
     let events = load_events(track_path)?;
     let plan = record_engine::autoedit(&events, cfg);
-    let json = serde_json::to_vec_pretty(&plan).map_err(|e| {
+    let json = serde_json::to_vec_pretty(&plan).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "could not prepare the recording edit plan",
-            e.to_string(),
+            "The recording edit could not be prepared.",
         )
         .with_suggested_action(
             "Report this message to support, then try screen_record.autoedit again.",
         )
     })?;
-    super::cache_output::write(out_plan, &json).map_err(|e| {
+    super::cache_output::write(out_plan, &json).map_err(|_| {
         CutError::new(
             error_codes::IO,
-            format!(
-                "could not write the recording edit plan to {}: {e}",
-                out_plan.display()
-            ),
+            "could not write the recording edit plan",
             "writing the plan file failed",
         )
         .with_suggested_action("Check access and free space in the project folder, then try screen_record.autoedit again.")
@@ -512,6 +516,26 @@ pub fn gif_with_control(
     .map_err(record_err)
 }
 
+/// Keep the process owner's explicit cancellation and deadline result at the
+/// raw-mux boundary. Other recorder failures still use the public mapping.
+fn raw_mux_control_error(error: record_core::RecordError) -> CutError {
+    match (error.code.as_str(), error.message.as_str()) {
+        (error_codes::RENDER_CANCELLED, "screen-record render canceled") => CutError::new(
+            error_codes::RENDER_CANCELLED,
+            "screen-record render canceled",
+            "The recording edit was canceled.",
+        )
+        .with_suggested_action("Start the recording edit again when you are ready."),
+        (error_codes::FFMPEG, "screen-record render timed out") => CutError::new(
+            error_codes::FFMPEG,
+            "screen-record render timed out",
+            "The recording edit reached its deadline.",
+        )
+        .with_suggested_action("Reduce the recording length or retry the edit."),
+        _ => record_err(error),
+    }
+}
+
 /// The FAST path for `screen_record.polish{raw:true}` produces an editable clip
 /// WITHOUT the (slow) zoom/cursor/frame re-encode. Stream-COPIES the captured video
 /// and, when a mic WAV is present, muxes it as the audio track (AAC). ffmpeg `-c:v
@@ -534,7 +558,7 @@ pub fn mux_raw_with_control(
             let video_duration = super::raw_mux::video_duration_arg(source).or_else(|error| {
                 control
                     .check("probe raw mux video duration")
-                    .map_err(record_err)?;
+                    .map_err(raw_mux_control_error)?;
                 Err(error)
             })?;
             cut_media::ffmpeg::push_ffmpeg_literal_input(&mut cmd, a)?;
@@ -566,14 +590,17 @@ pub fn mux_raw_with_control(
         control,
         "raw mux ffmpeg spawn",
     )
-    .map_err(record_err)?;
+    .map_err(raw_mux_control_error)?;
     if !output.status.success() {
-        let tail = String::from_utf8_lossy(&output.stderr);
-        let last = tail.lines().last().unwrap_or("ffmpeg failed").to_string();
+        #[cfg(windows)]
+        super::log_recording_tool_failure(
+            "raw mux ffmpeg",
+            &String::from_utf8_lossy(&output.stderr),
+        );
         return Err(CutError::new(
             error_codes::FFMPEG,
             "could not prepare the original recording",
-            format!("the recording video and audio could not be combined: {last}"),
+            "The recording video and audio could not be combined.",
         )
         .with_suggested_action(
             "Keep the original recording, check its video and audio files, then try again.",

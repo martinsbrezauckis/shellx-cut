@@ -191,6 +191,7 @@ pub(crate) fn valid_receipt(
     receipt: &RecoveryReceipt,
     checkpoints: &[Checkpoint],
     has_open_segment: bool,
+    pauses: &crate::pause::PauseSpans,
 ) -> bool {
     let count = checkpoints.len() as u64;
     if receipt.recovered_segments > count {
@@ -200,11 +201,11 @@ pub(crate) fn valid_receipt(
         .recovered_segments
         .checked_sub(1)
         .and_then(|index| checkpoints.get(index as usize))
-        .map(|checkpoint| checkpoint.facts.end_ms)
+        .map(|checkpoint| pauses.compact_ms(checkpoint.facts.end_ms))
         .unwrap_or(0);
     let committed_end_ms = checkpoints
         .last()
-        .map(|checkpoint| checkpoint.facts.end_ms)
+        .map(|checkpoint| pauses.compact_ms(checkpoint.facts.end_ms))
         .unwrap_or(0);
     let known_loss = committed_end_ms.saturating_sub(kept_end_ms);
     let loss_is_coherent = if receipt.state == RecoveryState::Complete {
@@ -250,6 +251,8 @@ pub struct CaptureManifest {
     pub start: CaptureStart,
     pub checkpoints: Vec<Checkpoint>,
     pub receipt: Option<RecoveryReceipt>,
+    pub(crate) pauses: crate::pause::PauseSpans,
+    pub(crate) settings_cuts: Vec<crate::SettingsCut>,
     pub(crate) openings: Vec<OpenCheckpoint>,
     pub(crate) torn_tail: bool,
     /// Bytes through the last synced newline; kept only while a final line tore.
@@ -275,6 +278,26 @@ impl CaptureManifest {
     /// published: the recording was still running at that moment.
     pub fn open_segment_start_ms(&self) -> Option<u64> {
         self.openings.iter().map(|open| open.start_ms).max()
+    }
+
+    pub fn pause_spans(&self) -> &crate::pause::PauseSpans {
+        &self.pauses
+    }
+
+    pub fn settings_cuts(&self) -> &[crate::SettingsCut] {
+        &self.settings_cuts
+    }
+
+    pub fn has_pauses(&self) -> bool {
+        !self.pauses.is_empty()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pauses.open_start_ms().is_some()
+    }
+
+    pub fn open_pause_start_ms(&self) -> Option<u64> {
+        self.pauses.open_start_ms()
     }
 }
 

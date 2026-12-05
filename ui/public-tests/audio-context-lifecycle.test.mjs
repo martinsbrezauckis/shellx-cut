@@ -42,7 +42,9 @@ function harness(panel, { failSource = false, failAnalyser = false, failDisconne
     playheadMs: 0, audioTrackIds: tracks, meterTrackIds: tracks, headOpId: 'op', measurementKey: 'current',
     currentMeasurementKey: { current: 'current' }, mixerProjectScope: () => 'project', project: {},
     MAX_METER_MS: 10000, AbortController, mixerSnapshotMatches: () => true,
-    exportUrl: path => path, fetch: async () => ({ arrayBuffer: async () => new ArrayBuffer(1) }),
+    exportUrl: path => path,
+    editorMedia: { mint: async resource => ({ url: resource }) },
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) }),
     callVerb: async name => { verbs.push(name); return { ok: true, result: name === 'export.audio' ? { path: '/stem', duration_ms: 1000 } : {} } },
   }
   const output = panel === 'Preview' ? '\n globalThis.setup = usePreviewAudioMeter(audioRef).setupMeter' : ''
@@ -77,6 +79,7 @@ test('Mixer closes only at unmount and rejects pending decode publication and fu
 })
 test('Mixer publishes a decoded stem while mounted, then releases its context', async () => {
   const h = harness('Mixer'); await flush(); assert.equal(h.writes.length, 1)
+  assert.equal(h.writes[0].get('track')?.sampleRate, 48000)
   assert.equal(h.contexts[0].closes, 0); h.unmount(); assert.equal(h.contexts[0].closes, 1)
 })
 test('empty Mixer owns no audio context and unmount does not create one', async () => {

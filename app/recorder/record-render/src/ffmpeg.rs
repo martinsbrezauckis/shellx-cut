@@ -84,7 +84,7 @@ fn read_child_output(mut child: ManagedChild) -> Result<Output> {
     let stdout = child.take_stdout()?;
     let stderr = child.take_stderr()?;
     let stdout_reader = process::read_capped(stdout);
-    let stderr_reader = process::read_capped(stderr);
+    let stderr_reader = process::read_stderr_tail(stderr);
     let status = child.wait();
     let stdout = process::finish_reader(stdout_reader, &mut child, "read ffmpeg stdout");
     let stderr = process::finish_reader(stderr_reader, &mut child, "read ffmpeg stderr");
@@ -243,7 +243,7 @@ pub fn grab_frame_with_control(
     let want = rgba_frame_bytes(p.w, p.h, "grab frame")?;
     let mut child = ManagedChild::spawn(&mut command, control.clone(), "ffmpeg grab spawn")?;
     let mut stdout = child.take_stdout()?;
-    let stderr_reader = process::read_capped(child.take_stderr()?);
+    let stderr_reader = process::read_stderr_tail(child.take_stderr()?);
     let frame = camera::read_raw_frame(&mut stdout, want)?;
     // `-frames:v 1` bounds the producer, so no diagnostic-sized stdout cap is
     // needed for this binary frame.

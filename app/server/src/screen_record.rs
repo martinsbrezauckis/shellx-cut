@@ -14,7 +14,7 @@
 //!   - `autoedit(track, out)`          → `record_engine::autoedit` (EventTrack→EditPlan)
 //!   - `render(source, plan, out, audio?)` → `record_render::render_video_audio`
 //!   - `gif(source, out, fps, width)`  → `record_render::ffmpeg::mp4_to_gif`
-//!   - `start_capture(...)`            → `record_capture::live_capture()` on a
+//!   - shared Start capture owner     → `record_capture::live_capture()` on a
 //!                                       background thread, bounded or explicit-stop
 //!
 //! LIVE CAPTURE NOTE: the live backend (`capture-{linux,windows,macos}`, enabled
@@ -41,7 +41,13 @@ mod audio_meters_tests;
 mod audio_test_gate;
 mod autoedit_args;
 mod cadence;
+mod camera_capture_outcome;
 mod camera_capture_sidecar;
+mod camera_join;
+mod camera_join_media;
+mod camera_only_tail;
+mod camera_pause;
+mod camera_pause_worker;
 mod camera_public;
 mod capture_artifacts;
 mod capture_files;
@@ -56,16 +62,25 @@ mod export_audio;
 mod export_job;
 mod export_progress;
 pub(crate) mod finalization_budget;
+#[cfg(any(windows, target_os = "macos", test))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod foreground_region_selection;
 pub(crate) mod make_editable;
 pub(crate) mod microphone;
 mod monitor_start_admission;
+mod paused_settings;
+mod paused_settings_admission;
+pub(crate) mod paused_take_guard;
 pub(crate) mod pending_recordings;
 mod plan_output;
 pub(crate) mod polish_job;
 mod raw_copy_job;
 mod record_tool_alignment;
 mod recording_failure;
+#[cfg(any(windows, test))]
+use recording_failure::log_recording_tool_failure;
 mod recover_camera;
+mod recover_camera_timing;
 pub(crate) mod recover_take;
 pub(crate) mod recovered_extent;
 pub(crate) mod render_cleanup;
@@ -75,27 +90,34 @@ pub(crate) mod take_refresh_job;
 // The macOS-only Region start path receives a ticket only from the private
 // foreground desktop bridge. It still enters the ordinary capture reservation
 // below and has no schema/verb/UI representation.
+#[allow(
+    dead_code,
+    reason = "parked private recorder; public controls use the ordinary take coordinator"
+)]
 #[cfg(target_os = "macos")]
 mod macos_pause_capture;
+#[allow(
+    dead_code,
+    reason = "parked private recorder; public controls use the ordinary take coordinator"
+)]
 #[cfg(target_os = "macos")]
 mod macos_pause_session_start;
+#[allow(
+    dead_code,
+    reason = "parked private recorder; public controls use the ordinary take coordinator"
+)]
 #[cfg(target_os = "macos")]
 mod macos_pause_transition;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_region_bridge;
-#[cfg(target_os = "macos")]
-pub(crate) mod macos_region_start;
 // The Windows-only Region handoff proves foreground ownership and one-use
 // DisplayConfig admission before it enters the ordinary recorder reservation.
 // The live WGC backend crops Direct3D frames on-GPU and maps input against the
-// same physical subsurface; it has no schema, UI, or public capability
-// representation.
+// same physical subsurface. Public geometry admission does not call the picker.
 #[cfg(windows)]
 pub(crate) mod windows_region_bridge;
 #[cfg(windows)]
 mod windows_region_parent;
-#[cfg(windows)]
-pub(crate) mod windows_region_start;
 
 /// Synchronously retain and scrub the foreground-desktop handoff before the
 /// async runtime exists. Only the host-native private bridge is eligible.
@@ -149,18 +171,24 @@ mod pause_worker_protocol;
 mod pause_worker_protocol_tests;
 // The raw-capture stop path calls this muxer when `mux_raw:true`; it combines
 // the sealed video and optional mic/system tracks without inventing an edit.
+#[allow(
+    dead_code,
+    reason = "parked private recorder; public controls use the ordinary take coordinator"
+)]
 #[cfg(any(target_os = "macos", test))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_pause_control;
+mod pause_control;
+mod paused_audio;
 mod raw_mux;
 mod recording_controls;
 mod recording_scenes;
 pub(crate) mod recovery;
+mod region_geometry_source;
 pub(crate) mod rehearsal;
+mod switchable_microphone;
 pub(crate) mod system_availability;
-// Region tickets and geometry remain a private admission foundation pending
-// compiled/native foreground qualification. Do not expose a coordinate-taking
-// verb or an abstract overlay in the meantime.
+// Region tickets retain native/private values; public Start accepts only the
+// reviewed exact-geometry or one-use selector and returns no native topology.
 #[allow(dead_code)]
 mod region_selection;
 #[cfg(test)]
@@ -177,6 +205,11 @@ mod active_capture_preview_handler;
 pub(crate) mod input_hook_startup;
 #[cfg(any(windows, target_os = "macos"))]
 mod private_pause_capture_projection;
+#[allow(dead_code)] // Selection-only producer is connected by R1.
+mod region_start_admission;
+#[cfg(test)]
+mod region_start_admission_tests;
+mod region_target;
 #[allow(dead_code)]
 mod scene_live_start;
 mod scene_projection_receipt_support;
@@ -186,11 +219,16 @@ mod scene_projection_start_tests;
 mod screenshot;
 mod source_preview;
 mod source_preview_handlers;
+mod start_args;
+pub(crate) use region_target::invalid_region as invalid_public_region_args;
 mod start_handler;
 mod start_project_identity;
 mod start_readiness;
+#[cfg(test)]
+mod start_test_owner;
 pub(crate) mod system_audio;
 pub(crate) mod system_audio_capture;
+mod system_audio_pause;
 mod video_encoder_readiness;
 mod windows_path;
 // REC-PAUSE-01 server-only translation. It has no public caller: a later
@@ -225,7 +263,9 @@ mod windows_pause_capture;
 #[cfg(windows)]
 mod windows_pause_session_start;
 pub(crate) use autoedit_args::for_capture as autoedit_args_for_capture;
-pub(crate) use capture_artifacts::{camera_artifact_for_capture, resolve_stop_artifacts};
+pub(crate) use capture_artifacts::{
+    camera_artifact_for_capture, resolve_stop_artifacts, verified_camera_end,
+};
 pub(crate) use capture_files::{
     optional_plain_file_in_dir, plain_existing_file_under_dir, plain_existing_file_under_project,
 };
@@ -238,6 +278,7 @@ pub(crate) use capture_registry::reserve_project_transition_test_capture;
 pub use capture_registry::stop_capture;
 use capture_registry::{capture_sessions, reserve_capture};
 use capture_session_control::CaptureSessionControl;
+pub(crate) use capture_session_control::{append_studio_marker, drain_studio_changes};
 pub(crate) use capture_terminal::read_failure as capture_terminal_failure;
 pub(crate) use containment::{
     capture_file, create_capture_dir, existing_capture_dir, publish_marker,
@@ -251,7 +292,9 @@ pub use doctor_projection::{MonitorInfo, RecordCard, RecordDoctor};
 pub(crate) use active_capture_preview_handler::live_frame_handler;
 #[allow(unused_imports)]
 pub use doctor_projection::WindowInfo;
-pub(crate) use export_audio::{for_source as export_audio_for_source, CaptureExportAudio};
+#[cfg(test)]
+pub(crate) use export_audio::for_source as export_audio_for_source;
+pub(crate) use export_audio::CaptureExportAudio;
 pub(crate) use export_job::{retry_screen_record_export, screen_record_export};
 #[cfg(test)]
 pub(crate) use polish::render_with_control;
@@ -275,7 +318,7 @@ pub(crate) use source_preview_handlers::{
 };
 pub(crate) use start_handler::{readiness_status_handler, screen_record_start_with_actor};
 #[cfg(test)]
-pub(crate) use start_handler::{
+pub(crate) use start_test_owner::{
     screen_record_start, screen_record_start_for_rollback_test, TestFallbackStartBehavior,
 };
 
@@ -327,28 +370,94 @@ pub fn new_capture_id() -> String {
     format!("cap_{}_{nanos}_{seq}", std::process::id())
 }
 
-/// Map a record-core `RecordError` to a cut-core `CutError`. The two are
-/// field-identical ({code, message, cause, suggested_action}); the orphan rule
-/// forbids a blanket `From` impl in this crate (both types are foreign), so this
-/// helper preserves the fields and supplies an action when the source has none.
+/// A native RecordError may contain an OS path or framework message. Keep its
+/// stable code for clients, but give public replies only Cut-owned sentences.
 pub fn record_err(e: record_core::RecordError) -> CutError {
-    let err = CutError::new(&e.code, e.message, e.cause).with_suggested_action(
-        "Try the recording again; if it still fails, report the message to support.",
-    );
-    match e.suggested_action {
-        Some(a) => err.with_suggested_action(a),
-        None => err,
+    #[cfg(windows)]
+    if e.code == record_core::error_codes::FFMPEG {
+        log_recording_tool_failure(&e.message, &e.cause);
     }
+    let public_code = match e.code.as_str() {
+        "screen_share_cancelled" | "screen_share_denied" | "permission_denied" => e.code.as_str(),
+        record_capture::VIDEO_ENCODER_UNAVAILABLE => record_capture::VIDEO_ENCODER_UNAVAILABLE,
+        record_core::error_codes::NOT_FOUND => record_core::error_codes::NOT_FOUND,
+        record_core::error_codes::INVALID_ARGS => record_core::error_codes::INVALID_ARGS,
+        record_core::error_codes::IO => record_core::error_codes::IO,
+        record_core::error_codes::FFMPEG => record_core::error_codes::FFMPEG,
+        record_core::error_codes::CAPTURE => record_core::error_codes::CAPTURE,
+        record_core::error_codes::UNIMPLEMENTED => record_core::error_codes::UNIMPLEMENTED,
+        record_core::error_codes::GUARDRAIL => record_core::error_codes::GUARDRAIL,
+        _ => record_core::error_codes::CAPTURE,
+    };
+    let (message, action) = match e.code.as_str() {
+        record_core::error_codes::CAPTURE if recording_failure::nothing_recorded(&e) => (
+            recording_failure::NOTHING_RECORDED,
+            "Start the recording again and wait for the timer before you stop.",
+        ),
+        record_core::error_codes::CAPTURE if e.message == recording_failure::FINISH_FAILED => (
+            recording_failure::FINISH_FAILED,
+            recording_failure::CHECK_SAVED_PARTS,
+        ),
+        _ if e.message == recording_failure::KEPT_TAKE => (
+            recording_failure::KEPT_TAKE,
+            recording_failure::RECOVER_KEPT_TAKE,
+        ),
+        "screen_share_cancelled" => (
+            "The screen sharing question was closed without a choice.",
+            "Start again, choose a screen or window, and press Share.",
+        ),
+        "screen_share_denied" | "permission_denied" => (
+            "Screen recording permission was not granted.",
+            "Allow screen recording for Cut, then start again.",
+        ),
+        record_capture::VIDEO_ENCODER_UNAVAILABLE => (
+            "The video encoder is unavailable.",
+            "Choose an available video encoder and start again.",
+        ),
+        record_core::error_codes::FFMPEG => (
+            "The video tool could not finish the recording.",
+            "Check the video tool in Settings, then try the recording again.",
+        ),
+        record_core::error_codes::IO => (
+            "The recording folder could not be accessed.",
+            "Check access and free space in the recording folder, then try again.",
+        ),
+        record_core::error_codes::GUARDRAIL => (
+            "The recording could not be saved within its safety limit.",
+            "Keep the recording folder and contact support for recovery.",
+        ),
+        _ => (
+            "The recording could not be completed.",
+            "Try the recording again; if it still fails, report the recording id to support.",
+        ),
+    };
+    CutError::new(public_code, message, message).with_suggested_action(action)
 }
 
-/// Use Cut's current toolpath for Recorder while preserving operator overrides.
-/// The auto-assigned path is refreshed after an in-app FFmpeg install or choice.
+/// Refresh the Recorder tool path while honoring operator overrides.
 fn align_ffmpeg_env() {
     record_tool_alignment::align();
 }
 
-/// In-process capability cards (`record_capture::doctor()`). Honestly reports
-/// what this build compiled plus what the runtime proves.
+fn scene_terminal_error(
+    error: record_capture::PrivateSceneCoordinatorError,
+) -> record_core::RecordError {
+    let (code, message) = if error.is_file_io() {
+        (
+            record_core::error_codes::IO,
+            "seal private Screen-only scene receipt",
+        )
+    } else {
+        (
+            record_core::error_codes::CAPTURE,
+            recording_failure::FINISH_FAILED,
+        )
+    };
+    // Keep scene diagnostics out of the recorder's native encoder heuristics.
+    record_core::RecordError::new(code, message, message)
+}
+
+/// Report compiled capabilities and the runtime checks that passed.
 pub fn doctor() -> RecordDoctor {
     doctor_projection::doctor()
 }
@@ -410,54 +519,26 @@ pub(crate) fn strip_verbatim_prefix(p: &Path) -> PathBuf {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-#[allow(clippy::too_many_arguments)]
-pub fn start_capture(
-    capture_id: String,
-    duration_ms: Option<u64>,
-    fps: f64,
-    quality: Option<record_core::CaptureQualityRequest>,
-    audio: bool,
-    microphone_source: record_capture::MicrophoneSource,
-    system_audio: bool,
-    keys: bool,
-    monitor: Option<u32>,
-    monitor_id: Option<String>,
-    window: Option<String>,
-    region: Option<record_capture::CaptureRegion>,
-    camera_id: Option<String>,
-    project_dir: PathBuf,
-    out_dir: PathBuf,
-    project_path: PathBuf,
-    log_path: PathBuf,
-) -> Result<(), CutError> {
-    start_capture_with_recording_scenes(
-        capture_id,
-        duration_ms,
-        fps,
-        quality,
-        audio,
-        microphone_source,
-        system_audio,
-        keys,
-        monitor,
-        monitor_id,
-        window,
-        region,
-        camera_id,
-        None,
-        false,
-        project_dir,
-        out_dir,
-        project_path,
-        log_path,
-    )
+pub(in crate::screen_record) struct RecordedStartSettings {
+    pub(crate) camera_presentation: record_recovery::RecordedCameraPresentation,
+    pub(in crate::screen_record) window_title: Option<String>,
+    pub(in crate::screen_record) screen_source: Option<paused_settings::SourceSelection>,
 }
 
-/// Ordinary `screen_record.start` supplies an accepted frozen public scene
-/// snapshot here. Private region/pause callers deliberately pass `None`.
+impl Default for RecordedStartSettings {
+    fn default() -> Self {
+        Self {
+            camera_presentation: record_recovery::RecordedCameraPresentation::Separate,
+            window_title: None,
+            screen_source: None,
+        }
+    }
+}
+
+/// Ordinary Start supplies the admitted target and optional frozen public
+/// scene snapshot here, including display, window and region requests.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn start_capture_with_recording_scenes(
+fn start_capture_with_recording_scenes(
     capture_id: String,
     duration_ms: Option<u64>,
     fps: f64,
@@ -471,6 +552,7 @@ pub(crate) fn start_capture_with_recording_scenes(
     window: Option<String>,
     region: Option<record_capture::CaptureRegion>,
     camera_id: Option<String>,
+    start_settings: RecordedStartSettings,
     recording_scene_snapshot: Option<record_core::AcceptedStartSnapshot>,
     recording_scene_camera_admitted: bool,
     project_dir: PathBuf,
@@ -492,6 +574,7 @@ pub(crate) fn start_capture_with_recording_scenes(
         window,
         region,
         camera_id,
+        start_settings,
         recording_scene_snapshot,
         recording_scene_camera_admitted,
         project_dir,
@@ -526,6 +609,7 @@ fn start_capture_with_backend<F>(
     window: Option<String>,
     region: Option<record_capture::CaptureRegion>,
     camera_id: Option<String>,
+    start_settings: RecordedStartSettings,
     recording_scene_snapshot: Option<record_core::AcceptedStartSnapshot>,
     recording_scene_camera_admitted: bool,
     project_dir: PathBuf,
@@ -553,22 +637,23 @@ where
     let log_path = strip_verbatim_prefix(&log_path);
     windows_path::ensure_wgc_checkpoint_path_supported(&out_dir)?;
     let public_recording_scenes = recording_scene_snapshot.is_some();
+    let input_capture_active = passive_input_capture_active || (cfg!(target_os = "macos") && keys);
     let control = match recording_scene_snapshot {
         Some(snapshot) => CaptureSessionControl::new_recording_scenes_live(
             duration_ms,
             audio,
             system_audio,
-            passive_input_capture_active,
+            input_capture_active,
             &project_dir,
             &capture_id,
             snapshot,
             recording_scene_camera_admitted,
         )
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not prepare Recording Scenes",
-                error.to_string(),
+                "Recording Scenes could not be prepared.",
             )
             .with_suggested_action("Check access and free space in the project folder, then start the recording again.")
         })?,
@@ -576,10 +661,43 @@ where
             duration_ms,
             audio,
             system_audio,
-            passive_input_capture_active,
+            input_capture_active,
         ),
     };
-    let clock = record_capture::CaptureClock::new();
+    control.enable_pause(camera_id.is_some())?;
+    if recording_controls::paused_settings_supported() {
+        control.enable_paused_settings(
+            camera_id.clone(),
+            start_settings,
+            audio.then(|| microphone_source.clone()),
+            system_audio,
+        )?;
+    }
+    control.bind_late_sound_capture_dir(&out_dir)?;
+    let clock = record_capture::CaptureClock::new()
+        .with_pause_gate(control.pause_gate())
+        .with_pause_registration(control.pause_registration())
+        .with_resume_selection(control.resume_selection());
+    let server_microphone = audio && recording_controls::paused_settings_supported();
+    let system_audio_pause = if system_audio && cfg!(any(windows, target_os = "linux")) {
+        let meter = control.system_audio_meter().ok_or_else(|| {
+            CutError::new(
+                error_codes::CONFLICT,
+                "System sound is not ready to record.",
+                "the selected system-sound worker has no readiness meter",
+            )
+            .with_suggested_action("Check the system sound setting, then start a new recording.")
+        })?;
+        let handle = system_audio_pause::SystemAudioPauseHandle::new(
+            control.pause_gate(),
+            meter,
+            control.stop_signal(),
+        );
+        control.register_pause_handle(handle.clone())?;
+        Some(handle)
+    } else {
+        None
+    };
     // Held by the worker until it ends; a backend that stops its native audio
     // at the capture-end boundary (macOS) releases it there.
     let system_audio_lease: Option<record_capture::SharedSystemAudioLease> =
@@ -599,7 +717,7 @@ where
         monitor_id,
         window, // exact opaque app-window id from Doctor (None = whole screen)
         region,
-        audio,
+        audio: audio && !server_microphone,
         microphone_source,
         microphone_level: control.microphone_meter(),
         // On macOS the SCK backend captures desktop/system audio inside the same
@@ -608,6 +726,7 @@ where
         // path above; macOS takes the SCK route and the split happens after capture (below).
         system_audio,
         capture_keys: keys,
+        omit_macos_pointer_events: !passive_input_capture_active,
         out_dir: out_dir.to_string_lossy().into_owned(),
         checkpoint: Some(record_capture::CheckpointConfig {
             manifest_dir: out_dir.to_string_lossy().into_owned(),
@@ -620,22 +739,41 @@ where
         active_preview: Some(control.active_preview()),
         system_audio_lease: system_audio_lease.clone(),
     };
+    #[cfg(target_os = "linux")]
+    let mut region_grant = None;
     let reservation = capture_registry::reserve_capture_after_preview_release(
         capture_id.clone(),
         control.clone(),
         Some(project_dir.clone()),
-        source_preview::release_for_recording,
+        || {
+            #[cfg(target_os = "linux")]
+            if let Some(crop) = cfg.region {
+                region_grant = Some(source_preview::take_region_grant(
+                    cfg.monitor_id.as_deref(),
+                    crop,
+                )?);
+            }
+            source_preview::release_for_recording()
+        },
     )?;
-    if let Err(error) = control.observe_backend_start(clock) {
+    if control.observe_backend_start(clock.clone()).is_err() {
         let _ = control.terminalize();
         return Err(CutError::new(
             error_codes::IO,
             "could not start the screen recording",
-            error.to_string(),
+            "The screen recording could not start.",
         )
         .with_suggested_action(
             "Try starting the recording again; if it still fails, restart ShellX Cut.",
         ));
+    }
+    if server_microphone {
+        if let Err(error) =
+            control.start_switchable_microphone(clock, cfg.microphone_source.clone())
+        {
+            let _ = control.terminalize();
+            return Err(error);
+        }
     }
     // Written before the native capture opens: if this process dies, the next
     // start of the app still knows a recording was running.
@@ -668,6 +806,7 @@ where
                     &out_dir,
                     cfg.clock.clone(),
                     control_for_thread.stop_signal(),
+                    &control_for_thread,
                 );
                 match camera_sidecar {
                     Err(error) => Err(error),
@@ -677,34 +816,46 @@ where
                 let system_audio_worker = if system_audio && !cfg!(target_os = "macos") {
                     let sys_out = out_dir.join("system.wav");
                     let sys_log = log_path.clone();
+                    let sys_capture_id = capture_id.clone();
                     let sys_stop = control_for_thread.stop_signal();
                     let sys_meter = control_for_thread.system_audio_meter();
                     let clock = cfg.clock.clone();
+                    let pause_for_worker = system_audio_pause.clone();
                     std::thread::Builder::new()
                         .name("cut-system-audio".into())
                         .spawn(move || {
+                            let _pause_worker = pause_for_worker.as_ref().map(|handle| handle.worker_guard());
                             let Some(capture_started) = clock
                                 .as_ref()
                                 .and_then(|clock| clock.wait_started(&sys_stop))
                             else {
                                 return;
                             };
-                            if let Err(e) = system_audio::capture_system_audio_artifact(
+                            let gate = clock.as_ref().and_then(|clock| clock.pause_gate().cloned());
+                            if system_audio::capture_system_audio_artifact_with_pause_gate(
                                 &sys_out,
                                 duration_ms,
                                 sys_stop,
                                 capture_started,
                                 sys_meter,
-                            ) {
+                                gate,
+                            ).is_err() {
                                 if let Ok(mut f) = std::fs::OpenOptions::new()
                                     .create(true)
                                     .append(true)
                                     .open(&sys_log)
                                 {
                                     use std::io::Write;
-                                    let _ = writeln!(f, "system-audio capture skipped: {e}");
+                                    let _ = writeln!(f, "system-audio capture skipped [capture] for {sys_capture_id}");
                                 }
                             }
+                        })
+                        .inspect_err(|_| {
+                            if let Some(handle) = &system_audio_pause {
+                                handle.mark_finished();
+                            }
+                            let _ = control_for_thread.terminalize();
+                            tracing::error!(capture_id = %capture_id, failure_kind = "thread_spawn");
                         })
                         .ok()
                 } else {
@@ -716,6 +867,9 @@ where
                 // entering native code; once native code is entered, all existing
                 // platform backends share this same stop signal.
                 let captured = (|| {
+                    #[cfg(target_os = "linux")]
+                    let cap = match region_grant { Some(grant) => record_capture::live_linux_region_capture(grant), None => backend()? };
+                    #[cfg(not(target_os = "linux"))]
                     let cap = backend()?;
                     if control_for_thread.stop_requested() {
                         return Err(record_core::RecordError::new(
@@ -740,30 +894,38 @@ where
                         .terminalize_after_capture(output.events.duration_ms),
                     Err(_) => control_for_thread.terminalize(),
                 }
-                .map_err(|error| {
-                    record_core::RecordError::new(
-                        record_core::error_codes::IO,
-                        "seal private Screen-only scene receipt",
-                        error.to_string(),
-                    )
-                });
-                // Join even when screen capture failed: the camera owner must
-                // close its native writer before this exact capture can publish
-                // terminal evidence or release its reservation.
-                let camera_artifact = camera_capture_sidecar::CameraCaptureSidecar::finish_for_screen(
+                .map_err(scene_terminal_error);
+                // Close the writer before publishing the terminal or releasing the reservation.
+                let camera_outcome = camera_capture_sidecar::CameraCaptureSidecar::finish_for_screen(
                     camera_sidecar,
                     captured.is_ok(),
                 )
                 .inspect_err(|error| camera_capture_sidecar::log_failure(&log_path, error));
+                let late_microphone = control_for_thread.finish_late_microphone();
+                let late_system_audio = {
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    { control_for_thread.finish_late_system_audio(&log_path) }
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    { Ok(()) }
+                };
                 system_audio_capture::finalize_worker(system_audio_worker, &log_path)
-                    .and(captured)
-                    .and_then(|(mut out, prepublished_project)| {
+                    .and(late_system_audio)
+                    .and(late_microphone.map_err(|error| record_core::RecordError::new(
+                        record_core::error_codes::CAPTURE, error.message, error.cause,
+                    )))
+                    .and_then(|late_microphone| captured.map(|captured| (late_microphone, captured)))
+                    .and_then(|(late_microphone, (mut out, prepublished_project))| {
                         scene_terminal?;
-                        out.camera_artifact = camera_artifact?;
+                        let mut camera_outcome = camera_outcome?;
+                        camera_outcome.log_diagnostic(&log_path);
+                        camera_outcome.persist_notice(&out_dir)?;
+                        control_for_thread.save_sound_notes(&out_dir, &capture_id);
+                        out.camera_artifact = camera_outcome.resolve_artifact(&out_dir)?;
                         out.webcam_video = out
                             .camera_artifact
                             .as_ref()
                             .map(|artifact| artifact.video.clone());
+                        camera_only_tail::finish(&out_dir, &mut out)?;
                         // Current macOS capture writes Core Audio system.wav beside a
                         // video-only source. Keep the compatibility normalizer for an
                         // older source that still carries embedded SCK audio.
@@ -778,6 +940,10 @@ where
                                     )
                                     .with_action("use a readable capture source and retry recording")
                                 })?;
+                        }
+                        if let Some((path, outcome)) = late_microphone {
+                            out.audio = path;
+                            out.microphone_outcome = outcome;
                         }
                         microphone::persist_capture_outcome(&out_dir, out.microphone_outcome)?;
                         let project = out.into_project_with_capture_cadence(capture_cadence);
@@ -805,6 +971,17 @@ where
                             &project,
                             &bytes,
                         )?;
+                        paused_take_guard::admit_live_source(
+                            &out_dir,
+                            Path::new(&project.source_video),
+                        )
+                        .map_err(|error| {
+                            record_core::RecordError::new(
+                                "io",
+                                "verify paused recording source",
+                                error.to_string(),
+                            )
+                        })?;
                         // The final project projection is published before the manifest's
                         // authoritative Complete receipt. A private pause owner may already
                         // have atomically published the same checked projection alongside its
@@ -861,13 +1038,7 @@ where
                     &capture_id,
                     recording_failure::nothing_recorded(&e),
                 );
-                if let Err(terminal_error) =
-                    capture_terminal::publish_failure(&project_dir, &capture_id, &e)
-                {
-                    eprintln!(
-                        "warning: could not publish capture terminal failure: {terminal_error}"
-                    );
-                }
+                let _ = capture_terminal::publish_failure(&project_dir, &capture_id, &e);
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -876,19 +1047,19 @@ where
                     use std::io::Write;
                     let _ = writeln!(
                         f,
-                        "capture failed [{}]: {} — {}",
-                        e.code, e.message, e.cause
+                        "capture failed [{}] for {}",
+                        record_err(e.clone()).code, capture_id
                     );
                 }
             }
         });
-    if let Err(error) = worker {
+    if worker.is_err() {
         pending_recordings::remove(&pending_id);
         let _ = control.terminalize();
         return Err(CutError::new(
             error_codes::IO,
             "could not start the screen recording",
-            error.to_string(),
+            "The screen recording could not start.",
         )
         .with_suggested_action(
             "Try starting the recording again; if it still fails, restart ShellX Cut.",
@@ -973,6 +1144,7 @@ where
         window,
         region,
         None,
+        RecordedStartSettings::default(),
         None,
         false,
         project_dir,

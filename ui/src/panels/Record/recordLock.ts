@@ -1,4 +1,5 @@
 import type { GreyConditions } from '../../lib/availability/types'
+import type { RecordingPauseState } from './recordingPause'
 
 /**
  * Why the Record settings cannot change right now. One value for the whole page,
@@ -7,20 +8,26 @@ import type { GreyConditions } from '../../lib/availability/types'
  * the agent can see this one); `starting` the moment between Start and the first frame;
  * `saving` the finish after Stop.
  */
-export type RecordLock = 'recording' | 'countdown' | 'starting' | 'saving'
+export type RecordLock = 'recording' | 'checking' | 'unknown' | 'countdown' | 'starting' | 'saving'
 
 export interface RecordLockFacts {
   countdownActive: boolean
   countdownStarting: boolean
   /** The recording phase of the page: idle, recording, finalizing, ... */
   phase: string
+  pauseState?: RecordingPauseState
+  pausedSettingsAvailable?: boolean
 }
 
-/** The one lock the page is under, or null. The first that holds wins, as the rules read. */
-export function recordLockOf(facts: RecordLockFacts): RecordLock | null {
+/** Source settings can change only after the recorder confirms a stable pause. */
+export function recordLockOf(facts: RecordLockFacts, scope: 'capture' | 'source' = 'capture'): RecordLock | null {
   if (facts.countdownActive) return 'countdown'
   if (facts.countdownStarting) return 'starting'
-  if (facts.phase === 'recording') return 'recording'
+  if (facts.phase === 'recording') {
+    if (facts.pauseState === 'unknown') return 'unknown'
+    if (facts.pauseState === 'pausing' || facts.pauseState === 'resuming') return 'checking'
+    return scope === 'source' && facts.pauseState === 'paused' && facts.pausedSettingsAvailable ? null : 'recording'
+  }
   if (facts.phase === 'finalizing') return 'saving'
   return null
 }
@@ -34,6 +41,8 @@ export function recordLockOf(facts: RecordLockFacts): RecordLock | null {
 export function configLockConditions(lock: RecordLock | null | undefined, legacyBusy = false): GreyConditions {
   return {
     'record.locked-recording': lock === 'recording',
+    'record.pause-checking': lock === 'checking',
+    'record.pause-unknown': lock === 'unknown',
     'record.exit-starting': lock === 'starting' || lock === 'countdown',
     'record.exit-finalizing': lock === 'saving',
     'operation.running': lock === undefined && legacyBusy,
@@ -46,6 +55,8 @@ export function configLockConditions(lock: RecordLock | null | undefined, legacy
  */
 export function liveLockConditions(lock: RecordLock | null | undefined, legacyBusy = false): GreyConditions {
   return {
+    'record.pause-checking': lock === 'checking',
+    'record.pause-unknown': lock === 'unknown',
     'record.exit-starting': lock === 'starting' || lock === 'countdown',
     'record.exit-finalizing': lock === 'saving',
     'operation.running': lock === undefined && legacyBusy,

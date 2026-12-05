@@ -24,6 +24,7 @@ fn actor() -> Actor {
 
 fn asset(name: &str) -> Asset {
     Asset {
+        full_file_digest: None,
         path: format!("/testdata/{name}.mp4"),
         hash: format!(
             "sha256:{}",

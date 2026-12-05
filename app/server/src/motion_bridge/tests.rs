@@ -804,6 +804,7 @@ async fn editable_video_reuses_cut_assets_and_reimports_in_place() {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().unwrap();
         let make_asset = |hash: &str| Asset {
+            full_file_digest: None,
             path: source_path.display().to_string(),
             hash: hash.into(),
             probe: None,
@@ -904,6 +905,7 @@ async fn editable_audio_reuses_a_cut_asset_on_the_native_audio_track() {
             .record_import(
                 None,
                 Asset {
+                    full_file_digest: None,
                     path: source_path.display().to_string(),
                     hash: "sha256:audio".into(),
                     probe: None,

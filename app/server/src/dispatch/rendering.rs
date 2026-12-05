@@ -7,8 +7,11 @@ mod check_finish;
 mod color_plan;
 mod comparison;
 mod encode_report;
+mod export_sound;
 mod hw_fallback;
 mod measured_sources;
+#[cfg(test)]
+mod media_changed_render_tests;
 mod output_size;
 mod owned;
 mod preflight;
@@ -17,6 +20,7 @@ mod queue_outcome;
 #[cfg(test)]
 mod render_queue_transition_gate;
 mod retry_preflight;
+mod source_admission;
 use bundle_package::{assess_publish_package, optional_artifact_hash, publish_package_manifest};
 pub(crate) use comparison::render_compare;
 use encode_report::{encode_report, encoder_that_ran, software_encoder};
@@ -24,6 +28,7 @@ use encode_report::{encode_report, encoder_that_ran, software_encoder};
 pub(super) use render_queue_transition_gate::{
     install_render_queue_transition_gate, RenderQueueTransitionGate,
 };
+pub(super) use source_admission::admit_snapshot_sources;
 
 /// Snapshot project + EDL + log head for render calls (no lock held while
 /// ffmpeg runs).
@@ -31,6 +36,7 @@ pub(crate) async fn snapshot(
     state: &AppState,
 ) -> Result<(cut_core::Project, cut_core::Edl, PathBuf, String), CutError> {
     let guard = state.project.read().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_ref().ok_or_else(no_project)?;
     let edl = cut_core::edl_from_project(&store.project);
     let at_op = store
@@ -49,9 +55,21 @@ pub(crate) async fn snapshot_for_media_io(
     state: &AppState,
     context: &'static str,
 ) -> Result<(cut_core::Project, cut_core::Edl, PathBuf, String), CutError> {
+    // A missing title/shape movie may be remade below, before snapshot runs.
+    // Refuse an editor action for another project before that work begins.
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     // A missing title/shape movie is made again before any media read.
     super::edit_tools::ensure_overlay_movies(state).await?;
     let (project, edl, dir, at_op) = snapshot(state).await?;
+    if context == "export.audio.nests" {
+        cut_media::render::check_audio_command_budget(&project, &edl)?;
+    } else {
+        cut_media::render::check_command_budget(&project, &edl)?;
+    }
+    source_admission::admit_snapshot_sources(state, &project, &edl, &dir).await?;
     let bake_dir = dir.clone();
     let (project, edl) = run_blocking(context, move || {
         let (project, edl) = if project.has_nests() {
@@ -92,16 +110,16 @@ fn clear_planted_sheet_with_state(
     state: std::io::Result<cut_core::store::PlainFileState>,
 ) -> Result<(), CutError> {
     use cut_core::store::PlainFileState;
-    let state = state.map_err(|error| {
-        CutError::new(error_codes::IO, "The review sheet could not be checked", error.to_string())
+    let state = state.map_err(|_| {
+        CutError::new(error_codes::IO, "The review sheet could not be checked", "The review sheet could not be accessed.")
             .with_suggested_action("Another program may be using this file. Wait a moment and try again; check access if the problem continues.")
     })?;
     if state == PlainFileState::NotPlain {
-        std::fs::remove_file(sheet).map_err(|error| {
+        std::fs::remove_file(sheet).map_err(|_| {
             CutError::new(
                 error_codes::CONFLICT,
-                format!("{} is a link or not an ordinary file", sheet.display()),
-                error.to_string(),
+                "The review sheet is a link or not an ordinary file",
+                "The existing sheet could not be removed.",
             )
             .with_suggested_action("delete it from the project folder, then run again")
         })?;
@@ -131,12 +149,9 @@ fn copy_internal_file_atomic(source: &Path, target: &Path) -> Result<(), CutErro
         CutError::new(
             error_codes::INVALID_ARGS,
             "The output location is invalid",
-            format!("the output path {} has no parent folder", target.display()),
+            "the output path has no parent folder",
         )
-        .with_suggested_action(format!(
-            "Report the invalid output location {} to support.",
-            target.display()
-        ))
+        .with_suggested_action("Report the invalid output location to support.")
     })?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     std::io::copy(&mut std::fs::File::open(source)?, temporary.as_file_mut())?;
@@ -427,7 +442,9 @@ async fn scrub_frame_bytes_with_class(
     // A cheap snapshot establishes the cache key without resolving nested
     // media. Cache hits stay available while renders are busy; cache misses are
     // admitted before `snapshot_for_media_io` can flatten a nested project.
-    let (_project, edl, dir, at_op) = snapshot(state).await?;
+    let (project, edl, dir, at_op) = snapshot(state).await?;
+    cut_media::render::check_command_budget(&project, &edl)?;
+    source_admission::admit_snapshot_sources(state, &project, &edl, &dir).await?;
     let rev = edl_rev(&dir, &at_op);
     if let Some(cached) = cached_frame(state, rev, edl.duration_ms, at_ms, height, compose) {
         return Ok(cached);
@@ -457,6 +474,7 @@ async fn scrub_frame_bytes_from_snapshot(
     generation: u64,
 ) -> Result<(Vec<u8>, bool), CutError> {
     let height = height.max(2);
+    source_admission::admit_snapshot_sources(state, &project, &edl, &dir).await?;
     let rev = edl_rev(&dir, &at_op);
     let mode = frame_cache_mode(at_ms, edl.duration_ms, compose);
     let cache_at_ms = at_ms.min(edl.duration_ms);
@@ -913,6 +931,7 @@ pub(super) async fn export_audio(
         .as_ref()
         .and_then(|_| out.parent().map(Path::to_path_buf));
     let base_fence = make_fence(&dir)?;
+    let audio_mix = cut_media::render::audio_mix_status(&project, &edl);
     let (p, e, o, aa) = (project, edl, render_to, audio_args);
     let res = run_blocking("export.audio", move || {
         // Scratch audio is written in the engine's private folder: admit
@@ -925,11 +944,11 @@ pub(super) async fn export_audio(
     })
     .await?;
     if let Some(temp) = scratch_temp {
-        temp.persist(&out).map_err(|e| {
+        temp.persist(&out).map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not publish scratch audio",
-                e.to_string(),
+                "The audio could not be saved to the output folder.",
             )
             .with_suggested_action(
                 "Check write access to the output folder, then call export.audio again.",
@@ -955,6 +974,7 @@ pub(super) async fn export_audio(
             "format": format,
             "duration_ms": res.duration_ms,
             "hash": res.hash,
+            "audio_mix": audio_mix,
             "asset_id": r.get("asset_id").cloned().unwrap_or(Value::Null),
             "job_id": r.get("job_id").cloned().unwrap_or(Value::Null),
         })));
@@ -965,6 +985,7 @@ pub(super) async fn export_audio(
         "duration_ms": res.duration_ms,
         "hash": res.hash,
         "track": a.track,
+        "audio_mix": audio_mix,
     })))
 }
 
@@ -1286,15 +1307,15 @@ impl StoryboardScratch {
     fn prepare(path: PathBuf) -> Result<Self, CutError> {
         match std::fs::symlink_metadata(&path) {
             Ok(_)
-                if !record_recovery::is_plain_dir(&path).map_err(|e| {
-                    CutError::new(error_codes::IO, "inspect storyboard scratch", e.to_string())
+                if !record_recovery::is_plain_dir(&path).map_err(|_| {
+                    CutError::new(error_codes::IO, "inspect storyboard scratch", "The project's scratch folder could not be checked.")
                         .with_suggested_action("Check the project's scratch folder is readable, then call render.storyboard again.")
                 })? =>
             {
                 return Err(CutError::new(
                     error_codes::INVALID_ARGS,
                     "linked storyboard scratch directory",
-                    path.display().to_string(),
+                    "The storyboard scratch directory is not a plain folder.",
                 ).with_suggested_action("Remove the linked scratch directory and run render.storyboard again."));
             }
             Ok(_) => std::fs::remove_dir_all(&path)?,
@@ -1344,7 +1365,12 @@ where
         let at = (dur * (2 * i as u64 + 1) / (2 * count as u64)).min(dur.saturating_sub(1));
         let bytes = match extract(i, at, height, compose).await {
             Ok(bytes) => bytes,
-            Err(err) if err.code == error_codes::RENDER_CANCELLED => return Err(err),
+            Err(err)
+                if err.code == error_codes::RENDER_CANCELLED
+                    || err.code == error_codes::CONFLICT =>
+            {
+                return Err(err);
+            }
             Err(err) => {
                 warnings.push(json!({
                     "index": i,
@@ -2148,6 +2174,9 @@ pub(super) async fn render_final(
     #[cfg(test)]
     final_snapshot_gate::wait(gate_path.as_deref()).await;
     let (project, edl, dir, at_op) = snapshot(state).await?;
+    crate::screen_record::take_edit::guard_export(&project, a.allow_stale_recordings)?;
+    cut_media::render::check_command_budget(&project, &edl)?;
+    source_admission::admit_snapshot_sources(state, &project, &edl, &dir).await?;
     // Preserve verified proxy-decode checks for the output receipt.
     // Render facts are a separate runtime view, not a persisted probe edit.
     let verification_project = project.clone();
@@ -2156,7 +2185,6 @@ pub(super) async fn render_final(
         Ok(cut_media::render::measured_for_reverse(&p, &d).unwrap_or(p))
     })
     .await?;
-    crate::screen_record::take_edit::guard_export(&project, a.allow_stale_recordings)?;
     // Quality tier (draft|standard|high) — validate up front so an unknown name
     // errors BEFORE any encode. It shifts the rate knob within the chosen codec.
     let quality = a.preset.as_deref().unwrap_or("standard");
@@ -2482,6 +2510,7 @@ pub(super) async fn render_final(
             cn::UNIFORM_BORDER,
             cn::SILENCE_AT_EDGES,
             cn::DURATION_MATCHES_EDL,
+            "silent_output",
         ];
         // The plan says which render path the export would take when the GPU
         // render path is asked for, and why not.
@@ -2503,6 +2532,7 @@ pub(super) async fn render_final(
         };
         return Ok(VerbResult::ok(json!({
             "dry_run": true,
+            "audio_mix": cut_media::render::audio_mix_status(&project, &edl),
             "render_id": render_id, // the id a real render would claim next
             "at_op": at_op,
             "out_path": out,
@@ -2556,6 +2586,19 @@ pub(super) async fn render_final(
         // step still publishes the file, leaving a finished export with no
         // receipt under a "cancelled" record.
         let _cooperative = crate::jobs::hold_cooperative_cancellation();
+        // A queued job may start well after its request was admitted. Recheck
+        // the pinned source records at the actual child start.
+        if let Err(error) =
+            source_admission::admit_snapshot_sources(&st, &project, &edl, &dir).await
+        {
+            st.events.publish(Event::RenderDone {
+                job_id: jid.clone(),
+                render_id: render_id.clone(),
+                ok: false,
+                path: None,
+            });
+            return st.jobs.fail(&jid, error);
+        }
         // One render attempt with `preset`; a hardware failure retries once.
         let attempt = |preset: cut_media::render::RenderPreset| {
             // Progress callback bridges the render thread into job events.
@@ -2622,10 +2665,17 @@ pub(super) async fn render_final(
                         st.jobs.progress(&jid, 0.01, Some(note));
                         memory_note = check.note.clone();
                         reduced_threads = check.adapt_threads.filter(|_| memory_note.is_some());
-                        rendered = attempt(software)
+                        match source_admission::admit_snapshot_sources(&st, &project, &edl, &dir)
                             .await
-                            .map_err(|e| hw_fallback::both_failed(e, &fallback));
-                        runtime_fallback = Some(fallback);
+                        {
+                            Ok(()) => {
+                                rendered = attempt(software)
+                                    .await
+                                    .map_err(|e| hw_fallback::both_failed(e, &fallback));
+                                runtime_fallback = Some(fallback);
+                            }
+                            Err(error) => rendered = Err(error),
+                        }
                     }
                     Err(refused) => rendered = Err(refused),
                 }
@@ -2772,6 +2822,8 @@ pub(super) async fn render_final(
         // not apply to a plain export.
         let asked_loudness = render_opts.loudness_target.map(f64::from);
         let source_dir = dir.clone();
+        let sound_output = output.path.clone();
+        let sound_cancellation = cancellation.clone();
         let checks = run_blocking("verify.checks", move || {
             let refs: Vec<&cut_perception::Transcript> = owned.iter().collect();
             // Which checks apply is decided on this engine's own probe of the
@@ -2779,7 +2831,7 @@ pub(super) async fn render_final(
             let measured = measured_sources::measure_placed_sources_detailed(&source_dir, &p2, &e2);
             let source_errors = measured.errors;
             let measured = measured.sources;
-            let checks = cut_perception::run_all_for_export(
+            let mut checks = cut_perception::run_all_for_export(
                 &p2,
                 &e2,
                 &refs,
@@ -2789,11 +2841,12 @@ pub(super) async fn render_final(
                 asked_loudness,
                 &measured,
             );
-            Ok((checks, source_errors))
+            let sound_error = export_sound::record(&mut checks, &sound_output, &p2, &e2, sound_cancellation, profile);
+            Ok((checks, source_errors, sound_error))
         })
         .await;
         match checks {
-            Ok((mut checks, source_errors)) => {
+            Ok((mut checks, source_errors, sound_error)) => {
                 if let Some(error) = checks_degraded.as_ref() {
                     mark_output_checks_unmeasured(&mut checks, error);
                 }
@@ -2845,16 +2898,16 @@ pub(super) async fn render_final(
                     }
                 }
                 let rpath = receipts.join(format!("{render_id}.json"));
-                if let Err(e) = write_output_atomic(
+                if write_output_atomic(
                     &rpath,
                     serde_json::to_string_pretty(&receipt).unwrap_or_default(),
-                ) {
+                ).is_err() {
                     return st.jobs.fail(
                         &jid,
                         CutError::new(
                             error_codes::IO,
                             "failed to persist render receipt",
-                            format!("{}: {e}", rpath.display()),
+                            "The render receipt could not be saved.",
                         )
                         .with_suggested_action(
                             "check free disk space and project receipt-directory permissions",
@@ -2883,8 +2936,9 @@ pub(super) async fn render_final(
                     "path": output.path,
                     "receipt": rpath,
                     "pass": receipt.pass,
-                    "verified": checks_degraded.is_none(),
-                    "verification_status": if checks_degraded.is_some() { "unmeasured" } else { "complete" },
+                    "audio_mix": cut_media::render::audio_mix_status(&project, &edl),
+                    "verified": checks_degraded.is_none() && sound_error.is_none(),
+                    "verification_status": if checks_degraded.is_some() || sound_error.is_some() { "unmeasured" } else { "complete" },
                     "encode": encode,
                     "export_checks": receipt.export_checks,
                 });
@@ -2911,6 +2965,16 @@ pub(super) async fn render_final(
                     } else {
                         otherwise = check_finish::Finish::Warnings;
                     }
+                }
+                if let Some(error) = sound_error {
+                    otherwise = check_finish::Finish::Warnings;
+                    result["pass"] = Value::Null;
+                    result["verification_reason"] = json!(format!("The Sound check could not be measured: {}", error.message));
+                    result["verification_error"] = json!(error);
+                    let previous = result["checks_skipped"].as_str().unwrap_or_default();
+                    result["checks_skipped"] = json!(if previous.is_empty() {
+                        "Sound check was not measured".to_string()
+                    } else { format!("{previous}; Sound check was not measured") });
                 }
                 check_finish::annotate(&mut result, receipt.outcome.as_ref());
                 let kind = check_finish::finish_kind(receipt.outcome.as_ref(), otherwise);
@@ -3108,15 +3172,15 @@ pub(super) fn write_bundle_caption_sidecars(
     let mut errors = Vec::new();
     let caption_path = match write_output_atomic(&srt_path, srt) {
         Ok(()) => Some(srt_path.display().to_string()),
-        Err(e) => {
-            errors.push(format!("{}: {e}", srt_path.display()));
+        Err(_) => {
+            errors.push("The clip.srt caption file could not be saved.");
             None
         }
     };
     let vtt_path_out = match write_output_atomic(&vtt_path, vtt) {
         Ok(()) => Some(vtt_path.display().to_string()),
-        Err(e) => {
-            errors.push(format!("{}: {e}", vtt_path.display()));
+        Err(_) => {
+            errors.push("The clip.vtt caption file could not be saved.");
             None
         }
     };
@@ -3169,11 +3233,11 @@ fn compute_bundle_receipt(
         &rpath,
         serde_json::to_string_pretty(&receipt).unwrap_or_default(),
     )
-    .map_err(|e| {
+    .map_err(|_| {
         CutError::new(
             error_codes::IO,
             "failed to persist bundle receipt",
-            format!("{}: {e}", rpath.display()),
+            "The bundle receipt could not be saved.",
         )
         .with_suggested_action(
             "Check write access to the project's receipts folder, then retry the bundle render.",
@@ -3261,6 +3325,9 @@ pub(super) async fn render_direct(
     let jobs = state.jobs.clone();
     jobs.spawn_limited(&job_id, "render", RENDER_MAX_RUNNING, async move {
         let jid = job.job_id.clone();
+        if let Err(error) = source_admission::admit_snapshot_sources(&st, &project, &edl, &dir).await {
+            return st.jobs.fail(&jid, error);
+        }
         // 1) Render the finished edit to a TEMP (the director reads the cut, not the
         //    raw clips), then 2) build the contact sheet from it.
         st.jobs.progress(&jid, 0.05, Some(render_note.unwrap_or_else(|| "rendering edit".into())));
@@ -3392,23 +3459,20 @@ pub(super) fn resolve_reframe_output_for_qc(dir: &Path, rid: &str) -> Result<Pat
     candidates.push(dir.join(format!("exports/{rid}.mp4")));
 
     let fence = make_fence(dir)?;
-    let mut causes = Vec::new();
     for candidate in candidates {
-        match fence.fence_output_path(&candidate) {
-            Ok(path) if path.is_file() => return Ok(path),
-            Ok(path) => causes.push(format!("{} is not a file", path.display())),
-            Err(err) => causes.push(format!("{}: {}", candidate.display(), err.message)),
+        if let Some(path) = fence
+            .fence_output_path(&candidate)
+            .ok()
+            .filter(|path| path.is_file())
+        {
+            return Ok(path);
         }
     }
 
     Err(CutError::new(
         error_codes::INVALID_ARGS,
         "No reframed video was found for quality checks",
-        if causes.is_empty() {
-            format!("no receipt output_path or exports/{rid}.mp4 was found")
-        } else {
-            causes.join("; ")
-        },
+        "No regular reframed video could be found in an authorized output folder.",
     )
     .with_suggested_action(suggested))
 }
@@ -3627,6 +3691,9 @@ pub(super) async fn render_reframe(
     let jobs = state.jobs.clone();
     jobs.spawn_limited(&job_id, "render", RENDER_MAX_RUNNING, async move {
         let jid = job.job_id.clone();
+        if let Err(error) = source_admission::admit_snapshot_sources(&st, &project, &edl, &dir).await {
+            return st.jobs.fail(&jid, error);
+        }
         // 1) Render the finished edit to a TEMP at project geometry (no crop).
         st.jobs.progress(&jid, 0.01, Some(render_note.unwrap_or_else(|| "rendering edit".into())));
         let stage_dir = match cut_media::PrivateStageDir::new() {
@@ -3809,24 +3876,24 @@ pub(super) async fn render_reframe(
         let rpath = receipts.join(format!("{render_id}.json"));
         let receipt_text = match serde_json::to_string_pretty(&receipt) {
             Ok(text) => text,
-            Err(e) => {
+            Err(_) => {
                 return st.jobs.fail(
                     &jid,
                     CutError::new(
                         error_codes::IO,
                         "failed to serialize reframe receipt",
-                        e.to_string(),
+                        "The reframe receipt could not be prepared.",
                     ).with_suggested_action("Check the render.reframe job status, then run render.reframe again if no output was saved."),
                 )
             }
         };
-        if let Err(e) = write_output_atomic(&rpath, receipt_text) {
+        if write_output_atomic(&rpath, receipt_text).is_err() {
             return st.jobs.fail(
                 &jid,
                 CutError::new(
                     error_codes::IO,
                     "failed to persist reframe receipt",
-                    format!("{}: {e}", rpath.display()),
+                    "The reframe receipt could not be saved.",
                 ).with_suggested_action("Restore write access to the project's receipts folder, then run render.reframe again."),
             );
         }
@@ -3982,6 +4049,11 @@ pub(super) async fn render_bundle(
         let mut platforms_out: Vec<Value> = Vec::new();
         let mut receipt_ids: Vec<String> = Vec::new();
         for (i, (aspect, (w, h))) in dims.iter().enumerate() {
+            if let Err(error) =
+                source_admission::admit_snapshot_sources(&st, &project, &edl, &dir).await
+            {
+                return st.jobs.fail(&jid, error);
+            }
             let frac0 = i as f32 / n as f32;
             st.jobs.progress(
                 &jid,
@@ -4152,13 +4224,13 @@ pub(super) async fn render_bundle(
         let manifest_path = dir.join("exports").join(&bundle_id).join("manifest.json");
         let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
             Ok(bytes) => bytes,
-            Err(error) => {
+            Err(_) => {
                 return st.jobs.fail(
                     &jid,
                     CutError::new(
                         error_codes::IO,
                         "could not serialize publish-package manifest",
-                        error.to_string(),
+                        "The package manifest could not be prepared.",
                     ).with_suggested_action("Check the render.bundle job status, then retry render.bundle if no package was saved."),
                 )
             }
@@ -4526,10 +4598,10 @@ fn dispatch_send_scoped<'a>(
         let mut task = AbortDispatchTask(tokio::spawn(nested));
         match (&mut task.0).await {
             Ok(result) => result,
-            Err(error) => VerbResult::err(CutError::new(
+            Err(_) => VerbResult::err(CutError::new(
                 error_codes::JOB_FAILED,
                 "nested verb dispatch task failed",
-                error.to_string(),
+                "The queued command did not finish.",
             ).with_suggested_action("Check the failed render.queue entry, then submit it again after correcting its arguments.")),
         }
     })
@@ -4542,11 +4614,11 @@ pub(crate) fn read_receipt(
 ) -> Result<cut_core::RenderReceipt, CutError> {
     let path = resolve_receipt_path(receipts_dir, render_id)?;
     let bytes = render_receipt_bytes(receipts_dir, &path)?;
-    serde_json::from_slice(&bytes).map_err(|e| {
+    serde_json::from_slice(&bytes).map_err(|_| {
         CutError::new(
             error_codes::JOB_FAILED,
             "receipt parse failed",
-            e.to_string(),
+            "The saved render receipt could not be read.",
         )
         .with_suggested_action(
             "Run the render again to produce a new receipt, then retry the request that reads it.",
@@ -4724,9 +4796,11 @@ pub(super) async fn autopilot_run(
         .with_suggested_action("Pass policy:preview or policy:auto_low_risk to autopilot.run."));
     }
     let max_iters = a.max_fix_iters.unwrap_or(3).clamp(1, 6);
-    // Require an open project up front (fail fast, not inside the job).
+    // Register the job before the project owning its checkpoint can be replaced.
+    let _transition = state.project_transition.lock().await;
     {
         let g = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(g.as_ref())?;
         let store = g.as_ref().ok_or_else(no_project)?;
         let edl = cut_core::edl_from_project(&store.project);
         cut_media::render::check_command_budget(&store.project, &edl)?;

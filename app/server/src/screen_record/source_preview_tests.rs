@@ -26,9 +26,24 @@ fn active_preview_with_nonce(
         lifecycle,
         native: Some(session),
         region: None,
+        region_selection: false,
+        terminal_reason: None,
+        region_request: None,
+        region_deadline: None,
+        paused_capture_id: None,
         lease: PreviewLease::with_nonce(lease_nonce),
         teardown_failed: false,
     }
+}
+
+#[test]
+fn paused_area_preview_requires_the_exact_active_capture() {
+    let preview = PreviewOwner::new();
+    let error = preview
+        .ensure_capture_scope(Some("cap_missing"))
+        .expect_err("a stale paused capture cannot borrow the native preview owner");
+    assert_eq!(error.code, error_codes::CONFLICT);
+    assert!(preview.paused_capture_id.is_none());
 }
 
 #[test]
@@ -52,13 +67,42 @@ fn private_region_rejects_a_window_before_starting_native_capture() {
     assert!(preview.region.is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_region_requires_live_portal_before_legacy_native_preview() {
+    let _capture_lock = super::super::capture_test_lock().lock().await;
+    record_capture::forbid_native_capture_access();
+    let before = record_capture::native_screen_access_attempts();
+    let mut preview = PreviewOwner::new();
+    let error = preview
+        .start_with_region(
+            SourcePreviewRequest {
+                source: SourcePreviewSource::Monitor {
+                    monitor_id: "fake-display".into(),
+                },
+                camera_id: None,
+            },
+            CaptureRegion::new(0, 0, 32, 32, 1920, 1080),
+        )
+        .unwrap_err();
+    assert!(error.message.contains("Share a display"));
+    assert_eq!(record_capture::native_screen_access_attempts(), before);
+    assert!(preview.native.is_none() && preview.region.is_none());
+}
+
 #[test]
 fn recording_release_erases_private_region_state() {
     let mut preview = PreviewOwner::new();
     preview.region = CaptureRegion::new(0, 0, 2, 2, 2, 2);
+    preview.region_request = Some(RegionRequest::Selection(
+        super::super::region_target::SelectionRequest {
+            selection_id: "old-selection".into(),
+        },
+    ));
 
     preview.release_for_recording().unwrap();
     assert!(preview.region.is_none());
+    assert!(preview.region_request.is_none());
 }
 
 #[test]
@@ -66,9 +110,15 @@ fn hiding_preview_erases_private_region_state() {
     let mailbox = SourcePreviewTestMailbox::new();
     let mut preview = active_preview(mailbox.session(1));
     preview.region = CaptureRegion::new(0, 0, 2, 2, 2, 2);
+    preview.region_request = Some(RegionRequest::Selection(
+        super::super::region_target::SelectionRequest {
+            selection_id: "old-selection".into(),
+        },
+    ));
 
     preview.hide(1, TEST_LEASE_NONCE).unwrap();
     assert!(preview.region.is_none());
+    assert!(preview.region_request.is_none());
 }
 
 #[test]
@@ -93,6 +143,11 @@ fn snapshot_never_exposes_a_mailbox_update_dropped_by_the_rate_gate() {
         lifecycle: SourcePreviewLifecycle::new(SourcePreviewPlatform::Windows),
         native: Some(mailbox.session(1)),
         region: None,
+        region_selection: false,
+        terminal_reason: None,
+        region_request: None,
+        region_deadline: None,
+        paused_capture_id: None,
         lease: PreviewLease::with_nonce(TEST_LEASE_NONCE),
         teardown_failed: false,
     };
@@ -125,6 +180,11 @@ fn explicit_native_permission_denial_is_not_relabelled_as_source_loss() {
         lifecycle: SourcePreviewLifecycle::new(SourcePreviewPlatform::Windows),
         native: Some(mailbox.session(1)),
         region: None,
+        region_selection: false,
+        terminal_reason: None,
+        region_request: None,
+        region_deadline: None,
+        paused_capture_id: None,
         lease: PreviewLease::with_nonce(TEST_LEASE_NONCE),
         teardown_failed: false,
     };
@@ -203,7 +263,10 @@ fn failed_native_stop_becomes_unavailable_and_blocks_recording_handoff() {
     let snapshot = preview
         .snapshot()
         .expect("terminal status remains readable");
-    assert_eq!(snapshot.unavailable_reason, Some(UNRESOLVED_RELEASE_REASON));
+    assert_eq!(
+        snapshot.unavailable_reason.as_deref(),
+        Some(UNRESOLVED_RELEASE_REASON)
+    );
     assert!(preview.pause(1, TEST_LEASE_NONCE).is_err());
     assert!(preview.release_for_recording().is_err());
     assert!(preview

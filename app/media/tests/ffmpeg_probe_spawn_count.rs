@@ -21,6 +21,8 @@ exit 0
     );
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // This test runs in its own process and counts the mocked hardware and CUDA probes.
+    std::env::remove_var("SHELLX_CUT_NO_HWENC");
     let caps = cut_media::hwencode::probe_ffmpeg_caps(&bin);
     let calls = std::fs::read_to_string(&log).unwrap();
     println!("SPAWN_COUNT={}\n{}", calls.lines().count(), calls);

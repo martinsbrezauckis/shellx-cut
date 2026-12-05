@@ -28,7 +28,7 @@ static PROJECTS_INDEX_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 const MAX_PROJECT_NAME_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(5);
-const LOCK_BUSY_MESSAGE: &str =
+pub(crate) const LOCK_BUSY_MESSAGE: &str =
     "Cut could not save your project list because another ShellX Cut is saving it. Try again.";
 
 fn projects_index_io_lock() -> &'static Mutex<()> {

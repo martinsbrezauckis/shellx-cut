@@ -313,10 +313,12 @@ mod capture_notes;
 mod capture_output;
 mod checkpoint;
 mod controller_placement;
+mod gst_version;
 mod video_encoder;
 pub use video_encoder::{
-    encoder_error, video_encoder_readiness, VideoEncoderPurpose, VideoEncoderReadiness,
-    VideoEncoderRequest, VIDEO_ENCODER_ACTION, VIDEO_ENCODER_MESSAGE, VIDEO_ENCODER_UNAVAILABLE,
+    encoder_error, region_video_encoder_readiness, video_encoder_readiness, VideoEncoderPurpose,
+    VideoEncoderReadiness, VideoEncoderRequest, VIDEO_ENCODER_ACTION, VIDEO_ENCODER_MESSAGE,
+    VIDEO_ENCODER_UNAVAILABLE,
 };
 pub mod doctor;
 mod doctor_portal;
@@ -337,11 +339,15 @@ mod source_lifecycle;
 mod macos_capture_target;
 #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
 mod macos_region_plan;
+mod pause_audio;
+mod pause_gate;
+mod pause_handle;
 mod pause_stream_coordinator;
 #[cfg(test)]
 mod pause_stream_coordinator_tests;
 mod pause_stream_selection;
 mod pause_stream_types;
+mod resume_activation;
 // REC-PAUSE-01 macOS pause ownership is composed with the server's private
 // journal/projection path. Public admission, UI, and installed capability
 // remain closed until native qualification and passive-input parity exist.
@@ -464,6 +470,10 @@ mod input;
 ))]
 mod input_listener;
 
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod late_macos_system_audio;
+#[cfg(feature = "mic")]
+mod late_microphone;
 #[cfg(feature = "mic")]
 mod macos_system_audio;
 #[cfg(feature = "mic")]
@@ -479,15 +489,23 @@ mod microphone_result;
 // deliberately absent from server verbs and UI until a project-owned atomic
 // materialization/import/placement owner can make its artifact one Undoable
 // revision instead of exposing a misleading record affordance.
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_guard;
 #[cfg(any(
     test,
     all(windows, feature = "capture-windows"),
     all(target_os = "macos", feature = "capture-macos")
 ))]
 mod monitor_identity;
+mod region_display_source;
+pub use region_display_source::{
+    list_region_display_sources, RegionDisplaySource, RegionGeometryGuard,
+};
 mod system_audio_probe;
 #[cfg(feature = "mic")]
 mod system_audio_timing;
+#[cfg(feature = "mic")]
+mod system_wav;
 #[cfg(feature = "mic")]
 mod voiceover_capture;
 mod window_target;
@@ -519,7 +537,8 @@ mod windows_wgc_timing;
 mod windows_checkpoint_worker;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_continuous;
-#[cfg(all(windows, feature = "capture-windows"))]
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+#[cfg_attr(not(all(windows, feature = "capture-windows")), allow(dead_code))]
 mod windows_writer_rotation;
 
 #[cfg(all(windows, feature = "capture-windows"))]
@@ -538,6 +557,8 @@ mod windows_monitor_target;
 mod windows_picker;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_region_capture;
+#[cfg(all(windows, feature = "capture-windows"))]
+mod windows_region_topology_source;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_runtime;
 #[cfg(all(windows, feature = "capture-windows"))]
@@ -565,6 +586,8 @@ mod windows_wgc_surface;
 // a future server owner must make that ownership hand-off explicit.
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_camera;
+#[cfg(all(windows, feature = "capture-windows"))]
+mod windows_camera_gated_clock;
 // Public Recorder wiring consumes only this explicit-use, opaque-device owner.
 // The module name is hidden from generated docs; native identities stay inside
 // the platform adapters and camera permission is never requested by Doctor.
@@ -583,6 +606,8 @@ mod windows_probe;
 mod macos;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_camera;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_camera_admission;
 #[cfg(all(unix, any(test, all(target_os = "macos", feature = "capture-macos"))))]
 mod macos_camera_clock;
 #[cfg(all(unix, any(test, all(target_os = "macos", feature = "capture-macos"))))]
@@ -594,6 +619,12 @@ mod macos_camera_movie_timing;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_camera_native;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_camera_pause_clock;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_camera_paused_native;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_camera_run_finalizer;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_finalization;
 #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
 mod macos_frame_status;
@@ -602,9 +633,15 @@ mod macos_input;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_monitor_target;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_output_probe;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_readiness;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_region_capture;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_region_mode;
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+mod macos_region_terminal;
 #[cfg(all(target_os = "macos", feature = "capture-macos"))]
 mod macos_screen_writer;
 #[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
@@ -630,12 +667,63 @@ mod linux_capture_state;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
 mod linux_gst_capture;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_gst_native;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_gst_publisher;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_gst_state;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
 mod linux_input;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_portal_capture;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use linux_portal_capture::{
+    choose_linux_resume_portal_source, LinuxPortalCaptureGrant, LinuxResumePortalKind,
+};
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_portal;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_preview;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_session;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_session_geometry;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_session_grant;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_session_lifecycle;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_region_session_watch;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use linux_region_session::{LinuxRegionFrame, LinuxRegionSession};
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use linux_region_session_geometry::LinuxRegionValidity;
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use linux_region_session_grant::LinuxRegionCaptureGrant;
+
+/// Start from the exact live portal session used for Region review.
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub fn live_linux_region_capture(grant: LinuxRegionCaptureGrant) -> Box<dyn Capture> {
+    Box::new(linux::LinuxCapture::with_region(grant))
+}
+
+/// A paused Linux source can be switched only by the PipeWire screen worker.
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub fn linux_paused_selection_supported() -> bool {
+    cursor_correlation::session_input_mode().use_pipewire_metadata
+}
+
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
 mod linux_portal;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
-mod linux_runtime;
+mod linux_region_input;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
+mod linux_runtime;
+#[cfg(any(all(target_os = "linux", feature = "capture-linux"), all(test, unix)))]
+mod linux_source_origin;
+#[cfg(any(all(target_os = "linux", feature = "capture-linux"), all(test, unix)))]
 mod linux_source_publication;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
 mod linux_token;
@@ -659,12 +747,26 @@ pub mod wayland_pw;
 pub(crate) use camera::CameraUseIntent;
 pub use camera::{CameraBackend, CameraDevice, CameraReadiness, CameraRequest, ReplayCamera};
 pub(crate) use camera_timing::CameraFrameObservation;
-pub use capture_clock::CaptureClock;
-pub use capture_notes::{CAPTURE_NOTES_FILE, CAPTURE_NOTES_SCHEMA};
+pub use capture_clock::{
+    CaptureClock, NativeResumeSelection, PauseRegistrationCallback, ResumeActivationCallback,
+    ResumeDeviceChange, ResumeScreenSelection, ResumeSelectionRead, RESUME_SAVE_REFUSAL,
+};
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use capture_clock::{ResumePortalRegion, ResumePortalSource};
+pub use capture_notes::{
+    public_capture_note, CAMERA_LIVE_NOTICE, CAMERA_START_NOTICE, CAPTURE_NOTES_FILE,
+    CAPTURE_NOTES_SCHEMA,
+};
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use doctor::run_gstreamer_probe_if_requested;
 pub use doctor::{doctor, Card};
 pub use doctor_portal::{is_linux_portal_prompt_deferred, LINUX_PORTAL_PROMPT_DEFERRED_DETAIL};
 pub use doctor_probe::ScreenCheck;
 pub use doctor_status::{doctor_status, DoctorStatus};
+#[cfg(all(target_os = "macos", feature = "capture-macos"))]
+pub use late_macos_system_audio::LateMacSystemAudioCapture;
+#[cfg(feature = "mic")]
+pub use late_microphone::LateMicrophoneCapture;
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
 pub use mic_endpoint::linux_microphone_probe_answer;
 pub use mic_endpoint::{
@@ -673,6 +775,8 @@ pub use mic_endpoint::{
     MicrophoneEndpoint, MicrophoneEndpointRef, MicrophoneProblem, MicrophoneSource,
     MicrophoneSwitch, MICROPHONE_CAPTURE_COMPILED,
 };
+pub use pause_gate::{PauseGate, PauseGateCloser};
+pub use pause_handle::PauseHandle;
 pub use pause_stream_coordinator::PauseStreamCoordinator;
 pub use pause_stream_selection::SelectedCaptureStreams;
 pub use pause_stream_types::{
@@ -688,6 +792,9 @@ pub use recording_scenes::{
     RECORDING_SCENE_PROJECTION_SCHEMA,
 };
 pub use replay::ReplayCapture;
+pub use resume_activation::{
+    ResumeActivationFailure, ResumeActivationPause, ResumeActivationStatus,
+};
 #[doc(hidden)]
 pub use scene_live_coordinator::{
     PrivateSceneCoordinator, PrivateSceneCoordinatorError, PrivateSceneProjection,
@@ -919,7 +1026,10 @@ pub use controller_placement::{
     CaptureControllerPlacement, CaptureControllerPlacementState, CaptureControllerPlacementStatus,
 };
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
-pub use linux_system_audio::{capture_system_pipewire, capture_system_pipewire_with_level};
+pub use linux_system_audio::{
+    capture_system_pipewire, capture_system_pipewire_with_level,
+    capture_system_pipewire_with_pause_gate,
+};
 /// Native endpoint-independent WASAPI process-loopback capture (desktop/system
 /// audio) → 16-bit WAV (no ffmpeg, no virtual cable). The returned metadata
 /// records the first real packet offset from the caller's capture clock; the WAV
@@ -930,7 +1040,10 @@ pub use linux_system_audio::{capture_system_pipewire, capture_system_pipewire_wi
 /// loopback API — both reuse the same WAV contract. Other OSes keep the ffmpeg
 /// monitor path for now (later they fold into this native module too).
 #[cfg(all(windows, feature = "mic"))]
-pub use mic::{capture_system_loopback, capture_system_loopback_with_level};
+pub use mic::{
+    capture_system_loopback, capture_system_loopback_with_level,
+    capture_system_loopback_with_pause_gate,
+};
 #[cfg(feature = "mic")]
 pub use mic::{AudioLevelLifecycle, AudioLevelSnapshot, RollingAudioLevel};
 pub use source_lifecycle::{
@@ -990,10 +1103,7 @@ pub fn evdev_probe(seconds: u64, capture_keys: bool) -> Option<(usize, usize, us
         Ok((cursor, clicks, scrolls, keys)) => {
             Some((clicks.len(), keys.len(), cursor.len(), scrolls.len()))
         }
-        Err(error) => {
-            eprintln!("evdev probe failed to seal input: {error}");
-            None
-        }
+        Err(_) => None,
     }
 }
 #[cfg(not(all(target_os = "linux", feature = "capture-linux")))]
@@ -1093,9 +1203,9 @@ pub struct CaptureConfig {
     /// recording artifacts or receipts.
     #[serde(skip, default)]
     pub monitor_id: Option<String>,
-    /// A native-picker-admitted crop for the exact monitor in [`Self::monitor_id`].
-    /// It is private transport only and is never serialized into an argument,
-    /// receipt, or public recorder response.
+    /// A validated crop for the exact monitor in [`Self::monitor_id`]. The
+    /// public agent route additionally carries a native geometry guard.
+    /// Neither crop nor guard is serialized into recorder artifacts.
     #[serde(skip, default)]
     pub region: Option<CaptureRegion>,
     /// Capture just ONE application window by opaque id from [`list_windows`]
@@ -1123,6 +1233,9 @@ pub struct CaptureConfig {
     /// Record KEYSTROKES for the key-cast overlay. OFF by default — keys can reveal
     /// passwords / secrets / private input. Opt-in, and ideally surfaced in the UI.
     pub capture_keys: bool,
+    /// Omit the macOS pointer event stream, independently of baked cursor pixels.
+    #[serde(skip)]
+    pub omit_macos_pointer_events: bool,
     /// Directory to write captured artifacts into.
     pub out_dir: String,
     /// Durable, independently playable media checkpoint publication. The server
@@ -1200,6 +1313,7 @@ impl Default for CaptureConfig {
             microphone_level: None,
             system_audio: false,
             capture_keys: false,
+            omit_macos_pointer_events: false,
             out_dir: ".".to_string(),
             checkpoint: None,
             clock: None,
@@ -1303,6 +1417,20 @@ impl CaptureReadiness {
                 .max(1);
             self.2.store(now, std::sync::atomic::Ordering::Release);
         }
+    }
+
+    /// Called only by the selected-source owner after a replacement produced
+    /// a real first frame and its Resume activation was accepted. A source
+    /// loss may have made this take's original readiness terminal.
+    pub(crate) fn mark_replacement_frame_delivered(&self) {
+        self.0
+            .store(Self::READY, std::sync::atomic::Ordering::Release);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| u64::try_from(value.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+            .max(1);
+        self.2.store(now, std::sync::atomic::Ordering::Release);
     }
 
     /// Close readiness at the same boundary as the live capture Stop signal.
@@ -1413,6 +1541,7 @@ pub struct CaptureRegion {
     height: u32,
     parent_width: u32,
     parent_height: u32,
+    geometry_guard: Option<RegionGeometryGuard>,
 }
 
 impl CaptureRegion {
@@ -1443,11 +1572,27 @@ impl CaptureRegion {
                 height,
                 parent_width,
                 parent_height,
+                geometry_guard: None,
             })
     }
 
-    /// Native bridge only. Selected desktop coordinates must never appear in a
-    /// public argument, response, or receipt.
+    /// Bind an agent's admitted crop to the exact native geometry measured at
+    /// Start. Native capture repeats this comparison immediately before launch.
+    pub fn with_geometry_guard(mut self, guard: RegionGeometryGuard) -> Self {
+        self.geometry_guard = Some(guard);
+        self
+    }
+
+    #[cfg(any(
+        all(windows, feature = "capture-windows"),
+        all(target_os = "macos", feature = "capture-macos")
+    ))]
+    pub(crate) fn geometry_guard(self) -> Option<RegionGeometryGuard> {
+        self.geometry_guard
+    }
+
+    /// Internal transport after region admission. Public rectangle syntax is
+    /// validated separately; native handles and topology never enter receipts.
     pub fn native_parts(self) -> (u32, u32, u32, u32, u32, u32) {
         (
             self.left,

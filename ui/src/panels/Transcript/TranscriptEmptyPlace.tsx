@@ -20,7 +20,7 @@ export interface TranscriptEmptyPlaceProps {
   place: Exclude<TranscriptPlace, 'words'>
   card: CardProps
   onImport: () => void
-  transcribe: { hasTarget: boolean; captionsReady: boolean | null; running: boolean; onRun: () => void }
+  transcribe: { hasTarget: boolean; captionsReady: boolean | null; changed?: boolean; running: boolean; onRun: () => void }
 }
 
 const openProjects = () => document.dispatchEvent(new CustomEvent(OPEN_SURFACE_EVENT, { detail: { id: 'projects' } }))

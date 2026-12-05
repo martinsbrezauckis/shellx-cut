@@ -100,6 +100,7 @@ print(json.dumps({{'type':'result','result':reply,'is_error':False,'total_cost_u
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/clip.mp4".into(),
                     hash: "sha256:chat-lock".into(),
                     probe: Some(json!({"duration_ms":1000,"kind":"video"})),

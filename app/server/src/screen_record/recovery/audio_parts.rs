@@ -12,28 +12,41 @@ use std::path::{Path, PathBuf};
 
 use record_recovery::{is_plain_dir, is_plain_regular_file};
 
-/// The newest plain `.{prefix}-*.part` file directly inside `dir`.
-pub(crate) fn find_part(dir: &Path, prefix: &str) -> Option<PathBuf> {
+fn parts(dir: &Path, prefix: &str) -> Option<impl Iterator<Item = PathBuf>> {
     if !is_plain_dir(dir).unwrap_or(false) {
         return None;
     }
     let wanted = format!(".{prefix}-");
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&wanted) && name.ends_with(".part"))
-        })
-        .map(|entry| entry.path())
+    Some(
+        std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(move |entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(&wanted) && name.ends_with(".part"))
+                    .then(|| entry.path())
+            }),
+    )
+}
+
+/// The newest plain `.{prefix}-*.part` file directly inside `dir`.
+pub(crate) fn find_part(dir: &Path, prefix: &str) -> Option<PathBuf> {
+    parts(dir, prefix)?
         .filter(|path| is_plain_regular_file(path).unwrap_or(false))
         .max_by_key(|path| {
             std::fs::metadata(path)
                 .and_then(|meta| meta.modified())
                 .ok()
         })
+}
+
+/// Interrupted timing applies to a single native sound writer.
+pub(crate) fn only_part(dir: &Path, prefix: &str) -> Option<PathBuf> {
+    let mut parts = parts(dir, prefix)?;
+    let part = parts.next()?;
+    parts.next().is_none().then_some(part)
 }
 
 /// Location of the PCM data in a RIFF/WAVE header: offset of the `data`
@@ -93,6 +106,14 @@ pub(crate) enum Repair {
 /// is written inside a private folder this process creates and then renamed
 /// to `dest`; `dest` itself is never opened.
 pub(crate) fn repair_wav_copy(part: &Path, dest: &Path) -> std::io::Result<Repair> {
+    repair_wav_copy_with_limit(part, dest, u64::MAX)
+}
+
+pub(crate) fn repair_wav_copy_with_limit(
+    part: &Path,
+    dest: &Path,
+    max_input_bytes: u64,
+) -> std::io::Result<Repair> {
     let shown = |path: &Path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -105,14 +126,20 @@ pub(crate) fn repair_wav_copy(part: &Path, dest: &Path) -> std::io::Result<Repai
         )));
     };
     let length = source.metadata()?.len();
-    let mut header = vec![0u8; length.min(4096) as usize];
+    if length > max_input_bytes {
+        return Err(std::io::Error::other(
+            "The unfinished microphone input exceeds its bounded size.",
+        ));
+    }
+    let max_header = 4096 + u64::from(record_recovery::WAV_GAP_INDEX_BYTES);
+    let mut header = vec![0u8; length.min(max_header) as usize];
     source.read_exact(&mut header)?;
     let Some(layout) = layout(&header) else {
         return Ok(Repair::Empty);
     };
-    let data_bytes = length.saturating_sub(layout.data_offset);
-    let data_bytes =
-        (data_bytes / layout.block_align * layout.block_align).min(u64::from(u32::MAX) - 64);
+    let max_data = (u64::from(u32::MAX) + 8).saturating_sub(layout.data_offset);
+    let data_bytes = length.saturating_sub(layout.data_offset).min(max_data);
+    let data_bytes = data_bytes / layout.block_align * layout.block_align;
     if data_bytes == 0 {
         return Ok(Repair::Empty);
     }

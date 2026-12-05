@@ -55,6 +55,7 @@ export interface LeftPanelProps {
   onReopenProject: () => void
   /** Refresh after a child surface mutates project state (App.resync). */
   onProjectChanged: () => void
+  onSequenceChanged: () => void | Promise<void>
   /** Collapse the whole sidebar (App hides it, shows the expand strip). */
   onCollapse: () => void
   /** App-routed exact registered asset requested by a timeline/source occurrence. */
@@ -83,6 +84,7 @@ export default function LeftPanel({
   onGenerateTab,
   onReopenProject,
   onProjectChanged,
+  onSequenceChanged,
   onCollapse,
   sourceNavigation,
   stockImportCoordinator,
@@ -126,6 +128,7 @@ export default function LeftPanel({
             doctor={doctor}
             playheadMs={playheadMs}
             onProjectChanged={onProjectChanged}
+            onSequenceChanged={onSequenceChanged}
             sourceNavigation={sourceNavigation}
           />
         </div>
@@ -175,7 +178,7 @@ export default function LeftPanel({
               <div className={tab === 'find' && findSurface === 'find-moment' ? 'lp__find-moment' : 'lp__pane--hidden'}>
                 <SearchDrawer project={project} playheadMs={playheadMs} session={searchSession} active={tab === 'find' && findSurface === 'find-moment'} />
               </div>
-              {tab === 'find' && findSurface === 'sequence-index' && <SequenceIndex project={project} onProjectChanged={onProjectChanged} />}
+              {tab === 'find' && findSurface === 'sequence-index' && <SequenceIndex project={project} onSequenceChanged={onSequenceChanged} />}
             </div>
           </div>
       </div>

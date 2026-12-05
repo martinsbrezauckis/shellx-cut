@@ -53,18 +53,64 @@ pub(super) async fn project_health(state: &AppState, args: Value) -> Result<Verb
         }
     }
 
-    let media = checked_media_page(store, args.cursor.as_deref(), limit)?;
+    let mut media = checked_media_page(store, args.cursor.as_deref(), limit)?;
+    let records: Vec<_> = media["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let id = row["asset"].as_str()?;
+            let asset = store.project.assets.get(id)?;
+            Some((id.to_owned(), asset.path.clone(), asset.hash.clone()))
+        })
+        .collect();
+    let project_dir = store.dir.clone();
+    let editing_cache = args.cursor.is_none().then(|| editing_cache_report(store));
+    let journal = journal_report(store, "verified", Some(record_count), None);
+    drop(guard);
+    let mut offline = 0usize;
+    let mut changed_count = 0usize;
+    for (row, (id, path, hash)) in media["assets"]
+        .as_array_mut()
+        .expect("checked page has assets")
+        .iter_mut()
+        .zip(records)
+    {
+        let status =
+            crate::dispatch::inspect_asset_record_cached(state, &project_dir, &id, &path, &hash)
+                .await?;
+        match status.kind {
+            crate::dispatch::VerdictKind::Changed => {
+                row["source"] = json!("changed");
+                changed_count += 1;
+            }
+            crate::dispatch::VerdictKind::Missing
+            | crate::dispatch::VerdictKind::UnverifiedRecord => {
+                row["source"] = json!("offline");
+                offline += 1;
+            }
+            crate::dispatch::VerdictKind::Unchanged | crate::dispatch::VerdictKind::NotChecked => {
+                row["source"] = json!("available")
+            }
+        }
+        if row["source"] == "changed" {
+            row["cause"] = json!("This source changed on disk since it was added to this project.");
+            row["suggested_action"] = json!("Open Assets to relink or use the new file.");
+        } else if status.kind == crate::dispatch::VerdictKind::UnverifiedRecord {
+            row["cause"] = json!("This source cannot be checked as safe project media.");
+            row["suggested_action"] = json!("Open Assets to relink or add the source again.");
+        }
+    }
+    media["page"]["offline"] = json!(offline);
+    media["page"]["changed_count"] = json!(changed_count);
     let mut result = Map::new();
     result.insert("schema".into(), json!("shellx-cut/project-health/1"));
     if let Some(revision) = revision {
         result.insert("project_revision".into(), json!(revision));
     }
-    result.insert(
-        "journal".into(),
-        journal_report(store, "verified", Some(record_count), None),
-    );
-    if args.cursor.is_none() {
-        result.insert("editing_cache".into(), editing_cache_report(store));
+    result.insert("journal".into(), journal);
+    if let Some(editing_cache) = editing_cache {
+        result.insert("editing_cache".into(), editing_cache);
     }
     result.insert("media".into(), media);
     Ok(VerbResult::ok(Value::Object(result)))

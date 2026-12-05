@@ -23,8 +23,8 @@
 //
 // Error transparency (HARD REQUIREMENT): `agent.chat` NEVER fails silently. On
 // `ok:false` the verb returns a structured {reason, error, agent_message}; we
-// render the reason inline (red) PLUS the agent's OWN final message verbatim —
-// never swallowed, so the user always knows WHY a turn did not execute.
+// render Cut's reason inline. A turn that completed without edits can also
+// include the agent's final message.
 //
 // Every element carries data-cut-* for the debug API.
 // Callers: App.tsx (rightTab === 'chat'). Deps: lib/client (callVerb + types),
@@ -269,6 +269,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
         agent,
         model: modelOverrides[agent]?.trim() || undefined,
         attachments: turnAttachments.length > 0 ? turnAttachments.map((attachment) => attachment.id) : undefined,
+        expected_project_origin_sha256: turnProjectIdentity?.origin_path_sha256,
         target: turnTarget ?? undefined,
         ...(conversationId ? { conversation_id: conversationId } : {}),
         ...evidenceIdentity,
@@ -299,8 +300,8 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
         ])
         engine.finishOwnSend(res.conversation_id)
       } else if (res) {
-        // ok:FALSE — the agent's honest failure. Surface the structured reason
-        // (+ the machine category + the agent's OWN words) inline; never swallow.
+        // Show the reason and category. Clean turns that made no edits can
+        // also carry the agent's final message.
         const reason = res.reason ?? res.reply ?? 'the agent could not complete the request'
         setLog((l) => [
           ...l,
@@ -510,12 +511,14 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
           items={[
             ...options.map((o) => {
               const badge = chatAgentBadge(o.name, o.state, agentsBusy)
+              const showLoginHint = badge.kind === 'login'
               const posture = chatAgentPosture(o.state)
               return {
                 label: (
                   <span className="chat__agentopt-top">
                     <span className="chat__agentopt-name">{o.name}</span>
                     <span className={`chat__badge chat__badge--${badge.kind}`}>{badge.label}</span>
+                    {showLoginHint && <span>{badge.hint}</span>}
                     {posture && (
                       <Hint className={`chat__posture ${posture.warn ? 'chat__posture--warn' : ''}`} tip="Headless containment status enforced by Cut">
                         {posture.text}
@@ -526,7 +529,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
                 textValue: o.name,
                 radio: true,
                 checked: o.name === agent,
-                title: badge.hint || undefined,
+                'aria-description': showLoginHint ? undefined : badge.hint || undefined,
                 'data-cut-action': 'chat-agent-option',
                 'data-cut-chat-agent-option': o.name,
                 // An assistant that cannot run Cut's contained route stays in the list, greyed, with its step.
@@ -630,9 +633,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
             {t.target && <div className="chat__target" data-cut-chat-target>{t.target.label}</div>}
             {t.role === 'user' && <AssetAttachmentStrip attachments={t.attachments ?? []} turn />}
             {t.role === 'user' && <EvidenceAttachmentStrip attachments={t.evidence ?? []} turn />}
-            {/* Error transparency: the agent's OWN final words on a failed turn
-                (a refusal, "couldn't find a clip at 2s", an answer) — rendered
-                verbatim below the reason, never swallowed. */}
+            {/* Clean turns that made no edits can include the agent's explanation. */}
             {t.role === 'agent' && t.ok === false && t.agentMessage && t.agentMessage !== t.text && (
               <div className="chat__agent-said" data-cut-chat-agent-said>
                 <span className="chat__agent-said-lead">The agent said</span>

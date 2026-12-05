@@ -316,7 +316,7 @@ export default function EnvCardRow({
             availability={setupAvailability}
             onClick={onSetupMatte}
             tooltip={card.id === 'matte_premium'
-              ? `Install cleaner background removal (separate licence: ${PREMIUM_LICENCE_NAME})`
+              ? `Install cleaner background removal (separate license: ${PREMIUM_LICENCE_NAME})`
               : 'Install standard background removal (~14 MB, runs on your device)'}
           >
             {card.id === 'matte_premium' ? 'Install premium' : 'Install (~14 MB)'}

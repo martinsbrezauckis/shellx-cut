@@ -4,11 +4,15 @@ use super::{
     filtering::{status_matches, StatusFacts},
     layout::laid_layouts,
 };
-use cut_core::{Asset, Clip, Project, TrackKind};
+use crate::dispatch::VerdictKind;
+use cut_core::{Clip, Project, TrackKind};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 
 pub(super) type IndexedRow = (usize, u64, u8, String, Value);
+fn source_label(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
 
 pub(super) struct RowFilters<'a> {
     pub kind: &'a str,
@@ -31,20 +35,6 @@ fn track_kind(kind: TrackKind) -> &'static str {
     }
 }
 
-fn source_label(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
-}
-
-fn asset_is_offline(project_dir: &Path, asset: &Asset) -> bool {
-    let path = PathBuf::from(&asset.path);
-    let resolved = if path.is_relative() {
-        project_dir.join(path)
-    } else {
-        path
-    };
-    !resolved.is_file()
-}
-
 fn matches_terms(terms: &[String], fields: &[&str]) -> bool {
     if terms.is_empty() {
         return true;
@@ -54,15 +44,10 @@ fn matches_terms(terms: &[String], fields: &[&str]) -> bool {
 }
 
 pub(super) fn collect_rows(
-    project_dir: &Path,
     project: &Project,
+    source_status: &BTreeMap<String, VerdictKind>,
     filters: RowFilters<'_>,
 ) -> Vec<IndexedRow> {
-    let offline_assets: std::collections::BTreeMap<String, bool> = project
-        .assets
-        .iter()
-        .map(|(id, asset)| (id.clone(), asset_is_offline(project_dir, asset)))
-        .collect();
     let active_sequence = &project.active_sequence;
     let mut rows = Vec::new();
 
@@ -101,6 +86,7 @@ pub(super) fn collect_rows(
                             let facts = StatusFacts {
                                 gap: true,
                                 offline: false,
+                                changed: false,
                                 effect_count: 0,
                                 visible: track.visible,
                                 locked: track.locked,
@@ -161,13 +147,21 @@ pub(super) fn collect_rows(
                             let asset_label = asset
                                 .map(|asset| source_label(&asset.path))
                                 .unwrap_or(media.asset.as_str());
-                            let offline = offline_assets.get(&media.asset).copied().unwrap_or(true);
+                            let status = source_status.get(&media.asset).copied();
+                            let offline = matches!(
+                                status,
+                                None | Some(VerdictKind::Missing | VerdictKind::UnverifiedRecord)
+                            );
+                            let changed = status == Some(VerdictKind::Changed);
                             let effects: Vec<&str> =
                                 media.effects.iter().map(|effect| effect.kind()).collect();
                             let effects_text = effects.join(" ");
                             let mut state_terms = Vec::new();
                             if offline {
                                 state_terms.push("offline");
+                            }
+                            if changed {
+                                state_terms.push("changed");
                             }
                             if !track.visible {
                                 state_terms.push("hidden");
@@ -179,10 +173,17 @@ pub(super) fn collect_rows(
                                 state_terms.push("muted");
                             }
                             let state_text = state_terms.join(" ");
-                            let issues = if offline { vec!["offline"] } else { Vec::new() };
+                            let issues = if offline {
+                                vec!["offline"]
+                            } else if changed {
+                                vec!["changed"]
+                            } else {
+                                Vec::new()
+                            };
                             let facts = StatusFacts {
                                 gap: false,
                                 offline,
+                                changed,
                                 effect_count: effects.len(),
                                 visible: track.visible,
                                 locked: track.locked,
@@ -228,6 +229,7 @@ pub(super) fn collect_rows(
                                         "effect_count": effects.len(),
                                         "effects": effects,
                                         "offline": offline,
+                                        "changed": changed,
                                         "track_visible": track.visible,
                                         "track_locked": track.locked,
                                         "track_muted": track.muted,
@@ -249,6 +251,7 @@ pub(super) fn collect_rows(
                             let facts = StatusFacts {
                                 gap: false,
                                 offline: false,
+                                changed: false,
                                 effect_count: 0,
                                 visible: track.visible,
                                 locked: track.locked,

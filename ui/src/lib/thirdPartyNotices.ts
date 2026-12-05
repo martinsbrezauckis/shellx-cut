@@ -6,6 +6,7 @@
 // Callers: panels/Environment/ThirdPartyNotices.tsx. Pure: the fetch function is injected for tests.
 
 import { API_BASE } from './clientUrls'
+import { editorFetch } from './editorSession'
 
 export const THIRD_PARTY_NOTICES_URL = `${API_BASE}/api/third-party-notices`
 
@@ -15,7 +16,7 @@ export type ThirdPartyNoticesResult = { ok: true; text: string } | { ok: false; 
 const NOTICES_NOT_LOADED = 'The notices could not be loaded. Try again, or read THIRD-PARTY-NOTICES.txt next to the installed app or in the public repository.'
 
 export async function loadThirdPartyNotices(
-  fetcher: (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }> = (url) => fetch(url),
+  fetcher: (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }> = (url) => editorFetch(url),
 ): Promise<ThirdPartyNoticesResult> {
   let response
   try {

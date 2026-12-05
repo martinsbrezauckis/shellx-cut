@@ -24,19 +24,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const PORTAL_PARENT_WINDOW_ENV: &str = "SHELLX_CUT_PORTAL_PARENT_WINDOW";
 
 pub(crate) fn portal_parent_window() -> Option<WindowIdentifier> {
-    let value = match std::env::var(PORTAL_PARENT_WINDOW_ENV) {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            eprintln!("warning: ignoring non-Unicode ScreenCast parent-window identity");
-            return None;
-        }
-    };
-    let parsed = parse_portal_parent_window(&value);
-    if parsed.is_none() {
-        eprintln!("warning: ignoring invalid ScreenCast parent-window identity");
-    }
-    parsed
+    let value = std::env::var(PORTAL_PARENT_WINDOW_ENV).ok()?;
+    parse_portal_parent_window(&value)
 }
 
 fn parse_portal_parent_window(value: &str) -> Option<WindowIdentifier> {
@@ -86,11 +75,7 @@ pub(crate) async fn await_pre_first_frame<T>(
 /// `Session` does not close on drop. Closing after an interrupted setup removes
 /// the portal picker/session before a later capture can ask for another stream.
 pub(crate) async fn close_session(session: &Session<Screencast>) {
-    match bounded_close(CLOSE_TIMEOUT, session.close()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("warning: portal session close failed (non-fatal): {error}"),
-        Err(_) => eprintln!("warning: portal session close timed out (non-fatal)"),
-    }
+    let _ = bounded_close(CLOSE_TIMEOUT, session.close()).await;
 }
 
 async fn bounded_close<E>(

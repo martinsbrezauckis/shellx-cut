@@ -1,5 +1,5 @@
 import { useCallback, useEffect, type Dispatch, type SetStateAction } from 'react'
-import { callVerb, type LibItem } from '../../lib/client'
+import { callVerb, currentEditorProjectOrigin, type LibItem } from '../../lib/client'
 import { messageWithNextStep } from '../../lib/jobFailureText'
 import { bulkResultSentence, notAddedToProjectSentence, type LibraryWorking } from './model'
 
@@ -62,11 +62,12 @@ export function useLibraryBulkActions({
   const bulkAddToProject = useCallback(async () => {
     if (!hasProject) return
     if (working) { refuseBusy(); return }
+    const origin = currentEditorProjectOrigin()
     setWorking({ id: 'selection', what: 'bulk-add' })
     let n = 0
     let firstFailure: string | null = null
     for (const it of selectedItems) {
-      const r = await callVerb('library.add_to_project', { id: it.id })
+      const r = await callVerb('library.add_to_project', { id: it.id, expected_project_origin_sha256: origin })
       if (r.ok) n++
       else if (!firstFailure) firstFailure = `${it.name}: ${messageWithNextStep(r.error, notAddedToProjectSentence(it.name))}`
     }

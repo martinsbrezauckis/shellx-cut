@@ -471,7 +471,12 @@ fn blob_filename(hash: &str, ext: &str) -> Result<String, CutError> {
 
 /// Copy `src` into the content-addressed blob store as `<hash_hex>.<ext>` (skipping
 /// the copy if it already exists — free dedup). Returns the blob filename.
-fn store_blob(src: &Path, hash: &str, ext: &str) -> Result<String, CutError> {
+fn store_blob(
+    src: &Path,
+    hash: &str,
+    ext: &str,
+    checked_source: Option<std::fs::File>,
+) -> Result<String, CutError> {
     let file = blob_filename(hash, ext)?;
     let dir = userdata::library_blobs_dir().ok_or_else(|| {
         CutError::new(
@@ -502,15 +507,16 @@ fn store_blob(src: &Path, hash: &str, ext: &str) -> Result<String, CutError> {
             ));
         }
     } else {
+        let mut input = match checked_source {
+            Some(file) => file,
+            None => std::fs::File::open(src).map_err(|e| io_err("open library source", e))?,
+        };
         let mut temporary = tempfile::Builder::new()
             .prefix(".cut-library-copy-")
             .tempfile_in(&dir)
             .map_err(|e| io_err("stage library blob", e))?;
-        std::io::copy(
-            &mut std::fs::File::open(src).map_err(|e| io_err("open library source", e))?,
-            temporary.as_file_mut(),
-        )
-        .map_err(|e| io_err("copy into library blobs", e))?;
+        std::io::copy(&mut input, temporary.as_file_mut())
+            .map_err(|e| io_err("copy into library blobs", e))?;
         use std::io::Seek;
         temporary.as_file_mut().rewind()?;
         if crate::project_copy_source::full_reader_digest(temporary.as_file_mut())? != expected {
@@ -616,9 +622,13 @@ fn content_hash_for_add(
     path: &Path,
     admissions: &[crate::project_copy_source::Admission],
     copy: bool,
+    package_member: bool,
 ) -> Result<String, CutError> {
     if let Some(first) = admissions.first() {
-        let full = first.full_digest()?;
+        let full = crate::project_copy_source::full_library_source_digest(
+            &first.canonical,
+            package_member,
+        )?;
         for admission in admissions {
             admission.verify_with_full_digest(&full)?;
         }
@@ -630,7 +640,7 @@ fn content_hash_for_add(
     if copy {
         return Ok(format!(
             "sha256:{}",
-            crate::project_copy_source::full_file_digest(path)?
+            crate::project_copy_source::full_library_source_digest(path, package_member)?
         ));
     }
     verified_content_hash(path, None)
@@ -659,7 +669,8 @@ pub fn add_from_path(
         )
         .with_suggested_action("Choose an existing media file to add to the Library."));
     }
-    let hash = content_hash_for_add(path, &admission, copy)?;
+    let package_member = admission.iter().any(|entry| entry.package_member);
+    let hash = content_hash_for_add(path, &admission, copy, package_member)?;
     // VALIDATE + classify via ffprobe (rejects corrupt; derives kind, not a caller hint).
     let probe = cut_media::probe(path)?;
     let id = id_from_hash(&hash);
@@ -671,8 +682,11 @@ pub fn add_from_path(
             .to_string()
     });
 
+    let checked_source = package_member
+        .then(|| crate::project_copy_source::open_library_source(path, true))
+        .transpose()?;
     let (src_path, blob) = if copy {
-        (None, Some(store_blob(path, &hash, &ext)?))
+        (None, Some(store_blob(path, &hash, &ext, checked_source)?))
     } else {
         (Some(path.to_string_lossy().to_string()), None)
     };

@@ -15,6 +15,7 @@ fn settings(fps: f64) -> ProjectSettings {
 
 fn asset() -> Asset {
     Asset {
+        full_file_digest: None,
         path: "source.mp4".into(),
         hash: "sha256:test".into(),
         probe: None,

@@ -8,7 +8,7 @@ import { strict as assert } from 'node:assert'
 import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { pendingNotices } from '../src/app/recordingRecoveryModel'
-import type { VerbResult } from '../src/lib/client'
+import { setEditorProjectOrigin, type VerbResult } from '../src/lib/client'
 import type { CutEvent } from '../src/lib/events'
 import {
   dismissRecording,
@@ -40,6 +40,9 @@ const interrupted: Row = {
   message: 'A recording was interrupted.',
   filesFolder: null,
 }
+const currentOrigin = `sha256:${'a'.repeat(64)}`
+const openedOrigin = `sha256:${'b'.repeat(64)}`
+setEditorProjectOrigin(currentOrigin)
 
 type Call = { verb: string; args: unknown }
 function scriptedEngine(replies: Record<string, VerbResult>) {
@@ -85,7 +88,7 @@ assert.match(done, />(?:<[^>]*>)*OK</)
 {
   const engine = scriptedEngine({ 'screen_record.recover': { ok: true, result: { message: 'Added 2 segments to the end of the timeline.' } } as VerbResult })
   await recoverRecording(interrupted, engine.effects)
-  assert.deepEqual(engine.calls, [{ verb: 'jobs.list', args: {} }, { verb: 'screen_record.recover', args: { capture_id: 'cap-001' } }])
+  assert.deepEqual(engine.calls, [{ verb: 'jobs.list', args: {} }, { verb: 'screen_record.recover', args: { capture_id: 'cap-001', expected_project_origin_sha256: currentOrigin } }])
   assert.deepEqual(engine.patches[0], { busy: true, failed: false, result: 'Recovering…' })
   assert.deepEqual(engine.patches.at(-1), { busy: false, failed: false, canRecover: false, result: 'Added 2 segments to the end of the timeline.' })
 }
@@ -94,16 +97,18 @@ assert.match(done, />(?:<[^>]*>)*OK</)
 {
   const other: Row = { ...interrupted, projectPath: '/projects/demo', projectName: 'Demo' }
   const engine = scriptedEngine({
-    'project.open': { ok: true, result: {} } as VerbResult,
-    'project.state': { ok: true, result: { name: 'Demo', project_identity: { origin_path_sha256: 'origin-demo' } } } as VerbResult,
+    'project.open': {
+      ok: true,
+      result: { project: { name: 'Demo', project_identity: { schema: 'shellx-cut/project-identity/1', project_name: 'Demo', origin_path_sha256: openedOrigin } } },
+    } as VerbResult,
+    'project.state': { ok: true, result: { name: 'Other', project_identity: { schema: 'shellx-cut/project-identity/1', project_name: 'Other', origin_path_sha256: currentOrigin } } } as VerbResult,
     'screen_record.recover': { ok: true, result: {} } as VerbResult,
   })
   await recoverRecording(other, engine.effects)
-  assert.deepEqual(engine.calls.map((c) => c.verb), ['project.open', 'project.state', 'screen_record.recover'])
   assert.deepEqual(engine.calls[0].args, { path: '/projects/demo' })
-  assert.deepEqual(engine.calls[2].args, { capture_id: 'cap-001' }, 'the opened project receives the requested capture exactly once')
+  assert.deepEqual(engine.calls.at(-1)?.args, { capture_id: 'cap-001', expected_project_origin_sha256: openedOrigin }, 'recovery keeps the identity of the selected project')
   assert.equal(engine.patches[0].result, 'Opening “Demo”…')
-  assert.equal(engine.patches.at(-2)?.ownerKey, 'origin-demo', 'the opened project identity owns the outcome')
+  assert.equal(engine.patches.at(-2)?.ownerKey, openedOrigin, 'the opened project identity owns the outcome')
   assert.equal(engine.patches.at(-1)?.result, 'The recording was added to the end of the timeline.')
 }
 

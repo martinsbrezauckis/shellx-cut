@@ -141,6 +141,7 @@ fn render_and_mono_check_use_the_first_audio_stream() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: src.display().to_string(),
             hash: "sha256:test".into(),
             probe: Some(serde_json::to_value(&probe).unwrap()),

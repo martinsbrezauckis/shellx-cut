@@ -87,12 +87,16 @@ test('Recorder presents a selectable camera and preserves a separate editable ta
   assert.match(control, /The camera is drawn into the video as recorded\./)
   assert.match(control, /data-cut-rec-camera-separate/)
   const preset = read('ui/src/app/recordingPreset.ts')
-  assert.match(preset, /recordingPolishArgs/)
-  assert.match(preset, /preset\.cameraId && !preset\.raw && !preset\.pause[\s\S]*camera: preset\.cameraSeparate === false \? 'baked' as const : 'separate' as const/)
+  assert.match(
+    session,
+    /callVerb\('screen_record\.polish',\s*\{\s*\.\.\.recordingPolishArgs\(result\.source, result\.plan, preset\),\s*expected_project_origin_sha256:\s*targetProjectIdentity\.origin_path_sha256,\s*\}\)/,
+  )
+  assert.match(preset, /preset\.cameraId && !preset\.raw\s*\? \{ camera: preset\.cameraSeparate === false \? 'baked' as const : 'separate' as const \} : \{\}/)
   assert.doesNotMatch(control, /type="text"/)
-  assert.match(panel, /studio\.camera\.enabled && cameraDeviceId && !rawCapture && !recordingPause\.enabled \? \{ cameraId: cameraDeviceId \} : \{\}/)
+  assert.match(panel, /return normalizeRecordingPresetForStart\(\{[^}]*\bcameraSeparate,/)
+  assert.match(panel, /\.\.\.\(studio\.camera\.enabled && cameraDeviceId && !rawCapture \? \{ cameraId: cameraDeviceId \} : \{\}\)/)
   assert.match(panel, /session\.requestStart\(preset\)/)
-  assert.match(session, /if \(preset\.cameraId && !preset\.raw && !preset\.pause\) args\.camera_id = preset\.cameraId/)
+  assert.match(session, /if \(preset\.cameraId && !preset\.raw\) \{\s*args\.camera_id = preset\.cameraId\s*args\.camera_presentation = preset\.cameraSeparate === false \? 'baked' : 'separate'\s*\}/)
   assert.match(panel, /screen_record\.studio_event/)
   assert.match(preview, /data-cut-rec-camera-layout-preview/)
   // The whole recording (screen clip and its sound, clip markers, camera track and clip, take link,
@@ -108,7 +112,7 @@ test('Recorder presents a selectable camera and preserves a separate editable ta
   const commit = landing.indexOf('store.commit_recording_landing(landing,')
   assert.ok(stage > 0 && commit > stage, 'the landing stages on one copy of the project, then commits it')
   assert.equal(landing.match(/commit_recording_landing\(/g)?.length, 1, 'the landing commits exactly once')
-  for (const part of [/stage_screen\(&mut landing,/, /camera_foundation::stage_camera\(\s*&mut landing,/,
+  for (const part of [/stage_screen\s*\(\s*&\s*mut\s+landing\s*,/, /camera_foundation::stage_camera\(\s*&mut landing,/,
     /take_edit::stage_polished_link\(\s*&mut landing,/, /stage_system_audio\(\s*&mut landing,/]) {
     const at = landing.search(part)
     assert.ok(at > stage && at < commit, `${part} is staged inside the one landing`)
@@ -116,7 +120,23 @@ test('Recorder presents a selectable camera and preserves a separate editable ta
   // The landing records no timeline step of its own: track and insert verbs are staged steps of the
   // one record (landing.apply), files are registered off the timeline (media_import, auto_place:false).
   assert.equal(landing.match(/"edit\.add_track"/g)?.length, landing.match(/\.apply\(\s*"edit\.add_track"/g)?.length)
-  assert.doesNotMatch(landing, /"edit\.insert"|dispatch\([^)]*"edit\.|store\.apply\(|apply_lowered\(|commit_staged\(|commit_insert_dispatch\(/)
+  const inserts = [...landing.matchAll(/\blanding\s*\.\s*apply\s*\(\s*"edit\.insert"\s*,/g)]
+  assert.equal(landing.match(/"edit\.insert"/g)?.length ?? 0, inserts.length, 'every insert is staged with landing.apply')
+  const insideLanding = ({ index }) => index > stage && index < commit
+  const helperInserts = inserts.filter((insert) => !insideLanding(insert))
+  if (helperInserts.length > 0) {
+    // The tail microphone helper is defined below the commit. Its calls must stage on the same landing before it commits.
+    const tailMic = landing.match(/^fn stage_tail_mic\s*\(\s*landing:\s*&mut\s+cut_core::RecordingLanding,[\s\S]*?^\}/m)
+    assert.ok(tailMic && helperInserts.every(({ index }) => index > tailMic.index && index < tailMic.index + tailMic[0].length),
+      'inserts outside the staging block belong to the tail microphone helper')
+    const tailMicCalls = [...landing.matchAll(/\bstage_tail_mic\b/g)]
+      .filter(({ index }) => index !== tailMic.index + 'fn '.length)
+    assert.ok(tailMicCalls.length > 0 && tailMicCalls.every((call) =>
+      insideLanding(call) && /^stage_tail_mic\s*\(\s*&mut\s+landing\s*,/.test(landing.slice(call.index))),
+    'every tail microphone insert runs inside the one landing')
+  }
+  assert.doesNotMatch(landing, /dispatch\([^)]*"edit\.|store\.apply\(|apply_lowered\(|commit_staged\(|commit_insert_dispatch\(/)
+  assert.doesNotMatch(landing, /"ripple"\s*:\s*true\b/, 'recording landing never ripples')
   assert.match(landing, /"auto_place": false/)
   // The polish verb hands the placement to the landing and places nothing itself.
   assert.match(polish, /landing::land\(/)

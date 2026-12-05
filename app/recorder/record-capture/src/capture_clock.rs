@@ -9,14 +9,84 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+mod resume_activation;
+mod resume_selection;
+pub use resume_activation::ResumeActivationCallback;
+use resume_activation::ResumeActivationReporter;
+pub use resume_activation::RESUME_SAVE_REFUSAL;
+use resume_selection::SelectionRead;
+pub use resume_selection::{
+    NativeResumeSelection, ResumeDeviceChange, ResumeScreenSelection, ResumeSelectionRead,
+};
+#[cfg(all(target_os = "linux", feature = "capture-linux"))]
+pub use resume_selection::{ResumePortalRegion, ResumePortalSource};
+
+/// Registration transport only; the server owns membership and acknowledgements.
+pub type PauseRegistrationCallback =
+    dyn Fn(Arc<dyn crate::PauseHandle>) -> Result<(), String> + Send + Sync;
+
+#[derive(Clone)]
+struct PauseRegistration(Arc<PauseRegistrationCallback>);
+
+impl std::fmt::Debug for PauseRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PauseRegistration(..)")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CaptureClock {
     state: Arc<(Mutex<Option<Instant>>, Condvar)>,
+    pause_gate: Option<crate::PauseGate>,
+    pause_registration: Option<PauseRegistration>,
+    resume_activation: ResumeActivationReporter,
+    resume_selection: Option<SelectionRead>,
 }
 
 impl CaptureClock {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach the take coordinator's gate before cloning this clock for workers.
+    /// Existing callers without a gate retain their original recording behavior.
+    pub fn with_pause_gate(mut self, gate: crate::PauseGate) -> Self {
+        self.pause_gate = Some(gate);
+        self
+    }
+
+    /// The same optional read handle supplied to all capture workers.
+    pub fn pause_gate(&self) -> Option<&crate::PauseGate> {
+        self.pause_gate.as_ref()
+    }
+
+    /// Stop the whole take, permanently sealing its gate before setting the
+    /// shared physical stop flag. Native stop producers must use this instead
+    /// of writing that flag directly. This does not wait for timeline/storage
+    /// ownership, alter the backend origin, or stop an independent device flag.
+    /// Without an attached pause gate, this only sets the existing stop flag.
+    pub fn stop_capture_at(&self, stop: &AtomicBool, at: Instant) {
+        if let Some(gate) = &self.pause_gate {
+            gate.closer().close_terminal_and_stop_at(stop, at);
+        } else {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    /// Attach registration before cloning for workers. The callback should hold
+    /// Weak server ownership when the server also retains this capture clock.
+    pub fn with_pause_registration(mut self, callback: Arc<PauseRegistrationCallback>) -> Self {
+        self.pause_registration = Some(PauseRegistration(callback));
+        self
+    }
+
+    /// Register the actual worker's handle and preserve the server's refusal.
+    /// No clock lock is held across the callback and no acknowledgement is made.
+    pub fn register_pause_handle(&self, handle: Arc<dyn crate::PauseHandle>) -> Result<(), String> {
+        let registration = self.pause_registration.as_ref().ok_or_else(|| {
+            "Recording pause registration is unavailable. Attach the session registration callback before starting capture.".to_string()
+        })?;
+        (registration.0)(handle)
     }
 
     /// Open the clock once after the backend has obtained its real capture

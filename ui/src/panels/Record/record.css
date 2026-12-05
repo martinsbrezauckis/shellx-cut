@@ -340,6 +340,7 @@
 .rec__source-control { display: flex; flex: 1 1 260px; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .rec__source-kinds { flex: 0 0 auto; }
 .rec__source-control > .rec__source-list { flex: 1 1 260px; min-width: min(100%, 260px); max-width: 320px; }
+.rec__source-portal-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .rec__label { width: auto; color: var(--ink-3); font: var(--fw-semibold) var(--fs-md)/var(--lh-none) var(--sans); }
 .rec__seg { display: inline-flex; gap: var(--space-0_5); padding: var(--space-1); border-radius: var(--radius-md); background: var(--surface-2); }
 .rec__seg-btn {
@@ -438,8 +439,8 @@
   background: var(--err-bg);
   color: var(--err);
 }
-/* Paused: neutral colours and a two-bar pause mark instead of the red, round recording dot; the word "Paused" says it too. */
-.rec-live-controls__state--paused {
+/* A confirmed pause and an unconfirmed recording state use neutral colors. */
+.rec-live-controls__state--neutral {
   border-color: var(--hairline-2);
   background: var(--surface-2);
   color: var(--ink);
@@ -743,12 +744,13 @@
   color: var(--media-ink);
   font: var(--fw-bold) var(--fs-xs)/var(--lh-none) var(--sans);
 }
-.rec-studio-preview__status [data-cut-rec-preview-paused="true"] {
+.rec-studio-preview__status [data-cut-rec-preview-paused="true"],
+.rec-studio-preview__status [data-cut-rec-preview-unconfirmed="true"] {
   color: var(--ink);
   background: var(--surface-2);
   border: 1px solid var(--hairline-2);
 }
-.rec-studio-preview__status [data-cut-rec-preview-phase="recording"]:not([data-cut-rec-preview-paused="true"]) {
+.rec-studio-preview__status [data-cut-rec-preview-phase="recording"]:not([data-cut-rec-preview-paused="true"], [data-cut-rec-preview-unconfirmed="true"]) {
   color: var(--err);
 }
 
@@ -902,7 +904,7 @@
    live scene/timer controls, and the sticky transport are the only competing
    surfaces until finalization completes. */
 .rec[data-cut-record-phase="recording"] .rec__readiness,
-.rec[data-cut-record-phase="recording"] .rec__settings,
+.rec[data-cut-record-phase="recording"]:not([data-cut-rec-settings-unlocked]) .rec__settings,
 .rec[data-cut-record-phase="finalizing"] .rec__readiness,
 .rec[data-cut-record-phase="finalizing"] .rec__settings {
   display: none;
@@ -911,7 +913,7 @@
 .rec[data-cut-record-phase="finalizing"] .rec__body {
   overflow-y: auto;
 }
-.rec[data-cut-record-phase="recording"] .rec__studio,
+.rec[data-cut-record-phase="recording"]:not([data-cut-rec-settings-unlocked]) .rec__studio,
 .rec[data-cut-record-phase="finalizing"] .rec__studio {
   grid-template-columns: minmax(0, 1fr) minmax(290px, 330px);
   grid-template-areas: "preview controls";
@@ -969,7 +971,7 @@
     grid-template-areas: "settings preview controls";
     gap: var(--space-3);
   }
-  .rec[data-cut-record-phase="recording"] .rec__studio,
+  .rec[data-cut-record-phase="recording"]:not([data-cut-rec-settings-unlocked]) .rec__studio,
   .rec[data-cut-record-phase="finalizing"] .rec__studio {
     grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
     grid-template-areas: "preview controls";
@@ -985,7 +987,7 @@
     grid-template-rows: auto auto auto;
     grid-template-areas: "preview" "settings" "controls";
   }
-  .rec[data-cut-record-phase="recording"] .rec__studio,
+  .rec[data-cut-record-phase="recording"]:not([data-cut-rec-settings-unlocked]) .rec__studio,
   .rec[data-cut-record-phase="finalizing"] .rec__studio {
     grid-template-columns: 1fr;
     grid-template-areas: "preview" "controls";
@@ -1077,7 +1079,7 @@
 [data-theme="light"] .rec-studio-controls__chips span[data-on="true"] { color: var(--green); }
 [data-theme="light"] .rec__hud,
 [data-theme="light"] .rec-live-controls__state { color: var(--err); }
-[data-theme="light"] .rec-live-controls__state--paused { color: var(--ink); }
+[data-theme="light"] .rec-live-controls__state--neutral { color: var(--ink); }
 [data-theme="light"] .rec__settings-state[data-cut-rec-setup-state="unknown"] { color: var(--cut-ink); }
 [data-theme="light"] .rec__settings-state,
 [data-theme="light"] .rec-studio-controls__head > span { color: var(--green); }

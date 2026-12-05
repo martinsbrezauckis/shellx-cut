@@ -25,6 +25,13 @@ fn versioned_url(
             .ok_or("bundled UI index identity is missing")?;
         let identity = format!("{:x}", Sha256::digest(bytes));
         url.query_pairs_mut().append_pair("cut-ui", &identity);
+        // The bundle hash identifies source bytes. This independent value
+        // identifies one owned engine lifetime, including after a restart.
+        let mut nonce = [0u8; 32];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| "could not identify the owned editor document".to_string())?;
+        let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        url.query_pairs_mut().append_pair("cut-engine", &nonce);
     }
     Ok(url)
 }
@@ -61,7 +68,7 @@ mod tests {
         assert_ne!(old, new);
         assert_eq!(old.origin(), new.origin());
         assert_eq!(new.path(), "/");
-        assert_eq!(new.query_pairs().count(), 1);
+        assert_eq!(new.query_pairs().count(), 2);
         assert_eq!(new.join("/assets/app-123.js").unwrap().query(), None);
     }
 
@@ -81,5 +88,39 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn a_restarted_owned_engine_gets_a_distinct_document_url() {
+        let first =
+            versioned_url("http://127.0.0.1:6161/", Some(b"owned UI fixture"), None).unwrap();
+        let second =
+            versioned_url("http://127.0.0.1:6161/", Some(b"owned UI fixture"), None).unwrap();
+        assert_ne!(
+            first, second,
+            "a stale page must not satisfy the next engine's document identity"
+        );
+        let source = format!("{:x}", Sha256::digest(b"owned UI fixture"));
+        assert_eq!(
+            first
+                .query_pairs()
+                .find(|(key, _)| key == "cut-ui")
+                .unwrap()
+                .1,
+            source
+        );
+        assert_eq!(
+            second
+                .query_pairs()
+                .find(|(key, _)| key == "cut-ui")
+                .unwrap()
+                .1,
+            source
+        );
+        for page in [first, second] {
+            assert!(page.query_pairs().any(|(key, value)| key == "cut-engine"
+                && value.len() == 64
+                && value.bytes().all(|byte| byte.is_ascii_hexdigit())));
+        }
     }
 }

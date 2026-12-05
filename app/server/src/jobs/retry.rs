@@ -244,6 +244,7 @@ impl JobManager {
             job_id: child_id.clone(),
             kind: source.kind,
             display_name: source.display_name,
+            asset_id: source.asset_id,
             state: JobState::Queued,
             completion: None,
             outcome: None,

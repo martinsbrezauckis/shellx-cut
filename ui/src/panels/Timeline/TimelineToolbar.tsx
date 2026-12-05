@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useAvailability, useControl, type AvailabilitySubject } from '../../lib/availability'
 import { publishUserActionHint } from '../../lib/userActionFeedback'
 import { Button, IconButton, Toolbar, ToolbarSeparator } from '../../ds/controls'
@@ -13,6 +13,7 @@ import TimelineSaveActions, { TimelineGifAction, useSaveRangeAnswer } from './Ti
 import TimelineAutomationMenu, { useAutomationMenuItems } from './TimelineAutomationMenu'
 import { useGlobalToolItems } from './TimelineGlobalTools'
 import type { Project } from '../../lib/client'
+import { displayBinding, getBinding } from '../../lib/keymap'
 
 interface TimelineToolbarProps {
   playheadMs: number
@@ -92,6 +93,20 @@ export default function TimelineToolbar({
   onSaveGif,
   onAskAgent,
 }: TimelineToolbarProps) {
+  const [, refreshKeymap] = useState(0)
+  useEffect(() => {
+    const refresh = () => refreshKeymap((count) => count + 1)
+    document.addEventListener('cut:keymap-changed', refresh)
+    return () => document.removeEventListener('cut:keymap-changed', refresh)
+  }, [])
+  const razorKey = getBinding('timeline.razor')
+  const splitKey = getBinding('timeline.split')
+  const trimKey = getBinding('timeline.trimTool')
+  const snapKey = getBinding('timeline.snap')
+  const razorTip = <span className="ds-tip__lines">
+    <span className="ds-tip__line">Click a clip to split where you click.{razorKey && <kbd className="ds-tip__key">{displayBinding(razorKey)}</kbd>}</span>
+    <span className="ds-tip__line">Split at playhead{splitKey && <kbd className="ds-tip__key">{displayBinding(splitKey)}</kbd>}</span>
+  </span>
   const hasSelectedVideo = selectedMedia.some((i) => i.kind === 'video')
   const subject: AvailabilitySubject = {
     selectedKinds: [...selectedMedia.flatMap(item => item.kind === 'gap' ? [] : [item.contentClass === 'gap' ? item.kind : item.contentClass ?? item.kind]),
@@ -231,19 +246,19 @@ export default function TimelineToolbar({
           <Button
             variant="quiet" size="sm" icon={<Icon name="razor" size={14} />} pressed={razorMode}
             data-cut-tool="razor" data-cut-on={razorMode || undefined}
-            tooltip="Click a clip to split it at the cursor. S splits at the playhead." shortcut="B"
+            tooltip={razorTip} aria-keyshortcuts={razorKey || undefined}
             onClick={onToggleRazor}
           >Razor</Button>
           <Button
             variant="quiet" size="sm" icon={<Icon name="sliders" size={14} />} pressed={trimTool !== 'select'}
             data-cut-tool="trim" data-cut-trim-tool={trimTool}
-            tooltip="Slip shifts the source, slide moves a clip between neighbors, and roll moves a shared cut. Esc returns to Select." shortcut="T"
+            tooltip="Slip shifts the source, slide moves a clip between neighbors, and roll moves a shared cut. Esc returns to Select." shortcut={trimKey ? displayBinding(trimKey) : undefined} aria-keyshortcuts={trimKey || undefined}
             onClick={onCycleTrimTool}
           >{trimTool === 'select' ? 'Trim' : `Trim: ${trimTool}`}</Button>
           <Button
             variant="quiet" size="sm" icon={<Icon name="snap" size={14} />} pressed={snapEnabled}
             data-cut-tool="snap" data-cut-on={snapEnabled || undefined}
-            tooltip="Snap to clip edges, markers, playhead. Hold Shift to bypass per move." shortcut="N"
+            tooltip="Snap to clip edges, markers, playhead. Hold Shift to bypass per move." shortcut={snapKey ? displayBinding(snapKey) : undefined} aria-keyshortcuts={snapKey || undefined}
             onClick={onToggleSnap}
           >Snap</Button>
         </span>

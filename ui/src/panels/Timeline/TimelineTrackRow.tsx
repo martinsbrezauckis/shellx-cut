@@ -95,7 +95,7 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
   onSeamDown,
   onOpenTrackMenu,
 }: TimelineTrackRowProps) {
-  const { offlineAssetIds, relinkAsset, relinkingAssetId } = useOfflineMedia()
+  const { offlineAssetIds, changedAssetIds, relinkAsset, relinkingAssetId } = useOfflineMedia()
   const dropCls = isDrop ? (dropInvalid ? ' tl-track--drop-bad' : ' tl-track--drop-ok') : ''
   const presentation = trackPresentation(track, recordings)
   // The short header name (V1, A1, a name the project stores wins); the id stays in the data-cut-* attributes.
@@ -203,6 +203,7 @@ const TimelineTrackRow = memo(function TimelineTrackRow({
             locked={locked}
             displayName={it.asset ? assetLabels.get(it.asset) : undefined}
             offline={!!it.asset && offlineAssetIds.has(it.asset)}
+            changed={!!it.asset && changedAssetIds.has(it.asset)}
             relinking={!!it.asset && relinkingAssetId === it.asset}
             filmstrip={it.asset ? filmstrips.get(it.asset) : undefined}
             windowed={windowedTiles.get(it.id)}

@@ -26,6 +26,7 @@ export type UiSurfaceAction =
   | { kind: 'settings'; category: string }
   | { kind: 'overlay'; overlay: 'wizard' | 'comments' }
   | { kind: 'drawer'; drawer: UiDrawerId }
+  | { kind: 'menu'; menu: 'export' }
 
 export interface UiSurfaceDefinition {
   id: string
@@ -79,6 +80,7 @@ export const UI_SURFACES = [
   surface('sequence-index', 'Sequence index', 'tab', '[data-cut-find-tab="sequence-index"][aria-selected="true"]', 'Left sidebar > Find > Sequence', { kind: 'find', surface: 'sequence-index' }),
   surface('library', 'Library', 'workspace', '[data-cut-panel="library"]', 'Top bar > Library', { kind: 'workspace', workspace: 'library' }),
   surface('record', 'Record', 'workspace', '[data-cut-panel="record"]', 'Top bar > Record', { kind: 'workspace', workspace: 'record' }),
+  surface('export-menu', 'Export', 'overlay', '[data-cut-export-menu]', 'Top bar > Export', { kind: 'menu', menu: 'export' }),
   surface('properties', 'Properties', 'tab', '[data-cut-right-tab="properties"][aria-selected="true"]', 'Right tools > Properties', { kind: 'right', tab: 'properties' }),
   surface('color', 'Color', 'tab', '[data-cut-right-tab="color"][aria-selected="true"]', 'Right tools > Color', { kind: 'right', tab: 'color' }),
   surface('audio', 'Audio', 'tab', '[data-cut-right-tab="audio"][aria-selected="true"]', 'Right tools > Audio', { kind: 'right', tab: 'audio' }),

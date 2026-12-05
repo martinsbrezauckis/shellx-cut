@@ -33,6 +33,7 @@ export interface SpeechAction {
   /** The transcribed file the actions use (chosen, else the only one), or null. */
   asset: string | null
   hasSource: boolean
+  changed: boolean
   diarize: SpeechServiceState
   dub: SpeechServiceState
 }
@@ -47,6 +48,7 @@ export interface TranscriptToolsMenuProps {
   passBusy: PassBusy
   transcribe: {
     hasTarget: boolean
+    changed?: boolean
     hasTranscript: boolean
     running: boolean
     captionsReady: boolean | null
@@ -97,8 +99,8 @@ export default function TranscriptToolsMenu(props: TranscriptToolsMenuProps) {
   // Remove pauses also waits for its amount: its own answer while the passes are free.
   const silenceAnswer = useControl('silence-pass', passRunning ? {} : pauseConditions(aggr))
   const speechSection = useControl('transcript-tools-speech', speechGroupConditions(speech.diarize, speech.dub))
-  const diarizeAnswer = useControl('diarize', speechConditions({ hasSource: speech.hasSource, service: speech.diarize }))
-  const dubAnswer = useControl('dub', speechConditions({ hasSource: speech.hasSource, service: speech.dub }))
+  const diarizeAnswer = useControl('diarize', speechConditions({ hasSource: speech.hasSource, service: speech.diarize, changed: speech.changed }))
+  const dubAnswer = useControl('dub', speechConditions({ hasSource: speech.hasSource, service: speech.dub, changed: speech.changed }))
   const dubLanguage = useControl('dub-language', { 'operation.running': speechRunning })
   const setupWanted = speech.diarize === 'missing' || speech.dub === 'missing'
   const captionsMissing = transcribe.captionsReady === false

@@ -1,6 +1,7 @@
 import { watchPolishProgress } from './polishProgress'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, type Project } from '../lib/client'
+import { timelineClipSpans } from '../lib/commentAnchors'
 import { isBlockingOverlayActive, shouldIgnoreGlobalShortcut } from '../lib/dom'
 import { matchesFixedAction } from '../lib/keymap'
 import { onRecordHotkey } from '../lib/tauri'
@@ -20,6 +21,7 @@ import { RecordingToggleGate, classifyStopFailure, isNothingRecorded, nothingRec
 import { waitForFirstFrame } from './recordingFirstFrame'
 import { resolveRecordingStopJob } from './recordingStopJob'
 import { recordingDoctorArgs } from './recordingDoctorArgs'
+import { portalRegionPreviewFailure, regionSourceFailure } from './regionRecordingSource'
 import { SAVING_BEFORE_CLOSE, useRecordingCloseRequest } from './useRecordingCloseRequest'
 import { useActiveRecordingAdoption, type ActiveRecording } from './useActiveRecordingAdoption'
 
@@ -29,12 +31,14 @@ export interface RecordingSessionState {
   captureId: string | null
   resultCaptureId: string | null
   resultProjectIdentity: Project['project_identity'] | null
+  resultProjectSession: number | null
   projectName: string | null
   raw: boolean
   rawPath: string | null
   source: string | null
   plan: string | null
   clipId: string | null
+  editExtent: { durationMs: number | null; screenMs: number | null } | null
   startedAt: number | null
   endedAt: number | null
   message: string
@@ -76,9 +80,9 @@ export interface RecordingDraftView {
 }
 
 const INITIAL: RecordingSessionState = {
-  phase: 'idle', captureId: null, resultCaptureId: null, resultProjectIdentity: null,
+  phase: 'idle', captureId: null, resultCaptureId: null, resultProjectIdentity: null, resultProjectSession: null,
   projectName: null, raw: false, rawPath: null,
-  source: null, plan: null, clipId: null, startedAt: null, endedAt: null, message: '', indicatorWarning: null, countdownRemaining: 0,
+  source: null, plan: null, clipId: null, editExtent: null, startedAt: null, endedAt: null, message: '', indicatorWarning: null, countdownRemaining: 0,
   recoveryAction: null, initialStudioWarning: null, startResult: null, rawStreams: null, inputHook: UNOBSERVED_INPUT_HOOK, cursorCorrelation: null, cadence: null, quality: null, rawHasMic: false, rawHasSystem: false,
 }
 const STARTING_MESSAGE = 'Starting recording… waiting for the first screen frame.'
@@ -114,8 +118,9 @@ export type FallbackProjectStartOutcome =
   | 'not_created'
   | 'unknown'
 
-export function useRecordingSession({ project, onEnsureProject: _onEnsureProject, onProjectStartOutcome, onResult }: {
+export function useRecordingSession({ project, onEnsureProject: _onEnsureProject, projectSessionRef, onProjectStartOutcome, onResult }: {
   project: Project | null
+  projectSessionRef?: { readonly current: number }
   onEnsureProject?: () => Promise<Project | null>
   onProjectStartOutcome?: (outcome: FallbackProjectStartOutcome, createdProjectName?: string) => Promise<void>
   onResult: () => void
@@ -130,8 +135,9 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
   const resultRef = useRef(onResult)
   resultRef.current = onResult
   const presetRef = useRef<RecordingPreset | null>(loadRecordingPreset())
+  const activePresetRef = useRef<RecordingPreset | null>(null)
   // Live Pause/Resume acknowledgements must outlive Record panel navigation.
-  const recordingPause = useRecordingPause(Boolean(presetRef.current?.pause), state.phase === 'recording' ? state.captureId : null)
+  const recordingPause = useRecordingPause(Boolean(activePresetRef.current?.pause ?? presetRef.current?.pause), state.phase === 'recording' ? state.captureId : null)
   // The mounted Record controls own the current draft. Keep its latest value
   // through an Edit handoff without promoting it to an admitted/saved preset.
   // `null` is an invalid or incomplete choice and must not fall back to a take.
@@ -141,12 +147,26 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     draftRef.current = draft
     draftViewRef.current = view
   }, [])
+  const clearTransientRegionDraft = useCallback(() => {
+    if (draftRef.current?.source.kind === 'region' || draftRef.current?.source.kind === 'portal_region') draftRef.current = null
+    if (presetRef.current?.source.kind === 'region' || presetRef.current?.source.kind === 'portal_region') presetRef.current = null
+  }, [])
   const busyRef = useRef(false)
   const unknownStartRef = useRef(false)
   const toggleGateRef = useRef(new RecordingToggleGate())
   const captureRef = useRef<string | null>(null)
   const projectIdentityRef = useRef<Project['project_identity']>(undefined)
-  const activePresetRef = useRef<RecordingPreset | null>(null)
+  const regionConsumedRef = useRef<((accepted?: boolean) => void) | null>(null)
+  const setRegionConsumed = useCallback((onConsumed: ((accepted?: boolean) => void) | null) => { regionConsumedRef.current = onConsumed }, [])
+  const regionBeforeStartRef = useRef<(() => void) | null>(null)
+  const setRegionBeforeStart = useCallback((beforeStart: (() => void) | null) => { regionBeforeStartRef.current = beforeStart }, [])
+  const regionFailure = useCallback((candidate: RecordingPreset | null | undefined): string | null => {
+    if (candidate?.source.kind !== 'region' && candidate?.source.kind !== 'portal_region') return null
+    if (projectRef.current && !projectRef.current.project_identity) {
+      return 'The open project could not be verified. Choose area again after reopening the project.'
+    }
+    return regionSourceFailure(candidate.source, projectRef.current?.project_identity ?? null)
+  }, [])
   const previewReleaseRef = useRef<(() => Promise<void> | void) | null>(null)
   const setPreviewRelease = useCallback((release: (() => Promise<void> | void) | null) => { previewReleaseRef.current = release }, [])
   const startGuardRef = useRef<(() => string | null) | null>(null)
@@ -167,7 +187,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
   }, [state.captureId, recordingPause.clearCapture])
 
   const showSetup = useCallback((message: string) => {
-    publish({ phase: 'error', message })
+    publish({ phase: 'error', message, resultProjectSession: null })
     // The app-level status banner owns background F9 failures. Do not switch
     // workspace or restore a minimized window to present setup errors.
   }, [publish])
@@ -179,12 +199,22 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     let preset = draft === undefined ? (draftRef.current === undefined ? presetRef.current : draftRef.current) : draft
     if (preset) preset = normalizeRecordingPresetForStart(preset)
     if (draft === null) { showSetup('Choose a current source and valid recording setup first.'); return }
+    const invalidRegion = regionFailure(preset)
+    if (invalidRegion) { showSetup(invalidRegion); return }
     const initialProjectIdentity = projectRef.current?.project_identity
     busyRef.current = true
     toggleGateRef.current.setInFlight(true)
     let fallbackMode = false
     let startRequestSent = false
     let startCompletedWithOutcome = false
+    let portalHandoffSent = false
+    let portalHandoffFinished = false
+    let portalHandoffCallback: ((accepted?: boolean) => void) | null = null
+    const finishPortalHandoff = (accepted?: boolean) => {
+      if (!portalHandoffSent || portalHandoffFinished) return
+      portalHandoffFinished = true
+      try { portalHandoffCallback?.(accepted) } catch { /* Start ownership remains with the server. */ }
+    }
     try {
       if (!preset) {
         publish({ phase: 'starting', message: 'Checking the primary display for your first recording…' })
@@ -197,13 +227,17 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       // itself creates and owns any fallback recording project inside the engine.
       const guardFailure = startGuardRef.current?.()
       if (guardFailure) { showSetup(guardFailure); return }
-      publish({ phase: 'starting', message: 'Checking current source, devices, and permissions…', raw: preset.raw,
+      const sourceFailure = regionFailure(preset)
+      if (sourceFailure) { showSetup(sourceFailure); return }
+      publish({ resultProjectSession: null,
+        phase: 'starting', message: 'Checking current source, devices, and permissions…', raw: preset.raw,
         rawPath: null, source: null, plan: null, resultCaptureId: null, resultProjectIdentity: null,
-        clipId: null, endedAt: null, recoveryAction: null, initialStudioWarning: null, startResult: null,
+        clipId: null, editExtent: null, endedAt: null, recoveryAction: null, initialStudioWarning: null, startResult: null,
         rawStreams: null, inputHook: UNOBSERVED_INPUT_HOOK, cursorCorrelation: null, cadence: null, quality: null })
       const doctor = await callVerb('screen_record.doctor', recordingDoctorArgs({
         fps: preset.fps,
-        sourceKind: preset.source.kind === 'window' ? 'window' : 'display',
+        sourceKind: preset.source.kind === 'window' ? 'window'
+          : preset.source.kind === 'region' || preset.source.kind === 'portal_region' ? 'region' : 'display',
         monitor: null,
         monitorId: preset.source.kind === 'display' ? preset.source.monitorId : null,
         windowId: preset.source.kind === 'window' ? preset.source.windowId : null,
@@ -211,6 +245,8 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       if (!doctor.ok) { showSetup(`Recorder checks failed: ${refusalText(doctor.error, 'unavailable')}`); return }
       const invalid = validateRecordingPreset(preset, doctor.result)
       if (invalid) { showSetup(invalid); return }
+      const sourceAfterDoctor = regionFailure(preset)
+      if (sourceAfterDoctor) { showSetup(sourceAfterDoctor); return }
       const projectChanged = initialProjectIdentity
         ? !sameProjectIdentity(initialProjectIdentity, projectRef.current?.project_identity)
         : Boolean(projectRef.current?.project_identity)
@@ -222,21 +258,63 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       presetRef.current = preset
       let presetStorageWarning = ''
       try { saveRecordingPreset(preset) } catch { presetStorageWarning = ' Recording setup could not be stored for the next launch.' }
-      await previewReleaseRef.current?.()
+      if (preset.source.kind !== 'portal_region') await previewReleaseRef.current?.()
+      const sourceAfterPreview = regionFailure(preset)
+      if (sourceAfterPreview) { showSetup(sourceAfterPreview); return }
+      if (preset.source.kind === 'portal_region') {
+        // Linux Start consumes this exact consented preview stream. Releasing
+        // it here would revoke the grant before the server could hand it off.
+        const preview = await callVerb('screen_record.preview_status', {})
+        const previewFailure = preview.ok
+          ? portalRegionPreviewFailure(preset.source, preview.result)
+          : 'The selected area preview is no longer available. Choose area again.'
+        if (previewFailure) { showSetup(previewFailure); return }
+        const sourceAfterStatus = regionFailure(preset)
+        if (sourceAfterStatus) { showSetup(sourceAfterStatus); return }
+      }
       const args: Record<string, unknown> = {
         fps: preset.fps, audio: preset.audio, system_audio: preset.systemAudio,
-        keys: preset.raw || preset.pause ? false : preset.keys,
+        keys: preset.raw ? false : preset.keys,
       }
+      if (initialProjectIdentity?.origin_path_sha256) args.expected_project_origin_sha256 = initialProjectIdentity.origin_path_sha256
       if (currentProject?.project_identity) args.expected_project_identity = currentProject.project_identity
       if (preset.durationMs !== null) args.duration_ms = preset.durationMs
       if (preset.source.kind === 'display') args.monitor_id = preset.source.monitorId
       else if (preset.source.kind === 'window') args.window = preset.source.windowId
-      if (preset.quality && !preset.pause) args.quality = preset.quality
-      if (preset.cameraId && !preset.raw && !preset.pause) args.camera_id = preset.cameraId
-      if (preset.scenes && !preset.pause) args.scenes = preset.scenes
+      else if (preset.source.kind === 'region') args.region = { selection_id: preset.source.selectionId }
+      else if (preset.source.kind === 'portal_region') args.region = preset.source.region
+      if (preset.quality) args.quality = preset.quality
+      if (preset.cameraId && !preset.raw) {
+        args.camera_id = preset.cameraId
+        args.camera_presentation = preset.cameraSeparate === false ? 'baked' : 'separate'
+      }
+      if (preset.scenes) args.scenes = preset.scenes
       if (preset.pause) args.pause = preset.pause
       if (preset.studio) args.studio = preset.studio
       if (fallbackMode) await projectStartOutcomeRef.current?.('begin')
+      const portalBeforeStart = preset.source.kind === 'portal_region' ? regionBeforeStartRef.current : null
+      if (preset.source.kind === 'portal_region' && !portalBeforeStart) {
+        showSetup('The selected area preview is no longer available. Choose area again.')
+        return
+      }
+      if (preset.source.kind === 'region' || preset.source.kind === 'portal_region') {
+        // The server burns the ticket on admission. Clear every UI reuse path
+        // at the exact send point, even when Start later refuses or times out.
+        draftRef.current = null
+        presetRef.current = null
+        if (preset.source.kind === 'portal_region') {
+          // Keep the Portal preview lease until Start replies. The UI callback
+          // either transfers it after acceptance or releases it on refusal.
+          portalHandoffSent = true
+          portalHandoffCallback = regionConsumedRef.current
+          // Mark the exact preview lease as in handoff before transport begins.
+          // Record may unmount while Start is unanswered; its cleanup must not
+          // revoke the grant that the server is about to consume.
+          portalBeforeStart?.()
+        } else {
+          try { regionConsumedRef.current?.() } catch { /* Start still owns the one-use ticket. */ }
+        }
+      }
       startRequestSent = true
       const reply = await callVerb('screen_record.start', args)
       // A failure after the native capture started (opening or listing its
@@ -244,6 +322,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       const runningDespiteError = !reply.ok && (reply.result as { take_running?: boolean } | undefined)?.take_running === true
         ? recordingStartResult(reply.result) : null
       if (runningDespiteError) {
+        finishPortalHandoff(true)
         if (fallbackMode) {
           startCompletedWithOutcome = true
           await projectStartOutcomeRef.current?.('incomplete')
@@ -269,6 +348,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         return
       }
       if (!reply.ok) {
+        finishPortalHandoff(false)
         let message = `Could not start recording: ${refusalText(reply.error)}`
         if (fallbackMode) {
           const outcome = reply.result as {
@@ -298,6 +378,9 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       }
       const admitted = recordingStartResult(reply.result)
       if (!admitted) {
+        // A malformed success leaves capture ownership unknown; a Portal
+        // cleanup must not stop a take that may already own the stream.
+        finishPortalHandoff()
         unknownStartRef.current = true
         markRecordingStartAdmissionUnknown()
         if (fallbackMode) {
@@ -307,6 +390,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         showSetup(UNKNOWN_START)
         return
       }
+      finishPortalHandoff(true)
       captureRef.current = admitted.captureId
       const startPayload = reply.result as {
         created_project?: boolean
@@ -355,6 +439,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         void stopRef.current()
       }
     } catch (error) {
+      finishPortalHandoff(false)
       const detail = error instanceof Error ? error.message : 'server unavailable'
       if (fallbackMode && startRequestSent) {
         startCompletedWithOutcome = true
@@ -364,13 +449,14 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         showSetup(`Recorder start failed: ${detail}`)
       }
     } finally {
+      finishPortalHandoff()
       if (fallbackMode && !startCompletedWithOutcome) {
         try { await projectStartOutcomeRef.current?.('not_created') } catch { /* best-effort reset of in-flight flag */ }
       }
       busyRef.current = false
       toggleGateRef.current.setInFlight(false)
     }
-  }, [publish, showSetup])
+  }, [publish, regionFailure, showSetup])
 
   const cancelCountdown = useCallback(() => {
     if (countdownRef.current === null) return
@@ -387,11 +473,14 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     const blocked = startGuardRef.current?.()
     if (blocked) { showSetup(blocked); return }
     if (draft === null) { showSetup('Choose a current source and valid recording setup first.'); return }
+    const selected = draft === undefined ? (draftRef.current === undefined ? presetRef.current : draftRef.current) : draft
+    const invalidRegion = regionFailure(selected)
+    if (invalidRegion) { showSetup(invalidRegion); return }
     // With no saved setup, F9 uses a freshly checked primary screen. There is
     // no prior countdown preference, and Start owns project creation/admission.
     if (draft === undefined && draftRef.current === undefined && !presetRef.current) { void start(); return }
     const requestedProjectIdentity = projectRef.current?.project_identity
-    if (seconds <= 0) { void start(draft); return }
+    if (seconds <= 0) { void start(selected); return }
     busyRef.current = true
     toggleGateRef.current.setInFlight(true)
     const generation = countdownGuardRef.current.begin()
@@ -415,10 +504,12 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         }
         const blockedAtHandoff = startGuardRef.current?.()
         if (blockedAtHandoff) { showSetup(blockedAtHandoff); return }
-        void start(draft)
+        const sourceAtHandoff = regionFailure(selected)
+        if (sourceAtHandoff) { showSetup(sourceAtHandoff); return }
+        void start(selected)
       })
     }, 100)
-  }, [countdownSeconds, publish, showSetup, start])
+  }, [countdownSeconds, publish, regionFailure, showSetup, start])
 
   useEffect(() => () => {
     countdownGuardRef.current.cancel()
@@ -474,6 +565,8 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
     busyRef.current = true
     toggleGateRef.current.setInFlight(true)
     const closing = reason === 'app_exit'
+    // Keep an asynchronous Stop or polish tied to the project session that requested it.
+    const deliveryProjectSession = projectSessionRef?.current ?? null
     publish({ phase: 'finalizing', message: closing ? SAVING_BEFORE_CLOSE : 'Stopping and saving the raw MP4…' })
     let terminal = false
     try {
@@ -510,7 +603,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         return
       }
       publish({ rawPath: result.raw_path, source: result.source ?? null, plan: result.plan ?? null,
-        resultCaptureId: id, resultProjectIdentity: projectIdentityRef.current ? { ...projectIdentityRef.current } : null,
+        resultCaptureId: id, resultProjectSession: deliveryProjectSession, resultProjectIdentity: projectIdentityRef.current ? { ...projectIdentityRef.current } : null,
         captureId: null, recoveryAction: null, indicatorWarning: warning, endedAt: Date.now(),
         rawStreams: result.raw_streams ?? null, inputHook: recordingInputHook(result.input_hook), cursorCorrelation: result.cursor_correlation ?? null, cadence: result.cadence ?? null, quality: result.quality ?? null,
         rawHasMic: Boolean(result.raw_has_mic), rawHasSystem: Boolean(result.raw_has_system) })
@@ -527,7 +620,8 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
         publish({ phase: 'error', message: withSavedNotes('Raw MP4 saved, but the editable plan was not returned. The clip was not added.', notes) })
         return
       }
-      if (!sameProjectIdentity(projectIdentityRef.current, projectRef.current?.project_identity)) {
+      const targetProjectIdentity = projectIdentityRef.current
+      if (!targetProjectIdentity || !sameProjectIdentity(targetProjectIdentity, projectRef.current?.project_identity)) {
         publish({ phase: 'error', message: withSavedNotes('Raw MP4 saved, but the open project changed before polish. Reopen the recording project to continue.', notes) })
         return
       }
@@ -536,22 +630,38 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
       // The bake is a screen_record_polish job: show its progress while the
       // verb runs (a 4K take takes tens of seconds).
       const stopWatching = watchPolishProgress((percent) => publish({ message: `${polishing} ${percent}%` }))
-      const polished = await callVerb('screen_record.polish', recordingPolishArgs(result.source, result.plan, preset))
+      const polished = await callVerb('screen_record.polish', {
+        ...recordingPolishArgs(result.source, result.plan, preset),
+        expected_project_origin_sha256: targetProjectIdentity.origin_path_sha256,
+      })
         .finally(stopWatching)
       if (!polished.ok) { publish({ phase: 'error', message: withSavedNotes(`Raw MP4 saved; polish failed: ${polished.error?.message ?? 'unknown error'}`, notes) }); return }
-      const placement = polished.result as { placed?: boolean; message?: string } | undefined
+      const placement = polished.result as { placed?: boolean; message?: string; clip_id?: string; camera_clip_id?: string } | undefined
       // The recording's project was no longer open when the clip was ready:
       // nothing was added anywhere, and the reply says where it waits.
       if (placement?.placed === false) { publish({ phase: 'error', message: withSavedNotes(`Raw MP4 saved. ${placement.message ?? 'The editable clip was not added.'}`, notes) }); return }
-      const clipId = (polished.result as { clip_id?: string })?.clip_id
+      const clipId = placement?.clip_id
       if (!clipId) { publish({ phase: 'error', message: withSavedNotes('Raw MP4 saved; polish returned no confirmed editable clip.', notes) }); return }
-      publish({ phase: 'done', clipId, message: withSavedNotes('Raw MP4 saved and polished clip added to the current project.', notes) })
+      // Snapshot the landed clips for this delivery. The project can already
+      // contain other media and may be edited after the take is saved.
+      const cameraClipId = placement?.camera_clip_id
+      const snapshot = await callVerb('project.state', {}, AbortSignal.timeout(2000)).catch(() => null)
+      const savedProject = snapshot?.ok ? snapshot.result : null
+      const spans = savedProject && Array.isArray(savedProject.tracks)
+        && sameProjectIdentity(targetProjectIdentity, savedProject.project_identity) ? timelineClipSpans(savedProject) : []
+      const screen = spans.find(span => span.clipId === clipId && span.durationMs > 0)
+      const camera = spans.find(span => span.clipId === cameraClipId && span.durationMs > 0)
+      const editExtent = screen && (!cameraClipId || camera)
+        ? { durationMs: Math.max(screen.endMs, camera?.endMs ?? screen.endMs) - screen.startMs,
+            screenMs: screen.durationMs }
+        : cameraClipId ? { durationMs: null, screenMs: null } : null
+      publish({ phase: 'done', clipId, editExtent, message: withSavedNotes('Raw MP4 saved and polished clip added to the current project.', notes) })
       resultRef.current()
     } catch (error) {
       if (terminal) publish({ phase: 'error', recoveryAction: null, message: `Could not complete Stop: ${error instanceof Error ? error.message : 'server unavailable'}. The capture ended; inspect the saved result.` })
       else await checkCaptureStatus(id, `Could not complete Stop: ${error instanceof Error ? error.message : 'server unavailable'}.`)
     } finally { busyRef.current = false; toggleGateRef.current.setInFlight(false) }
-  }, [checkCaptureStatus, publish])
+  }, [checkCaptureStatus, projectSessionRef, publish])
 
   const stopRef = useRef<(reason?: 'app_exit') => Promise<void>>(async () => {})
   stopRef.current = stop
@@ -665,7 +775,7 @@ export function useRecordingSession({ project, onEnsureProject: _onEnsureProject
   }, [])
 
   return { state, start, requestStart, cancelCountdown, countdownSeconds, setCountdownSeconds, stop, reset,
-    recordingPause, setPreviewRelease, setDraft, setStartGuard, refreshStopStatus,
+    recordingPause, setPreviewRelease, setRegionConsumed, setRegionBeforeStart, setDraft, clearTransientRegionDraft, setStartGuard, refreshStopStatus,
     toggle: () => toggleRef.current(), preset: presetRef.current, draft: draftRef.current, draftView: draftViewRef.current }
 }
 

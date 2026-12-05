@@ -99,6 +99,10 @@ pub(in crate::dispatch) async fn library_add_to_project(
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     #[derive(serde::Deserialize)]
     struct Args {
         id: String,

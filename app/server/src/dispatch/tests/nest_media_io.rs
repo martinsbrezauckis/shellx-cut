@@ -57,8 +57,9 @@ pub(super) async fn create_nested_project(
             .record_import(
                 None,
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: source.to_string_lossy().into_owned(),
-                    hash: "sha256:nest-media-io-fixture".into(),
+                    hash: cut_core::hash_file(&source).unwrap(),
                     probe: Some(json!({
                         "duration_ms": 1000,
                         "width": 160,

@@ -1,6 +1,20 @@
 use super::audio_meters::CaptureAudioMeters;
 
 #[test]
+fn late_microphone_meter_appears_only_after_explicit_cut_admission() {
+    let meters = CaptureAudioMeters::new(false, false);
+    assert_eq!(meters.status().microphone.state, "not_requested");
+    let meter = std::sync::Arc::new(record_capture::RollingAudioLevel::new());
+    assert!(meters.activate_microphone(meter.clone()));
+    assert!(!meters.activate_microphone(meter.clone()));
+    assert!(std::sync::Arc::ptr_eq(
+        &meter,
+        &meters.microphone_meter().unwrap()
+    ));
+    assert_eq!(meters.status().microphone.state, "awaiting_samples");
+}
+
+#[test]
 fn admitted_meter_is_live_only_for_current_native_packets() {
     let meters = CaptureAudioMeters::new(true, false);
     let awaiting = meters.status();

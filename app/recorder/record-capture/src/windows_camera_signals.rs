@@ -10,7 +10,8 @@ use windows::Win32::Media::MediaFoundation::{
     IMFCaptureEngineOnSampleCallback, IMFCaptureEngineOnSampleCallback_Impl, IMFMediaEvent,
     IMFSample, MF_CAPTURE_ENGINE_CAMERA_STREAM_BLOCKED, MF_CAPTURE_ENGINE_ERROR,
     MF_CAPTURE_ENGINE_INITIALIZED, MF_CAPTURE_ENGINE_PREVIEW_STARTED,
-    MF_CAPTURE_ENGINE_RECORD_STARTED, MF_CAPTURE_ENGINE_RECORD_STOPPED,
+    MF_CAPTURE_ENGINE_PREVIEW_STOPPED, MF_CAPTURE_ENGINE_RECORD_STARTED,
+    MF_CAPTURE_ENGINE_RECORD_STOPPED, MF_E_SHUTDOWN,
 };
 use windows::Win32::System::Com::{IAgileObject, IAgileObject_Impl};
 
@@ -36,11 +37,15 @@ struct EventFlags {
     record_started: Option<bool>,
     record_stopped: Option<bool>,
     record_stopped_hresult: Option<u32>,
+    preview_shutdown_after_record_stop: bool,
     accepting_samples: bool,
     device_lost: bool,
     fatal_error: bool,
     first_failure: Option<String>,
+    failure_hresult: Option<u32>,
+    last_recorded_picture: Option<Instant>,
     first_sample: Option<SampleAnchor>,
+    preview_seen: bool,
     observations: Vec<CameraFrameObservation>,
     first_native_start_hns: Option<i64>,
     last_native_start_hns: Option<i64>,
@@ -50,6 +55,7 @@ struct EventFlags {
 pub(super) struct StopSignalSnapshot {
     pub(super) record_stopped: Option<bool>,
     pub(super) record_stopped_hresult: Option<u32>,
+    pub(super) preview_shutdown_after_record_stop: bool,
     pub(super) fatal_error: bool,
     pub(super) first_failure: Option<String>,
 }
@@ -74,6 +80,15 @@ impl CaptureSignals {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.record_stopped == Some(true)
+            && status == MF_E_SHUTDOWN
+            && (kind == MF_CAPTURE_ENGINE_PREVIEW_STOPPED || kind == MF_CAPTURE_ENGINE_ERROR)
+        {
+            // Preview teardown can emit both error and preview-stopped
+            // notifications after the movie has already been acknowledged.
+            state.preview_shutdown_after_record_stop = true;
+            return;
+        }
         let succeeded = status.is_ok();
         if kind == MF_CAPTURE_ENGINE_INITIALIZED {
             state.initialized = Some(succeeded);
@@ -96,6 +111,7 @@ impl CaptureSignals {
             state.fatal_error = true;
         }
         if !succeeded {
+            state.failure_hresult.get_or_insert(status.0 as u32);
             state.first_failure.get_or_insert_with(|| {
                 format!("mf_event:kind={kind:?}:status=0x{:08x}", status.0 as u32)
             });
@@ -184,12 +200,44 @@ impl CaptureSignals {
         }
     }
 
+    pub(super) fn wait_for_first_preview_frame(&self, timeout: Duration) -> Result<()> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (state, timed) = self
+            .wake
+            .wait_timeout_while(state, timeout, |flags| {
+                !flags.preview_seen && !flags.device_lost && !flags.fatal_error
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.preview_seen {
+            Ok(())
+        } else if state.device_lost {
+            Err(device_lost_error())
+        } else if timed.timed_out() {
+            Err(camera_error(
+                "wait for first delivered camera frame",
+                "Windows camera preview delivered no frame before timeout",
+            ))
+        } else {
+            Err(camera_error(
+                "wait for first delivered camera frame",
+                "Windows camera preview failed before its first frame",
+            ))
+        }
+    }
+
     fn on_sample(&self, sample_time_hns: i64, sample_duration_hns: i64) {
         let delivered_at = Instant::now();
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sample_time_hns >= 0 && sample_duration_hns > 0 {
+            state.preview_seen = true;
+            self.wake.notify_all();
+        }
         if !state.accepting_samples || state.fatal_error {
             return;
         }
@@ -205,7 +253,64 @@ impl CaptureSignals {
                 format!("sample_interval:{reason}:time={sample_time_hns}:duration={sample_duration_hns}:previous_end={previous_end:?}")
             });
             state.fatal_error = true;
+        } else {
+            state.last_recorded_picture = Some(delivered_at);
         }
+        self.wake.notify_all();
+    }
+
+    pub(super) fn on_gated_sample(
+        &self,
+        compact_hns: i64,
+        duration_hns: i64,
+        delivered_at: Instant,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.fatal_error {
+            return;
+        }
+        if let Err(reason) = record_sample(
+            &mut state,
+            self.screen_origin,
+            delivered_at,
+            compact_hns,
+            duration_hns,
+        ) {
+            state.first_failure.get_or_insert_with(|| {
+                format!("gated_sample_interval:{reason}:time={compact_hns}:duration={duration_hns}")
+            });
+            state.fatal_error = true;
+        } else {
+            state.last_recorded_picture = Some(delivered_at);
+        }
+        self.wake.notify_all();
+    }
+
+    pub(super) fn note_gated_error(&self, error: &windows::core::Error) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .first_failure
+            .get_or_insert_with(|| format!("gated_writer:hresult={:?}", error.code()));
+        state.failure_hresult.get_or_insert(error.code().0 as u32);
+        state.fatal_error = true;
+        self.wake.notify_all();
+    }
+
+    pub(super) fn note_gated_refusal(&self, reason: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .first_failure
+            .get_or_insert_with(|| format!("gated_camera_activation:{reason}"));
+        state.fatal_error = true;
         self.wake.notify_all();
     }
 
@@ -223,116 +328,12 @@ impl CaptureSignals {
             .first_failure
             .get_or_insert_with(|| format!("sample_getter:{getter}:hresult={:?}", error.code()));
     }
-
-    pub(super) fn stop_snapshot(&self) -> StopSignalSnapshot {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        StopSignalSnapshot {
-            record_stopped: state.record_stopped,
-            record_stopped_hresult: state.record_stopped_hresult,
-            fatal_error: state.fatal_error,
-            first_failure: state.first_failure.clone(),
-        }
-    }
-
-    pub(super) fn sample_span_hns(&self) -> Result<i64> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .first_native_start_hns
-            .zip(state.last_native_end_hns)
-            .and_then(|(first, end)| end.checked_sub(first))
-            .filter(|span| *span > 0)
-            .ok_or_else(|| {
-                camera_error(
-                    "measure Windows camera sample span",
-                    "accepted camera callbacks did not establish a positive 100-nanosecond span",
-                )
-            })
-    }
-
-    pub(super) fn take_observations(&self) -> Vec<CameraFrameObservation> {
-        std::mem::take(
-            &mut self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .observations,
-        )
-    }
 }
 
-fn event_result(flags: &EventFlags, kind: EventKind) -> Option<bool> {
-    match kind {
-        EventKind::Initialized => flags.initialized,
-        EventKind::PreviewStarted => flags.preview_started,
-        EventKind::RecordStarted => flags.record_started,
-        EventKind::RecordStopped => flags.record_stopped,
-    }
-}
+#[path = "windows_camera_health.rs"]
+mod health;
 
-fn event_error(
-    cause: &str,
-    requested: EventKind,
-    first_failure: Option<&str>,
-) -> record_core::RecordError {
-    camera_error(
-        "wait for Windows Camera Capture Engine event",
-        format!(
-            "{cause}; requested={requested:?}; first_failure={}",
-            first_failure.unwrap_or("none")
-        ),
-    )
-}
-
-fn device_lost_error() -> record_core::RecordError {
-    camera_error(
-        "wait for Windows Camera Capture Engine event",
-        "Media Foundation reported Windows camera device loss",
-    )
-}
-
-#[implement(IMFCaptureEngineOnEventCallback, IAgileObject)]
-pub(super) struct EventCallback {
-    pub(super) signals: Arc<CaptureSignals>,
-}
-
-impl IMFCaptureEngineOnEventCallback_Impl for EventCallback_Impl {
-    fn OnEvent(&self, event: windows::core::Ref<IMFMediaEvent>) -> windows::core::Result<()> {
-        let event = event.ok()?;
-        unsafe {
-            self.signals
-                .on_event(event.GetExtendedType()?, event.GetStatus()?);
-        }
-        Ok(())
-    }
-}
-
-impl IAgileObject_Impl for EventCallback_Impl {}
-
-#[implement(IMFCaptureEngineOnSampleCallback, IAgileObject)]
-pub(super) struct SampleCallback {
-    pub(super) signals: Arc<CaptureSignals>,
-}
-
-impl IMFCaptureEngineOnSampleCallback_Impl for SampleCallback_Impl {
-    fn OnSample(&self, sample: windows::core::Ref<IMFSample>) -> windows::core::Result<()> {
-        let sample = sample.ok()?;
-        unsafe {
-            let sample_time = sample.GetSampleTime().inspect_err(|error| {
-                self.signals.note_sample_getter_error("time", error);
-            })?;
-            let duration = sample.GetSampleDuration().inspect_err(|error| {
-                self.signals.note_sample_getter_error("duration", error);
-            })?;
-            self.signals.on_sample(sample_time, duration);
-        }
-        Ok(())
-    }
-}
-
-impl IAgileObject_Impl for SampleCallback_Impl {}
+#[path = "windows_camera_callbacks.rs"]
+mod callbacks;
+use callbacks::{device_lost_error, event_error, event_result};
+pub(super) use callbacks::{EventCallback, SampleCallback};

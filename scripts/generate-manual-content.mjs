@@ -88,7 +88,7 @@ const content = indexed.map(({ id, label }) => {
   }
 })
 const unindexed = Object.keys(features).filter((id) => !seen.has(id))
-if (content.length !== 201) throw new Error(`expected 201 indexed manual features, found ${content.length}`)
+if (content.length !== 206) throw new Error(`expected 206 indexed manual features, found ${content.length}`)
 
 const appVersion = JSON.parse(packageJson).version
 const output = {

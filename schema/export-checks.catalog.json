@@ -2,7 +2,7 @@
   {"id":"empty_tail","name":"Black ending","when":"before_export","mode":"automatic","providers":[]},
   {"id":"black_or_frozen","name":"Source picture","when":"before_export","mode":"automatic","providers":["perception.scenes"]},
   {"id":"slideshow_risk","name":"Long holds","when":"before_export","mode":"automatic","providers":[]},
-  {"id":"silent_output","name":"Sound","when":"before_export","mode":"automatic","providers":["perception.silence"]},
+  {"id":"silent_output","name":"Sound","when":"finished_file","mode":"automatic","providers":["ffmpeg","ffprobe"]},
   {"id":"tiny_or_zero_clips","name":"Tiny clips","when":"before_export","mode":"automatic","providers":[]},
   {"id":"uniform_border","name":"Black borders","when":"both","mode":"automatic","providers":["perception.scenes"]},
   {"id":"memory","name":"Free memory","when":"before_export","mode":"automatic","providers":["host.memory"]},

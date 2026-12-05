@@ -175,6 +175,7 @@ fn final_render_paths_keep_encoded_audio_within_the_video_edl() {
         project.assets.insert(
             id.into(),
             Asset {
+                full_file_digest: None,
                 path: path.to_string_lossy().into_owned(),
                 hash: format!("sha256:{id}"),
                 probe: Some(probe),

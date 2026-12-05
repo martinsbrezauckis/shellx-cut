@@ -161,6 +161,37 @@ impl SystemAudioTimingTracker {
         Ok(gap_samples)
     }
 
+    #[cfg(any(
+        all(windows, feature = "mic"),
+        all(target_os = "linux", feature = "capture-linux")
+    ))]
+    pub(crate) fn record_wall_packet(
+        &mut self,
+        origin: std::time::Instant,
+        opened: std::time::Instant,
+        time: crate::pause_audio::AudioPacketTime,
+        samples: usize,
+        format: (u32, u16),
+    ) -> Option<crate::pause_audio::WallAudioPacket> {
+        use crate::pause_audio::WallAudioPacket;
+        let (rate, channels) = format;
+        let channels = usize::from(channels);
+        // WAV time starts at the offset stored in the existing millisecond
+        // sidecar. Retain the fractional first-frame position inside the WAV.
+        let offset = self
+            .first_packet_offset_ms
+            .unwrap_or_else(|| WallAudioPacket::offset_ms(origin, opened, time.instant()));
+        let file_origin = origin.checked_add(Duration::from_millis(offset))?;
+        let next = (self.written_samples / channels) as u64;
+        let mut position =
+            WallAudioPacket::place(file_origin, opened, time, samples / channels, rate, next)?;
+        position.sparsify_before_open(file_origin, opened, rate, next);
+        let written = usize::try_from(position.end).ok()?.checked_mul(channels)?;
+        self.first_packet_offset_ms = Some(offset);
+        self.written_samples = written;
+        Some(position)
+    }
+
     fn add_samples(&mut self, samples: usize) -> Result<()> {
         self.written_samples = self.written_samples.checked_add(samples).ok_or_else(|| {
             RecordError::new(

@@ -87,7 +87,7 @@ pub(crate) fn publish(staged: &Path, dest: &Path) -> Result<(), Refused> {
         )));
     }
     std::fs::rename(staged, dest)
-        .map_err(|error| Refused(format!("{name} could not be saved: {error}")))
+        .map_err(|_| Refused("The recovered recording could not be saved.".into()))
 }
 
 #[cfg(test)]

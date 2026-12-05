@@ -8,7 +8,7 @@ import type { UiDomDocument } from './uiControlState'
 export interface PreviewViewState {
   /** 'composed': the exact frame is drawn while paused (default); 'live': the person turned it off. */
   mode: 'composed' | 'live'
-  /** composed_frame | live_preview | source_frame | none */
+  /** composed_frame | live_preview | source_frame | none (including a waiting stopped base) */
   showing: string
   /** Elements at the playhead the shown picture leaves out (titles, fades, ...). */
   hidden_elements: string[]

@@ -42,9 +42,10 @@ export function toolsGroupConditions(busy: boolean): GreyConditions {
 }
 
 /** Transcribe (this clip's file, or the empty state's button). */
-export function transcribeConditions(input: { hasTarget: boolean; captionsReady: boolean | null }): GreyConditions {
+export function transcribeConditions(input: { hasTarget: boolean; captionsReady: boolean | null; changed?: boolean }): GreyConditions {
   return {
     'selection.no-clip': !input.hasTarget,
+    'source.changed': input.changed === true,
     // false is a definite "not installed"; null (not answered yet) stays usable.
     'captions.not-installed': input.captionsReady === false,
   }
@@ -63,11 +64,19 @@ export function speechServiceState(card: { status?: string } | null | undefined)
 }
 
 /** Label speakers / Dub audio. The project identity and the service check lasting a moment never grey (they refuse after the click). */
-export function speechConditions(input: { hasSource: boolean; service: SpeechServiceState }): GreyConditions {
+export function speechConditions(input: { hasSource: boolean; service: SpeechServiceState; changed?: boolean }): GreyConditions {
   return {
     'transcript.speech-pick-source': !input.hasSource,
+    'source.changed': input.changed === true,
     'transcript.speech-setup': input.service === 'missing',
   }
+}
+
+/** Preserve the engine's changed-source refusal if a file changes after the last health check. */
+export function changedSourceConflictText(error: { code?: string; message?: string; suggested_action?: string } | null | undefined): string | null {
+  if (error?.code !== 'conflict' || error.message !== 'This media file changed since it was added to this project') return null
+  const action = error.suggested_action?.trim() || 'Relink this source or use the new file.'
+  return `${error.message}. ${action}`
 }
 
 /** The speakers-and-dubbing section says it once when BOTH services are missing (a service check still running never counts). */
@@ -85,6 +94,7 @@ export function chapterGroupConditions(availability: ChapterAssetAvailability): 
   return {
     'transcript.source-checking': availability === 'checking',
     'source.offline': availability === 'offline',
+    'source.changed': availability === 'changed',
     'transcript.source-unknown': availability === 'unknown',
   }
 }

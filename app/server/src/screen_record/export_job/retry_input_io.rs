@@ -177,11 +177,11 @@ pub(super) fn project_relative_path(dir: &Path, path: &Path) -> Result<String, C
         .map(|path| path.to_string_lossy().replace('\\', "/"))
 }
 
-fn retry_io_error(path: &Path, error: impl std::fmt::Display) -> CutError {
+fn retry_io_error(_path: &Path, _error: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not stage retry input {}: {error}", path.display()),
-        format!("the recording export input could not be accessed: {error}"),
+        "The recording could not be prepared for export.",
+        "The recording folder could not be accessed.",
     ).with_suggested_action("Restore access to the recording source, then call jobs.retry for the failed screen_record.export job; otherwise start a new export." )
 }
 pub(super) fn retry_staging_join_error(error: tokio::task::JoinError) -> CutError {
@@ -192,7 +192,7 @@ pub(super) fn retry_staging_join_error(error: tokio::task::JoinError) -> CutErro
         } else {
             "recorder retry input staging worker was canceled"
         },
-        error.to_string(),
+        "The recording could not be prepared for export.",
     )
     .with_suggested_action("retry the export after project storage is available")
 }

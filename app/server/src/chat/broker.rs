@@ -4,6 +4,8 @@
 //! configuration, rules, and safeguards while routing headless approval prompts
 //! through its native automatic reviewer in Cut's disposable workspace.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 #[path = "broker/antigravity.rs"]
@@ -65,8 +67,11 @@ pub struct IsolatedWorkspace(tempfile::TempDir);
 
 impl IsolatedWorkspace {
     pub fn create() -> Result<Self, String> {
-        tempfile::Builder::new()
-            .prefix("cutd-agent-")
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("cutd-agent-");
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        builder
             .tempdir()
             .map(Self)
             .map_err(|error| format!("could not create isolated Agent Chat workspace: {error}"))

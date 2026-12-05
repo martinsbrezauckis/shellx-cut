@@ -7,10 +7,13 @@ use super::adapter_python::{apply_adapter_python_policy, resolve_adapter_runtime
 use super::*;
 use crate::jobs::{run_owned, ProcessControl, ProcessTermination};
 
+#[path = "project_workspace/close.rs"]
+mod close;
 mod project_health;
 mod project_identity;
 mod project_paths;
 mod project_sync;
+pub(super) use close::project_close;
 use project_health::{format_reduced_warnings, project_health as project_health_read};
 pub(crate) use project_identity::project_identity as path_free_project_identity;
 pub(crate) use project_paths::default_projects_dir;
@@ -88,13 +91,23 @@ fn install_project_starter(
 pub(crate) async fn open_at_start(state: &AppState, mut store: ProjectStore) {
     let held = super::media::hold_proxies(&mut store);
     let dir = store.dir.clone();
+    let verdicts = super::media::prepare_open_source_verdicts(state, &store).await;
     {
         let mut project = state.project.write().await;
         super::edit_tools::begin_open_title_check(&dir);
         *project = Some(store);
     }
-    super::media::check_held_proxies(state, held);
+    super::media::start_open_media_checks(state, held, &dir, verdicts);
     super::edit_tools::remake_overlays_at_open(state, dir);
+}
+
+async fn take_saved_project(state: &AppState) -> Result<Option<ProjectStore>, CutError> {
+    let mut project = state.project.write().await;
+    if let Some(store) = project.as_ref() {
+        store.save()?;
+    }
+    state.cancel_project_frames();
+    Ok(project.take())
 }
 
 /// Replace the open project while the caller holds `project_transition`.
@@ -109,17 +122,11 @@ pub(crate) async fn activate_project_locked(
     state: &AppState,
     mut next: ProjectStore,
 ) -> Result<(), CutError> {
+    let _private_requests = state.connections.replace_project().await;
     let next_name = next.project.name.clone();
     // Proxies are used only once checked as this engine's own (in the background).
     let held = super::media::hold_proxies(&mut next);
-    let previous = {
-        let mut project = state.project.write().await;
-        if let Some(store) = project.as_ref() {
-            store.save()?;
-        }
-        state.cancel_project_frames();
-        project.take()
-    };
+    let previous = take_saved_project(state).await?;
     let next_dir = next.dir.clone();
 
     if let Err(change_error) = state.jobs.switch_project(&next_dir).await {
@@ -153,9 +160,9 @@ pub(crate) async fn activate_project_locked(
         return Err(change_error);
     }
 
-    // A successful detach invalidates every opaque, in-memory cache plan from
-    // the old project. Keep it if draining failed and the old project is restored.
+    // Successful detach clears the old project's volatile cache plans and source verdicts.
     *state.cache_purge_plan.lock().await = None;
+    let verdicts = super::media::prepare_open_source_verdicts(state, &next).await;
     {
         // Media reads wait for the open's title check from the first moment
         // the project is visible (marked under the lock that installs it).
@@ -167,7 +174,7 @@ pub(crate) async fn activate_project_locked(
         open: true,
         name: Some(next_name),
     });
-    super::media::check_held_proxies(state, held);
+    super::media::start_open_media_checks(state, held, &next_dir, verdicts);
     super::edit_tools::remake_overlays_at_open(state, next_dir);
     Ok(())
 }
@@ -248,10 +255,8 @@ fn rollback_created_project(path: &Path) {
 // project.* handlers
 // ---------------------------------------------------------------------------
 
-/// project.create{name, settings?, dir?, starter?} → creates .cutproj, opens it.
-/// the single-state-holder contract: `dir` is the TARGET .cutproj path, default <cwd>/<name>.cutproj.
-/// Without `dir`, use a writable "ShellX Cut Projects" folder under the OS home
-/// so the installed UI can create a project without a path picker.
+/// Create and open the target `.cutproj`, defaulting to the home Projects folder
+/// when the installed UI has no directory from a picker.
 pub(super) async fn project_create(
     state: &AppState,
     args: Value,
@@ -319,7 +324,17 @@ pub(super) async fn project_create(
         .log
         .current_revision()?
         .expect("a created project has its project.create operation");
+    let identity = match path_free_project_identity(&store) {
+        Ok(identity) => identity,
+        Err(error) => {
+            let project_dir = store.dir.clone();
+            drop(store);
+            rollback_created_project(&project_dir);
+            return Err(error);
+        }
+    };
     let mut payload = json!({"path": store.dir, "project": store.project});
+    payload["project"]["project_identity"] = identity;
     if let Some(path) = starter_asset_path {
         payload["starter_asset_path"] = json!(path);
     }
@@ -362,6 +377,7 @@ pub(super) async fn project_open(
     let recent_name = store.project.name.clone();
     let recent_duration = store.project.duration_ms();
     let project_revision = store.log.current_revision()?;
+    let identity = path_free_project_identity(&store)?;
     // Item 141: a format larger than Cut makes was reduced while opening.
     let mut warnings = format_reduced_warnings(store.open_health());
     let mut payload = json!({
@@ -369,6 +385,7 @@ pub(super) async fn project_open(
         "project": store.project,
         "project_revision": project_revision,
     });
+    payload["project"]["project_identity"] = identity;
     let project_dir = store.dir.clone();
     activate_project_locked(state, store).await?;
     // Once active (and ProjectChanged published), nothing below may return an
@@ -621,6 +638,7 @@ pub(super) use library_mutations::{
 /// project.save{} — force-write the cache.
 pub(super) async fn project_save(state: &AppState) -> Result<VerbResult, CutError> {
     let guard = state.project.read().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_ref().ok_or_else(no_project)?;
     store.save()?;
     Ok(VerbResult::ok(
@@ -747,6 +765,10 @@ fn shape_display_color(merged: &Value) -> Option<String> {
 
 pub(super) fn full_project_state(store: &ProjectStore, sync: Value) -> Result<Value, CutError> {
     let mut v = serde_json::to_value(&store.project)?;
+    let offsets = cut_core::ripple_sync::out_of_sync(&store.project);
+    if !offsets.is_empty() {
+        v["out_of_sync"] = serde_json::to_value(&offsets)?;
+    }
     crate::screen_record::take_edit::annotate(&store.project, &mut v);
     // Annotate title overlay clips with their CURRENT editable text so the
     // Inspector can seed the in-place title editor (title.update). The op-log is
@@ -929,6 +951,7 @@ pub(super) async fn project_sequence_create(
         .and_then(Value::as_str)
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let (sequence, op) = guard_call("project.sequence_create", || {
         store.sequence_create(&a.name, duplicate, actor, rationale)
@@ -957,6 +980,7 @@ pub(super) async fn project_sequence_switch(
         .and_then(Value::as_str)
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.sequence_switch", || {
         store.sequence_switch(&a.id, actor, rationale)
@@ -985,6 +1009,7 @@ pub(super) async fn project_sequence_rename(
         .and_then(Value::as_str)
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.sequence_rename", || {
         store.sequence_rename(&a.id, &a.name, actor, rationale)
@@ -1012,6 +1037,7 @@ pub(super) async fn project_sequence_delete(
         .and_then(Value::as_str)
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.sequence_delete", || {
         store.sequence_delete(&a.id, actor, rationale)
@@ -1044,45 +1070,6 @@ pub(super) async fn project_health(state: &AppState, args: Value) -> Result<Verb
     project_health_read(state, args).await
 }
 
-/// project.close{} — save + drop the open project.
-pub(super) async fn project_close(state: &AppState, args: Value) -> Result<VerbResult, CutError> {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(deny_unknown_fields)]
-    struct Args {
-        #[serde(default)]
-        cancel_running_jobs: bool,
-    }
-    let a: Args = parse_args(args)?;
-    let _transition = state.project_transition.lock().await;
-    crate::screen_record::refuse_project_transition_if_active(state, None).await?;
-    let cancelled = jobs_a_project_change_would_cancel(state, a.cancel_running_jobs)?;
-    let previous = {
-        let mut project = state.project.write().await;
-        if let Some(store) = project.as_ref() {
-            store.save()?;
-        }
-        state.cancel_project_frames();
-        project.take()
-    };
-    let closed_name = previous.as_ref().map(|store| store.project.name.clone());
-    if let Err(error) = state.jobs.detach_project().await {
-        *state.project.write().await = previous;
-        return Err(error);
-    }
-    *state.cache_purge_plan.lock().await = None;
-    crate::output_paths::monitor_scratch::clear_all(); // item 98
-    if closed_name.is_some() {
-        state.events.publish(Event::ProjectChanged {
-            open: false,
-            name: closed_name,
-        });
-    }
-    Ok(VerbResult::ok(with_cancelled_jobs(
-        json!({"closed": true}),
-        &cancelled,
-    )))
-}
-
 /// project.checkpoint{name, rationale?} — checkpoint IS an op (the append-only operation-log contract).
 /// store.checkpoint mutates the project (todo-guarded), then the op commits.
 pub(super) async fn project_checkpoint(
@@ -1100,6 +1087,7 @@ pub(super) async fn project_checkpoint(
         .and_then(|r| r.as_str())
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     // Core COMMITS the checkpoint op itself (store.checkpoint) — appending a
     // second op here double-logged every checkpoint and broke replay
@@ -1135,6 +1123,7 @@ pub(super) async fn project_rename(
         .and_then(|r| r.as_str())
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.rename", || store.rename(&a.name, actor, rationale))?;
     let op_id = op.op_id.clone();
@@ -1179,6 +1168,7 @@ pub(super) async fn project_format(
         .and_then(|r| r.as_str())
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.format", || {
         store.set_format(a.width, a.height, a.fps, actor, rationale)
@@ -1245,6 +1235,7 @@ pub(super) async fn project_color(
         .and_then(|r| r.as_str())
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.color", || {
         store.set_color(working, output, actor, rationale)
@@ -1294,6 +1285,7 @@ pub(super) async fn project_brand(
         .and_then(Value::as_str)
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.brand", || {
         store.set_brand(a.brand, actor, rationale)
@@ -1343,6 +1335,7 @@ pub(super) async fn comment_add(
         .map(String::from);
     let author = a.author.as_deref().unwrap_or("client");
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let (cm, op) = guard_call("comment.add", || {
         store.add_comment(a.at_ms, a.end_ms, &a.text, author, actor, rationale)
@@ -1391,6 +1384,7 @@ pub(super) async fn comment_resolve(
         .and_then(|r| r.as_str())
         .map(String::from);
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let (cm, op) = guard_call("comment.resolve", || {
         store.resolve_comment(&a.comment_id, &a.status, actor, rationale)
@@ -1648,6 +1642,7 @@ pub(super) async fn comment_draft(
     // READ phase: clone the comment + build the context under a read guard.
     let context = {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         let store = guard.as_ref().ok_or_else(no_project)?;
         let cm = store
             .project
@@ -1701,6 +1696,7 @@ pub(super) async fn comment_draft(
 
     // WRITE phase: store the draft on the comment (a metadata op).
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let (cm, op) = guard_call("comment.draft", || {
         store.set_comment_draft(&a.comment_id, stored_draft.clone(), actor, rationale)
@@ -1736,6 +1732,7 @@ pub(super) async fn comment_apply(
     // Load the comment + its drafted verbs (read guard).
     let (cm_text, verbs) = {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         let store = guard.as_ref().ok_or_else(no_project)?;
         let cm = store
             .project
@@ -1898,6 +1895,7 @@ pub(super) async fn project_revert(
     }
     let a: Args = parse_args(args)?;
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     review_handoff::require_history_tip(store, a.if_tip.as_deref())?;
     let new_op_ids = guard_call("project.revert", || store.revert(&a.to, actor))?;
@@ -1917,6 +1915,7 @@ pub(super) async fn project_revert(
 /// nav op, publish it, and hand back the new cursor/availability for the UI.
 pub(super) async fn project_undo(state: &AppState, actor: Actor) -> Result<VerbResult, CutError> {
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.undo", || store.undo(actor))?;
     let op_id = op.op_id.clone();
@@ -1941,6 +1940,7 @@ pub(super) async fn project_undo(state: &AppState, actor: Actor) -> Result<VerbR
 /// (Ctrl+Shift+Z / Ctrl+Y). Counterpart of project.undo.
 pub(super) async fn project_redo(state: &AppState, actor: Actor) -> Result<VerbResult, CutError> {
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let op = guard_call("project.redo", || store.redo(actor))?;
     let op_id = op.op_id.clone();

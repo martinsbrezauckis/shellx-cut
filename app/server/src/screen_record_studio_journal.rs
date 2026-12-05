@@ -111,7 +111,7 @@ fn recover_journal(path: &Path) -> Result<RecoveredJournal, CutError> {
                 durable_len: 0,
             });
         }
-        Err(error) => return Err(journal_io_error(path, "stat", error)),
+        Err(_) => return Err(journal_io_error("stat")),
     };
     if meta.len() > MAX_STUDIO_EVENTS_JOURNAL_BYTES {
         return Err(CutError::new(
@@ -129,7 +129,7 @@ fn recover_journal(path: &Path) -> Result<RecoveredJournal, CutError> {
     Read::by_ref(&mut file)
         .take(MAX_STUDIO_EVENTS_JOURNAL_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| journal_io_error(path, "read", error))?;
+        .map_err(|_| journal_io_error("read"))?;
     if bytes.len() as u64 > MAX_STUDIO_EVENTS_JOURNAL_BYTES {
         return Err(journal_invalid("exceeds its byte limit"));
     }
@@ -145,9 +145,8 @@ fn recover_journal(path: &Path) -> Result<RecoveredJournal, CutError> {
         if line.is_empty() {
             return Err(journal_invalid("contains an empty committed record"));
         }
-        let record: StudioJournalRecord = serde_json::from_slice(line).map_err(|error| {
-            journal_invalid(&format!("contains malformed committed JSON: {error}"))
-        })?;
+        let record: StudioJournalRecord = serde_json::from_slice(line)
+            .map_err(|_| journal_invalid("contains malformed committed JSON"))?;
         if record.version != STUDIO_EVENTS_VERSION {
             return Err(journal_invalid(&format!(
                 "has unsupported record version {}",
@@ -205,23 +204,18 @@ fn append_record(
         Ok(metadata) if plain_regular(&metadata) => false,
         Ok(_) => return Err(journal_invalid("is not a local regular file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => return Err(journal_io_error(path, "stat", error)),
+        Err(_) => return Err(journal_io_error("stat")),
     };
     let mut file = open_nofollow(path, true)?;
     ensure_same_leaf(&file, path)?;
     // A second name (hard link) of another file is never truncated or appended
     // to: a received capture folder can carry one (item 140 sweep).
-    if !record_recovery::has_single_name(&file)
-        .map_err(|error| journal_io_error(path, "stat", error))?
-    {
+    if !record_recovery::has_single_name(&file).map_err(|_| journal_io_error("stat"))? {
         return Err(journal_invalid(
             "is a second name (hard link) of another file, so nothing is written to it",
         ));
     }
-    let actual_len = file
-        .metadata()
-        .map_err(|error| journal_io_error(path, "stat", error))?
-        .len();
+    let actual_len = file.metadata().map_err(|_| journal_io_error("stat"))?.len();
     if actual_len < durable_len {
         return Err(journal_invalid(
             "changed while the recorder was preparing an append",
@@ -230,18 +224,17 @@ fn append_record(
     if actual_len > durable_len {
         ensure_same_leaf(&file, path)?;
         file.set_len(durable_len)
-            .map_err(|error| journal_io_error(path, "recover", error))?;
+            .map_err(|_| journal_io_error("recover"))?;
         file.sync_data()
-            .map_err(|error| journal_io_error(path, "sync recovered tail", error))?;
+            .map_err(|_| journal_io_error("sync recovered tail"))?;
     }
     ensure_same_leaf(&file, path)?;
     file.seek(SeekFrom::Start(durable_len))
-        .map_err(|error| journal_io_error(path, "seek to durable tail", error))?;
+        .map_err(|_| journal_io_error("seek to durable tail"))?;
     file.write_all(&bytes)
         .and_then(|()| file.write_all(b"\n"))
-        .map_err(|error| journal_io_error(path, "append", error))?;
-    file.sync_data()
-        .map_err(|error| journal_io_error(path, "sync", error))?;
+        .map_err(|_| journal_io_error("append"))?;
+    file.sync_data().map_err(|_| journal_io_error("sync"))?;
     if created {
         sync_created_journal_parent(path)?;
     }
@@ -264,12 +257,8 @@ fn open_nofollow(path: &Path, write: bool) -> Result<File, CutError> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = options
-        .open(path)
-        .map_err(|error| journal_io_error(path, "open", error))?;
-    let metadata = file
-        .metadata()
-        .map_err(|error| journal_io_error(path, "stat", error))?;
+    let file = options.open(path).map_err(|_| journal_io_error("open"))?;
+    let metadata = file.metadata().map_err(|_| journal_io_error("stat"))?;
     if !plain_regular(&metadata) {
         return Err(journal_invalid("is not a local regular file"));
     }
@@ -337,7 +326,7 @@ fn sync_created_journal_parent(path: &Path) -> Result<(), CutError> {
         .ok_or_else(|| journal_invalid("has no parent directory"))?;
     std::fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| journal_io_error(path, "sync parent directory", error))
+        .map_err(|_| journal_io_error("sync parent directory"))
 }
 
 #[cfg(not(unix))]
@@ -345,14 +334,11 @@ fn sync_created_journal_parent(_path: &Path) -> Result<(), CutError> {
     Ok(())
 }
 
-fn journal_io_error(path: &Path, action: &str, error: std::io::Error) -> CutError {
+fn journal_io_error(action: &str) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!(
-            "could not {action} Studio event journal {}: {error}",
-            path.display()
-        ),
-        format!("the Studio changes file could not be accessed: {error}"),
+        format!("could not {action} Studio event journal"),
+        "The Studio changes file could not be accessed.",
     )
     .with_suggested_action("Check access and free space in the recording folder, then try again.")
 }

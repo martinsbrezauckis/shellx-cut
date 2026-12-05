@@ -7,22 +7,34 @@
 //! action that fixes that problem.
 
 use cut_core::{error_codes, CutError};
+use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::path::Path;
 
 /// The folder as the person typed or picked it: without the Windows
 /// extended-length prefix that path resolution adds.
 fn shown(folder: &Path) -> String {
-    shown_text(&folder.display().to_string())
+    shown_text(&folder.to_string_lossy()).into_owned()
 }
 
-fn shown_text(text: &str) -> String {
+/// A path spelling for display. Keep the original path for file operations and identity.
+pub fn display_path(path: &Path) -> Cow<'_, Path> {
+    let Some(text) = path.to_str() else {
+        return Cow::Borrowed(path);
+    };
+    match shown_text(text) {
+        Cow::Borrowed(text) => Cow::Borrowed(Path::new(text)),
+        Cow::Owned(text) => Cow::Owned(text.into()),
+    }
+}
+
+fn shown_text(text: &str) -> Cow<'_, str> {
     if let Some(rest) = text.strip_prefix(r"\\?\") {
         if rest
             .get(..4)
             .is_some_and(|marker| marker.eq_ignore_ascii_case("UNC\\"))
         {
-            return format!(r"\\{}", &rest[4..]);
+            return Cow::Owned(format!(r"\\{}", &rest[4..]));
         }
         let bytes = rest.as_bytes();
         if bytes.len() >= 3
@@ -30,10 +42,10 @@ fn shown_text(text: &str) -> String {
             && bytes[1] == b':'
             && bytes[2] == b'\\'
         {
-            return rest.to_string();
+            return Cow::Borrowed(rest);
         }
     }
-    text.to_string()
+    Cow::Borrowed(text)
 }
 
 /// Map an I/O error met while resolving or opening `folder` to an actionable

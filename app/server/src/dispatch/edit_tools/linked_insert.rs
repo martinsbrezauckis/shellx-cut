@@ -142,9 +142,7 @@ pub(in crate::dispatch) async fn edit_insert_linked_at(
     let video_clip_id = inserted_clip_id(&op, &video_track)?;
     let audio_clip_id = inserted_clip_id(&op, &audio_track)?;
     let op_id = op.op_id.clone();
-    state.events.publish(Event::OpApplied { op });
-    Ok(VerbResult::ok_with_ops(
-        json!({
+    let result = json!({
             "video_clip_id": video_clip_id,
             "audio_clip_id": audio_clip_id,
             "video_track": video_track,
@@ -154,9 +152,10 @@ pub(in crate::dispatch) async fn edit_insert_linked_at(
             "at_ms": a.at_ms,
             "src_range_ms": src_range,
             "ripple": ripple,
-        }),
-        vec![op_id],
-    ))
+    });
+    let result = with_ripple_result(result, &op);
+    state.events.publish(Event::OpApplied { op });
+    Ok(VerbResult::ok_with_ops(result, vec![op_id]))
 }
 
 fn muxed_video_range(project: &cut_core::Project, a: &Args) -> Result<[u64; 2], CutError> {

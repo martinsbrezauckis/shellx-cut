@@ -125,6 +125,51 @@ pub(crate) fn doctor_projection() -> DoctorProjection {
     }
 }
 
+/// Resolve one explicit paused-cut choice without mutating the persisted Start
+/// preference. A current Doctor token is consumed exactly once; an invalid
+/// token cannot fall back to the device already recording.
+fn source_from_resume_token(
+    active: Option<&record_capture::MicrophoneSource>,
+    token: Option<&str>,
+) -> Result<record_capture::MicrophoneSource, CutError> {
+    match token {
+        Some("system_default") => Ok(record_capture::MicrophoneSource::SystemDefault),
+        Some(token) => tokens::consume(token)
+            .map(record_capture::MicrophoneSource::Selected)
+            .ok_or_else(|| {
+                CutError::new(
+                    error_codes::INVALID_ARGS,
+                    "microphone token expired or is invalid",
+                    "the one-use microphone token is expired or was already used",
+                )
+                .with_suggested_action(
+                    "Call screen_record.doctor for a current microphones[].token, then choose that microphone again.",
+                )
+            }),
+        None => active.cloned().map(Ok).unwrap_or_else(source_for_start),
+    }
+}
+
+/// Admit the chosen microphone using the same permission and endpoint checks
+/// as Start. The returned private source is handed to the native cut owner;
+/// it is never exposed in a public response or saved as a new preference.
+pub(super) async fn source_for_resume(
+    active: Option<&record_capture::MicrophoneSource>,
+    token: Option<&str>,
+) -> Result<record_capture::MicrophoneSource, CutError> {
+    let source = source_from_resume_token(active, token)?;
+    #[cfg(target_os = "linux")]
+    let readiness = readiness::MicrophoneReadiness::current_linux().await;
+    #[cfg(not(target_os = "linux"))]
+    let readiness = readiness::MicrophoneReadiness::current();
+    if let Some(mut problem) = readiness.problem() {
+        problem.error.cause = problem.reason.into();
+        return Err(problem.error.with_requirement("microphone_permission"));
+    }
+    record_capture::resolve_microphone_source(&source).map_err(source_admission_error)?;
+    Ok(source)
+}
+
 pub(crate) fn source_for_start() -> Result<record_capture::MicrophoneSource, CutError> {
     let loaded = preference::load_at(&preference::path()?);
     source_from_stored(loaded.preference)
@@ -134,8 +179,22 @@ fn source_from_stored(
     stored: preference::Stored,
 ) -> Result<record_capture::MicrophoneSource, CutError> {
     let source = fixed_source_from_stored(stored)?;
-    record_capture::resolve_microphone_source(&source).map_err(super::record_err)?;
+    record_capture::resolve_microphone_source(&source).map_err(source_admission_error)?;
     Ok(source)
+}
+
+fn source_admission_error(error: record_core::RecordError) -> CutError {
+    if error.code == record_core::error_codes::CAPTURE
+        && error.message == "selected microphone is unavailable"
+    {
+        return CutError::new(
+            record_core::error_codes::CAPTURE,
+            "selected microphone is unavailable",
+            "the privately saved native microphone endpoint is absent",
+        )
+        .with_suggested_action("choose another microphone or switch to System Default");
+    }
+    super::record_err(error)
 }
 
 /// Translate private persistent state into the one fixed source captured by a

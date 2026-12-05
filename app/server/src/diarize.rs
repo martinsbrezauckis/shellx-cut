@@ -130,6 +130,10 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
     // registration. Project replacement drains this tracked worker before B
     // becomes current, so its later receipt write-back cannot target B.
     let _project_transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     let (current_dir, _, _) = crate::dispatch::project_paths(state).await?;
     if current_dir != dir {
         return Err(CutError::new(

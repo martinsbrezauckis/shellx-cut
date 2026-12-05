@@ -6,6 +6,7 @@ use super::*;
 
 fn asset() -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: "/fixture/snap.mp4".into(),
         hash: "sha256:snap".into(),
         probe: Some(

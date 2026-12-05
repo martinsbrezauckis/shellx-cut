@@ -10,6 +10,8 @@ import { EmptyState } from '../ds/feedback'
 import { AvailabilityGroup } from '../lib/availability'
 import EdgeTab from './EdgeTab'
 import SurfaceLoading from './SurfaceLoading'
+import NarrowChat, { useNarrowRail } from './NarrowChat'
+import { useRailSplit } from './useRailSplit'
 import { pressClosesRail } from './railDismiss'
 import type { SplitterKeys } from './useAppLayoutController'
 import {
@@ -126,6 +128,8 @@ export default function AppRightRail({
   const railRef = useRef<HTMLDivElement>(null)
   const railOpen = !layout.railCollapsed
   const railPinned = layout.railPinned
+  const narrow = useNarrowRail()
+  const split = useRailSplit(railRef, layout, setLayout, !hidden && railOpen && railPinned)
   const [reviewTabRequest, setReviewTabRequest] = useState<ReviewTabRequest | null>(null)
   const {
     session: agentChatSession,
@@ -168,7 +172,7 @@ export default function AppRightRail({
 
   useEffect(() => {
     const requestTab = (tab: ReviewTab, diff?: { from: string; to: string }) => {
-      setLayout((l) => ({ ...l, workspaceMode: 'edit', railCollapsed: false, railPinned: true }))
+      setLayout((l) => ({ ...l, workspaceMode: 'edit', railCollapsed: false, railPinned: true, reviewCollapsed: false }))
       setReviewTabRequest((prev) => ({ tab, diff, nonce: (prev?.nonce ?? 0) + 1 }))
     }
     const onOpenReceipts = () => requestTab('receipts')
@@ -189,22 +193,22 @@ export default function AppRightRail({
   }, [setLayout])
 
   useEffect(() => {
-    if (hidden || !railOpen || railPinned) return
+    if (hidden || !railOpen || (railPinned && !narrow)) return
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (isEditableTarget(t)) return
       if (e.key === 'Escape') {
-        if (document.querySelector('[data-cut-timeline-automation-menu]:not([hidden])')) return
+        if (document.querySelector('[data-cut-timeline-automation-menu]:not([hidden]), [data-cut-more-menu]:not([hidden])')) return
         e.preventDefault()
         setLayout((l) => ({ ...l, railCollapsed: true }))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [hidden, railOpen, railPinned, setLayout])
+  }, [hidden, railOpen, railPinned, narrow, setLayout])
 
   useEffect(() => {
-    if (hidden || !railOpen || railPinned) return
+    if (hidden || !railOpen || (railPinned && !narrow)) return
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null
       if (!pressClosesRail(target, (inside) => railRef.current?.contains(inside as unknown as Node) ?? false)) return
@@ -212,7 +216,7 @@ export default function AppRightRail({
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [hidden, railOpen, railPinned, setLayout])
+  }, [hidden, railOpen, railPinned, narrow, setLayout])
 
   if (hidden) return null
 
@@ -221,11 +225,14 @@ export default function AppRightRail({
     layout.railCollapsed ? 'app__rail--collapsed' : '',
     railOpen && railPinned ? 'app__rail--pinned' : '',
     railOpen && !railPinned ? 'app__rail--overlay' : '',
+    narrow ? 'app__rail--narrow' : '',
+    layout.reviewCollapsed ? 'app__rail--review-collapsed' : '',
   ].filter(Boolean).join(' ')
 
   return (
     <>
-      {railOpen && railPinned && <Resizer axis="x" id="rail" data-cut-divider="rail" invert label="Resize the tools rail" onDrag={dragRail} {...railKeys} />}
+      {narrow && <NarrowChat open={railOpen && activeTab === 'chat'} />}
+      {railOpen && railPinned && !narrow && <Resizer axis="x" id="rail" data-cut-divider="rail" invert label="Resize the tools rail" onDrag={dragRail} {...railKeys} />}
       {layout.railCollapsed && (
         <EdgeTab
           side="right"
@@ -239,13 +246,14 @@ export default function AppRightRail({
       )}
       <div
         ref={railRef}
+        id="cut-tools-rail"
         className={railClass}
         style={{ width: layout.railCollapsed ? undefined : railPx ?? layout.railW }}
         data-cut-rail-overlay={railOpen && !railPinned ? 'true' : undefined}
         data-cut-rail-pinned={railOpen && railPinned ? 'true' : undefined}
       >
         {!layout.railCollapsed && layout.workspaceMode === 'edit' && (
-          <div className="app__inspector">
+          <div className="app__inspector" style={railPinned && !layout.reviewCollapsed && split.toolsHeight ? { flexBasis: split.toolsHeight } : undefined}>
             <div className="app__rtab-bar">
               <Tabs
                 className="app__rtabs"
@@ -264,7 +272,7 @@ export default function AppRightRail({
                   pressed={railPinned}
                   label="Pin selected-clip tools"
                   tooltip={railPinned ? 'Unpin tools from the layout' : 'Pin tools beside the editor'}
-                  icon={<Icon name={railPinned ? 'panelRight' : 'lock'} size={14} />}
+                  icon={<Icon name={railPinned ? 'pin' : 'pinOff'} size={14} />}
                   onClick={() => setLayout((l) => ({ ...l, railPinned: !l.railPinned, railCollapsed: false }))}
                 />
                 <IconButton
@@ -278,6 +286,7 @@ export default function AppRightRail({
                 />
               </div>
             </div>
+            <div className="app__rail-mode" data-cut-rail-mode role="status" aria-live="polite" aria-label={railPinned ? 'Tools are pinned beside the editor' : 'Tools are in an overlay'}>{railPinned ? 'Pinned' : 'Overlay'}</div>
             <div className="app__rtab-body" {...tabPanelProps('app-rtab', activeTab)}>
               {/* This tab's last mount never confirmed a paint (or its render threw): under software
                   rendering it can blank the whole WebView, so it stays OFF until explicitly requested.
@@ -350,6 +359,7 @@ export default function AppRightRail({
             </div>
           </div>
         )}
+        {railPinned && project && !layout.reviewCollapsed && <Resizer axis="y" id="tools-review" data-cut-divider="tools-review" label="Resize Tools and Review" onDrag={split.drag} {...split.keys} />}
         {railPinned && (
           <Suspense fallback={<SurfaceLoading label="Loading review" />}>
             <Review
@@ -360,7 +370,8 @@ export default function AppRightRail({
               onUndo={onUndo}
               onRedo={onRedo}
               reviewTabRequest={reviewTabRequest}
-              onCollapse={() => setLayout((l) => ({ ...l, railCollapsed: true }))}
+              collapsed={layout.reviewCollapsed}
+              onCollapse={() => setLayout((l) => ({ ...l, reviewCollapsed: !l.reviewCollapsed }))}
             />
           </Suspense>
         )}

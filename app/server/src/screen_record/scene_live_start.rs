@@ -50,11 +50,11 @@ pub(super) fn new_control(
             project_dir,
             capture_id,
         )
-        .map_err(|error| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "could not prepare the screen recording",
-                error.to_string(),
+                "The recording folder could not be accessed.",
             )
             .with_suggested_action("Check access and free space in the project folder, then start the recording again.")
         })

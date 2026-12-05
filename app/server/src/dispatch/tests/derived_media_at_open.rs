@@ -57,6 +57,7 @@ async fn wait_kind(state: &AppState, kind: &str, after: &[String]) -> crate::job
 
 fn video_asset(path: &Path) -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         // The real content hash: a proxy or a resumed import reads only the
         // file that was imported.

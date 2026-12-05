@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use record_core::Result;
 
-use super::process::{finish_reader, read_capped};
+use super::process::{finish_reader, read_stderr_tail};
 use super::{default_control, ff_err, ffmpeg_bin, fps_str, probe_with_control, rgba_frame_bytes};
 
 mod encode;
@@ -141,7 +141,7 @@ where
             "-",
         ])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut decoder = ManagedChild::spawn(&mut decode, control.clone(), "ffmpeg decode spawn")?;
 
     let audio_filter_args = if normalize {
@@ -182,7 +182,8 @@ where
 
     let mut stdout = decoder.take_stdout()?;
     let mut stdin = encoder.take_stdin()?;
-    let stderr_reader = read_capped(encoder.take_stderr()?);
+    let decoder_stderr = read_stderr_tail(decoder.take_stderr()?);
+    let encoder_stderr = read_stderr_tail(encoder.take_stderr()?);
     let mut frames_read = 0_u64;
     let result = parallel::stream(
         workers,
@@ -213,23 +214,31 @@ where
     }
     let decode_status = decoder.wait();
     let encode_status = encoder.wait();
-    let stderr = finish_reader(stderr_reader, &mut encoder, "read encode stderr");
+    let decoder_stderr = finish_reader(decoder_stderr, &mut decoder, "read decode stderr");
+    let encoder_stderr = finish_reader(encoder_stderr, &mut encoder, "read encode stderr");
     // Intentional pipe shutdown makes child exits nonzero after a compose error.
     // Preserve that first product/camera error after all children are reaped.
     let count = result?;
     let decode_status = decode_status?;
     let encode_status = encode_status?;
-    let stderr = stderr?;
+    let decoder_stderr = decoder_stderr?;
+    let encoder_stderr = encoder_stderr?;
     if !decode_status.success() {
         return Err(ff_err(
             "ffmpeg decode failed",
-            format!("exit {decode_status}"),
+            format!(
+                "exit {decode_status}: {}",
+                String::from_utf8_lossy(&decoder_stderr)
+            ),
         ));
     }
     if !encode_status.success() {
         return Err(ff_err(
             "ffmpeg encode failed",
-            String::from_utf8_lossy(&stderr),
+            format!(
+                "exit {encode_status}: {}",
+                String::from_utf8_lossy(&encoder_stderr)
+            ),
         ));
     }
     Ok(count)
@@ -258,7 +267,7 @@ pub fn mp4_to_gif_with_control(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let mut child = ManagedChild::spawn(&mut command, control.clone(), "ffmpeg gif spawn")?;
-    let stderr_reader = read_capped(child.take_stderr()?);
+    let stderr_reader = read_stderr_tail(child.take_stderr()?);
     let status = child.wait();
     let stderr = finish_reader(stderr_reader, &mut child, "read gif stderr");
     let status = status?;

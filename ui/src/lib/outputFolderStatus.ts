@@ -6,6 +6,8 @@ import { displayMediaPath } from './mediaPath'
 export interface OutputFolderStatus {
   /** The chosen export folder, or null when exports go to each project's exports folder. */
   dir: string | null
+  /** Current destination, including the open project's exports folder. */
+  resolved_dir: string | null
   destination: 'chosen' | 'project_exports'
   /** False when the chosen folder is gone or cannot be written. */
   usable: boolean
@@ -25,9 +27,11 @@ export function outputFolderStatusFrom(value: unknown): OutputFolderStatus | nul
   if (raw.destination !== 'chosen' && raw.destination !== 'project_exports') return null
   if (typeof raw.usable !== 'boolean') return null
   const dir = text(raw.dir)
+  const resolvedDir = text(raw.resolved_dir)
   if (raw.destination === 'chosen' && !dir) return null
   return {
     dir: raw.destination === 'chosen' ? dir : null,
+    resolved_dir: resolvedDir ?? (raw.destination === 'chosen' ? dir : null),
     destination: raw.destination,
     usable: raw.usable,
     problem: text(raw.problem),
@@ -43,9 +47,9 @@ export function outputFolderLabel(status: OutputFolderStatus | null, tail: (dir:
 
 /** Hover text: where exports go, and for an unusable folder why and what to do. */
 export function outputFolderTitle(status: OutputFolderStatus | null): string {
-  if (!status || !status.dir) return 'Default export folder: each project /exports folder'
-  if (status.usable) return `Default export folder: ${displayMediaPath(status.dir)}`
-  return `Default export folder: ${displayMediaPath(status.dir)}. ${status.problem ?? 'It cannot be used.'}${status.suggested_action ? ` ${status.suggested_action}` : ''}`
+  if (!status || !status.resolved_dir) return 'Default export folder: open a project to see its exports folder'
+  if (status.usable) return `Default export folder: ${displayMediaPath(status.resolved_dir)}`
+  return `Default export folder: ${displayMediaPath(status.resolved_dir)}. ${status.problem ?? 'It cannot be used.'}${status.suggested_action ? ` ${status.suggested_action}` : ''}`
 }
 
 /** What `ui.state` says about the destination: the name of the folder, never its path. */

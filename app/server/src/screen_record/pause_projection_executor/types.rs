@@ -88,11 +88,11 @@ impl FfmpegPauseProjectionArtifactVerifier {
 impl PauseProjectionArtifactVerifier for FfmpegPauseProjectionArtifactVerifier {
     fn verify(&self, path: &Path) -> Result<ProjectionMediaFacts, CutError> {
         let facts =
-            record_recovery::verify_media(&self.ffmpeg, &self.ffprobe, path).map_err(|error| {
+            record_recovery::verify_media(&self.ffmpeg, &self.ffprobe, path).map_err(|_| {
                 CutError::new(
                     cut_core::error_codes::INVALID_ARGS,
                     "the paused recording video could not be verified",
-                    error.to_string(),
+                    "The paused recording video could not be verified.",
                 )
                 .with_suggested_action("Keep the recording files and call screen_record.pending to check recovery options; report this message to support if recovery fails.")
             })?;

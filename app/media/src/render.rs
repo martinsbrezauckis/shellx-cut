@@ -71,7 +71,9 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
 /// Boxed dyn so the server can forward into its WS event bus.
 pub type ProgressFn = Box<dyn Fn(f32) + Send + Sync>;
 
+mod audio_mix;
 mod draft_preview;
+pub use audio_mix::{audio_mix_status, AudioMixState, AudioMixStatus};
 mod frame_budget;
 mod frame_window;
 mod gpu_chain;
@@ -2043,11 +2045,15 @@ fn build_graph_with_hdr(
                 h,
                 keyframe_window::offset(seg, s.fps),
             )?;
+            let radius = keyframe_window::points(seg, cut_core::KfParam::CornerRadius, s.fps);
             let shape_filter = overlay_shape::mask_filter_for(
                 &t,
                 ow,
                 &format!("sh{ti}_{}", olabels.len()),
                 gc.keep_hdr(),
+                radius
+                    .as_ref()
+                    .map(|(points, interp)| (points.as_slice(), *interp, fps.as_str())),
             );
             let vopac = keyframe_window::opacity_cmd(
                 seg,
@@ -2603,13 +2609,16 @@ fn build_graph_with_hdr(
                     // the fade. Empty when the clip has none → byte-identical.
                     let amute = mute_gate_filter(seg);
                     let amono = options::mono_to_both_channels(project.assets.get(asset)); // item 87
+                    let aoffset = audio_mix::source_audio_offset_filter(project.assets.get(asset));
                     writeln!(
                         f,
-                        "[{idx}:a]atrim=start={in_s}:end={out_s},asetpts=PTS-STARTPTS,{areverse}{aspeed}{amono}\
-                         aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts=stereo{adenoise}{aeq}{gain}{amute}{afade}{alock}[{label}];",
+                        "[{idx}:a]{aoffset}atrim=start={in_s}:end={out_s},asetpts=PTS-STARTPTS,{areverse}{aspeed}{amono}\
+                         aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts=stereo{adenoise}{aeq}{gain}{amute}{afade}{alock},\
+                         apad=whole_dur={dur},atrim=end={dur}[{label}];",
                         idx = input_idx[asset],
                         in_s = secs(src_in),
                         out_s = secs(src_out),
+                        dur = secs(seg_dur),
                     )
                     .unwrap();
                     asegs.push(SegStream {
@@ -2699,15 +2708,31 @@ fn build_graph_with_hdr(
         }
     };
 
+    // Keep an audio stream when the timeline has audio clips but its current
+    // mute/solo state removes every contribution. Both video and audio-only
+    // exports use this graph; a no-audio-clip timeline stays video-only.
+    if with_audio
+        && audio_out.is_none()
+        && audio_mix_status(project, edl).state == AudioMixState::Muted
+    {
+        writeln!(
+            f,
+            "anullsrc=r={rate}:cl=stereo,atrim=end={}[asilent];",
+            secs(edl.duration_ms)
+        )
+        .unwrap();
+        audio_out = Some("asilent".to_string());
+    }
+
     // Loudness normalization (render.final `normalize_loudness`): single-pass
-    // ffmpeg loudnorm to the target LUFS, true-peak −1.5 dBTP, LRA 11. The
-    // extra 0.5 dB leaves headroom for peak growth during output encoding;
+    // ffmpeg loudnorm to the target LUFS, true-peak −4.5 dBTP, LRA 11. The
+    // internal ceiling leaves headroom for peak growth during output encoding;
     // published output still has to pass the measured −1.0 dBTP receipt limit.
     // Single-pass is deterministic (no measured-* two-pass) and only
     // runs when a target is set; absent a target, no loudness normalization is
     // added. Closes the measure(lufs check)→target loop.
     if let (Some(t), Some(a)) = (opts.loudness_target, audio_out.clone()) {
-        writeln!(f, "[{a}]loudnorm=I={t}:TP=-1.5:LRA=11[anorm];").unwrap();
+        writeln!(f, "[{a}]loudnorm=I={t}:TP=-4.5:LRA=11[anorm];").unwrap();
         audio_out = Some("anorm".to_string());
     }
 
@@ -3483,6 +3508,23 @@ pub fn render_final(
     if render_target(project, edl, &opts) == GraphTarget::Cuda {
         return render_gpu(project, edl, fence, &out, preset, opts, on_progress);
     }
+    // x264's AVX-512 macroblock-tree path can encode identical overlay frames
+    // differently. Its CPU-independent mode keeps macroblock-tree enabled and
+    // uses the portable cost calculation for both software routes.
+    let mut overlay_preset;
+    let preset = if overlay_track_count(project) > 0
+        && resources::video_encoder(&preset.video_args) == Some("libx264")
+    {
+        overlay_preset = preset.clone();
+        options::merge_codec_kv_param(
+            &mut overlay_preset.video_args,
+            "-x264-params",
+            "cpu-independent=1",
+        );
+        &overlay_preset
+    } else {
+        preset
+    };
     // Heavy composites render SEGMENTED (Stage 3): the single-pass graph below
     // builds overlay tracks as continuous full-length alpha streams + hands the
     // whole composition to one ffmpeg, so memory grows with timeline LENGTH ×

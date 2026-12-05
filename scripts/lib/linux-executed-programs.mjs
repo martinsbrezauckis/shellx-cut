@@ -29,14 +29,6 @@ export const EXECUTED_PROGRAMS = {
     kind: 'declared', deb: ['gzip'], rpm: ['/usr/bin/gzip'],
     why: 'started by tar -z for the uv .tar.gz (Install captions)',
   },
-  'gst-launch-1.0': {
-    kind: 'declared', deb: ['gstreamer1.0-tools'], rpm: ['/usr/bin/gst-launch-1.0'],
-    why: 'the Linux screen recorder (record-capture linux_gst_capture.rs)',
-  },
-  'gst-inspect-1.0': {
-    kind: 'declared', deb: ['gstreamer1.0-tools'], rpm: ['/usr/bin/gst-launch-1.0'],
-    why: 'Doctor probe of the recorder elements; same package as gst-launch-1.0',
-  },
   sh: { kind: 'base', why: 'process-tree helpers (ffmpeg process, jobs)' },
   kill: { kind: 'base', why: 'stops a recorder child' },
   nice: { kind: 'base', why: 'lowers the priority of ffmpeg when systemd-run is unavailable' },

@@ -1,10 +1,12 @@
 import { safeSystemTextOrNull } from '../lib/safeSystemText'
+import { readUiRecordingRegionState, type UiRecordingRegionState } from './uiRecordingRegionState'
 import { recordHotkeyProblem, type RecordHotkeyProblem } from '../lib/recordHotkeyProblem'
 import type { ShellUpdateState } from '../lib/updateState'
 import { KEY_ACTIONS, getBinding } from '../lib/keymap'
 import { exportFolderState, type ExportFolderState, type OutputFolderStatus } from '../lib/outputFolderStatus'
 import { runningLines } from './quitQuestionModel'
 import { readEnvironmentCards, type EnvironmentCardState } from './uiEnvironmentCards'
+import { EMPTY_UI_HIGHLIGHT_TARGETS, readUiHighlightTargets, type UiHighlightTargets } from './uiHighlightTargets'
 import type { LayoutState } from '../layout/useLayout'
 import type { Project } from '../lib/client'
 import type { HighlightSpec } from '../HighlightOverlay'
@@ -25,6 +27,7 @@ import {
 } from './uiSurfaceRegistry'
 
 export interface UiDomState {
+  recordRegion?: UiRecordingRegionState | null
   theme: 'dark' | 'light'
   activeReviewTab: 'ops' | 'receipts' | 'qc' | 'scopes' | 'diff' | null
   rightBodyTab: LayoutState['rightTab'] | null
@@ -43,6 +46,7 @@ export interface UiDomState {
   previewView: PreviewViewState | null
   /** The Settings tool entries on screen (uiEnvironmentCards.ts). */
   environmentCards?: EnvironmentCardState[]
+  highlightTargets?: UiHighlightTargets
 }
 /** The open "An export is still running" question, as visibly rendered. */
 export interface QuitQuestionState {
@@ -52,6 +56,7 @@ export interface QuitQuestionState {
 }
 
 export interface UiObservableState {
+  record_region: UiRecordingRegionState | null
   schema: 'shellx-cut/ui-state/2'
   state_revision: number
   window_visible: boolean
@@ -106,6 +111,9 @@ export interface UiObservableState {
    * person's reason, the rule and the next step (lib/availability/controlRegistry.ts).
    * Ready and hidden controls are not listed. */
   controls: ControlEntry[]
+  /** Rendered controls with selectors valid until their DOM nodes are replaced.
+   * Reread ui.state after navigation, rerenders, or list changes. */
+  highlight_targets: UiHighlightTargets
   open_surface_ids: string[]
   available_surface_ids: string[]
   agent_openable_surface_ids: string[]
@@ -174,6 +182,8 @@ function actionIsOpen(action: UiSurfaceAction, state: UiStateSource): boolean {
       return action.overlay === 'wizard' ? state.wizardOpen : state.commentsOpen
     case 'drawer':
       return state.activeDrawer === action.drawer
+    case 'menu':
+      return state.dom.dialogs.includes(`${action.menu}-menu`)
   }
 }
 
@@ -192,6 +202,7 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
   const highlightTarget = source.highlight?.selector ?? source.highlight?.clip ?? source.highlight?.panel ?? null
   return {
     schema: 'shellx-cut/ui-state/2',
+    record_region: source.dom.recordRegion ?? null,
     state_revision: source.revision,
     window_visible: typeof document === 'undefined' || document.visibilityState === 'visible',
     theme: source.dom.theme,
@@ -235,6 +246,7 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
     export_folder: exportFolderState(source.exportFolder),
     notices: (source.notices ?? []).map((entry) => ({ ...entry })),
     controls: (source.controls ?? []).map((entry) => ({ ...entry, ...(entry.next ? { next: { ...entry.next } } : {}) })),
+    highlight_targets: source.dom.highlightTargets ?? EMPTY_UI_HIGHLIGHT_TARGETS,
     open_surface_ids: openSurfaceIds,
     available_surface_ids: UI_SURFACES.map((entry) => entry.id),
     agent_openable_surface_ids: [...UI_OPEN_SURFACE_IDS],
@@ -287,7 +299,7 @@ export function readUiDomState(documentRef: UiDomDocument = document): UiDomStat
     ?.dataset.cutReviewTab
   const activeReviewTab = (['ops', 'receipts', 'qc', 'scopes', 'diff'] as const).find((tab) => tab === activeReview) ?? null
   const dialogs = UI_SURFACES
-    .filter((entry) => !('action' in entry) && documentRef.querySelector(entry.selector))
+    .filter((entry) => (!('action' in entry) || entry.action.kind === 'menu') && documentRef.querySelector(entry.selector))
     .map((entry) => entry.id)
   const rightTab = documentRef.querySelector<HTMLElement>('[data-cut-right-tab][aria-selected="true"]')?.dataset.cutRightTab
   const rightBodyStatus = rightTab
@@ -311,6 +323,8 @@ export function readUiDomState(documentRef: UiDomDocument = document): UiDomStat
     previewMediaProblem: readPreviewMediaProblem(documentRef),
     quitQuestion: readQuitQuestion(documentRef),
     previewView: readPreviewView(documentRef),
+    recordRegion: readUiRecordingRegionState(documentRef),
     environmentCards: readEnvironmentCards(documentRef as Partial<Pick<Document, 'querySelectorAll'>>),
+    highlightTargets: readUiHighlightTargets(documentRef as Document),
   }
 }

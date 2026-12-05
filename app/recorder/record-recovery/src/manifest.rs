@@ -2,7 +2,6 @@
 //! so a journal entry always names an immutable, completely finalized segment.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -11,6 +10,9 @@ use crate::contract::{
     valid_receipt, CaptureManifest, CaptureStart, ManifestError, RecoveryReceipt, SCHEMA,
 };
 use crate::journal::Entry;
+use crate::manifest_append::append_bytes_checked;
+#[cfg(test)]
+pub(crate) use crate::manifest_append::AppendFault;
 
 pub const MANIFEST_FILE: &str = "capture.manifest.jsonl";
 
@@ -84,10 +86,26 @@ pub struct ManifestOwner {
     pub(crate) file: File,
     pub(crate) manifest: CaptureManifest,
     pub(crate) staging: Option<crate::staging::PrivateStaging>,
+    pub(crate) write_blocked: bool,
+    #[cfg(test)]
+    pub(crate) next_append_fault: Option<AppendFault>,
 }
 
 impl ManifestOwner {
     pub fn begin(root: &Path, start: CaptureStart) -> Result<Self, ManifestError> {
+        Self::begin_with_fault(
+            root,
+            start,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    pub(crate) fn begin_with_fault(
+        root: &Path,
+        start: CaptureStart,
+        #[cfg(test)] first_fault: Option<AppendFault>,
+    ) -> Result<Self, ManifestError> {
         if start.schema != SCHEMA
             || !valid_capture_id(&start.capture_id)
             || start.checkpoint_interval_ms == 0
@@ -106,11 +124,21 @@ impl ManifestOwner {
                 path.display()
             )));
         }
-        let file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(&path)
-            .map_err(|source| io(&path, source))?;
+        let mut options = OpenOptions::new();
+        options.create_new(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(
+                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+        }
+        let file = options.open(&path).map_err(|source| io(&path, source))?;
         let mut owner = Self {
             root: root.to_path_buf(),
             file,
@@ -118,14 +146,24 @@ impl ManifestOwner {
                 start: start.clone(),
                 checkpoints: Vec::new(),
                 receipt: None,
+                pauses: crate::pause::PauseSpans::empty(),
+                settings_cuts: Vec::new(),
                 openings: Vec::new(),
                 torn_tail: false,
                 valid_prefix: Vec::new(),
                 torn_tail_bytes: None,
             },
             staging: None,
+            write_blocked: false,
+            #[cfg(test)]
+            next_append_fault: first_fault,
         };
-        owner.append(&Entry::Start(start))?;
+        if let Err(err) = owner.append(&Entry::Start(start)) {
+            // Close the handle before removing the newly created empty file (required on Windows).
+            drop(owner);
+            let _ = fs::remove_file(&path);
+            return Err(err);
+        }
         Ok(owner)
     }
 
@@ -148,6 +186,9 @@ impl ManifestOwner {
             file,
             manifest,
             staging: None,
+            write_blocked: false,
+            #[cfg(test)]
+            next_append_fault: None,
         })
     }
 
@@ -159,10 +200,12 @@ impl ManifestOwner {
         if self.manifest.receipt.is_some() {
             return Ok(());
         }
+        self.ensure_writable()?;
         if !valid_receipt(
             &receipt,
             &self.manifest.checkpoints,
             !self.manifest.openings.is_empty(),
+            &self.manifest.pauses,
         ) {
             return Err(ManifestError::Invalid(
                 "recovery receipt is inconsistent with the capture journal".into(),
@@ -173,18 +216,40 @@ impl ManifestOwner {
         Ok(())
     }
 
+    pub(crate) fn ensure_writable(&self) -> Result<(), ManifestError> {
+        if self.write_blocked {
+            return Err(ManifestError::Invalid(
+                "capture manifest could not be restored after a write failure; further writes are refused"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_next_append_fault(&mut self, fault: AppendFault) {
+        self.next_append_fault = Some(fault);
+    }
+
     pub(crate) fn append(&mut self, entry: &Entry) -> Result<(), ManifestError> {
+        self.ensure_writable()?;
         let bytes = serde_json::to_vec(entry)?;
-        self.file
-            .write_all(&bytes)
-            .map_err(|source| io(&self.root, source))?;
-        self.file
-            .write_all(b"\n")
-            .map_err(|source| io(&self.root, source))?;
-        self.file
-            .sync_all()
-            .map_err(|source| io(&self.root, source))?;
-        sync_parent(&self.root.join(MANIFEST_FILE))
+        let manifest_path = self.root.join(MANIFEST_FILE);
+        #[cfg(test)]
+        let fault = self.next_append_fault.take();
+        append_bytes_checked(
+            &mut self.file,
+            &manifest_path,
+            &bytes,
+            #[cfg(test)]
+            fault,
+        )
+        .map_err(|(err, blocked)| {
+            if blocked {
+                self.write_blocked = true;
+            }
+            err
+        })
     }
 }
 
@@ -216,13 +281,23 @@ fn create_plain_dir(path: &Path) -> Result<(), ManifestError> {
 
 fn open_append_nofollow(path: &Path) -> Result<File, ManifestError> {
     let mut options = OpenOptions::new();
-    options.append(true);
+    options.read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(windows)]
+    let file = crate::single_name::open_windows_handle_nofollow(path, &options)
+        .map_err(|source| io(path, source))?;
+    #[cfg(not(windows))]
     let file = options.open(path).map_err(|source| io(path, source))?;
+    let meta = file.metadata().map_err(|source| io(path, source))?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return Err(ManifestError::Invalid(
+            "manifest path is not a local regular file".into(),
+        ));
+    }
     // A second name (hard link) of another file is never appended to.
     if !crate::has_single_name(&file).map_err(|source| io(path, source))? {
         return Err(ManifestError::Invalid(
@@ -249,16 +324,6 @@ pub(crate) fn sha256(path: &Path) -> Result<String, ManifestError> {
         digest.update(&buffer[..read]);
     }
     Ok(format!("{:x}", digest.finalize()))
-}
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> Result<(), ManifestError> {
-    File::open(path.parent().unwrap_or(Path::new(".")))
-        .and_then(|f| f.sync_all())
-        .map_err(|source| io(path, source))
-}
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> Result<(), ManifestError> {
-    Ok(())
 }
 pub(crate) fn io(path: &Path, source: std::io::Error) -> ManifestError {
     ManifestError::Io {

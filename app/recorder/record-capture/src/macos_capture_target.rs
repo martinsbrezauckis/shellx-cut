@@ -20,6 +20,8 @@ pub(super) type PreparedMacCaptureTarget = (
     SCStreamConfiguration,
     bool,
     Option<crate::macos_window_clicks::WindowClickCapture>,
+    Option<String>,
+    Option<crate::macos_region_mode::RegionModeSnapshot>,
 );
 
 /// Build the exact selected SCK target. The final boolean states whether this
@@ -49,6 +51,8 @@ pub(super) fn prepare_capture_target(
             region.stream_config,
             true,
             None,
+            cfg.monitor_id.clone(),
+            Some(region.mode),
         ));
     }
 
@@ -59,6 +63,7 @@ pub(super) fn prepare_capture_target(
     let windows = content.windows();
     let displays = content.displays();
     let mut selected_window = None;
+    let mut selected_monitor_id = None;
     let (filter, fallback_width, fallback_height, surface) = if let Some(want) =
         cfg.window.as_deref()
     {
@@ -92,6 +97,7 @@ pub(super) fn prepare_capture_target(
         )
     } else {
         let display = select_display(cfg, &displays)?;
+        selected_monitor_id = crate::macos_monitor_target::monitor_id(display);
         let frame = display.frame();
         if let Some(placement) = cfg.controller_placement.as_ref() {
             placement.not_excluded(
@@ -121,6 +127,7 @@ pub(super) fn prepare_capture_target(
     let width = pixel_width & !1;
     let height = pixel_height & !1;
     let window_clicks = selected_window
+        .filter(|_| !cfg.omit_macos_pointer_events)
         .map(|window| {
             crate::macos_window_clicks::WindowClickCapture::new(window, (width, height))
                 .ok_or_else(|| cap_err(
@@ -143,6 +150,72 @@ pub(super) fn prepare_capture_target(
         ),
         false,
         window_clicks,
+        selected_monitor_id,
+        None,
+    ))
+}
+
+/// Prepare the exact replacement while preserving the original movie canvas.
+/// This runs under the closed Resume gate and never mutates the live stream.
+pub(super) fn prepare_resume_target(
+    cfg: &CaptureConfig,
+    choice: &crate::ResumeScreenSelection,
+    output: (u32, u32),
+    fps: u32,
+) -> Result<Option<(CaptureConfig, PreparedMacCaptureTarget)>> {
+    use crate::ResumeScreenSelection;
+
+    let mut candidate = cfg.clone();
+    candidate.window = None;
+    candidate.monitor = None;
+    candidate.monitor_id = None;
+    candidate.region = None;
+    candidate.controller_placement = None;
+    match choice {
+        ResumeScreenSelection::Keep | ResumeScreenSelection::End => return Ok(None),
+        ResumeScreenSelection::Display { monitor_id } => {
+            candidate.monitor_id = Some(monitor_id.clone());
+        }
+        ResumeScreenSelection::Window { window_id } => {
+            candidate.window = Some(window_id.clone());
+        }
+        ResumeScreenSelection::Region { monitor_id, region } => {
+            candidate.monitor_id = Some(monitor_id.clone());
+            candidate.region = Some(*region);
+        }
+    }
+    let mut target = prepare_capture_target(&candidate, fps)?;
+    let destination = fit_resume_rect((target.1, target.2), output).ok_or_else(|| {
+        cap_err(
+            "fit the selected screen source",
+            "the original or selected picture dimensions are unavailable",
+        )
+    })?;
+    target.4 = target
+        .4
+        .with_width(output.0)
+        .with_height(output.1)
+        .with_scales_to_fit(true)
+        .with_destination_rect(destination)
+        .with_preserves_aspect_ratio(true);
+    target.8 = target.8.map(|mode| mode.with_output_size(output));
+    Ok(Some((candidate, target)))
+}
+
+fn fit_resume_rect(source: (u32, u32), canvas: (u32, u32)) -> Option<screencapturekit::cg::CGRect> {
+    if source.0 == 0 || source.1 == 0 || canvas.0 == 0 || canvas.1 == 0 {
+        return None;
+    }
+    let (source_w, source_h) = (f64::from(source.0), f64::from(source.1));
+    let (canvas_w, canvas_h) = (f64::from(canvas.0), f64::from(canvas.1));
+    let scale = (canvas_w / source_w).min(canvas_h / source_h);
+    let fitted_w = (source_w * scale).floor().max(1.0);
+    let fitted_h = (source_h * scale).floor().max(1.0);
+    Some(screencapturekit::cg::CGRect::new(
+        ((canvas_w - fitted_w) / 2.0).floor(),
+        ((canvas_h - fitted_h) / 2.0).floor(),
+        fitted_w,
+        fitted_h,
     ))
 }
 

@@ -13,6 +13,7 @@ export const VOICEOVER_START_RETRY_REJECTED = 'voiceover_start_retry_rejected'
 
 export interface VoiceoverStartTarget {
   projectRevision: string
+  projectOrigin: string
   audioTrack: string
   startMs: number
   outMs: number | null
@@ -32,6 +33,7 @@ export function selectVoiceoverStartIdentity(
   return {
     request_id: requestId(),
     expected_revision: target.projectRevision,
+    expected_project_origin_sha256: target.projectOrigin,
     audio_track: target.audioTrack,
     start_ms: target.startMs,
     out_ms: target.outMs,

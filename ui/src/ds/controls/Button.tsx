@@ -48,7 +48,7 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   /** inline place only: offer the rule's next step on the line. */
   onNext?: ControlAvailabilityOptions['onNext']
   /** Tooltip text: the name or a short help sentence ("Step back one edit"). Not the accessible name. */
-  tooltip?: string
+  tooltip?: ReactNode
   /** The shortcut shown in the tooltip as a key cap ("Ctrl+Z"). */
   shortcut?: string
   /** Fill the width of the parent. */

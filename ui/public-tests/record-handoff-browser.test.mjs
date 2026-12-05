@@ -47,12 +47,16 @@ async function fixture(t, preset = null, initialDoctor = doctor, holdPolish = fa
   const starts = []
   const pauseActions = []
   let pauseState = 'recording'
+  let pauseEnabled = false
   const pendingPolishes = []
   page.on('pageerror', error => errors.push(String(error)))
   if (preset) await page.addInitScript(value => localStorage.setItem('shellx-cut.recording-preset.v1', JSON.stringify(value)), preset)
   await page.route('**/api/verb/**', async route => {
     const name = new URL(route.request().url()).pathname.split('/').at(-1)
-    if (name === 'screen_record.start') starts.push(route.request().postDataJSON())
+    if (name === 'screen_record.start') {
+      starts.push(route.request().postDataJSON())
+      pauseEnabled = currentDoctor.pause?.supported === true
+    }
     if (name === 'screen_record.pause' || name === 'screen_record.resume') pauseActions.push(name)
     if (name === 'screen_record.pause') pauseState = 'paused'
     if (name === 'screen_record.resume') pauseState = 'recording'
@@ -60,13 +64,13 @@ async function fixture(t, preset = null, initialDoctor = doctor, holdPolish = fa
     const custom = override?.(name)
     if (custom) { await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(custom) }); return }
     const result = name === 'screen_record.doctor' ? currentDoctor
-      : name === 'screen_record.start' ? { capture_id: 'capture-fixture', pause: { enabled: Boolean(starts.at(-1)?.pause) } }
+      : name === 'screen_record.start' ? { capture_id: 'capture-fixture', pause: { enabled: pauseEnabled } }
         : holdPolish && name === 'screen_record.stop' ? { capture_id: 'capture-fixture', raw_path: '/fixture/raw.mp4', source: '/fixture/source.mp4', plan: '/fixture/plan.json' }
           : holdPolish && name === 'screen_record.studio_event' ? { last_event: { ...route.request().postDataJSON().event, logical_ts: 1 } }
         : name === 'screen_record.status' ? { capture_id: 'capture-fixture', ready: true, terminal: false, since_first_screen_frame_ms: 0,
-          pause: { enabled: Boolean(starts.at(-1)?.pause), state: pauseState, reason: 'Pause was not enabled for this take.' } }
-          : name === 'screen_record.pause' ? { action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 200 }
-            : name === 'screen_record.resume' ? { action: 'resume', saved: true, state: 'recording', logical_media_time_ms: 200 }
+          pause: { enabled: pauseEnabled, state: pauseEnabled ? pauseState : 'unavailable', reason: pauseEnabled ? null : currentDoctor.pause?.detail } }
+          : name === 'screen_record.pause' ? { capture_id: 'capture-fixture', action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 200 }
+            : name === 'screen_record.resume' ? { capture_id: 'capture-fixture', action: 'resume', saved: true, state: 'recording', logical_media_time_ms: 200 }
           : {}
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, result }) })
   })
@@ -159,17 +163,23 @@ test('an unapplied frame rate draft refuses F9 instead of using the previous rat
   assert.deepEqual(errors, [])
 })
 
-test('pause admission from Edit F9 provides live controls after Record mounts', async t => {
+test('a take started with Edit F9 provides live Pause controls after Record mounts', async t => {
   const preset = {
     schema: 'shellx-cut/recording-preset/1', source: { kind: 'display', monitorId: 'display-A' },
     fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
     keys: false, raw: false, pause: { mode: 'enabled' }, studio: { background: 'gradient' },
   }
-  const { page, starts, errors } = await fixture(t, preset)
+  const { page, starts, errors } = await fixture(t, preset, {
+    ...doctor, quality: { supported: true, output_sizes: ['source', '720p'], profiles: ['standard', 'high'] },
+  })
+  await page.locator('[data-cut-rec-settings-tab="quality"]').click()
+  await page.locator('[data-cut-action="record-quality-size"][data-cut-rec-quality-size="720p"]').click()
+  await page.locator('[data-cut-action="record-quality-profile"][data-cut-rec-quality-profile="high"]').click()
   await page.locator('[data-test-edit]').click()
   await page.keyboard.press('F9')
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
-  assert.deepEqual(starts[0].pause, { mode: 'enabled' })
+  assert.deepEqual(starts[0].quality, { output_size: '720p', profile: 'high' })
+  assert.equal(Object.hasOwn(starts[0], 'pause'), false, 'Start needs no Pause opt-in')
   await page.locator('[data-test-record]').click()
   await page.locator('[data-cut-action="record-pause-resume"]').waitFor()
   assert.equal(await page.locator('[data-cut-rec-live-pause-unavailable]').count(), 0)
@@ -180,7 +190,7 @@ test('pause admission from Edit F9 provides live controls after Record mounts', 
   assert.deepEqual(errors, [])
 })
 
-test('a completed unsupported Doctor clears a saved Pause choice after the pending probe', async t => {
+test('an unsupported recorder ignores a legacy Pause opt-in and still allows Stop', async t => {
   const preset = {
     schema: 'shellx-cut/recording-preset/1', source: { kind: 'display', monitorId: 'display-A' },
     fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
@@ -188,12 +198,13 @@ test('a completed unsupported Doctor clears a saved Pause choice after the pendi
   }
   const unavailable = { ...doctor, pause: { supported: false, detail: 'Pause intentionally unavailable', incompatible: [] } }
   const { page, starts, errors } = await fixture(t, preset, unavailable)
-  await page.getByText('Pause intentionally unavailable', { exact: true }).waitFor({ state: 'attached' })
-  assert.equal(await page.locator('[data-cut-action="record-pause-enable"]').isChecked(), false)
+  assert.equal(await page.locator('[data-cut-action="record-pause-enable"]').count(), 0)
   await page.locator('[data-cut-action="record-start"]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
   assert.equal(starts.length, 1)
   assert.equal(Object.hasOwn(starts[0], 'pause'), false)
+  await page.locator('[data-cut-action="record-stop"]').waitFor()
+  assert.equal(await page.locator('[data-cut-action="record-pause-resume"]').count(), 0)
   assert.deepEqual(errors, [])
 })
 
@@ -218,7 +229,7 @@ test('a durable Pause acknowledgement survives Edit and Record remount', async t
   await page.locator('[data-cut-action="record-pause-resume"]').click()
   await page.locator('[data-cut-rec-pause-state="recording"]').waitFor()
   assert.deepEqual(pauseActions, ['screen_record.pause', 'screen_record.resume'])
-  assert.deepEqual(starts[0].pause, { mode: 'enabled' })
+  assert.equal(Object.hasOwn(starts[0], 'pause'), false, 'Start needs no Pause opt-in')
   assert.deepEqual(errors, [])
 })
 
@@ -388,19 +399,15 @@ test('Linux camera selection sends the current exact ID and refuses busy, denied
   assert.deepEqual(errors, [])
 })
 
-for (const mode of ['raw', 'pause']) {
-  test(`Linux camera is omitted when ${mode} capture is selected`, async t => {
+for (const mode of ['raw', 'polished']) {
+  test(`Linux camera selection follows ${mode} recording mode`, async t => {
     const { page, starts, errors } = await fixture(t, null, linuxCamera([cameraDevice('linux-camera-current')]))
     await page.locator('[data-cut-rec-camera-toggle]').check()
     if (mode === 'raw') await page.locator('[data-cut-rec-mode="raw"]').click()
-    else {
-      await page.locator('[data-cut-rec-settings-tab="timing"]').click()
-      await page.locator('[data-cut-action="record-pause-enable"]').check()
-    }
     await page.locator('[data-cut-action="record-start"]').click()
     await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
     assert.equal(starts.length, 1)
-    assert.equal(Object.hasOwn(starts[0], 'camera_id'), false)
+    assert.equal(starts[0].camera_id, mode === 'raw' ? undefined : 'linux-camera-current')
     assert.deepEqual(errors, [])
   })
 }
@@ -516,8 +523,8 @@ test('a paused take: the live box says Paused with a pause mark and its timer st
   }
   const RECORDED_MS = 47_021
   const { page, errors } = await fixture(t, preset, doctor, false, name => {
-    if (name === 'screen_record.pause') return { ok: true, result: { action: 'pause', saved: true, state: 'paused', logical_media_time_ms: RECORDED_MS } }
-    if (name === 'screen_record.resume') return { ok: true, result: { action: 'resume', saved: true, state: 'recording', logical_media_time_ms: RECORDED_MS } }
+    if (name === 'screen_record.pause') return { ok: true, result: { capture_id: 'capture-fixture', action: 'pause', saved: true, state: 'paused', logical_media_time_ms: RECORDED_MS } }
+    if (name === 'screen_record.resume') return { ok: true, result: { capture_id: 'capture-fixture', action: 'resume', saved: true, state: 'recording', logical_media_time_ms: RECORDED_MS } }
     return null
   })
   const hud = page.locator('[data-cut-rec-hud]')
@@ -580,8 +587,8 @@ test('a paused take with a length limit: the seconds left pause during Pause and
     keys: false, raw: false, pause: { mode: 'enabled' }, studio: { background: 'gradient' },
   }
   const { page, starts, errors } = await fixture(t, preset, doctor, false, name => {
-    if (name === 'screen_record.pause') return { ok: true, result: { action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 1_500 } }
-    if (name === 'screen_record.resume') return { ok: true, result: { action: 'resume', saved: true, state: 'recording', logical_media_time_ms: 1_500 } }
+    if (name === 'screen_record.pause') return { ok: true, result: { capture_id: 'capture-fixture', action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 1_500 } }
+    if (name === 'screen_record.resume') return { ok: true, result: { capture_id: 'capture-fixture', action: 'resume', saved: true, state: 'recording', logical_media_time_ms: 1_500 } }
     return null
   })
   const hud = page.locator('[data-cut-rec-hud]')
@@ -620,7 +627,7 @@ test('a paused take says the time in plain words and the preview says it is paus
     if (name === 'screen_record.live_frame') return { ok: true, result: {
       capture_id: 'capture-fixture', state: 'awaiting_frame', reason: null, generation: 0, frame: null, frame_age_ms: null,
     } }
-    if (name === 'screen_record.pause') return { ok: true, result: { action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 47_021 } }
+    if (name === 'screen_record.pause') return { ok: true, result: { capture_id: 'capture-fixture', action: 'pause', saved: true, state: 'paused', logical_media_time_ms: 47_021 } }
     return null
   })
   await page.locator('[data-cut-action="record-start"]').click()

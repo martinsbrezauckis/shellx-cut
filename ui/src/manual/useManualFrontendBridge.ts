@@ -11,13 +11,15 @@ import { manualFeatureForElement, manualFeatureTarget, type ManualFeatureTarget 
 import { uiSurface } from '../app/uiSurfaceRegistry'
 import { MANUAL_FEATURE_BY_ID } from './content'
 import {
+  isExpanded,
   mergeOpenings,
   NO_OPENINGS,
   openedByReveal,
   planLeave,
   planReveal,
+  readOpenWorld,
   shouldPressOpener,
-  type OpenWorld,
+  watchOpenings,
   type RevealNeed,
   type RevealOpening,
 } from './revealOpenings'
@@ -46,6 +48,9 @@ const PASSIVE_REVEAL_OPENERS = new Set([
   // The timeline toolbar's More menu and the Assets filter list only list controls.
   '[data-cut-action="timeline-more"]',
   '[data-cut-asset-filter-choice]',
+  '[data-cut-action="timeline-automate"][aria-expanded]',
+  '[data-cut-rec-settings-tab="background"]',
+  '[data-cut-rec-settings-tab="camera"]',
 ])
 
 /**
@@ -72,17 +77,6 @@ export function maySelectDemoClip(selectedClipIds: readonly string[]): boolean {
 function drawerOfSurface(surfaceId: string | undefined): string | null {
   const action = surfaceId ? uiSurface(surfaceId)?.action : undefined
   return action?.kind === 'drawer' ? action.drawer : null
-}
-
-function isExpanded(element: Element | null): boolean {
-  return element?.getAttribute('aria-expanded') === 'true'
-}
-
-/** What is open now among the named openers, and in the drawer slot (the app root carries `data-cut-drawer`). */
-function readOpenWorld(selectors: readonly string[]): OpenWorld {
-  const expandedOpeners = new Set<string>()
-  for (const selector of selectors) if (isExpanded(document.querySelector(selector))) expandedOpeners.add(selector)
-  return { expandedOpeners, drawer: document.querySelector('[data-cut-drawer]')?.getAttribute('data-cut-drawer') ?? null }
 }
 
 function nextFrame(): Promise<void> {
@@ -146,7 +140,10 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
   const closeOpenings = useCallback(async (openings: readonly RevealOpening[]): Promise<void> => {
     if (openings.length === 0) return
     for (const opening of openings) {
-      if (opening.kind === 'drawer') { closeDrawer(opening.id); continue }
+      if (opening.kind === 'drawer') {
+        if (!opening.displaced || !openSurface(opening.displaced)) closeDrawer(opening.id)
+        continue
+      }
       const opener = document.querySelector<HTMLElement>(opening.selector)
       if (!isExpanded(opener)) continue
       suppressSelectionRef.current = true
@@ -154,7 +151,7 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
     }
     await nextFrame()
     await nextFrame()
-  }, [closeDrawer])
+  }, [closeDrawer, openSurface])
 
   /** Leaving the Manual: undo what the reveals opened. */
   const leave = useCallback(async (): Promise<void> => {
@@ -183,8 +180,9 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
       }, 'cut:manual-reveal-result')
     }
 
-    if (target.unavailable) {
-      reply({ status: 'unavailable', message: target.unavailable })
+    const unavailable = target.unavailable ?? (embedded ? target.embeddedUnavailable : undefined)
+    if (unavailable) {
+      reply({ status: 'unavailable', message: unavailable })
       return
     }
 
@@ -199,7 +197,6 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
     const plan = planReveal(earlier, need, readOpenWorld(earlierSelectors))
     openingsRef.current = plan.keep
     await closeOpenings(plan.close)
-    const worldBefore = readOpenWorld(need.openers)
 
     // A control that is greyed or absent without a selection: select the demo clip first, then let the editor settle.
     if (target.selectDemoClip && selectDemoClip()) {
@@ -207,72 +204,70 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
       await nextFrame()
     }
 
-    let surfaceOpened = false
-    if (target.surface) surfaceOpened = openSurface(target.surface)
+    const worldBefore = readOpenWorld([])
+    const surfaceOpened = target.surface ? openSurface(target.surface) : false
+    const pressedOpeners = new Set<string>()
+
+    const press = (selector: string, opener: HTMLElement | null): boolean => {
+      if (!opener || opener.matches(':disabled, [aria-selected="true"]') || !shouldPressOpener(isExpanded(opener))) return false
+      if (opener instanceof HTMLInputElement && opener.type === 'checkbox' && opener.checked) return false
+      suppressSelectionRef.current = true
+      try { opener.click() } finally { suppressSelectionRef.current = false }
+      pressedOpeners.add(selector)
+      return true
+    }
+    const overflow = target.overflowOpenSelector
+    const pressOverflow = () => Boolean(overflow && revealOpenerAllowed(overflow, embedded) &&
+      press(overflow, document.querySelector<HTMLElement>(overflow)))
 
     let highlightSelector = target.selector
     let openerWasInvoked = false
     let actionOpenerWasSkipped = false
     if (target.openSelector) {
-      // The opener may belong to the surface that was just opened: give it the same moment to be drawn.
-      const opener = surfaceOpened
+      // A mounted opener can still be hidden while the surface switch renders.
+      if (surfaceOpened) {
+        await nextFrame()
+        await nextFrame()
+      }
+      let opener = surfaceOpened
         ? await waitForElement(target.openSelector)
         : document.querySelector<HTMLElement>(target.openSelector)
-      if (!opener) {
-        if (!target.surface) {
-          reply({ status: 'missing', message: 'The control is not available in this editor view.' })
-          return
+      // An opener can sit inside the More menu or a Record settings tab.
+      if (!isShown(opener) && pressOverflow()) {
+        await nextFrame()
+        await nextFrame()
+        opener = document.querySelector<HTMLElement>(target.openSelector)
+      }
+      const switchOn = opener instanceof HTMLInputElement && opener.type === 'checkbox' && opener.checked
+      if (opener && isShown(opener) && !switchOn) {
+        if (revealOpenerAllowed(target.openSelector, embedded)) {
+          openerWasInvoked = press(target.openSelector, opener)
+        } else {
+          // Point to the switch only while its controls are hidden.
+          highlightSelector = target.openSelector
+          actionOpenerWasSkipped = true
         }
-      } else if (opener instanceof HTMLInputElement && opener.type === 'checkbox' && opener.checked) {
-        // A switch that is already on has already shown its controls: pressing it again would hide them.
-      } else if (revealOpenerAllowed(target.openSelector, embedded) && !shouldPressOpener(isExpanded(opener))) {
-        // Its menu is already open (the person's, or this bridge's from the entry before): pressing would close it.
-      } else if (revealOpenerAllowed(target.openSelector, embedded) && !opener.matches(':disabled')) {
-        // `.click()` is intentionally limited to the allowlists above.
-        suppressSelectionRef.current = true
-        try {
-          opener.click()
-          openerWasInvoked = true
-        } finally {
-          suppressSelectionRef.current = false
-        }
-      } else if (!revealOpenerAllowed(target.openSelector, embedded)) {
-        // Storyboard and any future action-shaped opener remains a visible
-        // pointer only. Do not make an undocumented action safe by accident.
-        highlightSelector = target.openSelector
-        actionOpenerWasSkipped = true
       }
     }
 
     // Surface opening and menu toggles schedule React state. Give that work two
     // frames before judging selector availability or asking HighlightOverlay to
     // scroll to it.
-    if (surfaceOpened || openerWasInvoked) {
+    if (openerWasInvoked || (surfaceOpened && !target.openSelector)) {
       await nextFrame()
       await nextFrame()
     }
 
-    let element = highlightSelector
-      ? (surfaceOpened || openerWasInvoked
-        ? await waitForElement(highlightSelector)
-        : document.querySelector<HTMLElement>(highlightSelector))
-      : null
-
-    // The control may have moved into an overflow menu at this width: open that menu, which only lists the controls.
-    const overflow = target.overflowOpenSelector
-    if (highlightSelector && !isShown(element) && overflow && revealOpenerAllowed(overflow, embedded)) {
-      const menuButton = document.querySelector<HTMLElement>(overflow)
-      if (menuButton && !menuButton.matches(':disabled')) {
-        suppressSelectionRef.current = true
-        try {
-          menuButton.click()
-        } finally {
-          suppressSelectionRef.current = false
-        }
-        await nextFrame()
-        await nextFrame()
-        element = await waitForElement(highlightSelector)
-      }
+    let element = highlightSelector ? document.querySelector<HTMLElement>(highlightSelector) : null
+    // A control may have moved directly into More at this width.
+    if (highlightSelector && !isShown(element) && pressOverflow()) {
+      await nextFrame()
+      await nextFrame()
+    }
+    const acted = { openers: [...pressedOpeners], drawer: surfaceOpened ? need.drawer : null }
+    openingsRef.current = mergeOpenings(openingsRef.current, openedByReveal(acted, worldBefore, readOpenWorld(acted.openers)))
+    if (highlightSelector && (surfaceOpened || pressedOpeners.size > 0)) {
+      element = await waitForElement(highlightSelector)
     }
     // Conditional controls can disappear after their initial loading state. Choose the visible prerequisite instead.
     let usedFallback = false
@@ -285,11 +280,6 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
         if (isShown(fallback)) { element = fallback; highlightSelector = target.fallbackSelector; usedFallback = true }
       }
     }
-    // Whatever was closed before and is open now was opened by this reveal: remember it for the next one.
-    openingsRef.current = mergeOpenings(
-      openingsRef.current,
-      openedByReveal(need, worldBefore, readOpenWorld(need.openers)),
-    )
     if (isShown(element) && highlightSelector) {
       document.dispatchEvent(new CustomEvent('cut:local-highlight', {
         detail: {
@@ -347,12 +337,14 @@ export function useManualFrontendBridge({ openSurface, selectDemoClip, closeDraw
     }
 
     const onLeave = () => { void leave() }
+    const stopWatchingOpenings = watchOpenings(openingsRef)
 
     window.addEventListener('message', onMessage)
     document.addEventListener('cut:manual-reveal', onLocalReveal)
     document.addEventListener('cut:manual-leave', onLeave)
     document.addEventListener('click', onClick, true)
     return () => {
+      stopWatchingOpenings()
       window.removeEventListener('message', onMessage)
       document.removeEventListener('cut:manual-reveal', onLocalReveal)
       document.removeEventListener('cut:manual-leave', onLeave)

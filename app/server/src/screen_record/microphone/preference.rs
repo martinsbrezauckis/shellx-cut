@@ -103,27 +103,27 @@ pub(super) fn save_at(path: &Path, preference: &Stored) -> Result<(), CutError> 
         )
         .with_suggested_action("Report this message to support, then restart ShellX Cut and choose the microphone again.")
     })?;
-    std::fs::create_dir_all(parent).map_err(|error| {
+    std::fs::create_dir_all(parent).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "microphone selection could not be saved",
-            error.to_string(),
+            "The microphone selection could not be saved.",
         )
         .with_suggested_action("Check access and free space in this account's settings folder, then choose the microphone again.")
     })?;
-    let bytes = serde_json::to_vec_pretty(preference).map_err(|error| {
+    let bytes = serde_json::to_vec_pretty(preference).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "microphone selection could not be saved",
-            error.to_string(),
+            "The microphone selection could not be saved.",
         )
         .with_suggested_action("Report this message to support, then restart ShellX Cut and choose the microphone again.")
     })?;
-    record_recovery::replace_synced(path, &bytes).map_err(|error| {
+    record_recovery::replace_synced(path, &bytes).map_err(|_| {
         CutError::new(
             error_codes::IO,
             "microphone selection could not be saved",
-            error.to_string(),
+            "The microphone selection could not be saved.",
         )
         .with_suggested_action("Check access and free space in this account's settings folder, then choose the microphone again.")
     })

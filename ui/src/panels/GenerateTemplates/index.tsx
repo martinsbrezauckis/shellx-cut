@@ -281,6 +281,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       const r = await callVerb('generate.from_prompt', {
         prompt,
         policy: promptPolicy,
+        expected_project_origin_sha256: promptPolicy === 'insert' ? project.project_identity?.origin_path_sha256 : undefined,
         agent: promptAgent,
         template_id: promptTemplateId ?? undefined,
         at_ms: atMs,
@@ -320,6 +321,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         input,
         mode: storyboardMode,
         policy,
+        expected_project_origin_sha256: policy === 'insert' ? project.project_identity?.origin_path_sha256 : undefined,
         agent: storyboardAgent,
         answers: Object.keys(answers).length > 0 ? answers : undefined,
         context: {
@@ -354,6 +356,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
     try {
       const r = await callVerb('generate.insert', {
         id: manifest.id,
+        expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
         params: serialized,
         at_ms: atMs,
         rationale: 'human: generate template insert',

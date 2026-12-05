@@ -329,11 +329,26 @@ pub(in crate::dispatch) async fn edit_pan(
     commit_core(state, "edit.pan", args, actor).await
 }
 
+pub(in crate::dispatch) fn trim_edit_result(op: &cut_core::OpRecord, mut detail: Value) -> Value {
+    let status = op
+        .effects
+        .iter()
+        .find_map(|e| e.detail.get("linked_trim_status"));
+    detail["linked_applied"] = status
+        .map(|s| s["linked_applied"].clone())
+        .unwrap_or(json!(false));
+    detail["linked_clips"] = status
+        .map(|s| s["linked_clips"].clone())
+        .unwrap_or(json!([]));
+    detail["notice"] = status.map(|s| s["notice"].clone()).unwrap_or(Value::Null);
+    detail
+}
+
 /// edit.slip / edit.roll / edit.slide_edit — the pro trim trio (core editing
 /// Core logic lives in cut_core::trim_edit; these are thin validation handlers.
 pub(in crate::dispatch) async fn edit_slip(
     state: &AppState,
-    args: Value,
+    mut args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
     #[derive(serde::Deserialize)]
@@ -341,14 +356,16 @@ pub(in crate::dispatch) async fn edit_slip(
     struct Args {
         clip: String,
         by_ms: i64,
+        linked: Option<bool>,
     }
-    let _a: Args = parse_args(args.clone())?;
+    let a: Args = parse_args(args.clone())?;
+    args["linked"] = json!(a.linked.unwrap_or(true));
     commit_core(state, "edit.slip", args, actor).await
 }
 
 pub(in crate::dispatch) async fn edit_roll(
     state: &AppState,
-    args: Value,
+    mut args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
     #[derive(serde::Deserialize)]
@@ -357,14 +374,16 @@ pub(in crate::dispatch) async fn edit_roll(
         track: String,
         at_ms: u64,
         by_ms: i64,
+        linked: Option<bool>,
     }
-    let _a: Args = parse_args(args.clone())?;
+    let a: Args = parse_args(args.clone())?;
+    args["linked"] = json!(a.linked.unwrap_or(true));
     commit_core(state, "edit.roll", args, actor).await
 }
 
 pub(in crate::dispatch) async fn edit_slide_edit(
     state: &AppState,
-    args: Value,
+    mut args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
     #[derive(serde::Deserialize)]
@@ -372,8 +391,10 @@ pub(in crate::dispatch) async fn edit_slide_edit(
     struct Args {
         clip: String,
         by_ms: i64,
+        linked: Option<bool>,
     }
-    let _a: Args = parse_args(args.clone())?;
+    let a: Args = parse_args(args.clone())?;
+    args["linked"] = json!(a.linked.unwrap_or(true));
     commit_core(state, "edit.slide_edit", args, actor).await
 }
 

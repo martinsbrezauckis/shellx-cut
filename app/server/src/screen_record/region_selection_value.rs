@@ -81,6 +81,16 @@ pub(crate) struct RegionSelectionValue {
     crop: NativeRegionCrop,
     topology: Option<NativeTopologyFingerprint>,
     windows_topology: Option<NativeWindowsTopologySnapshot>,
+    public_binding: Option<RegionSelectionBinding>,
+}
+
+/// Path-free project context (null means no open project) and current geometry.
+/// The existing process-local registry owns this value; it is never persisted.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RegionSelectionBinding {
+    pub(crate) project_context: serde_json::Value,
+    pub(crate) project_generation: u64,
+    pub(crate) geometry_id: String,
 }
 
 impl RegionSelectionValue {
@@ -90,6 +100,7 @@ impl RegionSelectionValue {
             crop,
             topology: None,
             windows_topology: None,
+            public_binding: None,
         }
     }
 
@@ -106,6 +117,7 @@ impl RegionSelectionValue {
             crop,
             topology: Some(topology),
             windows_topology: None,
+            public_binding: None,
         }
     }
 
@@ -123,6 +135,7 @@ impl RegionSelectionValue {
             crop,
             topology: Some(topology.fingerprint()),
             windows_topology: Some(topology),
+            public_binding: None,
         }
     }
 
@@ -130,8 +143,26 @@ impl RegionSelectionValue {
         &self.monitor
     }
 
+    pub(crate) fn with_public_binding(mut self, binding: RegionSelectionBinding) -> Self {
+        self.public_binding = Some(binding);
+        self
+    }
+
+    pub(crate) fn public_binding(&self) -> Option<&RegionSelectionBinding> {
+        self.public_binding.as_ref()
+    }
+
     pub(crate) fn crop(&self) -> NativeRegionCrop {
         self.crop
+    }
+
+    /// Keep the native monitor and topology when replacing a browser-edited
+    /// rectangle. The old public binding is checked before this is called and
+    /// must be rebound against fresh geometry before a new ticket is issued.
+    pub(crate) fn with_crop(mut self, crop: NativeRegionCrop) -> Self {
+        self.crop = crop;
+        self.public_binding = None;
+        self
     }
 
     pub(crate) fn topology_fingerprint(&self) -> Option<NativeTopologyFingerprint> {

@@ -331,6 +331,7 @@ fn undo_of_a_restore_brings_a_recording_landing_back_as_one_step() {
     let d = tempfile::tempdir().unwrap();
     let mut s = ProjectStore::create(d.path(), "landing", None).unwrap();
     let asset = |path: &str| Asset {
+        full_file_digest: None,
         path: path.into(),
         hash: format!("sha256:{path}"),
         probe: Some(json!({"duration_ms": 3000})),

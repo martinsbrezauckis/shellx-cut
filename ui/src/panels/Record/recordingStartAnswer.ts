@@ -24,6 +24,7 @@ export interface StartFacts {
   keysNeedAccess: boolean
   /** No current screen or window is chosen (none, closed, changed, or not recordable here). */
   sourceMissing: boolean
+  regionNeedsArea?: boolean
   /** Pause and resume is on and no listed exact display is chosen. */
   pauseNeedsDisplay: boolean
   /** The camera is on and has no usable device. */
@@ -40,6 +41,7 @@ export function startConditions(f: StartFacts): GreyConditions {
     'record.screen-permission': f.permissionNeeded,
     'record.capture-not-ready': f.notReady,
     'record.keys-need-access': f.keysNeedAccess,
+    'record.region-no-selection': f.regionNeedsArea,
     'record.source-none': f.sourceMissing,
     'record.pause-needs-display': f.pauseNeedsDisplay,
     'record.camera-unusable': f.cameraUnusable,

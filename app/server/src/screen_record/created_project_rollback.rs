@@ -86,23 +86,23 @@ impl FallbackProjectTransaction {
     }
 
     pub(crate) fn create_at_root(root_path: &Path, actor: Actor) -> Result<Self, CreateFailure> {
-        std::fs::create_dir_all(root_path).map_err(|error| {
+        std::fs::create_dir_all(root_path).map_err(|_| {
             CreateFailure::NoFolder(
                 CutError::new(
                     error_codes::IO,
                     "cannot create projects directory",
-                    error.to_string(),
+                    "The projects folder could not be accessed.",
                 )
                 .with_suggested_action(
                     "restore write access to the Projects folder, then retry screen_record.start",
                 ),
             )
         })?;
-        let root_dir = pinned::open_root_dir_nofollow(root_path).map_err(|error| {
+        let root_dir = pinned::open_root_dir_nofollow(root_path).map_err(|_| {
             CreateFailure::NoFolder(CutError::new(
                 error_codes::IO,
                 "projects root is unsafe or unavailable",
-                error.to_string(),
+                "The projects folder could not be accessed.",
             )
             .with_suggested_action("restore the default Projects folder as a real local folder, then retry screen_record.start"))
         })?;

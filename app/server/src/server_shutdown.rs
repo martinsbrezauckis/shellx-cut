@@ -18,6 +18,7 @@ use crate::state::AppState;
 pub(crate) fn wait_for_server_shutdown(state: AppState) -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    let verdicts = state.source_verdicts.clone();
     async move {
         #[cfg(unix)]
         match terminate {
@@ -47,6 +48,18 @@ pub(crate) fn wait_for_server_shutdown(state: AppState) -> impl std::future::Fut
         .await;
         // The engine's private working folder goes with it (item 98).
         crate::output_paths::monitor_scratch::shutdown();
+        flush_verdicts_at_shutdown(&verdicts).await;
+    }
+}
+
+pub(crate) const VERDICT_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(crate) async fn flush_verdicts_at_shutdown(verdicts: &crate::dispatch::SourceVerdicts) {
+    if tokio::time::timeout(VERDICT_FLUSH_TIMEOUT, verdicts.flush_async())
+        .await
+        .is_err()
+    {
+        tracing::warn!("source verdict save did not complete within 2s at shutdown; skipping");
     }
 }
 
@@ -119,7 +132,87 @@ mod shutdown_tests {
             .expect("the early SIGTERM was handled");
         assert!(probe.load(Ordering::Acquire));
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sigterm_shutdown_flushes_pending_source_verdicts() {
+        let root = tempfile::tempdir().unwrap();
+        let project_dir = root.path().join("shutdown.cutproj");
+        let media = root.path().join("clip.mp4");
+        std::fs::write(&media, b"shutdown-bytes").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&media)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let canonical = media.canonicalize().unwrap();
+        let hash = cut_core::hash_file(&canonical).unwrap();
+
+        let state = AppState::new();
+        let created = crate::dispatch::dispatch(
+            &state,
+            "project.create",
+            serde_json::json!({"name": "shutdown", "dir": project_dir}),
+            cut_core::Actor::system(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    cut_core::Asset {
+                        full_file_digest: None,
+                        path: canonical.to_string_lossy().into_owned(),
+                        hash: hash.clone(),
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    cut_core::Actor::system(),
+                    None,
+                )
+                .unwrap();
+        }
+        state.source_verdicts.force_recent_save_for_test();
+        let stat = cut_media::source_verdict::capture_regular_file_stat(&canonical).unwrap();
+        state.source_verdicts.remember_unchanged(
+            &project_dir,
+            "a1",
+            &canonical.display().to_string(),
+            &canonical,
+            &hash,
+            stat,
+        );
+        assert!(
+            cut_media::source_verdict::load_project_index(&project_dir)
+                .get(&canonical, &hash)
+                .is_none(),
+            "verdict must still be pending before shutdown"
+        );
+
+        let shutdown = wait_for_server_shutdown(state);
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown future finished");
+        assert!(
+            cut_media::source_verdict::load_project_index(&project_dir)
+                .get(&canonical, &hash)
+                .is_some(),
+            "normal server shutdown must flush pending source verdicts"
+        );
+    }
 }
+
+#[cfg(test)]
+#[path = "server_shutdown_tests.rs"]
+mod flush_timeout_tests;
 
 #[cfg(test)]
 mod bounded_exit_tests {

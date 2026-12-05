@@ -127,6 +127,7 @@ impl PageCounts {
     fn as_value(&self) -> Value {
         json!({
             "offline": self.offline,
+            "changed_count": 0,
             "proxy_available": self.proxy.available,
             "proxy_missing": self.proxy.missing,
             "proxy_not_recorded": self.proxy.not_recorded,

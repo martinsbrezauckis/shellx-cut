@@ -28,7 +28,8 @@ export function useAppImportEvents({ project, onChanged, setLayout }: AppImportE
         publishUserActionHint(availabilitySentence('shell.desktop'))
         return
       }
-      if (!projectRef.current) {
+      const openingProject = projectRef.current
+      if (!openingProject) {
         publishUserActionHint('Create a project in Projects to begin.')
         return
       }
@@ -41,6 +42,7 @@ export function useAppImportEvents({ project, onChanged, setLayout }: AppImportE
           path,
           proxy: getGenerateProxies(),
           rationale: 'user import from app-wide Import media command',
+          expected_project_origin_sha256: openingProject.project_identity?.origin_path_sha256,
         })
         if (r.ok) {
           imported++

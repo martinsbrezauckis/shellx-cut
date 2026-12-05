@@ -1,4 +1,5 @@
 import { API_BASE } from './clientUrls'
+import { editorFetch } from './editorSession'
 
 export interface AgentDiscovery {
   schema: 'shellx-cut/agent-docs/2'
@@ -36,7 +37,7 @@ export interface AgentDiscovery {
 }
 
 export async function fetchAgentDiscovery(signal?: AbortSignal): Promise<AgentDiscovery> {
-  const response = await fetch(`${API_BASE}/api/agent`, { signal })
+  const response = await editorFetch(`${API_BASE}/api/agent`, { signal })
   if (!response.ok) throw new Error(`Agent discovery returned HTTP ${response.status}`)
   const value = await response.json() as AgentDiscovery
   if (value.schema !== 'shellx-cut/agent-docs/2') {

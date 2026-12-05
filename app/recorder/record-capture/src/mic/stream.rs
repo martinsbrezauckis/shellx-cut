@@ -1,7 +1,9 @@
 use super::device::MicStreamControl;
-use super::stream_callbacks::{build_input_stream, MicCallbackControl, MicInputStream};
+use super::stream_callbacks::{build_input_stream, MicCallbackBuffers, MicCallbackControl};
 use super::wav::{discard_unpublished_staging, should_publish_microphone, wav_i16_sample_capacity};
 use super::wav_layout::pads_first_packet_offset;
+use crate::pause_audio::{AudioRestart, AudioRestartAction};
+use crate::RecordingStream;
 use cpal::traits::StreamTrait;
 use record_core::{error_codes, RecordError, Result};
 use std::sync::atomic::Ordering;
@@ -28,6 +30,7 @@ pub(super) fn run_stream(
         meter_peak,
         level,
         recording_gate,
+        pause_gate,
         wav_layout,
     } = control;
     let fmt = supported.sample_format();
@@ -46,24 +49,32 @@ pub(super) fn run_stream(
             )
         })?;
 
-    let MicInputStream {
-        stream,
+    let buffers = MicCallbackBuffers::default();
+    let callback = MicCallbackControl {
+        ready: Arc::clone(ready),
+        capture_started,
+        meter_peak,
+        level,
+        recording_gate,
+        pause_gate: pause_gate.clone(),
+    };
+    let build = || {
+        build_input_stream(
+            device,
+            &config,
+            fmt,
+            max_pending_samples,
+            callback.clone(),
+            buffers.clone(),
+        )
+    };
+    let stream = build()?;
+    let MicCallbackBuffers {
         pending_samples,
         stream_error,
         first_packet_offset_ms,
-    } = build_input_stream(
-        device,
-        &config,
-        fmt,
-        max_pending_samples,
-        MicCallbackControl {
-            ready: Arc::clone(ready),
-            capture_started,
-            meter_peak,
-            level,
-            recording_gate,
-        },
-    )?;
+        source,
+    } = &buffers;
     let sample_capacity = wav_i16_sample_capacity(channels)?;
     let output_path = std::path::Path::new(path);
     let parent = output_path.parent().ok_or_else(|| {
@@ -111,16 +122,52 @@ pub(super) fn run_stream(
         ));
     }
 
+    let mut stream = Some(stream);
+    let mut restart = AudioRestart::default();
+    let mut restart_stream = |stream: &mut Option<cpal::Stream>, device_failed| {
+        if let Some(gate) = pause_gate.as_ref() {
+            if device_failed && source.has_reopened() {
+                source.fail(gate, RecordingStream::MicrophoneAudio);
+                drop(stream.take());
+            }
+            restart.poll(
+                gate,
+                RecordingStream::MicrophoneAudio,
+                source,
+                |action| match action {
+                    AudioRestartAction::Retire => {
+                        pending_samples
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .stream_generation += 1;
+                        let previous = stream.take();
+                        // The Mac backend can retain a selected stream through its
+                        // disconnect listener. Stop that unit before dropping it.
+                        let stopped = !cfg!(target_os = "macos")
+                            || previous.as_ref().is_none_or(|input| input.pause().is_ok());
+                        drop(previous);
+                        stopped
+                    }
+                    AudioRestartAction::Reopen => {
+                        *stream = build().ok().filter(|input| input.play().is_ok());
+                        stream.is_some()
+                    }
+                },
+            );
+        }
+    };
     let (capture_error, microphone_lost) = {
         let mut written_samples = 0_u64;
         let mut leading_silence_written = false;
         let mut drain_buffer = Vec::new();
+        let mut drain_gaps = Vec::new();
         let mut drain_pending = || -> Result<bool> {
             let overflowed = {
                 let mut pending = pending_samples
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 std::mem::swap(&mut drain_buffer, &mut pending.samples);
+                std::mem::swap(&mut drain_gaps, &mut pending.gaps);
                 std::mem::take(&mut pending.overflowed)
             };
             if overflowed {
@@ -152,26 +199,18 @@ pub(super) fn run_stream(
                 }
                 leading_silence_written = true;
             }
-            let remaining = sample_capacity.saturating_sub(written_samples);
-            let write_count = usize::try_from(remaining)
-                .unwrap_or(usize::MAX)
-                .min(drain_buffer.len());
-            for sample in drain_buffer.drain(..write_count) {
-                writer.write_sample(sample).map_err(|e| {
-                    RecordError::new(error_codes::IO, "write microphone audio", e.to_string())
-                })?;
-            }
-            let write_count = u64::try_from(write_count).map_err(|_| {
-                RecordError::new(
-                    error_codes::CAPTURE,
-                    "write microphone audio",
-                    "microphone sample count overflowed",
-                )
+            written_samples += super::wav::write_pending_pcm(
+                &mut writer,
+                &drain_buffer,
+                &drain_gaps,
+                sample_capacity.saturating_sub(written_samples),
+            )
+            .map_err(|e| {
+                RecordError::new(error_codes::IO, "write microphone audio", e.to_string())
             })?;
-            written_samples += write_count;
-            let reached_capacity = !drain_buffer.is_empty() || written_samples >= sample_capacity;
+            drain_gaps.clear();
             drain_buffer.clear();
-            Ok(reached_capacity)
+            Ok(written_samples >= sample_capacity)
         };
 
         let started = std::time::Instant::now();
@@ -184,12 +223,12 @@ pub(super) fn run_stream(
                 }
             }
             thread::sleep(Duration::from_millis(40));
-            if let Some(error) = stream_error
+            let device_error = stream_error
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                eprintln!("microphone stream ended: {error}");
+                .take();
+            restart_stream(&mut stream, device_error.is_some());
+            if device_error.is_some() && !source.failed() {
                 microphone_lost = true;
                 break;
             }
@@ -197,7 +236,12 @@ pub(super) fn run_stream(
                 Ok(true) => {
                     // Classic WAV cannot represent another full frame. End the shared capture so
                     // video and audio stay aligned instead of silently truncating or corrupting audio.
-                    stop.store(true, Ordering::Relaxed);
+                    if let Some(gate) = &pause_gate {
+                        gate.closer()
+                            .close_terminal_and_stop_at(stop, std::time::Instant::now());
+                    } else {
+                        stop.store(true, Ordering::Relaxed);
+                    }
                     break;
                 }
                 Ok(false) => {}
@@ -210,7 +254,7 @@ pub(super) fn run_stream(
         drop(stream); // stop capture
 
         if capture_error.is_none() {
-            if microphone_lost {
+            if microphone_lost || source.failed() {
                 if let Err(error) = drain_pending() {
                     capture_error = Some(error);
                 }

@@ -20,6 +20,7 @@ pub(crate) struct WindowClickCapture {
     origin: Arc<OnceLock<Instant>>,
     output: (u32, u32),
     state: Arc<Mutex<WindowClicks>>,
+    gate: Option<crate::PauseGate>,
     worker: Arc<crate::window_click_worker::WindowClickWorker>,
 }
 
@@ -30,6 +31,7 @@ impl WindowClickCapture {
         width: u32,
         height: u32,
         origin: Arc<OnceLock<Instant>>,
+        gate: Option<crate::PauseGate>,
     ) -> Result<Self, &'static str> {
         let (hwnd, pid) =
             crate::window_target::admitted_windows_window_identity(id, admitted_hwnd.0 as usize)
@@ -37,9 +39,10 @@ impl WindowClickCapture {
                     "selected-window click owner does not match the admitted capture identity",
                 )?;
         let state = Arc::new(Mutex::new(WindowClicks::new(width, height)));
-        let worker = crate::window_click_worker::WindowClickWorker::new_deferred(
+        let worker = crate::window_click_worker::WindowClickWorker::new_deferred_with_pause_gate(
             state.clone(),
             origin.clone(),
+            gate.clone(),
             move |point| observed_geometry(hwnd, pid, point),
         )
         .map_err(|_| "selected-window geometry observer could not start")?;
@@ -49,6 +52,7 @@ impl WindowClickCapture {
             origin,
             output: (width, height),
             state,
+            gate,
             worker: Arc::new(worker),
         })
     }
@@ -59,14 +63,14 @@ impl WindowClickCapture {
         window_geometry(self.hwnd, self.pid)
     }
 
-    pub(crate) fn observe_event(&self, event: &rdevin::Event, callback_ms: u64) {
+    pub(crate) fn observe_event(&self, event: &rdevin::Event, callback_ms: u64, at: Instant) {
         let (button, down) = match event.event_type {
             rdevin::EventType::ButtonPress(button) => (crate::input::map_button(button), true),
             rdevin::EventType::ButtonRelease(button) => (crate::input::map_button(button), false),
             _ => return,
         };
         let point = event.native_pointer.as_ref().map(|p| (p.x, p.y, p.age_ms));
-        self.worker.enqueue(callback_ms, point, button, down);
+        self.worker.enqueue_at(callback_ms, point, button, down, at);
     }
 
     /// Bind only encoder-accepted WGC pixels, not source-start or preview success.
@@ -86,7 +90,15 @@ impl WindowClickCapture {
         let Some(origin) = self.origin.get().copied() else {
             return;
         };
-        let t_ms = u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let t_ms = match self.gate.as_ref() {
+            Some(gate) => {
+                let Some(t_ms) = gate.compact(Instant::now()) else {
+                    return;
+                };
+                t_ms
+            }
+            None => u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

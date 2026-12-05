@@ -32,6 +32,7 @@ fn embedded_camera_requires_project_or_exact_registered_source() {
     project.assets.insert(
         "camera".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: external.to_string_lossy().into_owned(),
             hash: "sha256:synthetic".into(),
             probe: None,
@@ -63,4 +64,24 @@ fn imported_camera_link_cannot_escape_project_or_reach_renderer() {
     )
     .is_err());
     assert_eq!(std::fs::read(&external).unwrap(), b"outside camera");
+}
+
+#[test]
+fn polish_and_export_admission_failure_reply_hides_path_and_native_text() {
+    let path = "/private/plan-input-path-marker";
+    let text = "plan-input-native-diagnostic-marker";
+    let failure = || record_recovery::ManifestError::Io {
+        path: PathBuf::from(path),
+        source: std::io::Error::other(text),
+    };
+    for result in [webcam_io(failure()), caption_io(failure())] {
+        let reply = cut_core::VerbResult::err(result);
+        let public = serde_json::to_string(&reply).unwrap();
+        assert!(!public.contains(path), "admission reply exposed the path");
+        assert!(
+            !public.contains(text),
+            "admission reply exposed native text"
+        );
+        assert_eq!(reply.error.unwrap().code, error_codes::INVALID_ARGS);
+    }
 }

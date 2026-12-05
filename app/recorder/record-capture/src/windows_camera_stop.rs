@@ -4,6 +4,7 @@ use super::*;
 
 impl NativeCameraRun {
     pub(in super::super) fn stop(mut self) -> Result<StoppedCameraRun> {
+        let gated_output = self.gated.is_some();
         if let Some(stage) = self.stage.as_mut() {
             stage.retain_unfinalized();
         }
@@ -38,6 +39,9 @@ impl NativeCameraRun {
             None
         };
         self.signals.stop_accepting_samples();
+        // Drain the serialized writer before reading observations or its
+        // terminal outcome. A refused provisional run is discarded on Drop.
+        let (close_error, refused_run) = self.release_native();
         let device_lost = self.signals.device_lost();
         let mut observations = self.signals.take_observations();
         let sample_span_hns = if observations.is_empty() {
@@ -46,12 +50,26 @@ impl NativeCameraRun {
             self.signals.sample_span_hns().ok()
         };
         let stop_signals = self.signals.stop_snapshot();
+        if stop_signals.preview_shutdown_after_record_stop {
+            eprintln!(
+                "capture_id={} diagnostic_kind=preview_shutdown_after_record_stop hresult=0xc00d3e85",
+                self.capture_id
+            );
+        }
         let native_stop_succeeded = stop_result.is_ok()
             && stop_signals.record_stopped == Some(true)
             && !stop_signals.fatal_error;
-        let close_error = self.release_native();
         if let Some(error) = close_error {
             return Err(error);
+        }
+        if refused_run {
+            // The marker is still present. Drop discards the exact private
+            // stage and timing pin without publishing observations.
+            return Ok(StoppedCameraRun {
+                device_lost,
+                observations: Vec::new(),
+                seal: None,
+            });
         }
         if !native_stop_succeeded {
             if device_lost {
@@ -90,7 +108,7 @@ impl NativeCameraRun {
                         "native frame count overflowed",
                     )
                 })?;
-                let (seal, encoded_duration, count_note) =
+                let (seal, encoded_duration, _count_note) =
                     finalize_windows_no_replace(stage, span_hns, frame_count)?;
                 let first = observations[0].started_at;
                 let end = first.checked_add(encoded_duration).ok_or_else(|| {
@@ -111,9 +129,6 @@ impl NativeCameraRun {
                 // Preserve the admitted first-frame CaptureClock anchor and
                 // native starts; project the verified encoded end exactly.
                 last.ended_at = end;
-                if let Some(note) = count_note {
-                    eprintln!("{note}");
-                }
                 Some(seal)
             }
             (false, None, _) => {
@@ -121,6 +136,10 @@ impl NativeCameraRun {
                     "finalize Windows camera recording",
                     "accepted camera frames have no exact native 100-nanosecond span",
                 ));
+            }
+            (true, _, Some(mut stage)) if gated_output => {
+                stage.discard_verified_no_media()?;
+                None
             }
             (_, _, _) => None,
         };
@@ -131,7 +150,10 @@ impl NativeCameraRun {
         })
     }
 
-    fn release_native(&mut self) -> Option<record_core::RecordError> {
+    fn release_native(&mut self) -> (Option<record_core::RecordError>, bool) {
+        let gated = self.gated.as_ref().map(|gated| gated.record.finalize());
+        let refused_run = matches!(gated, Some(Ok(false)));
+        let gated_error = gated.and_then(|outcome| outcome.err());
         let close_error = self.output.take().and_then(|output| unsafe {
             output
                 .Close()
@@ -146,7 +168,9 @@ impl NativeCameraRun {
         drop(self.engine.take());
         drop(self.events.take());
         drop(self.samples.take());
+        drop(self.record_samples.take());
+        drop(self.gated.take());
         drop(self.writer_stream.take());
-        close_error
+        (gated_error.or(close_error), refused_run)
     }
 }

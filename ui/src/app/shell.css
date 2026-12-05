@@ -111,11 +111,8 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
    above the active tab body. Taller cap (60%) than the single-Inspector 48% since
    the Color/Audio surfaces need more room. */
 .app__inspector {
-  /* Pinned beside the editor the rail holds Tools above and Review below. Review gets the larger share
-     and a floor, so its body stays usable at 1280 x 800 and 1100 x 680 (it was about 130 px high there). */
-  flex: 0 0 38%;
-  max-height: 38%;
-  min-height: 10rem;
+  /* The remembered divider gives Tools its share; Review takes the rest. */
+  flex: 0 0 62%;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -128,6 +125,22 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   max-height: none;
   border-bottom: none;
 }
+.app__rail--review-collapsed .app__inspector { flex: 1 1 auto; }
+.app__narrow-chat { position: fixed; right: var(--space-3); bottom: calc(40px + var(--space-3)); z-index: var(--z-dropdown); }
+/* A snapped window can be narrower than the editor's working width. Keep this drawer independent
+   of the horizontally scrolling editor, including after scrolling to the far right. */
+.app__rail--narrow:not(.app__rail--collapsed) {
+  position: fixed;
+  top: 54px;
+  right: 0;
+  bottom: 40px;
+  width: min(480px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px);
+  z-index: var(--z-dropdown);
+  border-left: 1px solid var(--hairline);
+  box-shadow: var(--shadow-rail);
+}
+.app__rail--narrow .app__rail-controls > [data-cut-rail-pin] { display: none; }
 
 /* Right-sidebar tab strip (Properties · Color · Audio). Mirrors the left
    sidebar's lp__tabs so both rails read as the same kind of tabbed panel. */
@@ -156,6 +169,13 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
   align-items: center;
   gap: var(--space-0_5);
   padding: 0 var(--space-2) 0 0;
+}
+.app__rail-mode {
+  flex: none;
+  padding: var(--space-0_5) var(--space-3);
+  color: var(--ink-3);
+  background: var(--surface);
+  font: var(--type-caption);
 }
 /* the active tab's body fills the rest + scrolls; the embedded grade/mixer bodies
    already scroll internally (cd-embed), so this just bounds them. */
@@ -239,7 +259,7 @@ body:has(.ds-scrim--drawer.ds-scrim--passive) .app__middle > .ds-resizer--x { di
 .app__transcript > .panel,
 .app__preview > .panel,
 .app__timeline > .panel,
-.app__rail > .panel { flex: 1 1 auto; min-width: 0; min-height: 14rem; }
+.app__rail > .panel { flex: 1 1 auto; min-width: 0; min-height: 0; }
 
 /* ----- responsive: 1100–1279px --------------------------------------------
    The native window supports 1100px. In that band the shell fits the viewport:

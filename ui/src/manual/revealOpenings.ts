@@ -10,7 +10,7 @@
 /** One thing the bridge opened: a menu or list (named by its opener's selector) or the app's one drawer. */
 export type RevealOpening =
   | { kind: 'menu'; selector: string }
-  | { kind: 'drawer'; id: string }
+  | { kind: 'drawer'; id: string; displaced?: string }
 
 /** What is open on the page right now, as far as the Manual cares. */
 export interface OpenWorld {
@@ -86,7 +86,7 @@ export function openedByReveal(
     if (!before.expandedOpeners.has(selector) && after.expandedOpeners.has(selector)) opened.push({ kind: 'menu', selector })
   }
   if (candidates.drawer && before.drawer !== candidates.drawer && after.drawer === candidates.drawer) {
-    opened.push({ kind: 'drawer', id: candidates.drawer })
+    opened.push({ kind: 'drawer', id: candidates.drawer, ...(before.drawer ? { displaced: before.drawer } : {}) })
   }
   return opened
 }
@@ -96,4 +96,36 @@ export function mergeOpenings(keep: readonly RevealOpening[], opened: readonly R
   const merged = [...keep]
   for (const opening of opened) if (!merged.some((known) => sameOpening(known, opening))) merged.push(opening)
   return merged
+}
+
+const DRAWER_ROOT = '[data-cut-app-root]'
+
+export function isExpanded(element: Element | null): boolean {
+  return element?.getAttribute('aria-expanded') === 'true'
+}
+
+export function readOpenWorld(selectors: readonly string[]): OpenWorld {
+  const expandedOpeners = new Set(selectors.filter((selector) => isExpanded(document.querySelector(selector))))
+  return { expandedOpeners, drawer: document.querySelector(DRAWER_ROOT)?.getAttribute('data-cut-drawer') ?? null }
+}
+
+/** A close ends ownership even if the person reopens the same control before the next reveal. */
+export function watchOpenings(record: { current: readonly RevealOpening[] }): () => void {
+  const observer = new MutationObserver((changes) => {
+    if (!record.current.length) return
+    const root = document.querySelector(DRAWER_ROOT)
+    record.current = record.current.filter((opening) => {
+      const element = opening.kind === 'menu' ? document.querySelector(opening.selector) : root
+      const attribute = opening.kind === 'menu' ? 'aria-expanded' : 'data-cut-drawer'
+      const value = opening.kind === 'menu' ? 'true' : opening.id
+      return element?.getAttribute(attribute) === value && !changes.some((change) =>
+        change.target === element && change.attributeName === attribute && change.oldValue === value,
+      )
+    })
+  })
+  observer.observe(document.documentElement, {
+    subtree: true, childList: true, attributes: true,
+    attributeFilter: ['aria-expanded', 'data-cut-drawer'], attributeOldValue: true,
+  })
+  return () => observer.disconnect()
 }

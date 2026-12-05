@@ -6,15 +6,21 @@
 
 mod atomic;
 pub mod camera;
+mod camera_runs;
+pub mod camera_timing;
 mod containment;
 mod contract;
+mod empty_stop;
 mod frame_grid;
+mod gst_leftovers;
 mod integrity;
 mod journal;
 #[cfg(target_os = "macos")]
 mod macos_owner;
 mod manifest;
+mod manifest_append;
 mod media;
+mod pause;
 mod recovery;
 mod run_stitch;
 mod segment;
@@ -22,7 +28,10 @@ mod session_contract;
 mod session_journal;
 mod session_journal_io;
 mod session_validation;
+mod settings_cut;
 mod single_name;
+mod sound_cut;
+mod source_origin;
 mod staging;
 mod status;
 mod stitch;
@@ -35,9 +44,15 @@ mod cadence_stitch_tests;
 #[cfg(test)]
 mod camera_tests;
 #[cfg(test)]
+mod camera_timing_tests;
+#[cfg(test)]
+mod empty_stop_tests;
+#[cfg(test)]
 mod manifest_tests;
 #[cfg(test)]
 mod media_input_tests;
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod publication_tests;
 /// Tests write this engine's origin records (`cut_media::cache_trust`) when
@@ -281,6 +296,8 @@ mod test_home {
 #[cfg(test)]
 mod receipt_tests;
 #[cfg(test)]
+mod recovery_pause_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod session_input_sidecar_tests;
@@ -288,6 +305,10 @@ mod session_input_sidecar_tests;
 mod session_journal_io_tests;
 #[cfg(test)]
 mod session_journal_tests;
+#[cfg(test)]
+mod sound_cut_tests;
+#[cfg(test)]
+mod stitch_pause_tests;
 #[cfg(all(test, unix))]
 mod stitch_sparse_tests;
 #[cfg(test)]
@@ -299,6 +320,10 @@ pub use atomic::{publish_new_synced, replace_file_synced, replace_synced};
 pub use camera::{
     list_unsealed_camera_files, CameraRecoveryCache, CameraRecoveryCacheEntry, UnsealedCameraFile,
     UnsealedCameraKind, CAMERA_RECOVERY_CACHE_FILE, CAMERA_RECOVERY_CACHE_SCHEMA,
+};
+pub use camera_runs::{
+    camera_run_index, camera_run_leaf, MAX_CAMERA_RUNS, MAX_CAMERA_RUN_BYTES,
+    MAX_CAMERA_TOTAL_BYTES,
 };
 pub use containment::CaptureRoot;
 pub use contract::{
@@ -313,6 +338,7 @@ pub use manifest::{
     is_plain_dir, is_plain_regular_file, read_manifest, ManifestOwner, MANIFEST_FILE,
 };
 pub use media::{probe_own_output as probe_media_without_decode, verify_media};
+pub use pause::{EmptyOpenPart, PauseSpan, PauseSpans, MAX_PAUSE_SPANS};
 pub use recovery::{owner_state, recover_interrupted, OwnerState, RecoveryResult};
 pub use run_stitch::{plan_run_aware_stitch, RunAwareStitchPlan, RunAwareStitchSpan};
 pub use session_contract::{
@@ -326,7 +352,19 @@ pub use session_journal::RecordingSessionJournal;
 pub use session_journal_io::{
     RecordingSessionJournalFile, MAX_SESSION_JOURNAL_BYTES, RECORDING_SESSION_JOURNAL_FILE,
 };
+pub use settings_cut::{
+    RecordedCameraLayout, RecordedCameraPresentation, RecordedCameraShape, RecordedScreenChoice,
+    ScreenEndCause, SettingsCut,
+};
 pub use single_name::has_single_name;
+pub use sound_cut::{
+    cut_wav_file, cut_wav_stream, IndexedWav, WavCutSummary, WAV_CLOCK_CHUNK, WAV_GAP_CHUNK,
+    WAV_GAP_ENTRY_BYTES, WAV_GAP_INDEX_BYTES,
+};
+pub use source_origin::{
+    paused_source_binding, paused_source_origin_recorded, publish_verified_source,
+    source_origin_matches, source_origin_stat_matches,
+};
 pub use staging::{
     create_staging_file, windows_wgc_path_budget, PrivateStaging, WindowsWgcPathBudget,
 };

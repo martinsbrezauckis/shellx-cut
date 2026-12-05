@@ -19,8 +19,21 @@ export { placeMeasuredChip } from './highlightPlacement'
 
 /** The default name of the chip's close button (`closeLabel` replaces it). */
 export const DEFAULT_HIGHLIGHT_CLOSE_LABEL = 'Close highlight'
+const RING_CLASS = 'ds-hl__ring'
+/** Use this selector when confirming the shared ring has reached its target. */
+export const HIGHLIGHT_RING_SELECTOR = `.${RING_CLASS}`
 
 interface Box { top: number; left: number; width: number; height: number }
+
+/** Viewport rectangles are already zoomed; fixed CSS offsets are not. */
+function layerScale(): number {
+  let scale = 1
+  for (let node: Element | null = document.querySelector('[data-ds-layer-root]') ?? document.body; node; node = node.parentElement) {
+    const zoom = Number.parseFloat(getComputedStyle(node).zoom)
+    if (Number.isFinite(zoom) && zoom > 0) scale *= zoom
+  }
+  return scale
+}
 
 /** The ring sits GROW px outside the control; MARGIN keeps its line and halo on the window. Sizes of the geometry,
  * not of the look (the look is in overlays.css). */
@@ -87,6 +100,7 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
   const chipRef = useRef<HTMLDivElement>(null)
   const [announce, setAnnounce] = useState('')
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  const [coordinateScale, setCoordinateScale] = useState(1)
 
   // Follow the target.
   useEffect(() => {
@@ -96,6 +110,7 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
       const rect = target.getBoundingClientRect()
       const width = window.innerWidth
       const height = window.innerHeight
+      setCoordinateScale(layerScale())
       setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }))
       const next: Box | null = insideWindow(rect, width, height) ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height } : null
       setBox((previous) => (previous === next || (previous && next && previous.top === next.top && previous.left === next.left && previous.width === next.width && previous.height === next.height) ? previous : next))
@@ -140,6 +155,7 @@ export function Highlight({ target, label, description, alwaysChip, notFound, on
         announce={announce}
         missing={missing}
         ring={ring}
+        coordinateScale={coordinateScale}
         chipAt={place}
         chipRef={chipRef}
         measuring={Boolean(box && !place)}
@@ -162,6 +178,8 @@ export interface HighlightViewProps extends Omit<HTMLAttributes<HTMLDivElement>,
   announce?: string
   missing: boolean
   ring: Box | null
+  /** Cumulative CSS zoom of the portal, for viewport-to-fixed coordinates. */
+  coordinateScale?: number
   chipAt: { top: number; left: number } | null
   chipRef?: Ref<HTMLDivElement>
   measuring?: boolean
@@ -177,7 +195,8 @@ export interface HighlightViewProps extends Omit<HTMLAttributes<HTMLDivElement>,
 }
 
 /** What Highlight draws, given the boxes: the ring, the chip, the live region. The component sheet draws it in a box. */
-export function HighlightView({ theme, media, announce, missing, ring, chipAt, chipRef, measuring, label, description, notFound, showChip, onClose, closeLabel, closeProps, inline, className, ref, ...rest }: HighlightViewProps) {
+export function HighlightView({ theme, media, announce, missing, ring, coordinateScale = 1, chipAt, chipRef, measuring, label, description, notFound, showChip, onClose, closeLabel, closeProps, inline, className, ref, ...rest }: HighlightViewProps) {
+  const ringStyle = ring ? { ...ring, left: ring.left / coordinateScale, top: ring.top / coordinateScale, width: ring.width / coordinateScale, height: ring.height / coordinateScale } : undefined
   return (
     <div
       {...rest}
@@ -186,9 +205,9 @@ export function HighlightView({ theme, media, announce, missing, ring, chipAt, c
       className={cx(!inline && layerClassName('popover'), 'ds-hl', inline && 'ds-hl--inline', missing && 'ds-hl--missing', media && 'ds-on-media', className)}
     >
       <div role="status" className="ds-sr-only">{announce}</div>
-      {!missing && ring ? <div className="ds-hl__ring" style={ring} aria-hidden="true" /> : null}
+      {!missing && ring ? <div className={RING_CLASS} style={ringStyle} aria-hidden="true" /> : null}
       {showChip ? (
-        <div ref={chipRef} className="ds-hl__chip" data-ds-hl-chip="" style={missing ? undefined : chipAt ? { top: chipAt.top, left: chipAt.left } : measuring ? { top: 8, left: 8, visibility: 'hidden' } : undefined}>
+        <div ref={chipRef} className="ds-hl__chip" data-ds-hl-chip="" style={missing ? undefined : chipAt ? { top: chipAt.top / coordinateScale, left: chipAt.left / coordinateScale } : measuring ? { top: 8, left: 8, visibility: 'hidden' } : undefined}>
           <div className="ds-hl__copy">
             <div className="ds-hl__label">{label}</div>
             {missing ? (notFound ? <div className="ds-hl__description">{notFound}</div> : null) : description ? <div className="ds-hl__description">{description}</div> : null}

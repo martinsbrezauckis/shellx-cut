@@ -3,6 +3,7 @@ use super::*;
 
 fn asset() -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: "/outside/source.mov".into(),
         hash: "sha256:fixture".into(),
         probe: None,

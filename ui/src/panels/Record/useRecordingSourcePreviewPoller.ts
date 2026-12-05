@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { callVerb } from '../../lib/client'
 import type { ScreenRecordSourcePreviewFrame, ScreenRecordSourcePreviewStatus } from '../../lib/clientResults'
+import type { LinuxPortalFrame } from './LinuxRegionPickerModel'
+import { admittedPortalRegionFrame } from './recordingPortalRegionFrame'
 import {
   recordingSourcePreviewControlArgs,
   recordingSourcePreviewFailedStartStatus,
@@ -26,6 +28,7 @@ interface SourcePreviewPollSession {
 interface PreviewPollerSupport {
   refs: SourcePreviewOwnershipRefs
   setFrame: Dispatch<SetStateAction<ScreenRecordSourcePreviewFrame | null>>
+  setPortalFrame: Dispatch<SetStateAction<LinuxPortalFrame | null>>
   setStatus: Dispatch<SetStateAction<ScreenRecordSourcePreviewStatus>>
   setStatusError: Dispatch<SetStateAction<string | null>>
   forgetReleasedSource: (status: ScreenRecordSourcePreviewStatus) => void
@@ -36,6 +39,7 @@ export function useRecordingSourcePreviewPoller({
   refs,
   forgetReleasedSource,
   setFrame,
+  setPortalFrame,
   setStatus,
   setStatusError,
 }: PreviewPollerSupport) {
@@ -104,6 +108,7 @@ export function useRecordingSourcePreviewPoller({
       refs.activeLeaseNonce.current = null
       refs.startingSourceKey.current = null
       setFrame(null)
+      setPortalFrame(null)
       setStatus({ state: 'unavailable', recursion: 'none', has_frame: false, generation: null })
       setStatusError('Native source preview lease changed outside this panel. Start the preview again.')
       invalidatePoll()
@@ -118,6 +123,7 @@ export function useRecordingSourcePreviewPoller({
       refs.activeLeaseNonce.current = null
       refs.startingSourceKey.current = null
       setFrame(null)
+      setPortalFrame(null)
       setStatus(recordingSourcePreviewFailedStartStatus(terminalStatus))
       setStatusError(null)
       invalidatePoll()
@@ -132,6 +138,7 @@ export function useRecordingSourcePreviewPoller({
         if (!response.ok || !response.result) {
           readFailures += 1
           setFrame(null)
+          setPortalFrame(null)
           setStatusError(sourcePreviewError(response.error, 'Native source-preview status could not be read'))
           if (readFailures >= MAX_SOURCE_PREVIEW_READ_FAILURES) abandonUnreadablePreview()
           return
@@ -153,6 +160,8 @@ export function useRecordingSourcePreviewPoller({
         setStatus(snapshot.status)
         forgetReleasedSource(snapshot.status)
         setFrame(snapshot.frame)
+        setPortalFrame(pollSession.sourceKey === 'portal-region'
+          ? admittedPortalRegionFrame(snapshot, pollSession.expectedGeneration, pollSession.expectedLeaseNonce) : null)
         setStatusError(null)
         if (!isSourcePreviewPolling(snapshot.status)) {
           invalidatePoll()
@@ -162,6 +171,7 @@ export function useRecordingSourcePreviewPoller({
         if (current()) {
           readFailures += 1
           setFrame(null)
+          setPortalFrame(null)
           setStatusError(sourcePreviewError(error, 'Native source-preview status could not be read'))
           if (readFailures >= MAX_SOURCE_PREVIEW_READ_FAILURES) abandonUnreadablePreview()
         }
@@ -172,7 +182,7 @@ export function useRecordingSourcePreviewPoller({
     void poll()
     timer = window.setInterval(() => { void poll() }, SOURCE_PREVIEW_POLL_MS)
     return stopPolling
-  }, [forgetReleasedSource, invalidatePoll, pollSession, refs, setFrame, setStatus, setStatusError])
+  }, [forgetReleasedSource, invalidatePoll, pollSession, refs, setFrame, setPortalFrame, setStatus, setStatusError])
 
   return { cancelPolling, invalidatePoll, startPolling }
 }

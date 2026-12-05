@@ -22,6 +22,7 @@ import {
 } from './uiControlState'
 import { THEME_CHANGE_EVENT } from '../lib/themePref'
 import { notifyUiStateCommitted } from './uiCommandCommit'
+import { EMPTY_UI_HIGHLIGHT_TARGETS } from './uiHighlightTargets'
 
 interface UiStatePublisherArgs {
   layout: LayoutState
@@ -50,6 +51,7 @@ const EMPTY_DOM: UiDomState = {
   previewMediaProblem: null,
   quitQuestion: null,
   previewView: null,
+  highlightTargets: EMPTY_UI_HIGHLIGHT_TARGETS,
 }
 
 /** Publish a path-safe, revisioned state snapshot after each React commit.
@@ -60,7 +62,7 @@ export const UI_DOM_MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
   childList: true,
   characterData: true,
   attributes: true,
-  attributeFilter: ['aria-selected', 'data-cut-app-version', 'data-cut-ui-source-content-manifest-sha256', 'data-cut-preview-media-assets', 'data-cut-preview-mode', 'data-cut-preview-showing', 'data-cut-preview-hidden', 'data-cut-preview-media', 'data-cut-composed-frame-state', 'data-cut-composed-frame-at', 'data-cut-composed-frame-error', 'data-cut-composed-frame-latency', 'data-cut-quit-question-running'],
+  attributeFilter: ['aria-selected', 'aria-label', 'aria-disabled', 'aria-hidden', 'class', 'style', 'disabled', 'hidden', 'inert', 'id', 'role', 'type', 'contenteditable', 'data-cut-action', 'data-cut-app-version', 'data-cut-ui-source-content-manifest-sha256', 'data-cut-preview-media-assets', 'data-cut-preview-mode', 'data-cut-preview-showing', 'data-cut-preview-hidden', 'data-cut-preview-media', 'data-cut-composed-frame-state', 'data-cut-composed-frame-at', 'data-cut-composed-frame-error', 'data-cut-composed-frame-latency', 'data-cut-quit-question-running', 'data-cut-rec-region-available', 'data-cut-rec-region-recording', 'data-cut-rec-region-state', 'data-cut-rec-region-label', 'data-cut-rec-region-width', 'data-cut-rec-region-height'],
 }
 
 export function useUiStatePublisher(args: UiStatePublisherArgs) {
@@ -126,9 +128,11 @@ export function useUiStatePublisher(args: UiStatePublisherArgs) {
     const observer = new MutationObserver(schedule)
     observer.observe(document.body, UI_DOM_MUTATION_OBSERVER_OPTIONS)
     document.addEventListener(THEME_CHANGE_EVENT, schedule)
+    document.addEventListener('scroll', schedule, true)
+    window.addEventListener('resize', schedule)
     const refreshKeymap = () => setKeymapRevision((value) => value + 1)
     document.addEventListener('cut:keymap-changed', refreshKeymap)
-    return () => { observer.disconnect(); document.removeEventListener(THEME_CHANGE_EVENT, schedule); document.removeEventListener('cut:keymap-changed', refreshKeymap) }
+    return () => { observer.disconnect(); document.removeEventListener(THEME_CHANGE_EVENT, schedule); document.removeEventListener('scroll', schedule, true); window.removeEventListener('resize', schedule); document.removeEventListener('cut:keymap-changed', refreshKeymap) }
   }, [])
 
   useLayoutEffect(() => {

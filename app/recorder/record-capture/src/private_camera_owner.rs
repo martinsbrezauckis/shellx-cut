@@ -15,12 +15,35 @@ pub enum PrivateCameraUse {
     Unavailable,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraFailure {
+    Stream { hresult: Option<u32> },
+    NoPicture,
+}
+
 pub struct PrivateCameraOwner {
     capture_id: String,
     runtime: CameraRuntime,
 }
 
 impl PrivateCameraOwner {
+    /// Install the take's shared gate before opening the camera device.
+    pub fn set_pause_gate(&mut self, gate: crate::PauseGate) -> Result<()> {
+        self.runtime.set_pause_gate(gate)
+    }
+
+    /// Called only on the camera owner thread; the sidecar forwards this actual
+    /// reply through its PauseHandle after the native pre-encoder seal.
+    pub fn request_pause_boundary(
+        &mut self,
+        boundary: &crate::StreamBoundary,
+        at: std::time::Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        self.runtime
+            .request_pause_boundary(&self.capture_id, boundary, at)
+    }
+
     /// Reserve under an already-created capture directory. No enumeration,
     /// permission prompt, or device open occurs during construction.
     pub fn reserve(capture_directory: &Path, capture_id: &str) -> Result<Self> {
@@ -33,6 +56,22 @@ impl PrivateCameraOwner {
 
     pub fn readiness(&self, opaque_device_id: &str) -> CameraReadiness {
         self.runtime.readiness(&self.request(opaque_device_id))
+    }
+
+    /// Validate the current camera owner before accepting an explicit End
+    /// command. The device remains live and sealed until the other selected
+    /// streams establish the next cut.
+    pub fn prepare_end_at_cut(&self) -> Result<()> {
+        self.runtime.prepare_end_at_cut(&self.capture_id)
+    }
+
+    #[cfg(windows)]
+    pub fn capture_failure(&mut self, now: std::time::Instant) -> Option<CameraFailure> {
+        self.runtime.capture_failure(now)
+    }
+
+    pub fn active_device_id(&self) -> Result<&str> {
+        self.runtime.active_device_id(&self.capture_id)
     }
 
     /// The sole permission-capable gateway. The screen clock and Stop signal
@@ -52,6 +91,25 @@ impl PrivateCameraOwner {
         }
     }
 
+    /// Explicitly replace the selected camera at a closed Pause cut. The
+    /// runtime retains the old sealed runs for the same screen-owned Stop.
+    pub fn switch_camera_at_cut(
+        &mut self,
+        opaque_device_id: &str,
+        screen_clock: &CaptureClock,
+        screen_stop: &AtomicBool,
+    ) -> Result<PrivateCameraUse> {
+        let intent = CameraUseIntent::from_explicit_user_action(self.request(opaque_device_id))?;
+        match self
+            .runtime
+            .switch_camera_at_cut(intent, screen_clock, screen_stop)?
+        {
+            CameraUseOutcome::Started => Ok(PrivateCameraUse::Started),
+            CameraUseOutcome::Unavailable { .. } => Ok(PrivateCameraUse::Unavailable),
+            CameraUseOutcome::Refused(readiness) => Ok(PrivateCameraUse::Refused(readiness)),
+        }
+    }
+
     pub fn stop(&mut self, terminal: CameraTerminalState) -> Result<Option<CameraArtifact>> {
         match self
             .runtime
@@ -60,6 +118,13 @@ impl PrivateCameraOwner {
             CameraStopResult::NoMedia => Ok(None),
             CameraStopResult::Sealed(evidence) => Ok(Some(evidence.artifact().clone())),
         }
+    }
+
+    /// Hand off every closed camera run once, including a Stop while paused.
+    /// The caller joins several runs before publishing the one take artifact.
+    pub fn stop_runs(&mut self, terminal: CameraTerminalState) -> Result<Vec<CameraArtifact>> {
+        self.runtime
+            .stop_for_screen_owner_runs(&self.capture_id, terminal)
     }
 
     fn request(&self, opaque_device_id: &str) -> CameraRequest {

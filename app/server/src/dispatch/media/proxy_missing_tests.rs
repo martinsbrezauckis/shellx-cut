@@ -54,6 +54,7 @@ async fn a_removed_tool_fails_the_proxy_job_and_refreshes_setup() {
         .record_import(
             Some("a1".into()),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.to_string_lossy().into_owned(),
                 hash: hash.clone(),
                 probe: Some(serde_json::json!({"kind":"video","duration_ms":1000})),

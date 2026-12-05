@@ -6,11 +6,12 @@ export interface TranscriptChapter {
   title?: string
 }
 
-export type ChapterAssetAvailability = 'checking' | 'available' | 'offline' | 'unknown'
+export type ChapterAssetAvailability = 'checking' | 'available' | 'offline' | 'changed' | 'unknown'
 
 export type ChapterNavigationDisposition =
   | { kind: 'checking'; message: string }
   | { kind: 'offline'; message: string }
+  | { kind: 'changed'; message: string }
   | { kind: 'unavailable'; message: string }
   | { kind: 'edited-out'; message: string }
   | { kind: 'direct'; occurrence: SourceTimelineOccurrence }
@@ -36,6 +37,9 @@ export function chapterNavigationDisposition(
   }
   if (availability === 'offline') {
     return { kind: 'offline', message: 'Source media is offline; seek is unavailable.' }
+  }
+  if (availability === 'changed') {
+    return { kind: 'changed', message: 'Source changed on disk; relink it or use the new file before seeking.' }
   }
   if (availability === 'unknown') {
     return { kind: 'unavailable', message: 'Source availability could not be verified; seek is disabled.' }

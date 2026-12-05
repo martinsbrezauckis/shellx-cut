@@ -53,6 +53,7 @@ export type ProjectHealthCall = (
 function addCounts(left: ProjectHealthPageCounts, right: ProjectHealthPageCounts): ProjectHealthPageCounts {
   return {
     offline: left.offline + right.offline,
+    changed_count: (left.changed_count ?? 0) + (right.changed_count ?? 0),
     proxy_available: left.proxy_available + right.proxy_available,
     proxy_missing: left.proxy_missing + right.proxy_missing,
     proxy_not_recorded: left.proxy_not_recorded + right.proxy_not_recorded,
@@ -181,7 +182,9 @@ function mediaRow(projectHealth: AggregatedProjectHealth | null, hasProject: boo
   const { media } = projectHealth
   if (media.status === 'unavailable') return attention('media', 'Media, proxy & filmstrip', 'The project changed during the check. Reopen it, then check again.', undefined, 'assets')
   if (!projectHealth.complete) return checking('media', 'Media, proxy & filmstrip', `Checking ${media.checked_count} of ${media.asset_count} media files…`, 'assets')
+  if (media.page.offline > 0 && (media.page.changed_count ?? 0) > 0) return recoverable('media', 'Media, proxy & filmstrip', `${media.page.offline} media file${plural(media.page.offline)} unavailable; ${media.page.changed_count} changed on disk.`, 'Open Assets to relink missing files or use the new file.', 'assets')
   if (media.page.offline > 0) return recoverable('media', 'Media, proxy & filmstrip', `${media.page.offline} media file${plural(media.page.offline)} cannot be found.`, 'Open Assets to find the original again.', 'assets')
+  if ((media.page.changed_count ?? 0) > 0) return recoverable('media', 'Media, proxy & filmstrip', `${media.page.changed_count} media file${plural(media.page.changed_count ?? 0)} changed on disk.`, 'Open Assets to relink or use the new file.', 'assets')
   const missing = media.page.proxy_missing + media.page.filmstrip_missing
   if (missing > 0) return recoverable('media', 'Media, proxy & filmstrip', `${missing} preview file${plural(missing)} (proxy or filmstrip) ${missing === 1 ? 'is' : 'are'} missing.`, 'Open Assets to make them again. Nothing is changed from here.', 'assets')
   const unreported = media.page.proxy_not_recorded + media.page.filmstrip_not_recorded
@@ -224,6 +227,8 @@ function captureRow(input: {
   recoveryFailed: boolean
 }): HealthRow {
   if (!input.hasProject) return unsupported('capture', 'Capture', 'Open a project to check its recordings.', undefined, 'recording')
+  const refusal = input.recovery?.captures.find((capture) => capture.recoverable === false && capture.message)?.message
+  if (refusal) return attention('capture', 'Capture', refusal)
   if (input.doctorFailed || input.recoveryFailed) {
     return attention('capture', 'Capture', 'The recording check did not finish. Check again.', undefined, 'recording')
   }
@@ -254,13 +259,13 @@ function captureRow(input: {
   const damaged = input.recovery.captures.filter((capture) => damagedStates.includes(capture.state as typeof damagedStates[number]))
   if (damaged.length > 0) {
     const found = damagedStates.filter((state) => damaged.some((capture) => capture.state === state))
-    return attentionRow(
-      'capture',
-      'Capture',
-      `${damaged.length} recording${plural(damaged.length)} could not be fully recovered.`,
-      `For ${damaged.length === 1 ? 'this recording' : 'these recordings'}, ${found.map((state) => damagedWords[state]).join('; ')}. What could be read can still be added to the timeline.`,
-      'recover-recordings',
-    )
+    const canRecover = damaged.some((capture) => capture.recoverable !== false)
+    const detail = `For ${damaged.length === 1 ? 'this recording' : 'these recordings'}, ${found.map((state) => damagedWords[state]).join('; ')}.`
+    const next = !canRecover ? ' The recording files are kept.'
+      : damaged.every((capture) => capture.recoverable !== false)
+        ? ' What could be read can still be added to the timeline.'
+        : ' The recoverable recordings can be added to the timeline.'
+    return attention('capture', 'Capture', `${damaged.length} recording${plural(damaged.length)} could not be fully recovered.`, detail + next, canRecover ? 'recover-recordings' : null)
   }
   // An unfinished capture (owner_ambiguous: no sealed result yet) or an
   // interrupted or recovered one; captures with nothing saved are left out.
@@ -270,7 +275,7 @@ function captureRow(input: {
     && capture.recoverable !== false
     && !(capture.recoverable === undefined && capture.state === 'owner_ambiguous' && capture.checkpoints === 0))
   if (waiting.length > 0) {
-    return recoverableRow(
+    return recoverable(
       'capture',
       'Capture',
       `${waiting.length} recording${plural(waiting.length)} ${waiting.length === 1 ? 'was' : 'were'} interrupted.`,
@@ -337,10 +342,8 @@ export function healthRecoveryRows(input: {
 function plural(count: number): string { return count === 1 ? '' : 's' }
 function healthy(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'healthy', summary, action } }
 function checking(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'checking', summary, action } }
-function attention(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return attentionRow(id, label, summary, detail, action, engineText) }
-function attentionRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'attention', summary, detail, action, ...(engineText ? { engineText } : {}) } }
-function recoverable(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return recoverableRow(id, label, summary, detail, action, engineText) }
-function recoverableRow(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'recoverable', summary, detail, action, ...(engineText ? { engineText } : {}) } }
+function attention(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'attention', summary, detail, action, ...(engineText ? { engineText } : {}) } }
+function recoverable(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null, engineText?: string): HealthRow { return { id, label, state: 'recoverable', summary, detail, action, ...(engineText ? { engineText } : {}) } }
 function activeRecovery(id: HealthRow['id'], label: string, summary: string, action: HealthAction = null): HealthRow { return { id, label, state: 'active-recovery', summary, action } }
 function unrecoverable(id: HealthRow['id'], label: string, summary: string, detail?: string): HealthRow { return { id, label, state: 'unrecoverable', summary, detail, action: null } }
 function unsupported(id: HealthRow['id'], label: string, summary: string, detail?: string, action: HealthAction = null): HealthRow { return { id, label, state: 'unsupported', summary, detail, action } }

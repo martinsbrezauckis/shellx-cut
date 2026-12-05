@@ -32,6 +32,10 @@ pub fn recover_interrupted(
     if manifest.receipt.is_some() || owner != OwnerState::Dead {
         return Ok(None);
     }
+    // The owner is dead, so nothing is still writing a staging folder: clear
+    // the Linux capture's leftovers (an unplayable fragment) and keep a closed
+    // one as a file beside the take.
+    let _ = crate::gst_leftovers::sweep(root, ffmpeg, ffprobe);
     let (usable, issue) = verified_prefix(root, &manifest.checkpoints, ffmpeg, ffprobe)?;
     // Persist proved-corrupt evidence before any torn-journal repair.  A crash
     // between these two independent publications must retry as
@@ -116,15 +120,16 @@ fn receipt_note(issue: Option<PrefixIssue>, recovered: bool) -> String {
 }
 
 fn lost_tail(manifest: &CaptureManifest, used: usize) -> (Option<u64>, u64, Option<u64>) {
+    let pauses = manifest.pause_spans();
     let end = manifest
         .checkpoints
         .last()
-        .map(|checkpoint| checkpoint.facts.end_ms)
+        .map(|checkpoint| pauses.compact(checkpoint.facts.end_ms))
         .unwrap_or(0);
     let kept = used
         .checked_sub(1)
         .and_then(|index| manifest.checkpoints.get(index))
-        .map(|checkpoint| checkpoint.facts.end_ms)
+        .map(|checkpoint| pauses.compact(checkpoint.facts.end_ms))
         .unwrap_or(0);
     let known = end.saturating_sub(kept);
     if !manifest.openings.is_empty() || used == manifest.checkpoints.len() {

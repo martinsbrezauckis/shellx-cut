@@ -74,9 +74,19 @@ impl WgcControlFactory<WcMonitor> for WindowsPausePilotWgcFactory {
             },
             Some(range),
         )?;
+        let source_closed = Arc::new(AtomicBool::new(false));
+        let resume_activation_pending = Arc::new(AtomicBool::new(false));
         let flags = EncFlags {
+            pause_gate: None,
+            terminal_gate: None,
+            source_closed: source_closed.clone(),
+            source_epoch: None,
+            resume_activation_pending: resume_activation_pending.clone(),
             timed_clock: None,
             window_clicks: None,
+            window_capture: false,
+            fit_to_recording: false,
+            picture_suspended: Arc::new(AtomicBool::new(false)),
             w: width,
             h: height,
             fps: self.fps,
@@ -106,6 +116,13 @@ impl WgcControlFactory<WcMonitor> for WindowsPausePilotWgcFactory {
         .map_err(|error| cap_err("start pause pilot", error))?;
         Ok(WgcStartedControl::new(
             LiveWgcControl {
+                capture_halted: control.halt_handle(),
+                source_closed,
+                resume_activation_pending,
+                picture_suspended: Arc::new(AtomicBool::new(false)),
+                take_writer: None,
+                take_empty_writer: None,
+                insert_writer: None,
                 rotate: None,
                 close: Some(Box::new(move |_| {
                     control
@@ -113,6 +130,7 @@ impl WgcControlFactory<WcMonitor> for WindowsPausePilotWgcFactory {
                         .map_err(|error| cap_err("finalize WGC checkpoint", error))
                 })),
                 source_lifecycle: None,
+                effects: None,
             },
             accepted,
         ))

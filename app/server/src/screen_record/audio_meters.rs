@@ -6,7 +6,7 @@
 
 use record_capture::{AudioLevelLifecycle, AudioLevelSnapshot, RollingAudioLevel};
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "macos")]
 const MACOS_SYSTEM_AUDIO_METER_DETAIL: &str =
@@ -14,8 +14,8 @@ const MACOS_SYSTEM_AUDIO_METER_DETAIL: &str =
 
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureAudioMeters {
-    microphone: MeterSource,
-    system_audio: MeterSource,
+    microphone: Arc<Mutex<MeterSource>>,
+    system_audio: Arc<Mutex<MeterSource>>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,29 +51,105 @@ pub(crate) struct AudioMeterStatus {
 impl CaptureAudioMeters {
     pub(crate) fn new(microphone_requested: bool, system_audio_requested: bool) -> Self {
         Self {
-            microphone: MeterSource::from_requested(microphone_requested),
-            system_audio: system_audio_source(system_audio_requested),
+            microphone: Arc::new(Mutex::new(MeterSource::from_requested(
+                microphone_requested,
+            ))),
+            system_audio: Arc::new(Mutex::new(system_audio_source(system_audio_requested))),
         }
     }
 
     pub(crate) fn microphone_meter(&self) -> Option<Arc<RollingAudioLevel>> {
-        self.microphone.meter()
+        self.microphone.lock().ok()?.meter()
     }
 
     pub(crate) fn system_audio_meter(&self) -> Option<Arc<RollingAudioLevel>> {
-        self.system_audio.meter()
+        self.system_audio.lock().ok()?.meter()
+    }
+
+    pub(crate) fn activate_microphone(&self, meter: Arc<RollingAudioLevel>) -> bool {
+        let Ok(mut source) = self.microphone.lock() else {
+            return false;
+        };
+        if !matches!(*source, MeterSource::NotRequested) {
+            return false;
+        }
+        *source = MeterSource::Native(meter);
+        true
+    }
+
+    pub(crate) fn retract_microphone(&self, meter: &Arc<RollingAudioLevel>) {
+        if let Ok(mut source) = self.microphone.lock() {
+            if matches!(&*source, MeterSource::Native(current) if Arc::ptr_eq(current, meter)) {
+                *source = MeterSource::NotRequested;
+            }
+        }
+    }
+
+    pub(crate) fn replace_microphone(&self, meter: Arc<RollingAudioLevel>) {
+        let mut source = self
+            .microphone
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let MeterSource::Native(old) = &*source {
+            old.clear_window();
+        }
+        *source = MeterSource::Native(meter);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn activate_system_audio(&self, meter: Arc<RollingAudioLevel>) -> bool {
+        let Ok(mut source) = self.system_audio.lock() else {
+            return false;
+        };
+        if !matches!(*source, MeterSource::NotRequested) {
+            return false;
+        }
+        *source = MeterSource::Native(meter);
+        true
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn retract_system_audio(&self, meter: &Arc<RollingAudioLevel>) {
+        if let Ok(mut source) = self.system_audio.lock() {
+            if matches!(&*source, MeterSource::Native(current) if Arc::ptr_eq(current, meter)) {
+                *source = MeterSource::NotRequested;
+            }
+        }
     }
 
     pub(crate) fn status(&self) -> AudioMetersStatus {
         AudioMetersStatus {
-            microphone: self.microphone.status(),
-            system_audio: self.system_audio.status(),
+            microphone: self
+                .microphone
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .status(),
+            system_audio: self
+                .system_audio
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .status(),
+        }
+    }
+
+    pub(crate) fn clear_windows(&self) {
+        if let Some(meter) = self.microphone_meter() {
+            meter.clear_window();
+        }
+        if let Some(meter) = self.system_audio_meter() {
+            meter.clear_window();
         }
     }
 
     pub(crate) fn mark_terminal(&self) {
-        self.microphone.mark_terminal();
-        self.system_audio.mark_terminal();
+        self.microphone
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_terminal();
+        self.system_audio
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_terminal();
     }
 }
 
@@ -147,6 +223,17 @@ impl AudioMeterStatus {
         }
     }
 
+    fn mask_paused(&mut self) {
+        *self = Self {
+            state: match self.state {
+                "live" | "stale" => "awaiting_samples",
+                state => state,
+            },
+            detail: self.detail,
+            ..Self::not_requested()
+        };
+    }
+
     #[cfg(not(any(windows, target_os = "linux")))]
     fn unavailable(detail: &'static str) -> Self {
         Self {
@@ -174,5 +261,12 @@ impl AudioMeterStatus {
             clipping: state == "live" && snapshot.clipping,
             detail: None,
         }
+    }
+}
+
+impl AudioMetersStatus {
+    pub(crate) fn mask_paused(&mut self) {
+        self.microphone.mask_paused();
+        self.system_audio.mask_paused();
     }
 }

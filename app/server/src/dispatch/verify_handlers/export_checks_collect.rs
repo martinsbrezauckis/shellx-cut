@@ -394,7 +394,8 @@ fn pregate_snapshot(
             }
         }
     }
-    cut_perception::pregate(
+    cut_perception::pregate_with_project(
+        project,
         edl,
         project.settings.fps,
         &reports,
@@ -488,6 +489,7 @@ mod tests {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: "a1.mp4".into(),
                 hash: "sha256:aa".into(),
                 probe: None,

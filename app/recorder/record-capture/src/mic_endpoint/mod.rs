@@ -238,8 +238,38 @@ pub(crate) fn spawn_microphone_capture_with_gate(
     recording_gate: Option<Arc<crate::mic::MicRecordingGate>>,
     level: Option<Arc<crate::mic::RollingAudioLevel>>,
 ) -> JoinHandle<Result<crate::mic::CapturedMicrophone>> {
+    spawn_microphone_capture_with_pause_gate(
+        path,
+        source,
+        stop,
+        ready,
+        capture_started,
+        recording_gate,
+        level,
+        None,
+    )
+}
+
+/// Capture through the selected input while replacing paused callback samples
+/// before they can enter the worker's delayed WAV queue.
+#[cfg(feature = "mic")]
+#[allow(
+    dead_code,
+    reason = "pause-capable routes pass the take gate during integration"
+)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_microphone_capture_with_pause_gate(
+    path: String,
+    source: MicrophoneSource,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    capture_started: Instant,
+    recording_gate: Option<Arc<crate::mic::MicRecordingGate>>,
+    level: Option<Arc<crate::mic::RollingAudioLevel>>,
+    pause_gate: Option<crate::PauseGate>,
+) -> JoinHandle<Result<crate::mic::CapturedMicrophone>> {
     match cpal_device_for_source(&source) {
-        Ok(device) => crate::mic::spawn_device_mic_with_level_and_gate(
+        Ok(device) => crate::mic::spawn_device_mic_with_pause_gate(
             path,
             device,
             stop,
@@ -247,6 +277,7 @@ pub(crate) fn spawn_microphone_capture_with_gate(
             capture_started,
             recording_gate,
             level,
+            pause_gate,
         ),
         Err(error) => thread::spawn(move || {
             if let Some(level) = level.as_deref() {
@@ -297,6 +328,28 @@ pub(crate) fn spawn_reserved_microphone_capture(
         capture_started,
         reserved.reservation,
         recording_gate,
+    )
+}
+
+#[cfg(feature = "mic")]
+pub(crate) fn spawn_reserved_microphone_capture_with_pause_gate(
+    path: String,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    capture_started: Instant,
+    reserved: ReservedMicrophoneCapture,
+    level: Option<Arc<crate::RollingAudioLevel>>,
+    gate: crate::PauseGate,
+) -> JoinHandle<Result<crate::mic::CapturedMicrophone>> {
+    crate::mic::spawn_device_mic_reserved_with_pause_gate(
+        path,
+        reserved.device,
+        stop,
+        ready,
+        capture_started,
+        reserved.reservation,
+        level,
+        gate,
     )
 }
 

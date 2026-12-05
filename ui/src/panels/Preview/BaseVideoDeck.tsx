@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { DeckSlot, DeckState, SlotIndex } from './baseDeckPlan'
 import { releaseMediaElement } from './mediaElementRelease'
+import { useEditorMediaElement } from '../../lib/useEditorMediaElement'
+import { mediaHandleIsRecovering } from '../../lib/privateMediaHandle'
+import { publishUserActionMessage } from '../../lib/userActionFeedback'
+import { mountPausedBaseFrame, paintPausedBaseCanvas, usesPausedBaseCanvas } from './pausedBaseFrame'
 import type { DecodeReporter } from './usePreviewDecodeHealth'
 
 /** A parked element whose seek, decode prime, or load has not finished after
@@ -9,7 +13,9 @@ const PARK_STUCK_MS = 1200
 const PRIME_MAX_PLAY_MS = 80
 
 const HIDDEN: CSSProperties = { opacity: 0, zIndex: 0 }
-const FRONT_LAYER: CSSProperties = { zIndex: 2 }
+type ReadyFrame = { slot: DeckSlot; atMs: number }
+
+const FRONT_LAYER: CSSProperties = { zIndex: 'var(--z-clip)' }
 
 export interface ParkedMediaOptions {
   video: HTMLVideoElement
@@ -147,14 +153,13 @@ export function mountParkedMediaSync({ video: v, wantS, frameMs, delayFrames, ac
   }
 }
 
-/** The base-track video as two stacked elements (see baseDeckPlan.ts). The
- * front element carries the usual `data-cut-video` selector, higher `zIndex`,
- * and the grade filter; the standby is transparent and parked/primed on the
- * next clip's first frame. `frontRef` always names the on-screen element
- * (null in a gap) and is set before the playback clock's effects run. */
+/** Two stacked decoders. The playback clock owns the planned front. While
+ * stopped, only a decoder settled at the requested frame may be on screen. */
 export function BaseVideoDeck({
   deck,
   upcomingKey,
+  pausedAtMs,
+  onVisibleBaseKind,
   frontRef,
   frameMs,
   frontStyle,
@@ -163,6 +168,8 @@ export function BaseVideoDeck({
 }: {
   deck: DeckState
   upcomingKey?: string | null
+  pausedAtMs?: number
+  onVisibleBaseKind?: (kind: DeckSlot['video']['kind'] | null) => void
   frontRef: RefObject<HTMLVideoElement | null>
   frameMs: number
   frontStyle?: CSSProperties
@@ -179,6 +186,23 @@ export function BaseVideoDeck({
   useLayoutEffect(() => () => { frontRef.current = null }, [frontRef])
   const setElement0 = useCallback((element: HTMLVideoElement | null) => { elements.current[0] = element }, [])
   const setElement1 = useCallback((element: HTMLVideoElement | null) => { elements.current[1] = element }, [])
+  const [frames, setFrames] = useState<[ReadyFrame | null, ReadyFrame | null]>([null, null])
+  const reportFrame = useCallback((index: SlotIndex, slot: DeckSlot, atMs: number, ready: boolean) => {
+    setFrames(current => {
+      const was = current[index]
+      if (!ready && (!was || was.slot !== slot || was.atMs !== atMs)) return current
+      if (ready && was?.slot === slot && was.atMs === atMs) return current
+      const next: typeof current = [...current]
+      next[index] = ready ? { slot, atMs } : null
+      return next
+    })
+  }, [])
+  const readyAt = (index: SlotIndex) => frames[index]?.slot === deck.slots[index] && frames[index]?.atMs === pausedAtMs
+  const retained = deck.retained?.index
+  const visible = pausedAtMs === undefined || deck.front === null || readyAt(deck.front) ? deck.front
+    : retained !== undefined && readyAt(retained) ? retained : null
+  const visibleKind = visible === null ? null : deck.slots[visible]?.video.kind ?? null
+  useLayoutEffect(() => { onVisibleBaseKind?.(visibleKind) }, [visibleKind, onVisibleBaseKind])
   const activeStyle = frontStyle ? { ...frontStyle, ...FRONT_LAYER } : FRONT_LAYER
   return (
     <>
@@ -187,9 +211,13 @@ export function BaseVideoDeck({
           key={index}
           slot={deck.slots[index]}
           front={deck.front === index}
+          visible={visible === index}
+          pausedAtMs={deck.front === index || retained === index ? pausedAtMs : undefined}
+          index={index}
+          reportFrame={reportFrame}
           upcomingKey={upcomingKey}
           frameMs={frameMs}
-          style={deck.front === index ? activeStyle : HIDDEN}
+          style={visible === index ? activeStyle : HIDDEN}
           onElement={index === 0 ? setElement0 : setElement1}
           onSourceError={onSourceError}
           decode={decode}
@@ -200,10 +228,14 @@ export function BaseVideoDeck({
 }
 
 function DeckVideo({
-  slot, front, upcomingKey, frameMs, style, onElement, onSourceError, decode,
+  slot, front, visible, pausedAtMs, index, reportFrame, upcomingKey, frameMs, style, onElement, onSourceError, decode,
 }: {
   slot: DeckSlot | null
   front: boolean
+  visible: boolean
+  pausedAtMs?: number
+  index: SlotIndex
+  reportFrame: (index: SlotIndex, slot: DeckSlot, atMs: number, ready: boolean) => void
   upcomingKey?: string | null
   frameMs: number
   style?: CSSProperties
@@ -212,6 +244,8 @@ function DeckVideo({
   decode: DecodeReporter
 }) {
   const ref = useRef<HTMLVideoElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const usesCanvas = pausedAtMs !== undefined && usesPausedBaseCanvas()
   const frontRef = useRef(front)
   const wasFrontRef = useRef(front)
   frontRef.current = front
@@ -226,7 +260,7 @@ function DeckVideo({
       releaseMediaElement(element)
     }
   }, [onElement])
-  const shouldPark = !front && !!slot && (upcomingKey === undefined || slot.key === upcomingKey)
+  const shouldPark = pausedAtMs === undefined && !front && !!slot && (upcomingKey === undefined || slot.key === upcomingKey)
   const parkMs = shouldPark ? slot.parkMs : null
   const slotKey = shouldPark ? slot.key : null
   useEffect(() => {
@@ -249,32 +283,52 @@ function DeckVideo({
     })
   }, [front, parkMs, slotKey, frameMs])
   const video = slot?.video
+  const mediaSrc = useEditorMediaElement(ref, video?.src, message => {
+    if (!video) return
+    publishUserActionMessage(message, { source: 'preview-media', code: 'media_connection_failed' })
+  })
+  useEffect(() => {
+    const element = ref.current
+    if (!element || !slot || pausedAtMs === undefined) return
+    const report = (ready: boolean) => reportFrame(index, slot, pausedAtMs, ready)
+    const canvas = canvasRef.current
+    const present = usesCanvas ? () => !!canvas && paintPausedBaseCanvas(canvas, element) : undefined
+    const stop = mountPausedBaseFrame(element, pausedAtMs, frameMs, report, present)
+    return () => { stop(); report(false) }
+  }, [index, slot, pausedAtMs, frameMs, reportFrame, usesCanvas])
   return (
-    <video
-      ref={setRef}
-      className="pv-base"
-      src={video?.src}
-      muted
-      playsInline
-      preload="auto"
-      aria-hidden={front ? undefined : true}
-      data-cut-video={front || undefined}
-      data-cut-video-kind={front ? video?.kind : undefined}
-      data-cut-video-standby={front || !video ? undefined : video.clipId}
-      style={style}
-      onLoadedData={(e) => { if (video?.kind === 'proxy') decode.onDecoded(e.currentTarget, video.assetId) }}
-      // A source the webview cannot decode (raw / unsupported codec:
-      // MediaError DECODE or SRC_NOT_SUPPORTED) is not offered again; the
-      // composed poster stands in until its proxy lands. Transient ABORTED or
-      // NETWORK errors are ignored so a blip does not disable the preview.
-      // A PROXY that cannot be decoded means the system lacks the decoder:
-      // the monitor says so (usePreviewDecodeHealth).
-      onError={(e) => {
-        if (!video) return
-        if (video.kind === 'proxy') { decode.onDecodeError(e.currentTarget, video.assetId); return }
-        const code = e.currentTarget.error?.code
-        if (code === 3 || code === 4) onSourceError(video.assetId)
-      }}
-    />
+    <>
+      <video
+        ref={setRef}
+        className="pv-base"
+        src={mediaSrc}
+        muted
+        playsInline
+        preload="auto"
+        aria-hidden={visible ? undefined : true}
+        data-cut-video={visible || undefined}
+        data-cut-video-kind={visible ? video?.kind : undefined}
+        data-cut-video-standby={front || visible || pausedAtMs !== undefined || !video ? undefined : video.clipId}
+        style={usesCanvas ? HIDDEN : style}
+        onLoadedData={(e) => { if (video?.kind === 'proxy') decode.onDecoded(e.currentTarget, video.assetId) }}
+        // A source the webview cannot decode (raw / unsupported codec:
+        // MediaError DECODE or SRC_NOT_SUPPORTED) is not offered again; the
+        // composed poster stands in until its proxy lands. Transient ABORTED or
+        // NETWORK errors are ignored so a blip does not disable the preview.
+        // A PROXY that cannot be decoded means the system lacks the decoder:
+        // the monitor says so (usePreviewDecodeHealth).
+        onError={(e) => {
+          if (!video) return
+          const code = e.currentTarget.error?.code
+          if (video.kind === 'proxy') {
+            if ((code === 3 || code === 4) && !mediaHandleIsRecovering(e.currentTarget)) decode.onDecodeError(e.currentTarget, video.assetId)
+            return
+          }
+          if ((code === 3 || code === 4) && !mediaHandleIsRecovering(e.currentTarget)) onSourceError(video.assetId)
+        }}
+      />
+      {usesCanvas && <canvas ref={canvasRef} className="pv-base" aria-hidden="true"
+        data-cut-paused-base-frame={visible || undefined} style={style} />}
+    </>
   )
 }

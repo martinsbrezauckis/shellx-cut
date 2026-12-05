@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-region-selection-status"
+description = "Reports whether this desktop can choose an area without starting recording."
+commands.allow = ["get_region_selection_capability"]

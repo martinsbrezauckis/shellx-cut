@@ -36,6 +36,9 @@ pub(crate) fn private_runtime(capture_directory: &Path) -> Result<CameraRuntime>
         observations: Vec::new(),
         refusal: None,
         device_lost: false,
+        pause_gate: None,
+        run_offset: 0,
+        replacement_start: false,
     })))
 }
 
@@ -68,6 +71,9 @@ struct LinuxCameraAdapter {
     observations: Vec<CameraFrameObservation>,
     refusal: Option<(String, CameraReadiness)>,
     device_lost: bool,
+    pause_gate: Option<crate::PauseGate>,
+    run_offset: u32,
+    replacement_start: bool,
 }
 
 impl CameraRuntimeAdapter for LinuxCameraAdapter {
@@ -77,6 +83,22 @@ impl CameraRuntimeAdapter for LinuxCameraAdapter {
 }
 
 impl CameraSessionBackend for LinuxCameraAdapter {
+    fn replacement_readiness(&self, request: &CameraRequest) -> CameraReadiness {
+        private_readiness(&request.device_id)
+    }
+    fn set_run_offset(&mut self, index: u32) -> Result<()> {
+        if self.active.is_some() || index >= 16 {
+            return Err(error(
+                "replace Linux camera",
+                "camera run is active or limit reached",
+            ));
+        }
+        self.run_offset = index;
+        // Even an empty old run uses index zero again. It is still a new
+        // native writer starting inside the existing paused take.
+        self.replacement_start = true;
+        Ok(())
+    }
     fn readiness(&self, request: &CameraRequest) -> CameraReadiness {
         if self.active.is_some() {
             return CameraReadiness::Busy {
@@ -91,114 +113,34 @@ impl CameraSessionBackend for LinuxCameraAdapter {
         private_readiness(&request.device_id)
     }
 
-    fn start(&mut self, intent: &CameraUseIntent, screen_origin: Instant) -> Result<()> {
+    fn set_pause_gate(&mut self, gate: crate::PauseGate) -> Result<()> {
         if self.active.is_some() {
-            return Err(error(
-                "start Linux camera",
-                "another native camera run is active",
-            ));
+            return Err(error("set camera pause gate", "set the gate before Start"));
         }
-        self.observations.clear();
-        self.device_lost = false;
-        let request = intent.request();
-        let node = selected(&request.device_id)?.ok_or_else(|| {
-            error(
-                "start Linux camera",
-                "the selected camera was disconnected or replaced",
-            )
-        })?;
-        let missing = unsafe { sxc_linux_camera_missing_plugin() };
-        if !missing.is_null() {
-            let name = unsafe { CStr::from_ptr(missing) }.to_string_lossy();
-            return Err(error(
-                "start Linux camera",
-                &format!("required GStreamer plugin {name} is unavailable"),
-            ));
-        }
-        let selected_node = CString::new(node.node.as_os_str().as_bytes())
-            .map_err(|_| error("start Linux camera", "selected device path contains NUL"))?;
-        let capture = self.capture.capture_dir()?;
-        capture.ensure_plain_child(c"camera")?;
-        let writer = capture.nameless_writable_stage()?;
-        let stage_name = CString::new(format!("/proc/self/fd/{}", writer.as_raw_fd()))
-            .expect("numeric descriptor path has no NUL");
-        let mut reason = [0_i8; 256];
-        let pointer = unsafe {
-            sxc_linux_camera_start(
-                selected_node.as_ptr(),
-                node.rdev,
-                node.node_inode,
-                stage_name.as_ptr(),
-                reason.as_mut_ptr(),
-                reason.len() as u32,
-            )
-        };
-        let pointer = match NonNull::new(pointer) {
-            Some(pointer) => pointer,
-            None => {
-                let diagnosis = unsafe { CStr::from_ptr(reason.as_ptr()) }.to_string_lossy();
-                self.refusal = refusal_for(&node, &diagnosis);
-                return Err(error(
-                    "start Linux camera",
-                    reason_kind(&diagnosis).detail(),
-                ));
-            }
-        };
-        let mut run = NativeRun {
-            pointer,
-            writer: Some(writer),
-            gst_clock_ns: 0,
-            clock_anchor: None,
-            screen_origin,
-        };
-        // The source's prepare-format callback validates the actual opened fd.
-        // Re-resolve C1's opaque identity after that open to reject a replacement
-        // during GStreamer's transition into PLAYING.
-        let first = unsafe { sxc_linux_camera_first(run.ptr(), FIRST_FRAME_MS) };
-        if first != 0 {
-            let diagnosis = run.diagnosis();
-            let _ = run.retire();
-            if first == 1 {
-                self.refusal = Some((
-                    node.id.clone(),
-                    CameraReadiness::NoFrame {
-                        device: public_device(&node),
-                        detail: "The selected Linux camera opened but delivered no native frame within two seconds.".into(),
-                    },
-                ));
-            } else {
-                self.refusal = refusal_for(&node, &diagnosis);
-            }
-            return Err(error(
-                "start Linux camera",
-                reason_kind(&diagnosis).detail(),
-            ));
-        }
-        let after = selected(&request.device_id)?;
-        if after.as_ref() != Some(&node) {
-            let _ = run.retire();
-            return Err(error(
-                "start Linux camera",
-                "selected camera identity changed while opening",
-            ));
-        }
-        let mut gst_ns = 0;
-        let mut mono_ns = 0;
-        if unsafe { sxc_linux_camera_clock_pair(run.ptr(), &mut gst_ns, &mut mono_ns) } != 0 {
-            let _ = run.retire();
-            return Err(error(
-                "start Linux camera",
-                "native monotonic clock calibration failed",
-            ));
-        }
-        run.gst_clock_ns = gst_ns;
-        run.clock_anchor = Some(monotonic_instant(mono_ns)?);
-        self.refusal = None;
-        self.active = Some(run);
+        self.pause_gate = Some(gate);
         Ok(())
     }
 
+    fn request_pause_boundary(
+        &mut self,
+        boundary: &crate::StreamBoundary,
+        at: Instant,
+    ) -> Result<crate::StreamAcknowledgement> {
+        self.active
+            .as_mut()
+            .ok_or_else(|| error("pause Linux camera", "no active native camera"))?
+            .request_boundary(boundary, at)
+    }
+
+    fn start(&mut self, intent: &CameraUseIntent, screen_origin: Instant) -> Result<()> {
+        self.start_run(intent, screen_origin)
+    }
+
     fn stop(&mut self, requested: CameraTerminalState) -> Result<CameraStopOutcome> {
+        let closed_at = self
+            .pause_gate
+            .as_ref()
+            .and_then(crate::PauseGate::closed_at);
         let run = self
             .active
             .as_mut()
@@ -206,11 +148,30 @@ impl CameraSessionBackend for LinuxCameraAdapter {
         // A failed NULL transition retains the entire run and its stage writer
         // in this adapter. The session may fail, but it cannot free live
         // callback userdata or misreport a closed artifact.
-        let drained = run.retire()?;
+        let terminal_mono = closed_at
+            .map(|at| {
+                run.pause_context
+                    .as_ref()
+                    .and_then(|context| context.monotonic(at))
+                    .ok_or_else(|| {
+                        error(
+                            "stop Linux camera",
+                            "shared terminal cut clock is unavailable",
+                        )
+                    })
+            })
+            .transpose()?;
+        let drained = run.retire_at(terminal_mono)?;
+        self.device_lost |= unsafe { sxc_linux_camera_stream_stale(run.ptr()) } != 0;
         if !drained {
             self.device_lost = true;
             let diagnosis = run.diagnosis();
             self.active.take(); // NULL succeeded; drop the unsealed nameless stage.
+            if requested == CameraTerminalState::DeviceLost {
+                // The camera is verifiably closed but has no checked movie.
+                // The sidecar retains an explicit loss notice, never an artifact.
+                return Ok(CameraStopOutcome::NoMedia);
+            }
             return Err(error("stop Linux camera", reason_kind(&diagnosis).detail()));
         }
         let mut run = self.active.take().expect("retired run remains owned");
@@ -222,11 +183,26 @@ impl CameraSessionBackend for LinuxCameraAdapter {
         let (width, height, fps_num, fps_den) = shape(&run)?;
         let start = clock_instant(&run, start_ns)?;
         let end = clock_instant(&run, end_ns)?;
-        let (projected, duration_ms) = project_interval(start, end, run.screen_origin)?;
-        let artifact_id = artifact_id(&self.capture_directory, requested);
+        let origin = run.screen_origin;
+        let paused = run.pause_generation != 0;
+        let writer = run
+            .writer
+            .take()
+            .expect("active camera retains its stage writer");
+        let read_only = File::open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+            .map_err(|cause| error("close Linux camera media", &cause.to_string()))?;
+        drop(writer);
+        drop(run);
+        let (projected, duration_ms) = if paused {
+            let header = mp4::read(&read_only)?;
+            project_paused_interval(start, end, origin, header.duration_ms)?
+        } else {
+            project_interval(start, end, origin)?
+        };
+        let artifact_id = artifact_id(&self.capture_directory, self.run_offset);
         let staged = StagedCameraMedia {
-            artifact_id,
-            video: "camera/linux_camera.mp4".into(),
+            artifact_id: artifact_id.clone(),
+            video: format!("camera/{artifact_id}.mp4"),
             declared: DeclaredCameraMediaFacts {
                 width,
                 height,
@@ -236,17 +212,17 @@ impl CameraSessionBackend for LinuxCameraAdapter {
                 duration_ms,
             },
         };
-        let writer = run
-            .writer
-            .take()
-            .expect("active camera retains its stage writer");
-        let read_only = File::open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
-            .map_err(|cause| error("close Linux camera media", &cause.to_string()))?;
-        drop(writer);
-        drop(run);
         let mut closer = ClosedStage(Some(read_only));
-        let seal =
-            finalize_staged_camera_media(&mut closer, &LinuxMediaProbe, &self.capture, &staged)?;
+        let seal = if paused {
+            finalize_staged_camera_media(
+                &mut closer,
+                &PausedLinuxMediaProbe,
+                &self.capture,
+                &staged,
+            )?
+        } else {
+            finalize_staged_camera_media(&mut closer, &LinuxMediaProbe, &self.capture, &staged)?
+        };
         self.observations.push(projected);
         Ok(CameraStopOutcome::Sealed(seal))
     }
@@ -323,6 +299,12 @@ fn refusal_for(node: &LinuxCameraNode, diagnosis: &str) -> Option<(String, Camer
     Some((node.id.clone(), readiness))
 }
 
+#[path = "linux_camera_start.rs"]
+mod start;
+
+#[path = "linux_camera_pause.rs"]
+mod pause;
+
 #[path = "linux_camera_timing.rs"]
 mod timing;
 use timing::*;
@@ -331,8 +313,15 @@ use timing::*;
 mod media;
 use media::*;
 
+#[path = "linux_camera_mp4.rs"]
+mod mp4;
+#[path = "linux_camera_sps.rs"]
+mod sps;
+
 fn error(message: &str, cause: &str) -> RecordError {
-    RecordError::new(error_codes::CAPTURE, message, cause)
+    RecordError::new(error_codes::CAPTURE, message, cause).with_action(
+        "Stop this take, keep its original files, and check the selected camera before recording again.",
+    )
 }
 
 #[cfg(test)]

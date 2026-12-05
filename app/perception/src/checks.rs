@@ -228,11 +228,7 @@ pub fn propose_profile(
         return None; // speech present — talking-head territory
     }
 
-    let silence_ms: u64 = report
-        .silences
-        .iter()
-        .map(|s| s.end_ms.min(dur).saturating_sub(s.start_ms))
-        .sum();
+    let silence_ms = crate::sound_export::level_silence_ms(&report.silences, dur);
     let silence_frac = silence_ms as f64 / dur_f;
     let lufs = report.loudness.as_ref().map(|l| l.integrated_lufs);
     let silent = silence_frac >= 0.9 || lufs.is_some_and(|l| l <= -50.0);
@@ -843,6 +839,28 @@ pub fn pregate(
     reports: &std::collections::BTreeMap<String, PerceptionReport>,
     opts: PregateOpts,
 ) -> PregateReport {
+    pregate_inner(None, edl, fps, reports, opts)
+}
+
+/// Same prediction with the current edit's mute/solo flags. The EDL alone
+/// does not carry those flags, so callers with a Project use this form.
+pub fn pregate_with_project(
+    project: &Project,
+    edl: &Edl,
+    fps: f64,
+    reports: &std::collections::BTreeMap<String, PerceptionReport>,
+    opts: PregateOpts,
+) -> PregateReport {
+    pregate_inner(Some(project), edl, fps, reports, opts)
+}
+
+fn pregate_inner(
+    project: Option<&Project>,
+    edl: &Edl,
+    fps: f64,
+    reports: &std::collections::BTreeMap<String, PerceptionReport>,
+    opts: PregateOpts,
+) -> PregateReport {
     let mut risks: Vec<PregateRisk> = Vec::new();
     let duration_ms = edl.duration_ms;
 
@@ -958,21 +976,19 @@ pub fn pregate(
     }
 
     // --- silent_output (MED) ----------------------------------------------
-    // An audio-bearing segment = a clip on an AUDIO track, or a VIDEO clip whose
-    // asset report shows audio facts (loudness/words/silences present).
-    let has_audio_facts = |asset: &str| -> bool {
-        reports
-            .get(asset)
-            .map(|r| r.loudness.is_some() || r.words.is_some() || !r.silences.is_empty())
-            .unwrap_or(false)
-    };
+    // The render mixes only audio tracks. A video clip can carry audio facts
+    // but contributes pixels only, and mute/solo can remove an audio track.
     let audio_segs: Vec<&cut_core::EdlSegment> = edl
         .segments
         .iter()
-        .filter(|s| match (s.asset.as_deref(), s.track_kind) {
-            (Some(_), TrackKind::Audio) => true,
-            (Some(a), TrackKind::Video) => has_audio_facts(a),
-            _ => false,
+        .filter(|s| s.asset.is_some() && s.track_kind == TrackKind::Audio)
+        .filter(|s| {
+            project.is_none_or(|p| {
+                p.tracks
+                    .iter()
+                    .find(|t| t.id == s.track)
+                    .is_some_and(|t| p.audio_track_audible(t))
+            })
         })
         .collect();
     if duration_ms > 0 {
@@ -984,10 +1000,16 @@ pub fn pregate(
                 kind: "silent_output".into(),
                 severity: "med".into(),
                 suggested_action: silent_output_action(),
-                detail: "the timeline has no audio-bearing clip — the render will be \
-                         entirely silent (add a VO/music track, or this is intentional \
-                         silent footage)"
-                    .into(),
+                detail: if project.is_some_and(|p| {
+                    p.tracks.iter().any(|t| {
+                        t.kind == TrackKind::Audio
+                            && edl.track_segments(&t.id).any(|s| s.asset.is_some())
+                    })
+                }) {
+                    "all sound tracks are muted or soloed out — the export will contain silence".into()
+                } else {
+                    "the timeline has no audio-bearing clip — the render will be entirely silent (add a VO/music track, or this is intentional silent footage)".into()
+                },
                 range_ms: None,
             });
         } else {
@@ -1001,7 +1023,7 @@ pub fn pregate(
                 let Some(rep) = reports.get(asset) else {
                     continue;
                 };
-                if rep.silences.is_empty() && rep.loudness.is_none() && rep.words.is_none() {
+                if rep.silences.is_empty() && rep.loudness.is_none() {
                     continue; // no audio facts → unmeasured, not "silent"
                 }
                 let (Some(src_in), Some(src_out)) = (s.src_in_ms, s.src_out_ms) else {
@@ -1013,11 +1035,8 @@ pub fn pregate(
                 }
                 let speed = if s.speed > 0.0 { s.speed } else { 1.0 };
                 covered_tl += (seg_src as f64 / speed).round() as u64;
-                let sil_src: u64 = rep
-                    .silences
-                    .iter()
-                    .map(|sp| span_overlap_ms(sp.start_ms, sp.end_ms, src_in, src_out))
-                    .sum();
+                let sil_src =
+                    crate::sound_export::level_silence_window_ms(&rep.silences, src_in, src_out);
                 silent_tl += (sil_src as f64 / speed).round() as u64;
             }
             if covered_tl > 0 {
@@ -1028,8 +1047,8 @@ pub fn pregate(
                         severity: "med".into(),
                         suggested_action: silent_output_action(),
                         detail: format!(
-                            "audio-bearing clips are ~{:.0}% silence ({silent_tl}ms of \
-                             {covered_tl}ms measured) — the render is effectively silent",
+                            "audio-track clips have ~{:.0}% level silence ({silent_tl}ms of \
+                             {covered_tl}ms measured) — the render may be effectively silent",
                             frac * 100.0
                         ),
                         range_ms: None,
@@ -1921,9 +1940,9 @@ pub fn uniform_border(facts: &RenderFacts) -> CheckResult {
     }
 }
 
-/// silence_at_edges: output does not start or end with silence longer than
-/// the padding budget (default 500ms). Uses the output report's silence
-/// spans; a span counts as edge-touching when it begins within EDGE_SNAP_MS
+/// silence_at_edges: output does not start or end with level silence longer
+/// than the padding budget (default 500ms). Speech absence is not silence.
+/// A level span counts as edge-touching when it begins within EDGE_SNAP_MS
 /// of 0 (head) or ends within EDGE_SNAP_MS of the measured duration (tail).
 pub fn silence_at_edges(facts: &RenderFacts, max_edge_silence_ms: u64) -> CheckResult {
     let Some(report) = &facts.output_report else {
@@ -1944,6 +1963,7 @@ pub fn silence_at_edges(facts: &RenderFacts, max_edge_silence_ms: u64) -> CheckR
     let head = report
         .silences
         .iter()
+        .filter(|s| s.source.as_deref() == Some("ffmpeg"))
         .filter(|s| s.start_ms <= EDGE_SNAP_MS)
         .map(|s| s.end_ms.min(facts.duration_ms).saturating_sub(s.start_ms))
         .max()
@@ -1951,6 +1971,7 @@ pub fn silence_at_edges(facts: &RenderFacts, max_edge_silence_ms: u64) -> CheckR
     let tail = report
         .silences
         .iter()
+        .filter(|s| s.source.as_deref() == Some("ffmpeg"))
         .filter(|s| s.end_ms + EDGE_SNAP_MS >= facts.duration_ms)
         .map(|s| s.end_ms.min(facts.duration_ms).saturating_sub(s.start_ms))
         .max()
@@ -1962,18 +1983,14 @@ pub fn silence_at_edges(facts: &RenderFacts, max_edge_silence_ms: u64) -> CheckR
         details: json!({
             "max_edge_silence_ms": max_edge_silence_ms,
             "edge_snap_ms": EDGE_SNAP_MS,
-            // detector-visibility contract: the detector gate was invisible — a clearly audible
-            // -28 LUFS music bed below the -35 dB silencedetect floor counted
-            // as "silence" and the user couldn't reason about why (or how
-            // much bed level would clear it). Numbers mirror instruments.py
-            // (SILENCE_NOISE_DB / SILENCE_MIN_S — change BOTH places or
-            // neither); silero contributes spans by ABSENCE OF SPEECH, so a
-            // music-only edge can register as silence regardless of level.
+            // Same objective level detector as the finished-file Sound check.
+            // Silero speech absence is retained in source reports but does not
+            // drive a level-silence verdict.
             "detector": {
-                "engines": "silero-vad (speech absence) + ffmpeg silencedetect",
+                "engines": "ffmpeg silencedetect",
                 "silencedetect_noise_db": -35,
                 "min_span_s": 0.3,
-                "note": "spans below the -35 dB gate OR without detected speech count as silence — a quiet-but-audible music bed at the edge can therefore fail this check; raise the bed above -35 dB at the edge, trim the edge, or run the silent_screen_demo profile if silence is by design",
+                "note": "spans below the -35 dB gate count as level silence; a very quiet bed may register below that threshold",
             },
         }),
         evidence: json!({
@@ -2233,6 +2250,10 @@ pub fn run_all_for_export(
     let active = profile.unwrap_or(FootageProfile::TalkingHead);
     let proposal = propose_profile(transcripts, facts);
     let output = crate::output_checks_with_profile(facts, active);
+    let sound = crate::sound_export::apply_sound_profile(
+        crate::sound_export::sound_in_export(project, edl, facts),
+        profile,
+    );
     let captions = match active {
         FootageProfile::TalkingHead => caption_presence(project, edl),
         FootageProfile::SilentScreenDemo => waive(
@@ -2257,6 +2278,7 @@ pub fn run_all_for_export(
             project.settings.fps,
             project.settings.audio_rate,
         ),
+        sound,
     ];
     // A quality check with nothing to check on this timeline (no captions,
     // no transcript, no sound, no picture) is "not applicable", never a
@@ -3309,7 +3331,7 @@ mod tests {
         report.silences.push(SilenceSpan {
             start_ms: 0,
             end_ms: 900,
-            source: Some("both".into()),
+            source: Some("ffmpeg".into()),
         });
         let facts_bad = RenderFacts {
             duration_ms: 10_000,
@@ -3440,6 +3462,7 @@ mod tests {
             .clips
             .push(media_clip("c1", 0, 5000));
         let asset = |probe: serde_json::Value| cut_core::Asset {
+            full_file_digest: None,
             path: "/media/mid.mp4".into(),
             hash: "sha256:00".into(),
             probe: Some(probe),
@@ -3519,7 +3542,7 @@ mod tests {
         report.silences.push(SilenceSpan {
             start_ms: 0,
             end_ms: duration_ms + 16, // wav-extraction overrun, clamped by checks
-            source: Some("both".into()),
+            source: Some("ffmpeg".into()),
         });
         // Frozen spans covering ~86% like the regression render measured.
         let mut at = 0;
@@ -3573,6 +3596,7 @@ mod tests {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: "/screen.mp4".into(),
                 hash: "sha256:screen".into(),
                 probe: Some(json!({"kind": "video", "has_audio": true})),
@@ -3620,7 +3644,7 @@ mod tests {
         let edl = edl_from_project(&p);
         let facts = silent_screen_facts(dur);
 
-        // Explicit talking_head battery: the 3 by-design failures fire;
+        // Explicit talking_head battery: the by-design silent-footage failures fire;
         // caption_presence does not apply (the export has no captions).
         let th = run_all_with_profile(
             &p,
@@ -3637,8 +3661,13 @@ mod tests {
             .collect();
         assert_eq!(
             failing,
-            vec!["lufs", "black_or_frozen_frames", "silence_at_edges"],
-            "talking_head must fail exactly the 3 silent-footage checks"
+            vec![
+                "lufs",
+                "black_or_frozen_frames",
+                "silence_at_edges",
+                "silent_output"
+            ],
+            "talking_head must report the silent finished file"
         );
         let captions = th.iter().find(|c| c.name == "caption_presence").unwrap();
         assert_eq!(captions.details["status"], "not_applicable");
@@ -4118,7 +4147,7 @@ mod tests {
         rep.silences = vec![SilenceSpan {
             start_ms: 100,
             end_ms: 4900,
-            source: Some("both".into()),
+            source: Some("ffmpeg".into()),
         }];
         let mut reports = no_reports();
         reports.insert("a1".into(), rep);

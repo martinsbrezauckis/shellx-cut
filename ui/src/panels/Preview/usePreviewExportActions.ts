@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { callVerb, exportUrl, type Project } from '../../lib/client'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { availabilitySentence } from '../../lib/availability'
 import { sectionRangeOf } from './previewSection'
 import type { PreviewExactReviewState } from './PreviewExactReview'
@@ -31,11 +32,14 @@ export function usePreviewExportActions({
     if (snapBusy) return
     setSnapBusy(true)
     setSnapNote(null)
-    const r = await callVerb('export.frame', { at_ms: Math.max(0, Math.round(playheadMs)) })
+    const r = await callVerb('export.frame', {
+      at_ms: Math.max(0, Math.round(playheadMs)),
+      expected_project_origin_sha256: project?.project_identity?.origin_path_sha256,
+    })
     setSnapBusy(false)
-    setSnapNote(r.ok ? 'Frame saved to Assets.' : (r.error?.message ?? 'The frame could not be saved. Try again.'))
+    setSnapNote(r.ok ? 'Frame saved to Assets.' : messageWithNextStep(r.error, 'The frame could not be saved. Try again.'))
     setTimeout(() => setSnapNote(null), 3500)
-  }, [snapBusy, playheadMs])
+  }, [snapBusy, playheadMs, project])
 
   const sectionRange = useCallback(
     () => sectionRangeOf(project, selectedClipIds, exportRange),
@@ -54,19 +58,25 @@ export function usePreviewExportActions({
     setRate(0)
     setExactBusy(true)
     setExactNote(null)
-    const r = await callVerb('export.range', { range_ms: range, to_asset: false })
+    const projectOrigin = project.project_identity?.origin_path_sha256
+    const r = await callVerb('export.range', {
+      range_ms: range, to_asset: false, expected_project_origin_sha256: projectOrigin,
+    })
     setExactBusy(false)
     const path = (r.result as { path?: string } | undefined)?.path
-    if (r.ok && path) setExact({ url: exportUrl(path), path, rangeMs: range })
-    else setExactNote(r.error?.message ?? 'The range could not be rendered. Try again.')
+    if (r.ok && path) setExact({ url: exportUrl(path), path, rangeMs: range, projectOrigin })
+    else setExactNote(messageWithNextStep(r.error, 'The range could not be rendered. Try again.'))
   }, [exactBusy, project, sectionRange, setRate])
 
   const saveSection = useCallback(async () => {
     if (!exact || saveBusy) return
     setSaveBusy(true)
-    const r = await callVerb('media.import', { path: exact.path, rationale: 'save rendered section as a clip' })
+    const r = await callVerb('media.import', {
+      path: exact.path, rationale: 'save rendered section as a clip',
+      expected_project_origin_sha256: exact.projectOrigin,
+    })
     setSaveBusy(false)
-    setExactNote(r.ok ? 'Saved to Assets.' : (r.error?.message ?? 'The section could not be saved. Try again.'))
+    setExactNote(r.ok ? 'Saved to Assets.' : messageWithNextStep(r.error, 'The section could not be saved. Try again.'))
   }, [exact, saveBusy])
 
   const closeExactReview = useCallback(() => {

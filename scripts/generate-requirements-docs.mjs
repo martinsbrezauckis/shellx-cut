@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadRequirements, loadVerbs, verbRequirements } from './lib/requirements-contract.mjs'
+import { withRegionContract } from './lib/region-contract-docs.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const AVAILABILITY_NOTE = [
@@ -125,9 +126,12 @@ export function expectedDocuments(root = ROOT) {
   const verbs = loadVerbs(root)
   const skill = readFileSync(resolve(root, SKILL_PATH), 'utf8')
   const reference = readFileSync(resolve(root, REFERENCE_PATH), 'utf8')
+  const apiPath = 'docs/public/DEBUG_API.md'
+  const api = readFileSync(resolve(root, apiPath), 'utf8')
   return [
-    [SKILL_PATH, skill, withSection(skill, renderSkillSection(registry, verbs))],
-    [REFERENCE_PATH, reference, withSection(reference, renderReferenceSection(registry, verbs))],
+    [SKILL_PATH, skill, withRegionContract(withSection(skill, renderSkillSection(registry, verbs)), verbs)],
+    [REFERENCE_PATH, reference, withRegionContract(withSection(reference, renderReferenceSection(registry, verbs)), verbs)],
+    [apiPath, api, withRegionContract(api, verbs)],
   ]
 }
 

@@ -36,14 +36,21 @@ fn toml_str(value: &str) -> String {
 /// One disposable project config. The isolated launch environment points
 /// `GROK_HOME` away from the user's normal configuration while
 /// `GROK_AUTH_PATH` keeps the existing login file in its original location.
-pub(crate) fn project_config(cutd_exe: &str, proxy_addr: &str, proxy_actor: &str) -> String {
+pub(crate) fn project_config(
+    cutd_exe: &str,
+    proxy_addr: &str,
+    proxy_actor: &str,
+    grant_channel: &str,
+) -> String {
     format!(
-        "[mcp_servers.cutd]\ncommand = {}\nargs = [\"mcp\"]\nenabled = true\n\n[mcp_servers.cutd.env]\nCUTD_PROXY_ADDR = {}\nCUTD_PROXY_ACTOR = {}\n{} = {}\n",
+        "[mcp_servers.cutd]\ncommand = {}\nargs = [\"mcp\"]\nenabled = true\n\n[mcp_servers.cutd.env]\nCUTD_PROXY_ADDR = {}\nCUTD_PROXY_ACTOR = {}\n{} = {}\n{} = {}\n",
         toml_str(cutd_exe),
         toml_str(proxy_addr),
         toml_str(proxy_actor),
         crate::chat::capabilities::RESTRICTED_MCP_MARKER,
         toml_str(crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE),
+        crate::chat::grant_channel::LOCATOR_ENV,
+        toml_str(grant_channel),
     )
 }
 

@@ -992,6 +992,7 @@ fn gpu_friendly_predicate_is_conservative() {
     // The base video source, probed at the project geometry (aspect matches
     // the output → scale_cuda=W:H is faithful → eligible).
     let asset = |w: u64, h: u64| cut_core::Asset {
+        full_file_digest: None,
         path: "/x.mp4".into(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({ "width": w, "height": h })),
@@ -1244,6 +1245,7 @@ fn gpu_vram_bound_falls_back_when_over_budget() {
         })
     };
     let asset = |w: u64, h: u64| cut_core::Asset {
+        full_file_digest: None,
         path: "/x.mp4".into(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({ "width": w, "height": h })),
@@ -1834,6 +1836,7 @@ fn map_crop_to_proxy_degenerate_is_none() {
 fn source_dims_reads_probe_geometry() {
     use cut_core::Asset;
     let mk = |probe: Option<serde_json::Value>| Asset {
+        full_file_digest: None,
         path: "/x.mp4".into(),
         hash: "sha256:x".into(),
         probe,
@@ -1864,6 +1867,7 @@ fn source_dims_reads_probe_geometry() {
 fn exact_probe_uses_lossless_conform_and_timestamp_normalizer() {
     use cut_core::Asset;
     let asset = Asset {
+        full_file_digest: None,
         path: "/x.mp4".into(),
         hash: "sha256:x".into(),
         probe: Some(serde_json::json!({
@@ -1898,6 +1902,7 @@ fn exact_probe_uses_lossless_conform_and_timestamp_normalizer() {
 #[test]
 fn variable_frame_rate_source_never_takes_the_renumbering_shortcut() {
     let asset = cut_core::Asset {
+        full_file_digest: None,
         path: "/media/phone.mp4".into(),
         hash: "sha256:00".into(),
         probe: Some(serde_json::json!({
@@ -2017,6 +2022,7 @@ fn output_geometry_match_source_respects_crop_and_ignores_audio() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:x".into(),
             probe: Some(
@@ -2179,6 +2185,7 @@ fn loudnorm_applied_only_when_target_set() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -2246,7 +2253,7 @@ fn loudnorm_applied_only_when_target_set() {
     );
     assert_eq!(g0.audio_out.as_deref(), Some("aedl"));
 
-    // Social-bundle target -14 LUFS keeps 0.5 dB of peak headroom before
+    // Social-bundle target -14 LUFS keeps headroom for encoded peak growth before
     // encoding. The output-fact receipt still checks the encoded file at -1.0.
     let opts = RenderOptions {
         loudness_target: Some(-14),
@@ -2254,12 +2261,12 @@ fn loudnorm_applied_only_when_target_set() {
     };
     let g = build_graph(&p, &edl, dir, true, true, true, opts, None).unwrap();
     assert!(
-        g.filter.contains("loudnorm=I=-14:TP=-1.5:LRA=11"),
+        g.filter.contains("loudnorm=I=-14:TP=-4.5:LRA=11"),
         "target → loudnorm:\n{}",
         g.filter
     );
     assert_eq!(g.audio_out.as_deref(), Some("aedl"));
-    let loudnorm = g.filter.find("loudnorm=I=-14:TP=-1.5:LRA=11").unwrap();
+    let loudnorm = g.filter.find("loudnorm=I=-14:TP=-4.5:LRA=11").unwrap();
     let bound = g.filter.find("[anorm]aresample=48000").unwrap();
     assert!(
         loudnorm < bound,
@@ -2282,6 +2289,7 @@ fn hidden_base_video_preserves_overlay_layer_over_black() {
     p.assets.insert(
         "base".into(),
         Asset {
+            full_file_digest: None,
             path: base_media.to_string_lossy().into_owned(),
             hash: "sha256:base".into(),
             probe: Some(
@@ -2296,6 +2304,7 @@ fn hidden_base_video_preserves_overlay_layer_over_black() {
     p.assets.insert(
         "overlay".into(),
         Asset {
+            full_file_digest: None,
             path: overlay_media.to_string_lossy().into_owned(),
             hash: "sha256:overlay".into(),
             probe: Some(
@@ -2432,7 +2441,7 @@ fn hidden_base_video_preserves_overlay_layer_over_black() {
 /// non-audible track (muted, or soloed-OUT) is DROPPED from the mix → it
 /// contributes SILENCE, and its gain is never touched. Proves the boolean rule
 /// (Project::audio_track_audible) END-TO-END at the graph level: default both
-/// play (amix=2), mute drops one (→ single-track, no amix), mute-all → no audio,
+/// play (amix=2), mute drops one (→ single-track, no amix), mute-all → timed silence,
 /// solo isolates one (→ no amix). The gain on every track stays 0 dB throughout
 /// (the data-loss falsifier: the old mute would have written -100 dB into gain).
 #[test]
@@ -2454,6 +2463,7 @@ fn audio_mix_honors_mute_and_solo() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -2551,12 +2561,12 @@ fn audio_mix_honors_mute_and_solo() {
         "the unmuted track still produces audio"
     );
 
-    // MUTE BOTH → no audible track → no audio output at all (the mix is silence).
+    // MUTE BOTH → a silent stream keeps the export's sound timing explicit.
     p.track_mut("a1t").unwrap().muted = true;
     let g = build(&p);
     assert!(
-        g.audio_out.is_none(),
-        "all tracks muted → no audio in the mix:\n{}",
+        g.audio_out.is_some() && g.filter.contains("anullsrc=r=48000:cl=stereo"),
+        "all tracks muted → timed silent audio in the mix:\n{}",
         g.filter
     );
 
@@ -2629,6 +2639,7 @@ fn mute_gate_lands_in_audio_graph() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -2736,6 +2747,7 @@ fn audio_only_graph_skips_mask_alpha_inputs_and_bakes() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -2818,6 +2830,7 @@ fn mask_alpha_inputs_use_resolved_output_geometry() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -2896,6 +2909,7 @@ fn overlay_opacity_emits_alpha_filter() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: media.to_string_lossy().into_owned(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({
@@ -3038,6 +3052,7 @@ fn plan_scrub_frame_eligibility_and_mapping() {
     p.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: "/src/a1.mp4".into(),
             hash: "sha256:a1".into(),
             probe: Some(serde_json::json!({"kind":"video","width":3840,"height":2160})),

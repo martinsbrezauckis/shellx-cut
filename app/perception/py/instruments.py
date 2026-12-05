@@ -249,7 +249,7 @@ def extract_wav16k(path: str, tmpdir: str) -> str:
     wav = str(Path(tmpdir) / "audio16k.wav")
     proc = subprocess.run(
         [FFMPEG_BIN, "-nostats", "-hide_banner", "-y", *input_args(path),
-         "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", wav],
+         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", wav],
         capture_output=True, text=True,
     )
     if proc.returncode != 0:
@@ -992,7 +992,7 @@ def instrument_words(media_path: str, asset_id: str, model_name: str) -> dict:
 def _ffmpeg_silences(media_path: str) -> list:
     """ffmpeg silencedetect spans (ms)."""
     stderr = run_ffmpeg([
-        *input_args(media_path), "-vn",
+        *input_args(media_path), "-map", "0:a:0", "-vn",
         "-af", f"silencedetect=noise={SILENCE_NOISE_DB}dB:d={SILENCE_MIN_S}",
         "-f", "null", "-",
     ])
@@ -1013,11 +1013,12 @@ def _ffmpeg_silences(media_path: str) -> list:
 
 @attempt_evidence.instrument("silence")
 def instrument_silence(media_path: str, wav16k: str) -> list:
-    """Silero-vad speech spans inverted to silences, cross-checked against
-    ffmpeg silencedetect. source = both|silero|ffmpeg (overlap >= 50% of the
-    shorter span counts as agreement). Silero is a quality enhancement, not a
-    hard dependency: final-render verification must still measure FFmpeg's
-    objective silence spans on a base-only perception install."""
+    """Keep level silence and speech absence as separate facts.
+
+    A speech-free music file can have one Silero span over the whole file and
+    short FFmpeg spans inside it. Tagging that whole span as "both" falsely
+    claimed the music was silent. FFmpeg spans alone support sound checks;
+    Silero spans remain available to speech-oriented consumers."""
     with attempt_evidence.attempt("silence", "ffmpeg.silencedetect"):
         ffm = _ffmpeg_silences(media_path)
     try:
@@ -1029,23 +1030,10 @@ def instrument_silence(media_path: str, wav16k: str) -> list:
             for start, end in ffm
         ]
 
-    def overlaps(a, b) -> bool:
-        inter = min(a[1], b[1]) - max(a[0], b[0])
-        return inter > 0 and inter * 2 >= min(a[1] - a[0], b[1] - b[0])
-
-    out = []
-    matched_ffm = set()
-    for span in silero:
-        src = "silero"
-        for i, f in enumerate(ffm):
-            if overlaps(span, f):
-                src = "both"
-                matched_ffm.add(i)
-                break
-        out.append({"start_ms": span[0], "end_ms": span[1], "source": src})
-    for i, f in enumerate(ffm):
-        if i not in matched_ffm:
-            out.append({"start_ms": f[0], "end_ms": f[1], "source": "ffmpeg"})
+    out = [{"start_ms": start, "end_ms": end, "source": "ffmpeg"}
+           for start, end in ffm]
+    out.extend({"start_ms": start, "end_ms": end, "source": "silero"}
+               for start, end in silero)
     out.sort(key=lambda s: s["start_ms"])
     return out
 
@@ -1314,7 +1302,7 @@ def instrument_loudness(media_path: str) -> dict:
     log("loudness: ebur128")
     with attempt_evidence.attempt("loudness", "ffmpeg.ebur128"):
         stderr = run_ffmpeg([
-            *input_args(media_path), "-vn",
+            *input_args(media_path), "-map", "0:a:0", "-vn",
             "-af", "ebur128=peak=true", "-f", "null", "-",
         ])
     # Per-frame lines: "t: 1.00237 ... M: -18.1 S: ... I: -17.9 LUFS ..."
@@ -1772,7 +1760,7 @@ def _iter_decoded_audio(media_path: str, sr: int, chunk_bytes: int = _ENVELOPE_C
     always stopped and reaped, also when the consumer stops early."""
     proc = subprocess.Popen(
         [FFMPEG_BIN, "-v", "error", *input_args(media_path),
-         "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
+         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
     try:

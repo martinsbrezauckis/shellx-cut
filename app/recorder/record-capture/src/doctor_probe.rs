@@ -76,30 +76,61 @@ impl ScreenProbe {
                     SCREEN_PROBE_TIMEOUT.as_millis()
                 ),
             ),
-            Self::PermissionDenied(reason) => (
+            Self::PermissionDenied(_) => (
                 "degraded",
-                format!("{backend_detail}; capture permission denied: {reason}"),
+                format!("{backend_detail}; screen recording permission is denied"),
             ),
-            Self::NotSafeToProbe(reason) => (
+            Self::NotSafeToProbe(reason)
+                if reason == crate::doctor_portal::LINUX_PORTAL_PROMPT_DEFERRED_REASON =>
+            {
+                (
+                    "unknown",
+                    crate::doctor_portal::LINUX_PORTAL_PROMPT_DEFERRED_DETAIL.into(),
+                )
+            }
+            Self::NotSafeToProbe(_) => (
                 "unknown",
-                format!("{backend_detail}; capture delivery is not verified: {reason}"),
+                format!("{backend_detail}; capture delivery is not verified"),
             ),
-            Self::Failed(reason) => (
+            Self::Failed(_) => (
                 "degraded",
-                format!("{backend_detail}; capture delivery probe failed: {reason}"),
+                format!("{backend_detail}; capture delivery probe failed"),
             ),
-            Self::CleanupFailed(reason) => (
+            Self::CleanupFailed(_) => (
                 "degraded",
-                format!("{backend_detail}; capture probe cleanup failed: {reason}"),
+                format!("{backend_detail}; capture probe cleanup failed"),
             ),
             Self::NotChecked => (
                 "unknown",
                 format!("{backend_detail}; not checked yet: screen capture is checked when you press Check or start a recording"),
             ),
-            Self::PermissionNotGranted(reason) => (
+            Self::PermissionNotGranted(_) => (
                 "unknown",
-                format!("{backend_detail}; {reason}"),
+                format!("{backend_detail}; screen recording permission is needed for ShellX Cut: turn it on in System Settings, then quit and reopen ShellX Cut"),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod error_text_tests {
+    use super::ScreenProbe;
+
+    #[test]
+    fn probe_failure_text_does_not_enter_doctor_or_status_card() {
+        let path = "/private/doctor-probe-path-marker";
+        let text = "doctor-probe-native-diagnostic-marker";
+        let marker = format!("{text}: {path}");
+        for probe in [
+            ScreenProbe::PermissionDenied(marker.clone()),
+            ScreenProbe::NotSafeToProbe(marker.clone()),
+            ScreenProbe::Failed(marker.clone()),
+            ScreenProbe::CleanupFailed(marker.clone()),
+            ScreenProbe::PermissionNotGranted(marker.clone()),
+        ] {
+            let (_, detail) = probe.card("ScreenCaptureKit");
+            assert!(!detail.contains(path), "{probe:?}");
+            assert!(!detail.contains(text), "{probe:?}");
         }
     }
 }

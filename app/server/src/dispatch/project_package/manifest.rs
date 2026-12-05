@@ -19,7 +19,10 @@ fn projected_project(
             .get(asset_id.as_str())
             .expect("retained asset has file plan");
         asset.path = file.package_path.clone();
-        asset.hash = format!("sha256:{}", file.sha256);
+        asset.full_file_digest = asset
+            .hash
+            .starts_with("sha256s:")
+            .then(|| format!("sha256:{}", file.sha256));
         asset.probe = None;
         asset.transcript = None;
         asset.perception = None;
@@ -138,7 +141,11 @@ fn verify_manifest_members(
                 error_codes::CONFLICT,
                 "portable copy lists a file with an unsafe path",
                 format!("listed file path '{}' contains unsafe parts", member.path),
-            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the listed path '{}'.", member.path)));
+            )
+            .with_suggested_action(format!(
+                "Make the portable copy again; if this repeats, report the listed path '{}'.",
+                member.path
+            )));
         }
         let mut file = open_plain_regular(&package_dir.join(&member.path))?;
         let (bytes, sha256) = stream_sha256(&mut file, Some(cancel))?;
@@ -146,8 +153,15 @@ fn verify_manifest_members(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "A file in the portable copy differs from the planned content",
-                format!("copied file '{}' differs from its recorded size or content", member.path),
-            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the copied file '{}'.", member.path)));
+                format!(
+                    "copied file '{}' differs from its recorded size or content",
+                    member.path
+                ),
+            )
+            .with_suggested_action(format!(
+                "Make the portable copy again; if this repeats, report the copied file '{}'.",
+                member.path
+            )));
         }
     }
     Ok(())
@@ -177,7 +191,11 @@ fn collect_regular_members(
                 error_codes::CONFLICT,
                 "portable copy contains a file with an unsafe name",
                 format!("{} has an unsafe name", entry.path().display()),
-            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the path {}.", entry.path().display())));
+            )
+            .with_suggested_action(format!(
+                "Make the portable copy again; if this repeats, report the path {}.",
+                entry.path().display()
+            )));
         }
         let metadata = fs::symlink_metadata(entry.path())?;
         let child_relative = relative.join(name);
@@ -202,8 +220,15 @@ fn collect_regular_members(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "portable copy contains a linked or special item",
-                format!("{} is neither a normal file nor a folder", entry.path().display()),
-            ).with_suggested_action(format!("Make the portable copy again; if this repeats, report the path {}.", entry.path().display())));
+                format!(
+                    "{} is neither a normal file nor a folder",
+                    entry.path().display()
+                ),
+            )
+            .with_suggested_action(format!(
+                "Make the portable copy again; if this repeats, report the path {}.",
+                entry.path().display()
+            )));
         }
     }
     Ok(())
@@ -228,9 +253,13 @@ fn is_manifest_member_path(value: &str) -> bool {
 }
 
 fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), CutError> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(package_write_io_error)?;
+    file.write_all(bytes).map_err(package_write_io_error)?;
+    file.sync_all().map_err(package_write_io_error)?;
     drop(file);
     sync_dir(path.parent().unwrap_or_else(|| Path::new(".")))
 }

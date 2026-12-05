@@ -205,6 +205,7 @@ fn two_clip_project(asset_path: &Path) -> Project {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: asset_path.display().to_string(),
             hash: "sha256:test".into(),
             probe: None,
@@ -406,6 +407,7 @@ fn render_loops_still_for_clip_duration() {
         },
     );
     let mk_asset = |path: &Path, kind: &str| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({"kind": kind})), // what import persists
@@ -600,6 +602,7 @@ fn scale_keyframe_zooms_in_over_time() {
     p.assets.insert(
         "sq".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: square.display().to_string(),
             hash: "sha256:sqtest".into(),
             probe: Some(serde_json::json!({"kind": "image"})),
@@ -727,6 +730,82 @@ fn loudness_normalize_then_remeasure_closes_the_loop() {
         src_loud.integrated_lufs
     );
 
+    let out_path = render_normalized_loudness_fixture(dir.path(), &clip);
+
+    // RE-MEASURE the rendered output — the loop's payoff.
+    let got = cut_media::loudness::measure(&out_path).expect("measure render");
+    assert!(
+        (got.integrated_lufs - -14.0).abs() <= 1.5,
+        "normalized render should measure ≈-14 LUFS, got {} (source was {})",
+        got.integrated_lufs,
+        src_loud.integrated_lufs
+    );
+    assert!(
+        got.true_peak_dbtp.is_finite() && got.true_peak_dbtp <= -1.0,
+        "encoded true peak must meet the -1 dBTP delivery limit, got {}",
+        got.true_peak_dbtp
+    );
+}
+
+#[test]
+fn loudness_normalization_bounds_encoded_burst_true_peak() {
+    let tool = std::process::Command::new(cut_media::ffmpeg::ffmpeg_bin())
+        .arg("-version")
+        .output();
+    if !tool.is_ok_and(|output| output.status.success()) {
+        eprintln!("FFmpeg unavailable: burst loudness proof not run");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("burst.mp4");
+    let burst = r"aevalsrc=0.025*sin(2*PI*440*t)+0.60*if(lt(mod(t\,0.31)\,0.0005)\,sin(2*PI*19000*t)\,0):s=48000:d=3";
+    let args: Vec<String> = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=30:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        burst,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+    ]
+    .iter()
+    .map(|value| value.to_string())
+    .chain([clip.display().to_string()])
+    .collect();
+    cut_media::ffmpeg::run_ffmpeg(&args).expect("generate burst fixture");
+
+    let source = cut_media::loudness::measure(&clip).expect("measure burst fixture");
+    assert!(source.integrated_lufs < -18.0);
+    let output = render_normalized_loudness_fixture(dir.path(), &clip);
+    let measured = cut_media::loudness::measure(&output).expect("measure burst export");
+    eprintln!(
+        "LOUDNESS_BURST_RESULT source_lufs={} encoded_lufs={} encoded_true_peak_dbtp={}",
+        source.integrated_lufs, measured.integrated_lufs, measured.true_peak_dbtp
+    );
+    assert!(
+        (measured.integrated_lufs + 14.0).abs() <= 1.5,
+        "normalized burst should remain within the -14 LUFS tolerance, got {}",
+        measured.integrated_lufs
+    );
+    assert!(
+        measured.true_peak_dbtp.is_finite() && measured.true_peak_dbtp <= -1.0,
+        "encoded burst must meet the -1 dBTP delivery limit, got {}",
+        measured.true_peak_dbtp
+    );
+}
+
+fn render_normalized_loudness_fixture(dir: &Path, clip: &Path) -> PathBuf {
     let mut p = Project::new(
         "loud",
         ProjectSettings {
@@ -740,6 +819,7 @@ fn loudness_normalize_then_remeasure_closes_the_loop() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:loudtest".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -785,7 +865,7 @@ fn loudness_normalize_then_remeasure_closes_the_loop() {
     p.track_mut("v1").unwrap().clips = vec![mk("c1")];
     p.track_mut("a1t").unwrap().clips = vec![mk("c1a")];
     let edl = edl_from_project(&p);
-    let fence = PathFence::new(dir.path()).unwrap();
+    let fence = PathFence::new(dir).unwrap();
     // render.final {normalize_loudness:-14}
     let opts = RenderOptions {
         loudness_target: Some(-14),
@@ -802,19 +882,7 @@ fn loudness_normalize_then_remeasure_closes_the_loop() {
     )
     .expect("render with loudness normalization");
 
-    // RE-MEASURE the rendered output — the loop's payoff.
-    let got = cut_media::loudness::measure(&out.path).expect("measure render");
-    assert!(
-        (got.integrated_lufs - -14.0).abs() <= 1.5,
-        "normalized render should measure ≈-14 LUFS, got {} (source was {})",
-        got.integrated_lufs,
-        src_loud.integrated_lufs
-    );
-    assert!(
-        got.true_peak_dbtp.is_finite() && got.true_peak_dbtp <= -1.0,
-        "encoded true peak must meet the -1 dBTP delivery limit, got {}",
-        got.true_peak_dbtp
-    );
+    out.path
 }
 
 /// (transitions): a NEWLY-ADDED xfade transition name (`coverleft`,
@@ -840,6 +908,7 @@ fn new_transition_renders_via_ffmpeg() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:xftest".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -946,6 +1015,7 @@ fn draft_preview_renders_timeline_with_still_card() {
         },
     );
     let img_asset = cut_core::Asset {
+        full_file_digest: None,
         path: still.display().to_string(),
         hash: "sha256:still".into(),
         probe: Some(serde_json::json!({"kind": "image"})),
@@ -955,6 +1025,7 @@ fn draft_preview_renders_timeline_with_still_card() {
         filmstrip: None, // stills NEVER get a proxy
     };
     let vid_asset = cut_core::Asset {
+        full_file_digest: None,
         path: clip.display().to_string(),
         hash: "sha256:vid".into(),
         probe: Some(serde_json::json!({"kind": "video"})),
@@ -1164,6 +1235,7 @@ fn add_matte_video_asset(project: &mut Project, id: &str, path: &Path) {
     project.assets.insert(
         id.into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: path.display().to_string(),
             hash: format!("sha256:{id}"),
             probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -1253,6 +1325,7 @@ fn mask_black_region_scopes_to_the_shape() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:masktest".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -1364,6 +1437,7 @@ fn grade_window_with_base_transform_renders() {
     project.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: source.display().to_string(),
             hash: "sha256:grade-window-transform".into(),
             probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -1493,6 +1567,7 @@ fn mask_blur_reduces_detail_in_the_region() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:maskblur".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -1627,6 +1702,7 @@ fn redaction_is_active_only_within_its_time_range() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:redact".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -1761,6 +1837,7 @@ fn tracked_redaction_blur_follows_the_moving_region() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:trackredact".into(),
             probe: Some(serde_json::json!({"kind": "video"})),
@@ -1900,6 +1977,7 @@ fn render_composites_overlay_track_with_transform() {
         },
     );
     let mk_asset = |path: &Path, kind: &str| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({"kind": kind})),
@@ -2164,6 +2242,7 @@ fn render_layer_order_visibility_and_base_opacity() {
         p.assets.insert(
             (*id).into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -2432,6 +2511,7 @@ fn title_overlay_composites_with_alpha() {
         },
     );
     let mk_asset = |path: &Path, kind: &str| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({"kind": kind})),
@@ -2576,6 +2656,7 @@ fn render_crop_removes_baked_in_letterbox() {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.display().to_string(),
                 hash: "sha256:boxed".into(),
                 probe: Some(
@@ -2734,6 +2815,7 @@ fn render_reverse_flips_clip_in_time() {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.display().to_string(),
                 hash: "sha256:greenred".into(),
                 probe: Some(
@@ -2895,6 +2977,7 @@ fn render_freeze_holds_one_frame() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: src.display().to_string(),
             hash: "sha256:greenred_fz".into(),
             probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -3020,6 +3103,7 @@ fn render_animate_ken_burns_pans() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: src.display().to_string(),
             hash: "sha256:splitlr".into(),
             probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -3152,6 +3236,7 @@ fn render_keyframe_opacity_fades_overlay() {
         p.assets.insert(
             id.into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -3298,6 +3383,7 @@ fn render_keyframe_position_slides_overlay() {
         p.assets.insert(
             id.into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -3450,6 +3536,7 @@ fn render_fit_contain_vs_cover() {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.display().to_string(),
                 hash: "sha256:wide".into(),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 120})),
@@ -3607,6 +3694,7 @@ fn crossfade_renders_at_60fps_and_seam_blends() {
         p.assets.insert(
             id.into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -3742,6 +3830,7 @@ fn styled_crossfade_renders_end_to_end() {
     let b = gen_clip(dir.path(), "b.mp4");
     let fence = PathFence::new(dir.path()).unwrap();
     let mk = |path: &Path| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:x".into(),
         probe: Some(serde_json::json!({"kind":"video","width":320,"height":240})),
@@ -3832,6 +3921,7 @@ fn effects_render_end_to_end() {
     let over = gen_clip(dir.path(), "over.mp4");
     let fence = PathFence::new(dir.path()).unwrap();
     let mk = |path: &Path| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:x".into(),
         probe: Some(serde_json::json!({"kind":"video","width":320,"height":240})),
@@ -3968,6 +4058,7 @@ fn denoise_audio_effect_renders() {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: clip.display().to_string(),
             hash: "sha256:x".into(),
             probe: Some(serde_json::json!({"kind":"video","width":320,"height":240})),
@@ -4077,6 +4168,7 @@ fn render_survives_non_exact_transform_scale() {
         },
     );
     let mk_asset = |path: &Path, kind: &str| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({"kind": kind})),
@@ -4246,6 +4338,7 @@ fn render_mixes_all_audio_tracks_with_gain() {
         },
     );
     let mk_asset = |path: &Path| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: None,
@@ -4359,6 +4452,7 @@ fn render_applies_duck_windows() {
     p.assets.insert(
         "mu".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: music.display().to_string(),
             hash: "sha256:test".into(),
             probe: None,
@@ -4482,6 +4576,7 @@ fn render_eq_reshapes_audio_bands() {
         p.assets.insert(
             "to".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.display().to_string(),
                 hash: "sha256:test".into(),
                 probe: None,
@@ -4613,6 +4708,7 @@ fn render_gate_silences_quiet_section() {
         p.assets.insert(
             "ga".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: src.display().to_string(),
                 hash: "sha256:test".into(),
                 probe: None,
@@ -4775,6 +4871,7 @@ fn render_stabilize_reduces_shake() {
         p.assets.insert(
             "sh".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: shaky.display().to_string(),
                 hash: "sha256:shakytest".into(),
                 probe: Some(
@@ -4893,6 +4990,7 @@ fn render_blend_mode_multiplies_only_in_overlay_region() {
         p.assets.insert(
             id.into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -5411,6 +5509,7 @@ fn render_range_preview_composites_matte() {
         p.assets.insert(
             id.into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: path.display().to_string(),
                 hash: format!("sha256:{id}"),
                 probe: Some(serde_json::json!({"kind": "video", "width": 320, "height": 240})),
@@ -5817,6 +5916,7 @@ fn composite_6s_project(asset: &Path) -> Project {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: asset.display().to_string(),
             hash: "sha256:test".into(),
             probe: None,
@@ -5975,6 +6075,7 @@ fn gpu_friendly_project(asset: &Path) -> Project {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: asset.display().to_string(),
             hash: "sha256:test".into(),
             // gen_clip writes a 320x240 source — matches the project aspect, so
@@ -6155,6 +6256,7 @@ fn gpu_overlay_pip_falls_back_to_software() {
         },
     );
     let asset = |path: &Path| cut_core::Asset {
+        full_file_digest: None,
         path: path.display().to_string(),
         hash: "sha256:test".into(),
         probe: Some(serde_json::json!({ "width": 320, "height": 240 })),
@@ -6285,6 +6387,106 @@ fn gpu_overlay_pip_falls_back_to_software() {
         r_gpu.pipeline, None,
         "GPU opt-in must use the software path for overlay timelines"
     );
+    if r_gpu.hash != r_sw.hash {
+        // Keep the real outputs and record what differs before the original
+        // file-hash assertion fails. A diagnostic failure cannot hide that failure.
+        let retained = dir.keep();
+        let control = cut_media::ffmpeg::OwnedProcessControl::bounded(
+            std::time::Duration::from_secs(30),
+            || false,
+        );
+        let capture = |mut command: std::process::Command| -> Result<String, String> {
+            let output = cut_media::ffmpeg::run_owned_command(
+                &mut command,
+                &control,
+                "compare overlay outputs",
+            )
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            if output.status.success() {
+                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            } else {
+                Err(format!(
+                    "{}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                ))
+            }
+        };
+        let inspect = |file: &Path| {
+            let mut metadata = std::process::Command::new(cut_media::ffmpeg::ffprobe_bin());
+            metadata
+                .args([
+                    "-v",
+                    "error",
+                    "-show_format",
+                    "-show_streams",
+                    "-of",
+                    "json",
+                ])
+                .arg(file);
+
+            let mut picture = std::process::Command::new(cut_media::ffmpeg::ffmpeg_bin());
+            picture
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(file)
+                .args([
+                    "-map", "0:v:0", "-an", "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f",
+                    "hash", "-hash", "SHA256", "pipe:1",
+                ]);
+
+            let mut sound = std::process::Command::new(cut_media::ffmpeg::ffmpeg_bin());
+            sound
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(file)
+                .args([
+                    "-map",
+                    "0:a:0",
+                    "-vn",
+                    "-c:a",
+                    "pcm_s16le",
+                    "-f",
+                    "hash",
+                    "-hash",
+                    "SHA256",
+                    "pipe:1",
+                ]);
+            let metadata = capture(metadata).and_then(|raw| {
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+                if let Some(format) = value.get_mut("format").and_then(|v| v.as_object_mut()) {
+                    format.remove("filename");
+                }
+                serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+            });
+            (metadata, capture(picture), capture(sound))
+        };
+        let (sw_metadata, sw_picture, sw_sound) = inspect(&sw);
+        let (gpu_metadata, gpu_picture, gpu_sound) = inspect(&gp);
+        let same = |left: &Result<String, String>, right: &Result<String, String>| {
+            left.as_ref()
+                .ok()
+                .zip(right.as_ref().ok())
+                .map(|(a, b)| a == b)
+        };
+        let metadata_equal = same(&sw_metadata, &gpu_metadata);
+        let picture_equal = same(&sw_picture, &gpu_picture);
+        let sound_equal = same(&sw_sound, &gpu_sound);
+        let comparison = serde_json::json!({
+            "file_hash": {"software": r_sw.hash, "fallback": r_gpu.hash},
+            "metadata": {"software": sw_metadata, "fallback": gpu_metadata, "equal": metadata_equal},
+            "decoded_picture": {"software": sw_picture, "fallback": gpu_picture, "equal": picture_equal},
+            "decoded_sound": {"software": sw_sound, "fallback": gpu_sound, "equal": sound_equal},
+        });
+        let written = std::fs::write(
+            retained.join("overlay-mismatch.json"),
+            serde_json::to_vec_pretty(&comparison).expect("comparison is serializable"),
+        );
+        eprintln!(
+            "overlay mismatch outputs retained at {}; comparison saved: {}",
+            retained.display(),
+            written.is_ok()
+        );
+    }
     assert_eq!(
         r_gpu.hash, r_sw.hash,
         "the fallback must preserve deterministic software output"
@@ -6311,6 +6513,7 @@ fn real_4k_project(path: &Path, src_w: u64, src_h: u64) -> Project {
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: path.display().to_string(),
             hash: "sha256:real4k".into(),
             probe: Some(serde_json::json!({ "width": src_w, "height": src_h })),
@@ -6673,6 +6876,7 @@ fn speed_retime_changes_render_duration() {
         p.assets.insert(
             "a1".into(),
             cut_core::Asset {
+                full_file_digest: None,
                 path: clip.display().to_string(),
                 hash: "sha256:test".into(),
                 probe: None,

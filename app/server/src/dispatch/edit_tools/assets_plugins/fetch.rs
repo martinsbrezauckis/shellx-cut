@@ -55,6 +55,12 @@ async fn assets_fetch_admitted(
         rationale: Option<String>,
     }
     let a: Args = parse_args(args.clone())?;
+    let proj_dir = {
+        let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
+        let store = guard.as_ref().ok_or_else(no_project)?;
+        store.dir.clone()
+    };
     let kind = a.kind.clone().unwrap_or_else(|| "audio".to_string());
     let local_scoped_path = if a.provider == "local_folder" {
         Some(resolve_local_folder_fetch_path(&a.id, a.dir.as_deref())?)
@@ -62,11 +68,6 @@ async fn assets_fetch_admitted(
         None
     };
 
-    let proj_dir = {
-        let guard = state.project.read().await;
-        let store = guard.as_ref().ok_or_else(no_project)?;
-        store.dir.clone()
-    };
     #[cfg(test)]
     wait_for_assets_fetch_project_transition_gate_after_pin(&a.id).await;
 
@@ -171,6 +172,7 @@ async fn assets_fetch_admitted(
         .clone()
         .unwrap_or_else(|| format!("fetch {} — {}", hit.provider, hit.attribution));
     let asset = cut_core::Asset {
+        full_file_digest: None,
         path: src.display().to_string(),
         hash: hash.clone(),
         probe: None,

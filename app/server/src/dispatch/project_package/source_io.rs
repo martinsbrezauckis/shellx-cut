@@ -5,22 +5,48 @@ fn copy_source(
 ) -> Result<(), CutError> {
     if let Some((_, bytes)) = &file.rewritten {
         verify_source(file, Some(cancel))?;
-        let mut output = OpenOptions::new().write(true).create_new(true).open(part)?;
-        output.write_all(bytes)?;
-        output.sync_all()?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(part)
+            .map_err(package_write_io_error)?;
+        output.write_all(bytes).map_err(package_write_io_error)?;
+        output.sync_all().map_err(package_write_io_error)?;
         return Ok(());
     }
     let mut input = open_plain_regular(&file.source)
         .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
-    let before = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
+    let before = file_stamp(&input.metadata().map_err(|error| {
+        name_source_error(
+            source_unreadable(&file.source, &error),
+            &file.source,
+            &file.recorded_path,
+        )
+    })?);
     if before != file.stamp {
         return Err(source_changed(&file.recorded_path));
     }
-    let mut output = OpenOptions::new().write(true).create_new(true).open(part)?;
-    let (bytes, sha256) = stream_copy_sha256(&mut input, &mut output, cancel, &file.source, &file.recorded_path)?;
-    output.sync_all()?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .map_err(package_write_io_error)?;
+    let (bytes, sha256) = stream_copy_sha256(
+        &mut input,
+        &mut output,
+        cancel,
+        &file.source,
+        &file.recorded_path,
+    )?;
+    output.sync_all().map_err(package_write_io_error)?;
     drop(output);
-    let after = file_stamp(&input.metadata().map_err(|error| name_source_error(source_unreadable(&file.source, &error), &file.source, &file.recorded_path))?);
+    let after = file_stamp(&input.metadata().map_err(|error| {
+        name_source_error(
+            source_unreadable(&file.source, &error),
+            &file.source,
+            &file.recorded_path,
+        )
+    })?);
     if before != after || bytes != file.bytes || sha256 != file.sha256 {
         let _ = fs::remove_file(part);
         return Err(source_changed(&file.recorded_path));
@@ -42,7 +68,7 @@ fn stream_sha256(
         if cancel.is_some_and(crate::jobs::JobCancellation::is_cancelled) {
             return Err(cancelled());
         }
-        let read = input.read(&mut buffer)?;
+        let read = input.read(&mut buffer).map_err(package_read_error)?;
         if read == 0 {
             break;
         }
@@ -71,7 +97,9 @@ fn stream_copy_sha256(
         if read == 0 {
             break;
         }
-        output.write_all(&buffer[..read])?;
+        output
+            .write_all(&buffer[..read])
+            .map_err(package_write_io_error)?;
         bytes = bytes.saturating_add(read as u64);
         digest.update(&buffer[..read]);
     }
@@ -85,11 +113,37 @@ fn source_name(path: &Path) -> String {
         .unwrap_or_else(|| "This file".into())
 }
 
+fn package_read_error(error: std::io::Error) -> CutError {
+    use std::io::ErrorKind;
+    log_package_io_error(&error);
+    let (cause, action) = match error.kind() {
+        ErrorKind::NotFound => (
+            "the file or folder was not found",
+            "Check that the folder exists, then try again.",
+        ),
+        ErrorKind::PermissionDenied => (
+            "access was denied",
+            "Choose a folder you can write to, then try again.",
+        ),
+        ErrorKind::StorageFull => ("the disk is full", "Free disk space, then try again."),
+        ErrorKind::Other => (
+            "an unexpected file error occurred",
+            "Try again; report the failure if it continues.",
+        ),
+        _ => (
+            "Cut could not read the file.",
+            "Try again; report the failure if it continues.",
+        ),
+    };
+    CutError::new(error_codes::IO, "File operation failed", cause).with_suggested_action(action)
+}
+
 fn source_unreadable(path: &Path, error: &std::io::Error) -> CutError {
+    log_package_io_error(error);
     CutError::new(
         error_codes::IO,
         format!("{} cannot be read.", source_name(path)),
-        format!("{} could not be read: {error}", path.display()),
+        format!("Cut could not read {}.", source_name(path)),
     )
     .with_suggested_action("Check access to this file, then make the portable copy again.")
 }
@@ -108,30 +162,23 @@ fn name_source_error(mut error: CutError, source: &Path, recorded: &Path) -> Cut
 }
 
 fn open_plain_regular(path: &Path) -> Result<File, CutError> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| source_unreadable(path, &error))?;
-    if !is_plain_regular(&metadata) {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            format!("{} is not a normal file.", source_name(path)),
-            format!("{} is a link or is not a normal file", path.display()),
-        ).with_suggested_action(format!("Restore a normal file at {}, then make the portable copy again.", path.display())));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).map_err(|error| source_unreadable(path, &error))?;
-    if !is_plain_regular(&file.metadata().map_err(|error| source_unreadable(path, &error))?) {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            format!("{} changed before the portable copy could read it.", source_name(path)),
-            format!("{} stopped being a normal file before it could be read", path.display()),
-        ).with_suggested_action(format!("Keep {} in place as a normal file, then make the portable copy again.", path.display())));
-    }
-    Ok(file)
+    cut_core::store::open_plain_file(path).map_err(|status| {
+        if status == cut_core::store::PlainFileState::NotPlain {
+            CutError::new(
+                error_codes::CONFLICT,
+                format!("{} is not a normal file.", source_name(path)),
+                "Cut copies ordinary files with a single name.",
+            )
+            .with_suggested_action("Relink the media to an ordinary file and make the copy again.")
+        } else {
+            CutError::new(
+                error_codes::IO,
+                format!("{} cannot be read.", source_name(path)),
+                "The file is missing or unreadable.",
+            )
+            .with_suggested_action("Restore access to the file, then make the copy again.")
+        }
+    })
 }
 
 fn ensure_not_state_source(path: &Path) -> Result<(), CutError> {
@@ -139,19 +186,21 @@ fn ensure_not_state_source(path: &Path) -> Result<(), CutError> {
         Ok(false) => Ok(()),
         Ok(true) => Err(CutError::new(
             error_codes::CONFLICT,
-            format!("{} is in Cut's private data folder and cannot be copied.", source_name(path)),
-            format!("{} is in Cut's private data folder", path.display()),
+            format!(
+                "{} is in Cut's private data folder and cannot be copied.",
+                source_name(path)
+            ),
+            "The selected media is in Cut's private data folder.",
         )
-        .with_suggested_action(format!(
-            "Relink or re-import the original media for {}, then make the portable copy again.",
-            path.display()
-        ))),
-        Err(reason) => Err(CutError::new(
+        .with_suggested_action("Relink to the original media, then make the portable copy again.")),
+        Err(_) => Err(CutError::new(
             error_codes::CONFLICT,
             format!("{} cannot be checked for copying.", source_name(path)),
-            format!("{}: {reason}", path.display()),
+            "Cut could not verify the location of its private data folder.",
         )
-        .with_suggested_action("Check access to Cut's data folder, then make the portable copy again.")),
+        .with_suggested_action(
+            "Check access to Cut's data folder, then make the portable copy again.",
+        )),
     }
 }
 
@@ -190,8 +239,11 @@ fn safe_extension(path: &Path) -> String {
 fn source_changed(path: &Path) -> CutError {
     CutError::new(
         error_codes::CONFLICT,
-        format!("{} changed while making the project copy.", source_name(path)),
-        path.display().to_string(),
+        format!(
+            "{} changed while making the project copy.",
+            source_name(path)
+        ),
+        format!("{} no longer matches the copy preview.", source_name(path)),
     )
     .with_suggested_action(
         "Preview the project copy again with project.package_plan; no copy was saved",

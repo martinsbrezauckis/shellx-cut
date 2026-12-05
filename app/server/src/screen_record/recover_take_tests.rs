@@ -6,9 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn shown_path(path: &Path) -> PathBuf {
-    super::super::strip_verbatim_prefix(&path.canonicalize().unwrap())
-}
+#[path = "paused_recovery_tests.rs"]
+mod paused_recovery_tests;
 
 #[test]
 fn stitch_limit_refusal_names_the_reason_and_a_recovery_step() {
@@ -149,6 +148,75 @@ async fn sound_of_a_recording_killed_before_its_first_video_part_is_recovered() 
         .unwrap()
         .iter()
         .any(|item| item["capture_id"] == json!(id)));
+}
+
+#[test]
+fn switchable_start_without_ledger_never_imports_a_legacy_microphone_part() {
+    let temp = tempfile::tempdir().unwrap();
+    let (id, capture) = interrupted_capture(temp.path());
+    unfinished_microphone(&capture, 1);
+    std::fs::write(
+        capture.join(".capture.json"),
+        serde_json::to_vec(&json!({
+            "capture_id": id,
+            "pid": std::process::id(),
+            "audio": true,
+            "pause": { "mode": "enabled" },
+            "switchable_microphone": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let media = collect(&capture, &id, None).unwrap();
+    assert!(
+        media.mic.is_none(),
+        "a missing first run ledger has no authenticated microphone"
+    );
+    assert!(!capture.join("mic.recovered.wav").exists());
+    assert!(capture.join(".mic-wav-5f5f.part").is_file());
+}
+
+#[test]
+fn microphone_off_at_switchable_start_without_ledger_never_imports_late_part() {
+    let temp = tempfile::tempdir().unwrap();
+    let (id, capture) = interrupted_capture(temp.path());
+    unfinished_microphone(&capture, 1);
+    std::fs::write(
+        capture.join(".capture.json"),
+        serde_json::to_vec(&json!({
+            "capture_id": id,
+            "pid": std::process::id(),
+            "audio": false,
+            "pause": { "mode": "enabled" },
+            "switchable_microphone": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let media = collect(&capture, &id, None).unwrap();
+    assert!(media.mic.is_none(), "a late source requires its run ledger");
+    assert!(!capture.join("mic.recovered.wav").exists());
+}
+
+#[test]
+fn malformed_start_marker_never_admits_a_legacy_microphone_part() {
+    let temp = tempfile::tempdir().unwrap();
+    let (id, capture) = interrupted_capture(temp.path());
+    unfinished_microphone(&capture, 1);
+    std::fs::write(capture.join(".capture.json"), br#"[]"#).unwrap();
+    let media = collect(&capture, &id, None).unwrap();
+    assert!(media.mic.is_none(), "an array is not a Start marker");
+    assert!(!capture.join("mic.recovered.wav").exists());
+}
+
+#[test]
+fn old_start_marker_without_switchable_bit_keeps_legacy_sound_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let (id, capture) = interrupted_capture(temp.path());
+    unfinished_microphone(&capture, 1);
+    std::fs::write(capture.join(".capture.json"), br#"{"audio":true}"#).unwrap();
+    let media = collect(&capture, &id, None).unwrap();
+    assert_eq!(media.mic, Some(capture.join("mic.recovered.wav")));
 }
 
 /// The notice shown before the person presses recover carries the same
@@ -312,10 +380,42 @@ async fn a_link_planted_at_the_take_name_is_never_written_through() {
     assert_eq!(std::fs::read(&outside).unwrap(), bytes);
 }
 
+#[tokio::test]
+async fn recover_missing_take_refusal_keeps_the_project_location_private() {
+    let (temp, dir, state) = project("private-recover-project").await;
+    let reply = dispatch(
+        &state,
+        "screen_record.recover",
+        json!({"capture_id": "cap-missing-private"}),
+        Actor::system(),
+    )
+    .await;
+    assert!(!reply.ok);
+    let error = reply.error.as_ref().unwrap();
+    assert_eq!(error.code, error_codes::NOT_FOUND);
+    let wire = serde_json::to_string(&reply).unwrap();
+    for name in [temp.path().file_name().unwrap(), dir.file_name().unwrap()] {
+        assert!(
+            !wire.contains(name.to_str().unwrap()),
+            "Recover refusal exposed the project location: {wire}"
+        );
+    }
+    assert_eq!(error.message, "this recording is not in the open project");
+    assert_eq!(
+        error.cause,
+        "There is no recording folder for this take in the open project."
+    );
+    assert!(error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("project.open"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_saved_video_that_is_a_link_is_refused_without_reading_it() {
-    let (_temp, dir, state) = project("video-link").await;
+    let (temp, dir, state) = project("video-link").await;
     let (id, capture) = finished_capture_with_video(&dir);
     let (_outside, outside, bytes) = sentinel();
     std::fs::remove_file(capture.join("source.mp4")).unwrap();
@@ -325,6 +425,17 @@ async fn a_saved_video_that_is_a_link_is_refused_without_reading_it() {
         .unwrap_err();
     assert_eq!(error.code, error_codes::CONFLICT);
     assert!(error.message.contains("link or not an ordinary file"));
+    let wire = serde_json::to_string(&VerbResult::err(error.clone())).unwrap();
+    for name in [temp.path().file_name().unwrap(), dir.file_name().unwrap()] {
+        assert!(
+            !wire.contains(name.to_str().unwrap()),
+            "Recover refusal exposed the saved-video location: {wire}"
+        );
+    }
+    assert_eq!(
+        error.cause,
+        "The saved video was left untouched and nothing outside the project was read."
+    );
     assert_eq!(std::fs::read(&outside).unwrap(), bytes);
 }
 
@@ -703,6 +814,7 @@ async fn recovered_reopen_real_capture_keeps_timeline_and_undo_redo() {
             .record_import(
                 Some("existing".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: "/fixture/existing.mp4".into(),
                     hash: "sha256:existing".into(),
                     probe: Some(json!({"duration_ms": 1000})),
@@ -828,7 +940,11 @@ async fn readable_unsealed_camera_is_recovered_onto_its_own_track() {
     assert_eq!(result["clip_ids"].as_array().unwrap().len(), 2);
     let msg = result["message"].as_str().unwrap();
     assert!(msg.contains("camera (not finalized)"), "{msg}");
-    assert!(msg.contains("camera_refused.mp4"), "{msg}");
+    assert!(!msg.contains("camera_refused.mp4"), "{msg}");
+    assert_eq!(
+        result["camera_files"][0]["name"],
+        json!("camera_refused.mp4")
+    );
     assert_eq!(
         result["camera_files"][0]["kind"],
         json!("camera (not finalized)")
@@ -867,7 +983,7 @@ async fn fragmented_unsealed_camera_recovers_to_end_of_last_whole_fragment() {
 }
 
 #[tokio::test]
-async fn unreadable_unsealed_camera_is_not_placed_and_names_file_and_place() {
+async fn unreadable_unsealed_camera_is_kept_and_not_placed() {
     let (_temp, dir, state) = project("cam-unreadable").await;
     let (id, capture) = finished_capture_with_video(&dir);
     std::fs::create_dir(capture.join("camera")).unwrap();
@@ -882,11 +998,17 @@ async fn unreadable_unsealed_camera_is_not_placed_and_names_file_and_place() {
     assert_eq!(result["camera_recovered"], json!(false));
     assert_eq!(result["clip_ids"].as_array().unwrap().len(), 1);
     let msg = result["message"].as_str().unwrap();
-    assert!(msg.contains("camera_broken.mp4"), "{msg}");
     assert!(
-        msg.contains(&shown_path(&bad_path).display().to_string()),
+        msg.contains(crate::screen_record::recover_camera::UNREADABLE_CAMERA),
         "{msg}"
     );
+    assert!(!msg.contains("camera_broken.mp4"), "{msg}");
+    assert_eq!(result["camera_files"][0]["kind"], json!("unreadable"));
+    assert_eq!(
+        result["camera_files"][0]["name"],
+        json!("camera_broken.mp4")
+    );
+    assert!(bad_path.is_file());
     assert!(state
         .project
         .read()
@@ -899,7 +1021,7 @@ async fn unreadable_unsealed_camera_is_not_placed_and_names_file_and_place() {
 }
 
 #[tokio::test]
-async fn unreadable_camera_only_refuses_and_names_file_and_place() {
+async fn unreadable_camera_only_refuses_without_exposing_file_or_place() {
     let (_temp, dir, state) = project("cam-only-bad").await;
     let (id, capture) = interrupted_capture(&dir);
     std::fs::create_dir(capture.join("camera")).unwrap();
@@ -910,13 +1032,16 @@ async fn unreadable_camera_only_refuses_and_names_file_and_place() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "nothing_recoverable");
-    assert!(err.cause.contains("camera_only_bad.mp4"), "{}", err.cause);
     assert!(
         err.cause
-            .contains(&shown_path(&bad_path).display().to_string()),
+            .contains(crate::screen_record::recover_camera::UNREADABLE_CAMERA),
         "{}",
         err.cause
     );
+    assert!(!serde_json::to_string(&err)
+        .unwrap()
+        .contains("camera_only_bad.mp4"));
+    assert!(bad_path.is_file());
 }
 
 #[tokio::test]
@@ -980,16 +1105,15 @@ async fn corrupt_mp4_payload_with_valid_boxes_is_not_placed_and_cached_unreadabl
         .unwrap_err();
     assert_eq!(err.code, "nothing_recoverable");
     assert!(
-        err.cause.contains("camera_corrupt_payload.mp4"),
+        err.cause
+            .contains(crate::screen_record::recover_camera::UNREADABLE_CAMERA),
         "{}",
         err.cause
     );
-    assert!(
-        err.cause
-            .contains(&shown_path(&cam_path).display().to_string()),
-        "{}",
-        err.cause
-    );
+    assert!(!serde_json::to_string(&err)
+        .unwrap()
+        .contains("camera_corrupt_payload.mp4"));
+    assert!(cam_path.is_file());
 }
 
 #[test]
@@ -1002,14 +1126,13 @@ fn camera_notices_show_a_place_without_the_extended_windows_prefix() {
         unreadable: vec![("camera_bad.mp4".to_string(), verbatim.clone())],
         ..Default::default()
     };
+    let notice = recover_camera_notice(&report);
     for text in [
-        recover_camera_notice(&report),
+        notice.as_str(),
         unreadable_camera_detail(&report.unreadable),
     ] {
-        assert!(
-            text.contains(r"C:\proj\cache\cap_1\camera\camera_bad.mp4"),
-            "{text}"
-        );
+        assert!(text.contains("recording folder"), "{text}");
+        assert!(!text.contains("camera_bad.mp4"), "{text}");
         assert!(!text.contains(r"\\?\"), "{text}");
     }
 }

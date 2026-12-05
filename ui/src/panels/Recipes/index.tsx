@@ -225,6 +225,7 @@ export default function RecipesDrawer({ project, onProjectSwitched, onClose }: R
         path: created.result.starter_asset_path,
         proxy: false,
         rationale: 'guided First edit sample',
+        expected_project_origin_sha256: created.result.project.project_identity?.origin_path_sha256,
       })
       const importResult = imported.result as { asset_id?: string; job_id?: string } | undefined
       if (!imported.ok || !importResult?.asset_id || !importResult.job_id) {

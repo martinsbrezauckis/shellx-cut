@@ -13,6 +13,7 @@
 // Callers: Review/index.tsx. Deps: ./shared, lib/client types.
 
 import { useState } from 'react'
+import { editorMedia } from '../../lib/editorMedia'
 import { exportUrl as sharedExportUrl } from '../../lib/client'
 import type { CheckResult, JudgeEnvelope, JudgeIssue, RenderReceipt } from '../../lib/client'
 import { Icon } from '../../icons'
@@ -29,6 +30,9 @@ import { Button } from '../../ds/controls'
 import { EmptyState } from '../../ds/feedback'
 import { checkLabel, senseLabel } from './reviewText'
 import { Hint } from '../../components/Hint'
+import { outputDirectoryForPath } from '../../lib/exportDestination'
+import { isTauri, revealExportFolder } from '../../lib/tauri'
+import { writeClipboardText } from '../../lib/clipboard'
 
 /** Map a render's output path to its download URL. Delegates to the shared
  *  cross-platform mapper (lib/clientUrls), like panels/Clips.
@@ -179,7 +183,10 @@ function checksTime(ts: string | undefined): string {
 }
 
 function ReceiptCard({ receipt, onSeek }: CardProps) {
+  const [downloadError, setDownloadError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [folderNote, setFolderNote] = useState('')
+  const [openingFolder, setOpeningFolder] = useState(false)
   // With the export check list the headline is the list's own summary, so the card says it once.
   const listed = receipt.export_checks ? summarizeExportChecks(receipt.export_checks, 'finished_file') : null
   const v = listed
@@ -189,6 +196,7 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
   const encode = encodeLine(receipt)
   const notMeasured = receipt.export_checks ? null : unmeasuredReason(gatingChecks(receipt))
   const downloadUrl = exportUrl(receipt.output_path)
+  const folder = receipt.output_path ? outputDirectoryForPath(receipt.output_path) : null
   // D32: a render without a video file keeps its Download in place, greyed with its reason.
   const download = useControl('receipt-download', { 'review.no-output-file': !downloadUrl })
 
@@ -230,16 +238,36 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
           tooltip="Download the rendered video (.mp4)"
           onClick={() => {
             if (!downloadUrl) return
-            // the file is served by the engine (fenced to the export folders); a temporary link starts the save
-            const link = document.createElement('a')
-            link.href = downloadUrl
-            link.download = ''
-            link.click()
+            setDownloadError(null)
+            void editorMedia.download(downloadUrl, `${receipt.render_id}.mp4`).catch((error) => {
+              setDownloadError(error instanceof Error ? error.message : 'Cut could not download this video. Try again.')
+            })
           }}
         >
           Download video
         </Button>
+        {folder && (
+          <Button variant="link" size="sm" data-cut-action="receipt-export-folder" data-cut-receipt-export-folder={receipt.render_id} busy={openingFolder}
+            onClick={() => void (async () => {
+              setFolderNote('')
+              if (isTauri()) {
+                setOpeningFolder(true)
+                try {
+                  const reply = await revealExportFolder(receipt.render_id)
+                  setFolderNote(reply.message)
+                } finally { setOpeningFolder(false) }
+              } else {
+                try { await writeClipboardText(folder); setFolderNote('Export folder path copied.') }
+                catch { setFolderNote('Could not copy the path. Select the path in this receipt and copy it instead.') }
+              }
+            })()}>
+            {isTauri() ? 'Show in folder' : 'Copy folder path'}
+          </Button>
+        )}
+        {downloadError && <span role="alert" data-cut-receipt-download-error>{downloadError}</span>}
       </div>
+      {folder && <code className="rr-rc__folder" data-cut-receipt-folder-path={receipt.render_id}>{folder}</code>}
+      {folderNote && <p role="status" data-cut-receipt-folder-note={receipt.render_id}>{folderNote}</p>}
       {encode && (
         <div className="rr-rc__encode" data-cut-receipt-encode={receipt.render_id}>
           <span>{encode.text}</span>

@@ -76,12 +76,19 @@ pub(super) fn apply(
     Some(encoder)
 }
 
-pub(super) fn admit(request: VideoEncoderRequest) -> Result<(), CutError> {
-    if let Some(encoder) = record_capture::video_encoder_readiness(
-        request,
-        true,
-        record_capture::VideoEncoderPurpose::RecordingStart,
-    ) {
+pub(super) fn admit(
+    request: VideoEncoderRequest,
+    region: Option<record_capture::CaptureRegion>,
+) -> Result<(), CutError> {
+    let encoder = match region {
+        Some(region) => record_capture::region_video_encoder_readiness(request, region),
+        None => record_capture::video_encoder_readiness(
+            request,
+            true,
+            record_capture::VideoEncoderPurpose::RecordingStart,
+        ),
+    };
+    if let Some(encoder) = encoder {
         encoder.ensure_ready().map_err(super::record_err)?;
     }
     Ok(())

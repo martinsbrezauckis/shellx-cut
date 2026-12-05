@@ -44,6 +44,9 @@ async fn library_path_checks_every_matching_project_asset() {
     let store = cut_core::ProjectStore::create(root.path(), "copy-test", None).unwrap();
     let inside = store.dir.join("inside.wav");
     std::fs::write(&inside, &original).unwrap();
+    assert!(crate::project_copy_source::remember_local_source(
+        &inside, &hash
+    ));
     let state = AppState::new();
     *state.project.write().await = Some(store);
     let imported = crate::dispatch::dispatch(
@@ -78,6 +81,7 @@ async fn library_path_checks_every_matching_project_asset() {
     }
     assert!(done, "import did not finish");
     let make_asset = |path: &Path, hash: String| cut_core::Asset {
+        full_file_digest: None,
         path: path.to_string_lossy().into_owned(),
         hash,
         probe: None,
@@ -166,11 +170,12 @@ async fn library_path_checks_every_matching_project_asset() {
             .message
             .contains("outside.wav"));
     }
-    // An inside-project file is exempt from the record comparison.
+    // A project folder is never a substitute for the media's saved receipt.
     std::fs::write(&inside, [&original[..], b"x"].concat()).unwrap();
-    library_add(&state, json!({"path": inside, "copy": true}))
+    let error = library_add(&state, json!({"path": inside, "copy": true}))
         .await
-        .unwrap();
+        .expect_err("changed inside media must be refused");
+    assert!(error.message.contains("inside.wav"), "{error:?}");
     // A selected file that is not a project source remains allowed.
     let unrelated = root.path().join("unrelated.wav");
     std::fs::write(&unrelated, &original).unwrap();
@@ -194,6 +199,10 @@ async fn library_path_checks_every_matching_project_asset() {
         .unwrap();
     // One stale record must refuse even when another record matches.
     let changed_hash = cut_core::hash_file(&outside).unwrap();
+    assert!(crate::project_copy_source::remember_local_source(
+        &outside,
+        &changed_hash,
+    ));
     state
         .project
         .write()
@@ -224,6 +233,7 @@ async fn project_asset_in_app_data_cannot_be_added_to_library() {
     store.project.assets.insert(
         "planted".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: private.path().to_string_lossy().into_owned(),
             hash: cut_core::hash_file(private.path()).unwrap(),
             probe: None,
@@ -240,4 +250,198 @@ async fn project_asset_in_app_data_cannot_be_added_to_library() {
         .expect_err("received project cannot choose a private app-data source");
     assert!(error.cause.contains("private data folder"), "{error:?}");
     assert!(error.suggested_action.is_some());
+}
+
+#[tokio::test]
+async fn copy_rules_library_declines_package_hard_links() {
+    const TEST: &str = "dispatch::project_workspace::library_handlers::source_tests::copy_rules_library_declines_package_hard_links";
+    if std::env::var("CUT_PACKAGE_LIBRARY_TEST").as_deref() != Ok("yes") {
+        let home = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("CUT_PACKAGE_LIBRARY_TEST", "yes")
+            .env("SHELLX_CUT_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::create(root.path(), "package", None).unwrap();
+    let outside = root.path().join("outside.wav");
+    let mut wav = hound::WavWriter::create(
+        &outside,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for _ in 0..800 {
+        wav.write_sample(0i16).unwrap();
+    }
+    wav.finalize().unwrap();
+    let hash = cut_core::hash_file(&outside).unwrap();
+    let digest = hash.strip_prefix("sha256:").unwrap();
+    let relative = format!("media/sha256/{digest}.wav");
+    let inside = store.dir.join(&relative);
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    std::fs::hard_link(&outside, &inside).unwrap();
+    std::fs::write(
+        store.dir.join("package.manifest.json"),
+        json!({
+            "schema": "shellx-cut/portable-package/1",
+            "members": [{"path": relative, "sha256": hash}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    store
+        .record_import(
+            Some("packaged".into()),
+            serde_json::from_value(json!({"path": relative, "hash": hash})).unwrap(),
+            cut_core::Actor::system(),
+            None,
+        )
+        .unwrap();
+    store.apply(
+        "edit.insert",
+        json!({"asset": "packaged", "track": "a1t", "at_ms": 0, "src_range_ms": [0, 100], "ripple": false}),
+        cut_core::Actor::system(),
+        None,
+    ).unwrap();
+    let project_dir = store.dir.clone();
+    drop(store);
+    let state = AppState::new();
+    package_payload(&state, "project.open", json!({"path": project_dir})).await;
+    for copy in [true, false] {
+        for args in [
+            json!({"asset": "packaged", "copy": copy}),
+            json!({"path": outside, "copy": copy}),
+        ] {
+            let reply =
+                crate::dispatch::dispatch(&state, "library.add", args, cut_core::Actor::system())
+                    .await;
+            let error = reply.error.expect("package hard link must be declined");
+            assert_eq!(error.code, error_codes::CONFLICT);
+            assert_eq!(error.message, "This source is not a plain file");
+            assert!(crate::library::load().unwrap().items.is_empty());
+            assert!(!crate::userdata::library_blobs_dir().unwrap().exists());
+        }
+    }
+
+    let original = std::fs::read(&outside).unwrap();
+    std::fs::remove_file(outside).unwrap();
+    let destination = root.path();
+    let plan = package_payload(
+        &state,
+        "project.package_plan",
+        json!({
+            "format": "file", "destination": destination, "name": "sendable"
+        }),
+    )
+    .await;
+    let saved = package_payload(&state, "project.package_create", json!({
+        "format": "file", "destination": destination, "name": "sendable", "plan_hash": plan["plan_hash"]
+    })).await;
+    assert_package_job_done(&state, &saved).await;
+    let unpacked = package_payload(&state, "project.package_unpack", json!({
+        "path": destination.join("sendable.cutpackage"), "destination": destination, "name": "received"
+    })).await;
+    assert_package_job_done(&state, &unpacked).await;
+    let received_dir = destination.join("received.cutproj");
+    let received = AppState::new();
+    package_payload(&received, "project.open", json!({"path": received_dir})).await;
+    let received_media = received_dir.join(&relative);
+    let linked = library_add(&received, json!({"path": received_media, "copy": false}))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(linked["item"]["src_path"].is_string());
+    let copied = library_add(&received, json!({"asset": "packaged", "copy": true}))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let blob = copied["item"]["blob"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read(crate::userdata::library_blobs_dir().unwrap().join(blob)).unwrap(),
+        original
+    );
+}
+
+async fn package_payload(state: &AppState, verb: &str, args: Value) -> Value {
+    let reply = crate::dispatch::dispatch(state, verb, args, cut_core::Actor::system()).await;
+    assert!(reply.ok, "{verb}: {:?}", reply.error);
+    reply.result.unwrap()
+}
+
+async fn assert_package_job_done(state: &AppState, started: &Value) {
+    let id = started["job_id"].as_str().unwrap();
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let job = state.jobs.get(id).unwrap();
+            if matches!(
+                job.state,
+                crate::jobs::JobState::Done | crate::jobs::JobState::Failed
+            ) {
+                break job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("package job finished");
+    assert_eq!(
+        finished.state,
+        crate::jobs::JobState::Done,
+        "{:?}",
+        finished.error
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn copy_rules_library_path_match_reports_fixed_text() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ProjectStore::create(root.path(), "package", None).unwrap();
+    let selected = root.path().join("selected.wav");
+    std::fs::write(&selected, b"media").unwrap();
+    let recorded = root.path().join("private-recorded-path.wav");
+    std::os::unix::fs::symlink(&recorded, &recorded).unwrap();
+    store.project.assets.insert(
+        "package-asset".into(),
+        serde_json::from_value(json!({"path": recorded, "hash": "unused"})).unwrap(),
+    );
+    let state = AppState::new();
+    *state.project.write().await = Some(store);
+    let reply = crate::dispatch::dispatch(
+        &state,
+        "library.add",
+        json!({"path": selected, "copy": true}),
+        cut_core::Actor::system(),
+    )
+    .await;
+    let error = reply
+        .error
+        .expect("unconfirmed path match must be declined");
+    assert_eq!(error.code, error_codes::CONFLICT);
+    assert_eq!(error.message, "Cannot identify this Library source");
+    assert_eq!(
+        error.cause,
+        "Cut could not confirm whether the source matches project media."
+    );
+    assert_eq!(
+        error.suggested_action.as_deref(),
+        Some("Check access to both files, then try adding the source again.")
+    );
 }

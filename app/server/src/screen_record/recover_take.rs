@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 use cut_core::{error_codes, Actor, CutError, VerbResult};
 use record_recovery::{
-    read_manifest, recover_interrupted, ManifestError, OwnerState, RecoveryState,
+    read_manifest, recover_interrupted, ManifestError, OwnerState, RecordedCameraPresentation,
+    RecoveryState,
 };
 use serde_json::{json, Value};
 
@@ -44,8 +45,214 @@ struct Media {
     video: Option<PathBuf>,
     mic: Option<PathBuf>,
     system: Option<PathBuf>,
+    system_offset_ms: Option<u64>,
+    estimated_system_timing: bool,
     /// Inputs left out because they were links or not ordinary files.
     skipped: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MicrophoneMarkerRoute {
+    Legacy,
+    Switchable,
+    Unsafe,
+}
+
+fn microphone_marker_route(capture_dir: &Path) -> MicrophoneMarkerRoute {
+    let path = capture_dir.join(".capture.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return MicrophoneMarkerRoute::Legacy;
+        }
+        Err(_) => return MicrophoneMarkerRoute::Unsafe,
+        Ok(metadata) if !metadata.file_type().is_file() || metadata.file_type().is_symlink() => {
+            return MicrophoneMarkerRoute::Unsafe;
+        }
+        Ok(_) => {}
+    }
+    let cut_core::store::BoundedCacheRead::Bytes(bytes) =
+        cut_core::store::read_bounded_cache(&path, 1024 * 1024)
+    else {
+        return MicrophoneMarkerRoute::Unsafe;
+    };
+    let Ok(Value::Object(marker)) = serde_json::from_slice::<Value>(&bytes) else {
+        return MicrophoneMarkerRoute::Unsafe;
+    };
+    match marker.get("switchable_microphone") {
+        Some(Value::Bool(true)) => MicrophoneMarkerRoute::Switchable,
+        Some(Value::Bool(false)) | None => MicrophoneMarkerRoute::Legacy,
+        _ => MicrophoneMarkerRoute::Unsafe,
+    }
+}
+
+/// An interrupted camera-only capture has producer-bound screen checkpoints.
+/// A baked tail needs either its already published final source or a trusted
+/// first-frame pin checked against the decoded recovered camera movie.
+struct CameraOnlyRecovery {
+    presentation: RecordedCameraPresentation,
+    cut_ms: u64,
+    baked_source: Option<(PathBuf, u64)>,
+    baked_from_timing_pin: bool,
+}
+
+impl CameraOnlyRecovery {
+    fn notice(&self, camera_file_recovered: bool) -> String {
+        if self.baked_source.is_some() {
+            return if self.baked_from_timing_pin {
+                "The baked camera picture was reconstructed from a verified screen prefix and producer-bound camera timing. Its unsealed camera run may have lost a later tail.".into()
+            } else {
+                "The producer-published baked camera picture was recovered after the screen cut from its verified final source.".into()
+            };
+        }
+        let camera = if camera_file_recovered {
+            "A playable camera file was kept in the recording folder, but its timing against the screen cut is not verified, so it was not placed on the timeline."
+        } else {
+            "No playable camera tail was recovered after the screen cut."
+        };
+        let baked = if self.presentation == RecordedCameraPresentation::Baked {
+            " The baked camera tail could not be reconstructed without verified camera timing."
+        } else {
+            ""
+        };
+        format!(
+            "The screen picture was recovered only at or before its recorded camera-only cut at {} ms. {camera}{baked}",
+            self.cut_ms
+        )
+    }
+}
+
+fn camera_only_recovery(
+    capture_dir: &Path,
+    manifest: Option<&record_recovery::CaptureManifest>,
+    video: Option<&Path>,
+) -> Result<Option<CameraOnlyRecovery>, CutError> {
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    // A complete live receipt may already contain the baked camera tail.
+    if !manifest.receipt.as_ref().is_some_and(|receipt| {
+        matches!(
+            receipt.state,
+            RecoveryState::Recovered | RecoveryState::Quarantined
+        ) && receipt.source.as_deref() == Some("recovered.mp4")
+    }) {
+        return Ok(None);
+    }
+    let Some(cut) = manifest
+        .settings_cuts()
+        .iter()
+        .find(|cut| cut.screen_end.is_some())
+    else {
+        return Ok(None);
+    };
+    let presentation = cut.camera_presentation.ok_or_else(|| {
+        refusal(
+            error_codes::CONFLICT,
+            "the recovered camera-only cut has no presentation choice",
+            "the pause journal ends the screen without its admitted camera presentation".into(),
+            "keep the recording folder and contact support for recovery",
+        )
+    })?;
+    let video = video.ok_or_else(|| {
+        refusal(
+            error_codes::CONFLICT,
+            "the recovered camera-only take has no verified screen prefix",
+            "the pause journal records a screen end, but no screen checkpoint video was recovered"
+                .into(),
+            "keep the recording folder and contact support for recovery",
+        )
+    })?;
+    // collect() already admitted this source against its producer record. A
+    // complete decode here establishes that no screen picture crosses the cut.
+    let ffmpeg = cut_media::toolpath::ffmpeg();
+    let ffprobe = cut_media::toolpath::ffprobe();
+    let facts =
+        record_recovery::verify_media(&ffmpeg.to_string_lossy(), &ffprobe.to_string_lossy(), video)
+            .map_err(|_| {
+                refusal(
+                    error_codes::IO,
+                    "the recovered screen prefix could not be verified",
+                    "The video tool could not verify the saved screen picture.".into(),
+                    "keep the recording folder and contact support for recovery",
+                )
+            })?;
+    if facts.duration_ms > cut.recorded_ms.saturating_add(100) {
+        return Err(refusal(
+            error_codes::CONFLICT,
+            "the recovered screen picture crosses its camera-only cut",
+            "The screen picture extends beyond the recorded end of the screen cut.".into(),
+            "keep the recording folder and contact support for recovery",
+        ));
+    }
+    let baked_source = if presentation == RecordedCameraPresentation::Baked {
+        let final_source = capture_dir.join("source.mp4");
+        match plain_file_state(&final_source) {
+            PlainFileState::Missing => None,
+            PlainFileState::NotPlain => {
+                return Err(refusal(
+                    error_codes::CONFLICT,
+                    "the baked camera source is not an ordinary file",
+                    "The baked camera picture is stored in a link or an unusual file.".into(),
+                    "keep the recording folder and contact support for recovery",
+                ));
+            }
+            PlainFileState::Plain => {
+                if !record_recovery::source_origin_matches(capture_dir, manifest, &final_source)
+                    .map_err(|_| {
+                        refusal(
+                            error_codes::CONFLICT,
+                            "the baked camera source origin could not be checked",
+                            "The producer record for the baked camera picture could not be read."
+                                .into(),
+                            "keep the recording folder and contact support for recovery",
+                        )
+                    })?
+                {
+                    return Err(refusal(
+                        error_codes::CONFLICT,
+                        "the baked camera source does not match its producer record",
+                        "source.mp4 has no matching checkpoint and pause origin".into(),
+                        "keep the recording folder and contact support for recovery",
+                    ));
+                }
+                let full = record_recovery::verify_media(
+                    &ffmpeg.to_string_lossy(),
+                    &ffprobe.to_string_lossy(),
+                    &final_source,
+                )
+                .map_err(|_| {
+                    refusal(
+                        error_codes::IO,
+                        "the baked camera source could not be verified",
+                        "The video tool could not verify the baked camera picture.".into(),
+                        "keep the recording folder and contact support for recovery",
+                    )
+                })?;
+                let canvas = manifest
+                    .checkpoints
+                    .first()
+                    .and_then(|checkpoint| checkpoint.media.as_ref())
+                    .and_then(|media| media.width.zip(media.height));
+                if canvas != full.width.zip(full.height) || full.duration_ms <= cut.recorded_ms {
+                    return Err(refusal(
+                        error_codes::CONFLICT,
+                        "the baked camera source does not cover the recorded tail",
+                        "The baked camera picture has a different size or ends before the camera-only part.".into(),
+                        "keep the recording folder and contact support for recovery",
+                    ));
+                }
+                Some((final_source, full.duration_ms))
+            }
+        }
+    } else {
+        None
+    };
+    Ok(Some(CameraOnlyRecovery {
+        presentation,
+        cut_ms: cut.recorded_ms,
+        baked_source,
+        baked_from_timing_pin: false,
+    }))
 }
 
 fn refusal(code: &str, message: &str, cause: String, action: &str) -> CutError {
@@ -60,10 +267,10 @@ fn recovery_refusal(error: ManifestError) -> CutError {
             reason.into(),
             "keep the original capture folder and contact support for recovery",
         ),
-        error => refusal(
+        _ => refusal(
             error_codes::IO,
             "the saved parts of this recording could not be joined",
-            error.to_string(),
+            "The saved parts of this recording could not be joined.".into(),
             "the files stay in files_folder; try again, or dismiss the notice",
         ),
     }
@@ -71,11 +278,11 @@ fn recovery_refusal(error: ManifestError) -> CutError {
 
 /// Seal the capture when no receipt exists yet and its owner is gone.
 fn ensure_sealed(capture_dir: &Path, capture_id: &str) -> Result<(), CutError> {
-    let manifest = read_manifest(capture_dir).map_err(|error| {
+    let manifest = read_manifest(capture_dir).map_err(|_| {
         refusal(
             error_codes::IO,
             "this recording's journal cannot be read",
-            error.to_string(),
+            "This recording's journal cannot be read.".into(),
             "the files stay in files_folder; recover them by hand or dismiss the notice",
         )
     })?;
@@ -134,18 +341,22 @@ fn sound(
     match audio_parts::repair_wav_copy(&part, &copy) {
         Ok(audio_parts::Repair::Saved(_frames)) => Some(copy),
         Ok(audio_parts::Repair::Empty) => None,
-        Ok(audio_parts::Repair::Refused(reason)) => {
-            skipped.push(reason);
+        Ok(audio_parts::Repair::Refused(_)) => {
+            skipped.push("Unfinished sound could not be used. The file was left untouched.".into());
             None
         }
-        Err(error) => {
-            skipped.push(format!("unfinished sound could not be copied: {error}"));
+        Err(_) => {
+            skipped.push("Unfinished sound could not be copied.".into());
             None
         }
     }
 }
 
-fn collect(capture_dir: &Path) -> Result<Media, CutError> {
+fn collect(
+    capture_dir: &Path,
+    capture_id: &str,
+    paused: Option<&record_recovery::CaptureManifest>,
+) -> Result<Media, CutError> {
     let receipt = read_manifest(capture_dir)
         .ok()
         .and_then(|manifest| manifest.receipt);
@@ -167,24 +378,69 @@ fn collect(capture_dir: &Path) -> Result<Media, CutError> {
                 return Err(refusal(
                     error_codes::CONFLICT,
                     "recovery refused: the saved video in this recording folder is a link or not an ordinary file",
-                    format!(
-                        "{} was left untouched and nothing outside the project was read",
-                        path.display()
-                    ),
+                    "The saved video was left untouched and nothing outside the project was read.".into(),
                     "delete that file from the recording folder, then recover again",
                 ))
             }
         },
         None => None,
     };
+    if let (Some(manifest), Some(video)) = (paused, video.as_deref()) {
+        super::paused_take_guard::admit_recovered_source(capture_dir, manifest, video)?;
+    }
     let mut skipped = Vec::new();
-    let mic = sound(
-        capture_dir,
-        "mic.wav",
-        "mic-wav",
-        "mic.recovered.wav",
-        &mut skipped,
+    let mic_manifest = capture_dir.join("mic-sources.json");
+    let use_mic_manifest = !matches!(
+        std::fs::symlink_metadata(&mic_manifest),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
     );
+    let mic = if use_mic_manifest {
+        let manifest = read_manifest(capture_dir).map_err(recovery_refusal)?;
+        super::switchable_microphone::recover_verified_runs(capture_dir, capture_id, &manifest)
+            .map_err(|error| {
+                refusal(
+                    &error.code,
+                    "The microphone recording could not be recovered.",
+                    "The saved microphone parts could not be verified and joined.".into(),
+                    "Keep the recording folder and contact support for recovery.",
+                )
+            })?
+    } else {
+        match microphone_marker_route(capture_dir) {
+            MicrophoneMarkerRoute::Legacy => sound(
+                capture_dir,
+                "mic.wav",
+                "mic-wav",
+                "mic.recovered.wav",
+                &mut skipped,
+            ),
+            MicrophoneMarkerRoute::Switchable => {
+                skipped.push("the switchable microphone's first run ledger was not saved; no unverified legacy sound was imported".into());
+                None
+            }
+            MicrophoneMarkerRoute::Unsafe => {
+                skipped.push("the recording marker is unsafe or unreadable; microphone sound was not imported".into());
+                None
+            }
+        }
+    };
+    if let Some(manifest) = paused {
+        if let Some(interrupted) =
+            super::paused_audio::InterruptedSound::admit(capture_dir, manifest)?
+        {
+            let estimated_system_timing = interrupted.estimated;
+            let (mic, system, offset) =
+                interrupted.save(capture_dir, manifest.pause_spans(), mic)?;
+            return Ok(Media {
+                video,
+                mic,
+                system: Some(system),
+                system_offset_ms: Some(offset),
+                estimated_system_timing,
+                skipped,
+            });
+        }
+    }
     let system = sound(
         capture_dir,
         "system.wav",
@@ -192,10 +448,28 @@ fn collect(capture_dir: &Path) -> Result<Media, CutError> {
         "system.recovered.wav",
         &mut skipped,
     );
+    let system_offset_ms = super::system_audio::read_timing(capture_dir)
+        .ok()
+        .flatten()
+        .and_then(|timing| timing.first_packet_offset_ms);
+    let (mic, system, system_offset_ms) = if let Some(manifest) = paused {
+        let pauses = manifest.pause_spans();
+        let (mic, system, _) =
+            super::paused_audio::materialize(capture_dir, pauses, mic, system, None)?;
+        (
+            mic,
+            system,
+            super::paused_audio::optional_compact_offset(Some(pauses), system_offset_ms),
+        )
+    } else {
+        (mic, system, system_offset_ms)
+    };
     Ok(Media {
         video,
         mic,
         system,
+        system_offset_ms,
+        estimated_system_timing: false,
         skipped,
     })
 }
@@ -206,9 +480,10 @@ async fn import_and_wait(state: &AppState, actor: &Actor, path: &Path) -> Result
         json!({"path": path.display().to_string(), "rationale": "auto: screen_record.recover", "auto_place": false}),
         actor.clone(),
     )
-    .await?;
+    .await
+    .map_err(recovered_import_error)?;
     if let Some(error) = imported.error.clone() {
-        return Err(error);
+        return Err(recovered_import_error(error));
     }
     let result = imported.result.unwrap_or(Value::Null);
     let asset_id = result["asset_id"].as_str().unwrap_or_default().to_string();
@@ -232,6 +507,7 @@ async fn import_and_wait(state: &AppState, actor: &Actor, path: &Path) -> Result
                     .as_ref()
                     .and_then(|value| value.get("error"))
                     .and_then(|error| serde_json::from_value::<CutError>(error.clone()).ok())
+                    .map(recovered_import_error)
                     .unwrap_or_else(|| {
                         CutError::new(
                             error_codes::JOB_FAILED,
@@ -252,6 +528,36 @@ async fn import_and_wait(state: &AppState, actor: &Actor, path: &Path) -> Result
     Ok(asset_id)
 }
 
+fn recovered_import_error(mut error: CutError) -> CutError {
+    let (message, cause, action) = match (error.code.as_str(), error.cause.as_str()) {
+        (error_codes::NO_PROJECT | error_codes::CONFLICT, _) => return error,
+        (error_codes::NOT_FOUND, _) => (
+            "The recovered recording file could not be found.",
+            "The recording file must exist and be readable.",
+            "Keep the recording folder and restore its missing file, then recover again.",
+        ),
+        (_, "path points to a folder rather than one media file") => (
+            "The recovered recording needs a media file.",
+            "The recording file is a folder.",
+            "Restore the recording file, then recover again.",
+        ),
+        (error_codes::UNREADABLE_MEDIA, cause) if cause.ends_with(": file size is 0 bytes") => (
+            "The recovered recording file is empty.",
+            "The recording file has no media bytes.",
+            "Check that the file finished copying or downloading, then import it again.",
+        ),
+        _ => (
+            "The recovered recording could not be imported.",
+            "The recording file could not be read as media.",
+            "Check access to the recording files, then recover again.",
+        ),
+    };
+    error.message = message.into();
+    error.cause = cause.into();
+    error.suggested_action = Some(action.into());
+    error
+}
+
 /// The probed length of an imported asset.
 async fn asset_duration_ms(state: &AppState, asset_id: &str) -> Option<u64> {
     let guard = state.project.read().await;
@@ -270,17 +576,9 @@ async fn asset_duration_ms(state: &AppState, asset_id: &str) -> Option<u64> {
 /// joined take ends with its picture, so this sound would be lost. Each file
 /// gives `(file, track, timeline offset, source range)` to place right after
 /// the picture, from the same files, at the moment it was recorded.
-fn sound_tails(
-    capture_dir: &Path,
-    media: &Media,
-    picture_ms: u64,
-) -> Vec<(PathBuf, &'static str, u64, [u64; 2])> {
+fn sound_tails(media: &Media, picture_ms: u64) -> Vec<(PathBuf, &'static str, u64, [u64; 2])> {
     // System sound starts this long after the picture's first frame.
-    let system_offset = super::system_audio::read_timing(capture_dir)
-        .ok()
-        .flatten()
-        .and_then(|timing| timing.first_packet_offset_ms)
-        .unwrap_or(0);
+    let system_offset = media.system_offset_ms.unwrap_or(0);
     [
         (media.mic.as_ref(), 0, RECOVERED_AUDIO_TRACK),
         (media.system.as_ref(), system_offset, RECOVERED_SYSTEM_TRACK),
@@ -309,7 +607,10 @@ fn mark_added(capture_dir: &Path) {
         return;
     };
     let staged = run.file(ADDED_MARKER);
-    let body = serde_json::json!({ "added_unix_ms": super::active_capture::unix_ms_now() });
+    let body = serde_json::json!({
+        "added_unix_ms": super::active_capture::unix_ms_now(),
+        "camera_checked": true,
+    });
     if std::fs::write(&staged, body.to_string()).is_ok() {
         let _ = publish(&staged, &capture_dir.join(ADDED_MARKER));
     }
@@ -327,7 +628,15 @@ pub(crate) async fn recover_handler(
     }
     let args: Args = parse_args(args)?;
     validate_capture_id(&args.capture_id)?;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     let (_project, _edl, dir, _at) = snapshot(state).await?;
+    let capture = super::existing_capture_dir(&dir, &args.capture_id);
+    if let Ok(Some(folder)) = &capture {
+        super::paused_take_guard::recoverable_pause_manifest(folder)?;
+    }
     super::recovery::background::refuse_while_preparing(&dir)?;
     if super::capture_registry::is_capture_active(&args.capture_id) {
         return Err(refusal(
@@ -337,19 +646,65 @@ pub(crate) async fn recover_handler(
             "stop it with screen_record.stop",
         ));
     }
-    let Some(capture_dir) = super::existing_capture_dir(&dir, &args.capture_id)? else {
+    let Some(capture_dir) = capture? else {
         return Err(refusal(
             error_codes::NOT_FOUND,
             "this recording is not in the open project",
-            format!("no recording folder {} in {}", args.capture_id, dir.display()),
+            "There is no recording folder for this take in the open project.".into(),
             "open the recording's project (project_path in screen_record.pending) with project.open, then recover again",
         ));
     };
     let capture_dir = super::strip_verbatim_prefix(&capture_dir);
+    super::paused_take_guard::recoverable_pause_manifest(&capture_dir)?;
+    if super::recover_camera::kept_after_legacy_recovery(&capture_dir, None) {
+        return Err(refusal(
+            error_codes::CONFLICT,
+            "This take was already added to the timeline.",
+            "Its camera files are still in the recording folder.".into(),
+            "Look in the Camera folder for this take in the project's recording cache.",
+        ));
+    }
     let folder = capture_dir.display().to_string();
     ensure_sealed(&capture_dir, &args.capture_id)?;
-    let media = collect(&capture_dir)?;
-    let camera_report = super::recover_camera::prepare_for_recover(&capture_dir)?;
+    let paused = super::paused_take_guard::recoverable_pause_manifest(&capture_dir)?;
+    let mut media = collect(&capture_dir, &args.capture_id, paused.as_ref())?;
+    let mut camera_only =
+        camera_only_recovery(&capture_dir, paused.as_ref(), media.video.as_deref())?;
+    if let Some((source, _)) = camera_only
+        .as_ref()
+        .and_then(|cut| cut.baked_source.as_ref())
+    {
+        media.video = Some(source.clone());
+    }
+    let camera_report = if camera_only
+        .as_ref()
+        .is_some_and(|cut| cut.baked_source.is_some())
+    {
+        // The producer already verified and baked the camera into its one
+        // source. Do not recover a second camera clip from the raw sidecar.
+        super::recover_camera::CameraRecoveryReport::default()
+    } else {
+        super::recover_camera::prepare_for_recover(&capture_dir)?
+    };
+    if let (Some(cut), Some(manifest), Some(screen_prefix)) = (
+        camera_only.as_mut(),
+        paused.as_ref(),
+        media.video.as_deref(),
+    ) {
+        if cut.presentation == RecordedCameraPresentation::Baked && cut.baked_source.is_none() {
+            if let Some(baked) = super::recover_camera_timing::try_bake(
+                &capture_dir,
+                manifest,
+                screen_prefix,
+                cut.cut_ms,
+                &camera_report,
+            )? {
+                media.video = Some(baked.0.clone());
+                cut.baked_source = Some(baked);
+                cut.baked_from_timing_pin = true;
+            }
+        }
+    }
     let take: PathBuf;
     let mut sound_only: Vec<(PathBuf, &str)> = Vec::new();
     match &media.video {
@@ -358,17 +713,14 @@ pub(crate) async fn recover_handler(
                 take = video.clone();
             } else {
                 let joined = capture_dir.join(TAKE_FILE);
-                let offset = super::system_audio::read_timing(&capture_dir)
-                    .ok()
-                    .flatten()
-                    .and_then(|timing| timing.first_packet_offset_ms);
+                let offset = media.system_offset_ms;
                 // ffmpeg writes only inside a private folder this run created;
                 // the result is then renamed to its name in the recording folder.
-                let run = RunDir::create(&capture_dir).map_err(|error| {
+                let run = RunDir::create(&capture_dir).map_err(|_| {
                     refusal(
                         error_codes::IO,
                         "the recording folder cannot be written",
-                        error.to_string(),
+                        "The recording folder could not be written.".into(),
                         "check that the project folder is writable, then recover again",
                     )
                 })?;
@@ -379,19 +731,25 @@ pub(crate) async fn recover_handler(
                     super::mux_raw_sources(&video, mic.as_deref(), system.as_deref(), offset, &out)
                 })
                 .await
-                .map_err(|error| {
+                .map_err(|_| {
                     CutError::new(
                         error_codes::IO,
                         "recording recovery stopped",
-                        error.to_string(),
+                        "Recording recovery stopped before it could finish.",
                     )
                     .with_suggested_action("Keep the recording files and try recovery again; if it still fails, report this message to support.")
-                })??;
+                })?
+                .map_err(|error| super::raw_mux::recovery_mux_error(&args.capture_id, error))?;
                 publish(&staged, &joined).map_err(|refused| {
+                    let cause = if refused.0.ends_with("it was left untouched") {
+                        "The existing recovered take was left untouched."
+                    } else {
+                        "The recovered recording could not be saved."
+                    };
                     refusal(
                         error_codes::CONFLICT,
                         "recovery refused: the recovered take could not be saved by its name",
-                        refused.0,
+                        cause.into(),
                         "delete recovered-take.mp4 from the recording folder, then recover again",
                     )
                 })?;
@@ -418,8 +776,8 @@ pub(crate) async fn recover_handler(
             } else {
                 let mut cause = "it stopped before the first part of the video was saved (parts are saved every 15 seconds) and no sound was kept".to_string();
                 if !camera_report.unreadable.is_empty() {
-                    cause.push_str("; ");
-                    cause.push_str(&super::recover_camera::unreadable_camera_detail(
+                    cause.push_str(". ");
+                    cause.push_str(super::recover_camera::unreadable_camera_detail(
                         &camera_report.unreadable,
                     ));
                 }
@@ -435,7 +793,11 @@ pub(crate) async fn recover_handler(
 
     let mut placements = Vec::new();
     let mut sound_placed = false;
-    let all_markers = super::clip_markers::read_capture_markers(&capture_dir);
+    let all_markers = if paused.is_some() && media.video.is_some() {
+        super::clip_markers::read_verified_recovered_markers(&capture_dir)
+    } else {
+        super::clip_markers::read_capture_markers(&capture_dir)
+    };
     let mut attached_markers = 0usize;
     let mut remaining_markers = all_markers;
     // Markers whose sidecar could not be written: the person is told, never silent.
@@ -466,12 +828,8 @@ pub(crate) async fn recover_handler(
         ));
         remaining_markers = after_video;
         if let Some(picture) = asset_duration_ms(state, &asset).await {
-            let system_offset = super::system_audio::read_timing(&capture_dir)
-                .ok()
-                .flatten()
-                .and_then(|timing| timing.first_packet_offset_ms)
-                .unwrap_or(0);
-            let tails = sound_tails(&capture_dir, &media, picture);
+            let system_offset = media.system_offset_ms.unwrap_or(0);
+            let tails = sound_tails(&media, picture);
             for (path, track, at, range) in tails {
                 let starts_at = if track == RECOVERED_SYSTEM_TRACK {
                     system_offset
@@ -505,11 +863,7 @@ pub(crate) async fn recover_handler(
             }
         }
     } else {
-        let system_offset = super::system_audio::read_timing(&capture_dir)
-            .ok()
-            .flatten()
-            .and_then(|timing| timing.first_packet_offset_ms)
-            .unwrap_or(0);
+        let system_offset = media.system_offset_ms.unwrap_or(0);
         for (path, track) in &sound_only {
             let starts_at = if *track == RECOVERED_SYSTEM_TRACK {
                 system_offset
@@ -546,30 +900,60 @@ pub(crate) async fn recover_handler(
             ));
         }
     }
-    for (_name, cam_path) in &camera_report.recovered_takes {
-        let cam_asset = import_and_wait(state, &actor, cam_path).await?;
-        placements.push(landing::Placement::new(
-            cam_asset,
-            super::recover_camera::RECOVERED_CAMERA_TRACK,
-            "video",
-            0,
-            None,
-            Vec::new(),
-        ));
+    if camera_only.is_none() {
+        for (_name, cam_path) in &camera_report.recovered_takes {
+            let cam_asset = import_and_wait(state, &actor, cam_path).await?;
+            placements.push(landing::Placement::new(
+                cam_asset,
+                super::recover_camera::RECOVERED_CAMERA_TRACK,
+                "video",
+                0,
+                None,
+                Vec::new(),
+            ));
+        }
     }
     let (clips, format, format_warning) = landing::commit(state, &actor, &dir, placements).await?;
     super::pending_recordings::remove(&args.capture_id);
     mark_added(&capture_dir);
     let video_recovered = media.video.is_some();
-    let camera_recovered = !camera_report.recovered_takes.is_empty();
+    let camera_file_recovered = !camera_report.recovered_takes.is_empty();
+    let camera_recovered = (camera_only.is_none() && camera_file_recovered)
+        || camera_only
+            .as_ref()
+            .is_some_and(|cut| cut.baked_source.is_some());
     // What was kept against how long it was recorded, in the same words on
     // every system (see recovered_extent).
-    let extent = super::recovered_extent::measure(
+    let mut extent = super::recovered_extent::measure(
         &capture_dir,
         video_recovered,
         &[media.mic.as_deref(), media.system.as_deref()],
     );
-    let extent_sentence = extent.sentence_after_placing(sound_placed);
+    if let Some((cut, (_, full_ms))) = camera_only
+        .as_ref()
+        .and_then(|cut| cut.baked_source.as_ref().map(|source| (cut, source)))
+    {
+        extent.recovered_ms = *full_ms;
+        extent.recorded_ms_at_least = extent.recorded_ms_at_least.max(*full_ms);
+        extent.lost_tail_lower_bound_ms = extent.recorded_ms_at_least.saturating_sub(*full_ms);
+        if !cut.baked_from_timing_pin {
+            extent.longer_unknown = false;
+            extent.sound_of_lost_kept = false;
+        }
+    }
+    let extent_sentence = if camera_only
+        .as_ref()
+        .is_some_and(|cut| cut.baked_from_timing_pin)
+        && extent.lost_tail_lower_bound_ms == 0
+        && !extent.longer_unknown
+    {
+        format!(
+            "Recovered {} of the available camera picture.",
+            super::recovered_extent::duration_words(extent.recovered_ms)
+        )
+    } else {
+        extent.sentence_after_placing(sound_placed)
+    };
     let mut message = if video_recovered {
         format!("{extent_sentence} The recovered recording was added to the end of the timeline.")
     } else if !sound_only.is_empty() {
@@ -586,14 +970,25 @@ pub(crate) async fn recover_handler(
     .replace("  ", " ")
     .trim()
     .to_string();
-    let camera_notice = super::recover_camera::recover_camera_notice(&camera_report);
+    let camera_notice = if camera_only.is_some() {
+        super::recover_camera::unreadable_camera_detail(&camera_report.unreadable).to_owned()
+    } else {
+        super::recover_camera::recover_camera_notice(&camera_report)
+    };
     if !camera_notice.is_empty() {
         message.push(' ');
         message.push_str(&camera_notice);
     }
+    if let Some(camera_only) = camera_only.as_ref() {
+        message.push(' ');
+        message.push_str(&camera_only.notice(camera_file_recovered));
+    }
     if let Some(warning) = format_warning {
         message.push(' ');
         message.push_str(&warning);
+    }
+    if media.estimated_system_timing {
+        message.push_str(" Cut estimated when to place the saved system sound.");
     }
     if system_sound_requested(&capture_dir) && media.system.is_none() {
         // Row 185: say it instead of letting a silent track look complete.
@@ -619,6 +1014,10 @@ pub(crate) async fn recover_handler(
         "take_path": take.display().to_string(),
         "video_recovered": video_recovered,
         "camera_recovered": camera_recovered,
+        "camera_file_recovered": camera_file_recovered,
+        "camera_only_cut_recovered": camera_only.is_some(),
+        "camera_timing_verified": camera_only.as_ref().map(|cut| cut.baked_source.is_some()),
+        "presentation_recovered_as": camera_only.as_ref().map(|cut| if cut.baked_source.is_some() { "baked" } else { "screen_prefix_only" }),
         "camera_files": camera_report.files,
         "microphone_recovered": media.mic.is_some(),
         "system_audio_recovered": media.system.is_some(),
@@ -627,6 +1026,7 @@ pub(crate) async fn recover_handler(
         "lost_tail_lower_bound_ms": extent.lost_tail_lower_bound_ms,
         "recorded_longer_unknown": extent.longer_unknown,
         "sound_after_picture": sound_placed,
+        "settings_cuts": paused.as_ref().map(record_recovery::CaptureManifest::settings_cuts),
         "files_folder": folder,
         "skipped_files": media.skipped,
         "message": message,
@@ -635,8 +1035,16 @@ pub(crate) async fn recover_handler(
     })))
 }
 
-/// Whether this recording asked for system sound (its start marker says so).
+/// System sound was explicitly requested at Start or at a confirmed cut.
 fn system_sound_requested(capture_dir: &Path) -> bool {
+    if record_recovery::read_manifest(capture_dir).is_ok_and(|manifest| {
+        manifest
+            .settings_cuts()
+            .iter()
+            .any(|cut| cut.system_audio_enabled == Some(true))
+    }) {
+        return true;
+    }
     let marker = capture_dir.join(".capture.json");
     if !record_recovery::is_plain_regular_file(&marker).unwrap_or(false) {
         return false;

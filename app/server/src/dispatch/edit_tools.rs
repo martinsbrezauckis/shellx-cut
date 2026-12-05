@@ -41,7 +41,7 @@ mod track_markers;
 pub(super) use track_markers::{
     edit_add_marker, edit_add_track, edit_blend, edit_mute, edit_pan, edit_remove_marker,
     edit_remove_track, edit_reorder_track, edit_restore, edit_roll, edit_slide_edit, edit_slip,
-    edit_solo, edit_track, edit_track_lock, edit_track_visible,
+    edit_solo, edit_track, edit_track_lock, edit_track_visible, trim_edit_result,
 };
 
 mod audio;
@@ -61,6 +61,7 @@ mod title_movie_path;
 mod title_proof;
 #[cfg(test)]
 pub(crate) use title_proof::hold_open_checks;
+pub(crate) use title_proof::trusted_title_source;
 mod title_remake;
 pub(crate) use title_remake::{
     begin_open_title_check, ensure_overlay_movies, is_drawn_overlay, remake_overlays_at_open,
@@ -353,4 +354,27 @@ pub(super) async fn captions_kinetic(
         }),
         op_ids,
     ))
+}
+
+pub(super) fn with_ripple_result(mut result: Value, op: &OpRecord) -> Value {
+    if let Some(detail) = op
+        .effects
+        .iter()
+        .rev()
+        .map(|effect| &effect.detail)
+        .find(|detail| detail.contains_key("locked_tracks_unchanged"))
+    {
+        for key in ["locked_tracks_unchanged", "out_of_sync", "ripple_notice"] {
+            result[key] = detail[key].clone();
+        }
+    }
+    result
+}
+
+fn copy_ripple_result(target: &mut Value, ripple: &Value) {
+    for key in ["locked_tracks_unchanged", "out_of_sync", "ripple_notice"] {
+        if let Some(value) = ripple.get(key) {
+            target[key] = value.clone();
+        }
+    }
 }

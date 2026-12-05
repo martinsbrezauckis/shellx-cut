@@ -7,12 +7,25 @@ fn identity_is_fresh_and_available_only_when_installed() {
     assert_eq!(first.len(), 64);
     assert_ne!(first, second);
     let state = DesktopRelayIdentity(Mutex::new(None));
-    assert!(relay_identity_value(&state).is_none());
-    *state.0.lock().unwrap() = Some(first.clone());
+    assert!(state.0.lock().unwrap().is_none());
+    let page = tauri::Url::parse(&format!(
+        "http://127.0.0.1:6161/?cut-ui={}&cut-engine={}",
+        "a".repeat(64),
+        "b".repeat(64)
+    ))
+    .unwrap();
+    *state.0.lock().unwrap() = Some(OwnedEngineIdentity {
+        root: first.clone(),
+        page: page.clone(),
+        child_id: 123,
+    });
+    let record = state.0.lock().unwrap();
     assert_eq!(
-        relay_identity_value(&state).as_deref(),
+        record.as_ref().map(|record| record.root.as_str()),
         Some(first.as_str())
     );
+    assert_eq!(record.as_ref().map(|record| &record.page), Some(&page));
+    assert_eq!(record.as_ref().map(|record| record.child_id), Some(123));
 }
 
 #[test]

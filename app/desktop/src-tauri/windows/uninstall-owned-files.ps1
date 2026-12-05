@@ -20,7 +20,8 @@
 # in %USERPROFILE%\.shellx-cut, the project list, the microphone choice, the remembered export
 # folder (export-folder.json) and the notes about interrupted work (jobs), plus the
 # non-empty private export staging (export-staging, in the data folder) and the notes that say which
-# recording renders Cut made (recording-render-origins).
+# recording renders Cut made (recording-render-origins), local import/relink choices
+# (source-choices-v1), and local connection policy (connection-v1).
 # Never removed: projects (and projects.damaged*.json, the old data kept by design), the Library copies and recordings in
 # %USERPROFILE%\.shellx-cut, and any uv or Python outside these folders (earlier
 # versions installed Captions' Python under %APPDATA%\uv, which other programs
@@ -210,7 +211,9 @@ if ($deleteData) {
     $state = Join-Path $env:USERPROFILE '.shellx-cut'
     if ((Test-Path -LiteralPath $state) -and -not (Test-Link $state)) {
       # jobs\running holds the notes about work a quit interrupted (shown at the next start).
-      foreach ($relative in @('projects.json', 'projects.last-good.json', 'projects.json.lock', 'microphone-preference.json', 'export-folder.json', 'jobs', 'recording-render-origins', 'job-temporary-key')) { Remove-Owned $state $relative }
+      foreach ($relative in @('projects.json', 'projects.last-good.json', 'projects.json.lock', 'microphone-preference.json',
+                              'export-folder.json', 'jobs', 'recording-render-origins', 'job-temporary-key',
+                              'source-choices-v1', 'connection-v1')) { Remove-Owned $state $relative }
       foreach ($relative in @('library', 'recordings')) {
         $kept = Join-Path $state $relative
         if (Test-Path -LiteralPath $kept) { Write-Line ('Kept (your media): ' + $kept) }

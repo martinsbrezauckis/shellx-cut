@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use record_core::Result;
 
 use super::{
-    default_control, ff_err, ffmpeg_bin, finish_reader, fps_str, read_capped, ManagedChild,
+    default_control, ff_err, ffmpeg_bin, finish_reader, fps_str, read_stderr_tail, ManagedChild,
     ProcessControl,
 };
 
@@ -78,7 +78,7 @@ pub(super) fn encode_frames_with_control<F: FnMut(u64) -> Vec<u8>>(
     let mut closed = false;
     let write = {
         let mut stdin = child.take_stdin()?;
-        let stderr_reader = read_capped(child.take_stderr()?);
+        let stderr_reader = read_stderr_tail(child.take_stderr()?);
         let mut result = Ok(());
         for i in 0..nframes {
             if let Err(error) = stdin.write_all(&frame(i)) {

@@ -21,11 +21,11 @@ pub(super) fn admit_start_config(
     camera_selected: bool,
 ) -> Result<AcceptedStartSnapshot, CutError> {
     let config = config.unwrap_or_else(record_capture::RecordingSceneConfig::default_screen);
-    let initial_requires_camera = config.initial_requires_camera().map_err(|error| {
+    let initial_requires_camera = config.initial_requires_camera().map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Recording Scenes catalog is invalid",
-            error.to_string(),
+            "The Recording Scenes catalog could not be accepted.",
         )
         .with_suggested_action("Correct the Recording Scenes settings, including the initial scene and its presets, then start again.")
     })?;
@@ -39,11 +39,11 @@ pub(super) fn admit_start_config(
             "select a ready Camera in Recorder, or use Screen-only scenes",
         ));
     }
-    config.accepted_snapshot().map_err(|error| {
+    config.accepted_snapshot().map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Recording Scenes catalog is invalid",
-            error.to_string(),
+            "The Recording Scenes catalog could not be accepted.",
         )
         .with_suggested_action(
             "use 1..32 uniquely named Screen or Presenter PiP presets with non-zero revisions",
@@ -107,19 +107,19 @@ pub(super) async fn screen_record_scene_activate(
 
     let args: Args = parse_args(args)?;
     recovery::validate_capture_id(&args.capture_id)?;
-    let scene_id = SceneId::parse(args.scene_id).map_err(|error| {
+    let scene_id = SceneId::parse(args.scene_id).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Recording Scene id is invalid",
-            error.to_string(),
+            "The Recording Scene id could not be accepted.",
         )
         .with_suggested_action("Pass a scene_id from the presets supplied to screen_record.start.")
     })?;
-    let preset_revision = PresetRevision::new(args.preset_revision).map_err(|error| {
+    let preset_revision = PresetRevision::new(args.preset_revision).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Recording Scene preset revision must be non-zero",
-            error.to_string(),
+            "The Recording Scene preset revision could not be accepted.",
         )
         .with_suggested_action(
             "Pass the positive preset_revision supplied for that scene to screen_record.start.",
@@ -150,12 +150,9 @@ pub(super) async fn screen_record_scene_activate(
     let (logical_media_time_ms, scene) = control
         .activate_recording_scene(scene_id, preset_revision)
         .map_err(|error| {
-            CutError::new(
-                error_codes::CONFLICT,
+            control_error(
+                error,
                 "Recording Scene could not switch",
-                error.to_string(),
-            )
-            .with_suggested_action(
                 "Check the selected scene and camera, then try screen_record.scene_activate again.",
             )
         })?;
@@ -240,12 +237,9 @@ pub(super) async fn screen_record_scene_timer(
     let (logical_media_time_ms, scene) = control
         .recording_scene_timer_action(args.action.engine())
         .map_err(|error| {
-            CutError::new(
-                error_codes::CONFLICT,
+            control_error(
+                error,
                 "Recording Scene timer could not switch",
-                error.to_string(),
-            )
-            .with_suggested_action(
                 "Check the timer's current state and choose a valid action, then try again.",
             )
         })?;
@@ -266,6 +260,33 @@ pub(super) async fn screen_record_scene_timer(
         "logical_media_time_ms": logical_media_time_ms,
         "scene": scene,
     })))
+}
+
+fn control_error(
+    error: record_capture::PrivateSceneCoordinatorError,
+    message: &str,
+    suggested_action: &str,
+) -> CutError {
+    let detail = error.to_string();
+    if matches!(
+        detail.as_str(),
+        "Resume to change the scene." | "Resume to change the timer."
+    ) {
+        return CutError::new(
+            error_codes::CONFLICT,
+            detail,
+            "the recording is paused or changing pause state; no scene or timer event was saved",
+        )
+        .with_suggested_action(
+            "Resume the recording with screen_record.resume, then retry the scene or timer change.",
+        );
+    }
+    CutError::new(
+        error_codes::CONFLICT,
+        message,
+        "The Recording Scene change could not be saved.",
+    )
+    .with_suggested_action(suggested_action)
 }
 
 fn timer_config_value(config: record_core::TimerConfig) -> Value {

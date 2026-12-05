@@ -11,6 +11,7 @@ import {
   applyOutputFolderStatus,
   getOutputFolderStatus,
   refreshOutputFolder,
+  refreshOutputFolderAfterEvent,
   subscribeOutputFolderStatus,
 } from './exportDestination'
 import type { OutputFolderStatus } from './outputFolderStatus'
@@ -29,8 +30,11 @@ export function useOutputFolderSync(): void {
       if (state === 'open') void refreshOutputFolder()
     })
     const offEvents = events.onEvent((event) => {
-      if (event.type === 'output_folder_changed') applyOutputFolderStatus(event.status)
-      else if (event.type === 'project_changed') void refreshOutputFolder()
+      if (event.type === 'output_folder_changed') {
+        applyOutputFolderStatus(event.status)
+        void refreshOutputFolderAfterEvent()
+      }
+      else if (event.type === 'project_changed') void refreshOutputFolderAfterEvent('project_changed')
     })
     const onFocus = () => { void refreshOutputFolder() }
     window.addEventListener('focus', onFocus)

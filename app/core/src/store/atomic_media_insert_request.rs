@@ -109,6 +109,7 @@ mod action_tests {
         let request = AtomicMediaInsert {
             idempotency_key: "bad".into(),
             asset: Asset {
+                full_file_digest: None,
                 path: "clip.mp4".into(),
                 hash: "hash".into(),
                 probe: None,
@@ -132,6 +133,7 @@ mod action_tests {
         let request = AtomicMediaInsert {
             idempotency_key: "a".repeat(64),
             asset: Asset {
+                full_file_digest: None,
                 path: "clip.mp4".into(),
                 hash: "hash".into(),
                 probe: None,

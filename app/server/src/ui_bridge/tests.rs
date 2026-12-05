@@ -359,6 +359,8 @@ async fn a_browser_acknowledgement_cannot_complete_a_desktop_setting() {
         )
         .await
         .unwrap_err();
+    assert_eq!(error.window, Some("desktop"));
+    let error = error.error;
     assert_eq!(error.code, error_codes::JOB_FAILED);
     assert!(error.suggested_action.unwrap().contains("Cut window"));
     spoof.await.unwrap();
@@ -482,6 +484,8 @@ async fn timeout_is_bounded_and_removes_pending_request() {
         )
         .await
         .unwrap_err();
+    assert_eq!(error.window, Some("browser"));
+    let error = error.error;
     assert_eq!(error.code, error_codes::JOB_FAILED);
     observer.await.unwrap();
 }
@@ -551,6 +555,8 @@ async fn hidden_selected_window_refuses_screenshot_then_accepts_after_restore() 
         .request_visible(json!({"type":"screenshot_request"}))
         .await
         .unwrap_err();
+    assert_eq!(error.window, Some("browser"));
+    let error = error.error;
     assert_eq!(
         error.cause,
         "the app window is minimized or hidden, so there is no picture to take"
@@ -563,7 +569,8 @@ async fn hidden_selected_window_refuses_screenshot_then_accepts_after_restore() 
     let highlight = bridge
         .request_visible(json!({"type":"ui_command","verb":"ui.highlight","args":{}}))
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .error;
     assert_eq!(highlight.cause, error.cause);
     assert!(highlight
         .suggested_action
@@ -586,6 +593,67 @@ async fn hidden_selected_window_refuses_screenshot_then_accepts_after_restore() 
     answerer.await.unwrap();
 }
 
+#[tokio::test]
+async fn refusal_names_only_the_window_selected_for_the_action() {
+    let mut state = crate::state::AppState::new();
+    let identity = "a".repeat(64);
+    state.ui_bridge = UiBridge::with_desktop_identity(Some(identity.clone()));
+    let actor = cut_core::Actor {
+        kind: cut_core::ActorKind::Agent,
+        name: "test".into(),
+        via: "test".into(),
+        request: None,
+    };
+    let args = json!({"panel": "timeline"});
+    let call = || crate::dispatch::dispatch(&state, "ui.highlight", args.clone(), actor.clone());
+
+    let absent = call().await;
+    assert!(!absent.ok);
+    assert_eq!(absent.error.unwrap().code, error_codes::NO_UI_CLIENT);
+    assert!(absent.result.is_none());
+
+    let (desktop_tx, mut desktop_rx) = mpsc::unbounded_channel();
+    let desktop = state
+        .ui_bridge
+        .register_with_identity(desktop_tx, Some(&identity));
+    let (browser_tx, mut browser_rx) = mpsc::unbounded_channel();
+    let browser = state.ui_bridge.register(browser_tx);
+    state
+        .ui_bridge
+        .record_state(desktop, json!({"window_visible": false}))
+        .unwrap();
+    let hidden = call().await;
+    assert!(!hidden.ok);
+    assert_eq!(hidden.error.unwrap().code, error_codes::JOB_FAILED);
+    assert_eq!(
+        hidden
+            .result
+            .and_then(|result| result.get("window").cloned()),
+        Some(json!("desktop"))
+    );
+    assert!(desktop_rx.try_recv().is_err());
+    assert!(browser_rx.try_recv().is_err());
+
+    state.ui_bridge.unregister(desktop);
+    let (refused, ()) = tokio::join!(call(), async {
+        let request: Value = serde_json::from_str(&browser_rx.recv().await.unwrap()).unwrap();
+        assert!(state.ui_bridge.resolve(
+            browser,
+            json!({
+                "type": "ui_command_result",
+                "request_id": request["request_id"],
+                "verb": "ui.highlight",
+                "applied": false,
+                "window": "desktop"
+            })
+        ));
+    });
+    assert!(!refused.ok);
+    let result = refused.result.unwrap();
+    assert_eq!(result["applied"], false);
+    assert_eq!(result["window"], "browser");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn hidden_linux_desktop_refuses_preview_but_a_browser_can_answer() {
@@ -597,7 +665,11 @@ async fn hidden_linux_desktop_refuses_preview_but_a_browser_can_answer() {
         .record_state(id, json!({"window_visible": false}))
         .unwrap();
     let message = json!({"type":"ui_command","verb":"ui.preview","args":{"composed":true}});
-    let error = bridge.request_visible(message.clone()).await.unwrap_err();
+    let error = bridge
+        .request_visible(message.clone())
+        .await
+        .unwrap_err()
+        .error;
     assert_eq!(
         error.cause,
         "the app window is minimized or hidden, so there is no picture to take"
@@ -668,7 +740,8 @@ async fn visible_screenshot_disconnect_wakes_the_waiter() {
     let error = bridge
         .request_visible(json!({"type":"screenshot_request"}))
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .error;
     assert_eq!(error.code, error_codes::NO_UI_CLIENT);
     answer.await.unwrap();
 }
@@ -695,7 +768,8 @@ async fn covered_desktop_refuses_each_picture_action_with_its_own_next_step() {
         )
         .await
         .expect("covered refusal must be immediate")
-        .unwrap_err();
+        .unwrap_err()
+        .error;
         assert_eq!(error.cause, "the app window is covered by another window");
         let action = error.suggested_action.unwrap();
         assert!(action.contains("bring the ShellX Cut window to the front"));
@@ -734,7 +808,8 @@ async fn pending_picture_refuses_when_its_window_becomes_covered() {
         .await
         .expect("state report must end the wait")
         .unwrap()
-        .unwrap_err();
+        .unwrap_err()
+        .error;
     assert_eq!(error.cause, "the app window is covered by another window");
     assert!(!bridge.resolve(
         desktop,
@@ -770,7 +845,7 @@ async fn picture_deadline_checks_selected_windows_latest_state() {
             desktop,
             json!({"window_visible":true,"window_covered":covered}),
         ));
-        let error = task.await.unwrap().unwrap_err();
+        let error = task.await.unwrap().unwrap_err().error;
         if covered {
             assert_eq!(error.cause, "the app window is covered by another window");
         } else {
@@ -843,6 +918,8 @@ async fn pending_picture_actions_refuse_the_selected_windows_new_hidden_or_cover
                 .unwrap()
                 .unwrap()
                 .unwrap_err();
+            assert_eq!(error.window, Some("desktop"));
+            let error = error.error;
             assert!(error.suggested_action.unwrap().contains(verb));
             assert_eq!(
                 error.cause,
@@ -956,7 +1033,8 @@ async fn covered_desktop_refusal_names_ui_focus_window_first() {
     let error = bridge
         .request_visible(json!({"type": "screenshot_request"}))
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .error;
     let action = error.suggested_action.expect("covered suggested_action");
     let focus_idx = action
         .find("ui.focus_window")

@@ -4,21 +4,21 @@ import { isTauri, openAboutLink } from '../lib/tauri'
 
 const LICENCES = {
   vc_runtime: {
-    description: 'Microsoft Visual C++ runtime has a separate licence:',
+    description: 'Microsoft Visual C++ runtime has a separate license:',
     name: 'Microsoft Software License Terms for the Microsoft Visual C++ Redistributable',
     url: 'https://aka.ms/VCRedistLicense',
     destination: 'vc_runtime_licence',
     nonCommercial: false,
   },
   rvm: {
-    description: 'Standard background removal has a separate licence:',
+    description: 'Standard background removal has a separate license:',
     name: 'GPL-3.0',
     url: 'https://www.gnu.org/licenses/gpl-3.0.html',
     destination: 'ffmpeg_licence',
     nonCommercial: false,
   },
   mms_fa: {
-    description: 'MMS_FA has a separate licence:',
+    description: 'MMS_FA has a separate license:',
     name: 'CC BY-NC 4.0',
     url: 'https://creativecommons.org/licenses/by-nc/4.0/',
     destination: 'mms_fa_licence',

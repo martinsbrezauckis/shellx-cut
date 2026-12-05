@@ -53,8 +53,9 @@ export interface ReviewProps {
   reviewTabRequest?: ReviewTabRequest | null
   /** Seek request (optional — integration wires; fallback = ui.playhead verb). */
   onSeek?: (atMs: number) => void
-  /** Collapse the rail (the header button; mirrors the `\` key + left sidebar). */
+  /** Fold Review independently, keeping Tools and linear Undo / Redo visible. */
   onCollapse?: () => void
+  collapsed?: boolean
   /** Linear undo/redo — step the engine's history cursor (project.undo/redo).
    * The top Undo bar uses these; per-op reject still uses edit.restore. */
   onUndo?: () => void
@@ -68,7 +69,7 @@ export interface ReviewTabRequest {
   diff?: { from: string; to: string }
 }
 
-export default function Review({ project, playheadMs, ops, receipts, reviewTabRequest, onSeek, onCollapse, onUndo, onRedo }: ReviewProps) {
+export default function Review({ project, playheadMs, ops, receipts, reviewTabRequest, onSeek, onCollapse, collapsed = false, onUndo, onRedo }: ReviewProps) {
   const [tab, setTab] = useState<ReviewTab>('ops')
   const [cursor, setCursor] = useState(-1) // index into ops; -1 = none
   const [railFocused, setRailFocused] = useState(false)
@@ -195,6 +196,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
         rootRef.current?.blur()
         return
       }
+      if (collapsed) return // folded history cannot skim, seek or undo hidden rows
       if (tab !== 'ops') return // skim keys act on the OPS feed
       const move = (d: number) => {
         e.preventDefault()
@@ -228,7 +230,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
           break
       }
     },
-    [tab, ops, cursor, undoOperation, seek, restored, tipOp],
+    [collapsed, tab, ops, cursor, undoOperation, seek, restored, tipOp],
   )
 
   // GLOBAL↔RAIL scope flag (focus model): Preview and Timeline skip their
@@ -294,7 +296,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
   return (
     <section
       ref={rootRef}
-      className={`panel rr ${railFocused ? 'rr--focused' : ''}`}
+      className={`panel rr ${railFocused ? 'rr--focused' : ''} ${collapsed ? 'rr--collapsed' : ''}`}
       data-cut-review-no-project={project === null ? 'true' : undefined}
       data-panel="review"
       data-cut-panel="review"
@@ -316,10 +318,10 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
             variant="quiet"
             data-cut-action="collapse-rail"
             onClick={onCollapse}
-            label="Collapse review panel"
-            tooltip="Collapse panel"
-            shortcut={"\\"}
-            icon={<Icon name="collapseRight" size={14} />}
+            label={collapsed ? 'Expand review panel' : 'Collapse review panel'}
+            aria-expanded={!collapsed}
+            tooltip={collapsed ? 'Expand Review' : 'Collapse Review; keep Tools open'}
+            icon={<Icon name={collapsed ? 'chevronUp' : 'chevronDown'} size={14} />}
           />
         )}
       </div>
@@ -351,7 +353,7 @@ export default function Review({ project, playheadMs, ops, receipts, reviewTabRe
       >
       {/* The OPS feed IS the history list; this bar adds the tip-undo button.
           Only on the OPS tab: history is the op log. */}
-      {tab === 'ops' && (
+      {(tab === 'ops' || collapsed) && (
         <UndoRedoBar availability={avail} tipVerb={undoTipOp?.verb ?? null} tipOp={undoTipOp} onUndo={doUndo} onRedo={doRedo} />
       )}
       {/* Engine guidance (F6): one plain lead sentence; the engine's own

@@ -160,6 +160,7 @@ pub(crate) async fn motion_apply_import(
         }
         let project_dir = {
             let guard = state.project.read().await;
+            crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
             guard.as_ref().ok_or_else(no_project)?.dir.clone()
         };
         let job = state.jobs.create("motion_import_apply");
@@ -270,6 +271,7 @@ pub(crate) async fn motion_link_relink(
     let op = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         ensure_motion_link_unchanged(
             store.log.read_all()?.as_slice(),
             &request.clip,
@@ -340,6 +342,7 @@ pub(crate) async fn motion_link_refresh(
     let (project_dir, mut link, expected_revision) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let (link, expected) = current_motion_link_from_ops(
             store.log.read_all()?.as_slice(),
             &store.project,
@@ -508,6 +511,7 @@ pub(crate) async fn motion_link_refresh(
     object.insert("lastReceiptId".into(), json!(last_receipt_id));
     object.insert("lastReceiptPath".into(), json!(last_receipt_path.clone()));
     let asset = Asset {
+        full_file_digest: None,
         path: verified.0.display().to_string(),
         hash: verified.1.clone(),
         probe: rendered_duration_ms.map(|duration_ms| {
@@ -524,6 +528,7 @@ pub(crate) async fn motion_link_refresh(
     let refreshed = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         if store.dir != project_dir {
             return Err(CutError::new(
                 error_codes::CONFLICT,
@@ -613,6 +618,7 @@ pub(crate) async fn motion_link_edit(
     let (project_dir, link) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         let (link, _) = current_motion_link_from_ops(
             store.log.read_all()?.as_slice(),
             &store.project,
@@ -1072,6 +1078,7 @@ pub(crate) async fn current_motion_link(
 ) -> Result<(Value, String), CutError> {
     let guard = state.project.read().await;
     let store = guard.as_ref().ok_or_else(no_project)?;
+    crate::request_control::origin::ensure_current_origin(Some(store))?;
     current_motion_link_from_ops(store.log.read_all()?.as_slice(), &store.project, clip_id)
 }
 
@@ -1199,6 +1206,7 @@ async fn apply_motion_template_insert(
     }
     {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         guard.as_ref().ok_or_else(no_project)?;
     }
     let render_output = connector_contract::render_output(&connector)?;
@@ -1328,6 +1336,7 @@ async fn apply_motion_script_insert(
     }
     {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         guard.as_ref().ok_or_else(no_project)?;
     }
     let render_output = connector_contract::render_output(&connector)?;
@@ -2349,6 +2358,7 @@ async fn apply_motion_import_plan(
     {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         if expected_project_dir.is_some_and(|expected| store.dir != expected) {
             return Err(CutError::new(
                 error_codes::CONFLICT,
@@ -2503,6 +2513,7 @@ async fn apply_motion_import_plan(
             )
         })??;
         staged_assets.push(Asset {
+            full_file_digest: None,
             path: verified.0.display().to_string(),
             hash: verified.1.clone(),
             probe: None,
@@ -2556,6 +2567,7 @@ async fn apply_motion_import_plan(
     let atomic = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         if expected_project_dir.is_some_and(|expected| store.dir != expected) {
             return Err(CutError::new(
                 error_codes::CONFLICT,

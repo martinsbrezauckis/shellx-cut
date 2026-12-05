@@ -194,6 +194,7 @@ mod tests {
     /// A probed asset; `has_audio` toggles the audio-stream fact the planner reads.
     fn asset(has_audio: bool) -> Asset {
         Asset {
+            full_file_digest: None,
             path: "/testdata/talking_head.mp4".into(),
             hash: "sha256:deadbeef".into(),
             probe: Some(json!({ "duration_ms": 10_000, "has_audio": has_audio })),

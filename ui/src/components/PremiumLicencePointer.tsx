@@ -23,7 +23,7 @@ export function PremiumLicencePointer({ className }: { className?: string }) {
   return (
     <>
       <div className={className} data-cut-premium-licence>
-        Premium has a separate licence:{' '}
+        Premium has a separate license:{' '}
         <a
           href={PREMIUM_LICENCE_URL}
           target="_blank"

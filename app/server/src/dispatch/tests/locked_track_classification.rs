@@ -37,7 +37,10 @@ fn run_registered_case(case: impl std::future::Future<Output = ()>) {
         .enable_all()
         .build()
         .expect("locked-track case runtime");
-    runtime.block_on(case);
+    runtime.block_on(async {
+        let _capture_lock = crate::screen_record::capture_test_lock().lock().await;
+        case.await;
+    });
 }
 
 macro_rules! invoke_locked_case {

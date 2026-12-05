@@ -14,16 +14,12 @@ pub(crate) fn optional_plain_file_in_dir(
     suggested_action: &str,
 ) -> Result<Option<PathBuf>, CutError> {
     if file_name.is_empty() || file_name.contains(['/', '\\', ':']) {
-        return Err(unsafe_capture_leaf(
-            &base_dir.join(file_name),
-            label,
-            suggested_action,
-        ));
+        return Err(unsafe_capture_leaf(label, suggested_action));
     }
     let path = base_dir.join(file_name);
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(capture_leaf_error(&path, label, suggested_action, error)),
+        Err(_) => Err(capture_leaf_error(label, suggested_action)),
         Ok(_) => plain_existing_file_under_dir(base_dir, &path, label, suggested_action).map(Some),
     }
 }
@@ -38,16 +34,18 @@ pub(crate) fn plain_existing_file_under_dir(
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return fenced_existing_file_under_dir(base_dir, path, label, suggested_action)
+                .map_err(|error| fenced_capture_error(error, label, suggested_action))
         }
-        Err(error) => return Err(capture_leaf_error(path, label, suggested_action, error)),
+        Err(_) => return Err(capture_leaf_error(label, suggested_action)),
         Ok(_) => {}
     }
-    if !record_recovery::is_plain_regular_file(path).map_err(|error| {
-        capture_leaf_error(path, label, suggested_action, std::io::Error::other(error))
-    })? {
-        return Err(unsafe_capture_leaf(path, label, suggested_action));
+    if !record_recovery::is_plain_regular_file(path)
+        .map_err(|_| capture_leaf_error(label, suggested_action))?
+    {
+        return Err(unsafe_capture_leaf(label, suggested_action));
     }
     fenced_existing_file_under_dir(base_dir, path, label, suggested_action)
+        .map_err(|error| fenced_capture_error(error, label, suggested_action))
 }
 
 /// Resolve a project-relative or absolute request only after rejecting a final
@@ -76,28 +74,29 @@ pub(crate) fn plain_existing_file_under_project(
     plain_existing_file_under_dir(project_dir, &candidate, label, suggested_action)
 }
 
-fn unsafe_capture_leaf(path: &Path, label: &str, suggested_action: &str) -> CutError {
+fn unsafe_capture_leaf(label: &str, suggested_action: &str) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!(
-            "{label} is not a local regular capture file: {}",
-            path.display()
-        ),
+        format!("{label} is not a local regular capture file"),
         "capture artifact leaves cannot be links, reparse points, or non-regular files",
     )
     .with_suggested_action(suggested_action)
 }
 
-fn capture_leaf_error(
-    path: &Path,
-    label: &str,
-    suggested_action: &str,
-    error: std::io::Error,
-) -> CutError {
+fn capture_leaf_error(label: &str, suggested_action: &str) -> CutError {
     CutError::new(
         error_codes::IO,
-        format!("could not inspect {label} at {}: {error}", path.display()),
-        "capture artifacts must remain local regular files",
+        format!("could not inspect {label}"),
+        "Capture artifacts must remain local regular files.",
+    )
+    .with_suggested_action(suggested_action)
+}
+
+fn fenced_capture_error(error: CutError, label: &str, suggested_action: &str) -> CutError {
+    CutError::new(
+        &error.code,
+        format!("could not open {label}"),
+        "Capture artifacts must remain local regular files.",
     )
     .with_suggested_action(suggested_action)
 }

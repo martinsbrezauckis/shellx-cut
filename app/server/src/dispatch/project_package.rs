@@ -1,8 +1,7 @@
 //! B6 portable package planning and publication.
 //!
-//! This packages a read-only source snapshot into a new Cut-native `.cutproj`
-//! for the Projects preview-first flow and direct API. It never falls back to
-//! the legacy one-asset relink path or exposes a partially written destination.
+//! Package a read-only source snapshot as a Cut project folder or sendable file.
+//! The preview-first flow never exposes a partially written destination.
 
 use super::project_workspace::path_free_project_identity;
 use super::*;
@@ -20,6 +19,10 @@ use std::time::Duration;
 #[cfg(test)]
 pub(super) mod transition_gate;
 
+mod archive;
+mod unpack;
+pub(super) use unpack::project_package_unpack;
+
 const PACKAGE_PLAN_SCHEMA: &str = "shellx-cut/portable-package-plan/1";
 const PACKAGE_MANIFEST_SCHEMA: &str = "shellx-cut/portable-package/1";
 const B5_RECEIPT_SCHEMA: &str = "shellx-cut/media-relink-receipt/1";
@@ -34,12 +37,22 @@ const PACKAGE_MIN_TIMEOUT: Duration = Duration::from_secs(15);
 const PACKAGE_BYTES_PER_SECOND: u64 = 1024 * 1024;
 const PACKAGE_MAX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PackageFormat {
+    #[default]
+    Folder,
+    File,
+}
+
 #[derive(serde::Deserialize)]
 struct PlanArgs {
     destination: String,
     name: String,
     #[serde(default)]
     b5_receipt: Option<Value>,
+    #[serde(default)]
+    format: PackageFormat,
 }
 
 #[derive(serde::Deserialize)]
@@ -49,6 +62,8 @@ struct CreateArgs {
     plan_hash: String,
     #[serde(default)]
     b5_receipt: Option<Value>,
+    #[serde(default)]
+    format: PackageFormat,
 }
 
 #[derive(Clone)]
@@ -59,6 +74,7 @@ struct PackageSourceSnapshot {
     project_revision: String,
     ops: Vec<OpRecord>,
     current_b5_receipt: Option<Value>,
+    checking_assets: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,10 +222,7 @@ async fn await_bounded_package_work<T: Send + 'static>(
             Err(CutError::new(
                 error_codes::JOB_FAILED,
                 "portable package timed out",
-                format!(
-                    "project.package_create exceeded its {} second deadline",
-                    timeout.as_secs()
-                ),
+                "Cut could not finish reading or writing the package in time.",
             )
             .with_suggested_action(
                 "retry the package; if it persists, check the destination volume and available disk space",
@@ -223,12 +236,23 @@ pub(super) async fn project_package_plan(
     args: Value,
 ) -> Result<VerbResult, CutError> {
     let args: PlanArgs = parse_args(args)?;
-    let prepared = prepare(state, args.destination, args.name, args.b5_receipt).await?;
+    let prepared = prepare_for_format(
+        state,
+        args.destination,
+        args.name,
+        args.b5_receipt,
+        args.format,
+    )
+    .await?;
     let plan_hash = hash_json(&prepared.plan)?;
-    Ok(VerbResult::ok(json!({
-        "plan": prepared.plan,
-        "plan_hash": plan_hash,
-    })))
+    let mut plan = serde_json::to_value(&prepared.plan)?;
+    if args.format == PackageFormat::File {
+        plan["estimated_required_bytes"] = json!(archive_required_space(&prepared));
+        plan["available_bytes"] = json!(fs2::available_space(&prepared.destination).ok());
+    }
+    Ok(VerbResult::ok(
+        json!({"plan": plan, "plan_hash": plan_hash}),
+    ))
 }
 
 pub(super) async fn project_package_create(
@@ -253,7 +277,14 @@ pub(super) async fn project_package_create(
     #[cfg(test)]
     transition_gate::wait_for_package_project_transition_gate_after_pin(&transition_gate_name)
         .await;
-    let prepared = prepare(state, args.destination, args.name, args.b5_receipt).await?;
+    let prepared = prepare_for_format(
+        state,
+        args.destination,
+        args.name,
+        args.b5_receipt,
+        args.format,
+    )
+    .await?;
     let actual_plan_hash = hash_json(&prepared.plan)?;
     if actual_plan_hash != args.plan_hash {
         return Err(CutError::new(
@@ -263,15 +294,11 @@ pub(super) async fn project_package_create(
         )
         .with_suggested_action("run project.package_plan again; no package was created"));
     }
-    if prepared.target.exists() {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            "portable package destination already exists",
-            prepared.target.display().to_string(),
-        )
-        .with_suggested_action(
-            "choose a new package name; this slice never overwrites a package",
-        ));
+    if prepared.plan.target_status == "occupied" {
+        return Err(target_occupied());
+    }
+    if args.format == PackageFormat::File {
+        require_space(&prepared.destination, archive_required_space(&prepared))?;
     }
 
     let job = state.jobs.create_durable(PACKAGE_JOB_KIND)?;
@@ -288,8 +315,11 @@ pub(super) async fn project_package_create(
         let job_state = task_state.clone();
         let publication_state = task_state.clone();
         let progress_job_id = task_id.clone();
+        let worker_job_id = task_id.clone();
         let package_source = prepared.source.clone();
         let worker = run_blocking_cancellable("project.package_create", move |cancel| {
+            let package_span = tracing::info_span!("project_package", job_id = %worker_job_id);
+            let _package_span = package_span.enter();
             publish_package(prepared, &cancel, |progress, message| {
                 job_state
                     .jobs

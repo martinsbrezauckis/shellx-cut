@@ -28,7 +28,7 @@
   min-height: 0;
   overflow: auto;
   padding: clamp(18px, 3vw, 34px);
-  scroll-padding-top: 24px;
+  scroll-padding-block: var(--space-5);
   background: var(--surface);
 }
 

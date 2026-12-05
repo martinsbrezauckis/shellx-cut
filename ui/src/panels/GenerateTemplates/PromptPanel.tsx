@@ -1,4 +1,5 @@
 import { engineMediaUrl } from '../../lib/mediaUrl'
+import { MediaImage } from '../../lib/MediaImage'
 import type { GenerateFromPromptResult } from '../../lib/client'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
@@ -180,7 +181,7 @@ export default function PromptPanel({
 
           <div className="gt-preview" data-cut-generate-prompt-preview-pane>
             {promptResult?.preview?.url ? (
-              <img
+              <MediaImage
                 data-cut-generate-prompt-preview-img
                 src={engineMediaUrl(promptResult.preview.url)}
                 alt={`${promptResult.plan?.template_id ?? 'Generate'} prompt preview`}

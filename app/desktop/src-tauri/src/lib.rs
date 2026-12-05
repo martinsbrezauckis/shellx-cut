@@ -90,9 +90,12 @@ use tauri::Emitter;
 mod about_links;
 mod close_guard;
 mod desktop_identity_pipe;
+mod editor_session;
+use editor_session::{DesktopRelayIdentity, OwnedEngineIdentity};
 mod engine_port;
 mod engine_stop;
 mod engine_watch;
+mod export_reveal;
 #[cfg(target_os = "macos")]
 mod macos_controller_owner;
 #[cfg(target_os = "macos")]
@@ -101,12 +104,15 @@ mod macos_quit_hook;
 mod windows_identity_pipe;
 // Driven only on macOS and Windows; other targets compile it for the shared types.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+mod foreground_region_bridge;
 mod macos_region_bridge;
 mod permission_steps;
 mod previous_engine;
 mod quit_question;
 mod record_hotkey;
 mod record_indicator;
+mod region_selection_commands;
+mod region_selection_protocol;
 mod single_instance;
 mod snapshot;
 mod source_reveal;
@@ -257,16 +263,16 @@ fn missing_library_line(log_path: Option<&std::path::Path>) -> Option<String> {
 /// "external") or when startup failed — nothing to kill in either case.
 struct EngineProcess(Mutex<Option<Child>>);
 
-/// Identity shared only with the child engine and selected main window.
-struct DesktopRelayIdentity(Mutex<Option<String>>);
-
 #[tauri::command]
-fn desktop_relay_identity(state: tauri::State<'_, DesktopRelayIdentity>) -> Option<String> {
-    relay_identity_value(&state)
-}
-
-fn relay_identity_value(state: &DesktopRelayIdentity) -> Option<String> {
-    state.0.lock().unwrap().clone()
+fn desktop_relay_identity(
+    window: tauri::WebviewWindow,
+    identity: tauri::State<'_, DesktopRelayIdentity>,
+    engine: tauri::State<'_, EngineStatus>,
+    process: tauri::State<'_, EngineProcess>,
+) -> Option<String> {
+    editor_session::owned_main_identity(&window, &identity, &engine, &process)
+        .ok()
+        .flatten()
 }
 
 fn new_desktop_relay_identity() -> Result<String, String> {
@@ -279,7 +285,7 @@ fn new_desktop_relay_identity() -> Result<String, String> {
 /// Private state for a platform foreground Region bridge. It is populated only
 /// for a cutd child spawned by this desktop process; adopted engines have no
 /// foreground bridge authority.
-struct ForegroundRegionBridgeState(Mutex<Option<macos_region_bridge::ForegroundRegionBridge>>);
+struct ForegroundRegionBridgeState(Mutex<Option<foreground_region_bridge::ForegroundRegionBridge>>);
 
 fn stop_owned_engine(app: &tauri::AppHandle) {
     // From here an engine exit is the shell's own doing, never reported.
@@ -314,6 +320,7 @@ fn look_at_owned_engine(app: &tauri::AppHandle) -> engine_watch::Look {
         Ok(Some(status)) => {
             slot.take();
             drop(slot);
+            *app.state::<ForegroundRegionBridgeState>().0.lock().unwrap() = None;
             *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Unwired {
                 reason: format!("engine unavailable: it stopped unexpectedly ({status})"),
             };
@@ -325,17 +332,13 @@ fn look_at_owned_engine(app: &tauri::AppHandle) -> engine_watch::Look {
 
 /// Start a new engine at the same address and reload the window from it.
 fn restart_owned_engine(app: &tauri::AppHandle, inputs: &EngineRestart) -> Result<(), String> {
+    let fresh_identity = new_desktop_relay_identity()?;
     let (child, url, ui, engine_version, bridge) = spawn_engine(
         &inputs.resource_dir,
         &inputs.tools,
         inputs.portal_parent_window.as_deref(),
         inputs.controller_placement.as_deref(),
-        app.state::<DesktopRelayIdentity>()
-            .0
-            .lock()
-            .unwrap()
-            .as_deref()
-            .ok_or("Desktop connection is unavailable.")?,
+        &fresh_identity,
     )?;
     let Some(mut child) = child else {
         return Err(format!(
@@ -350,8 +353,28 @@ fn restart_owned_engine(app: &tauri::AppHandle, inputs: &EngineRestart) -> Resul
             inputs.url
         ));
     }
+    let page = if ui {
+        let index = inputs.resource_dir.join("ui-dist/index.html");
+        match ui_navigation::navigation_url(&url, &index, false) {
+            Ok(page) => Some(page),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let child_id = child.id();
     *app.state::<EngineProcess>().0.lock().unwrap() = Some(child);
     *app.state::<ForegroundRegionBridgeState>().0.lock().unwrap() = bridge;
+    *app.state::<DesktopRelayIdentity>().0.lock().unwrap() =
+        page.as_ref().map(|page| OwnedEngineIdentity {
+            root: fresh_identity,
+            page: page.clone(),
+            child_id,
+        });
     *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Wired {
         url: url.clone(),
         mode: "spawned",
@@ -359,15 +382,27 @@ fn restart_owned_engine(app: &tauri::AppHandle, inputs: &EngineRestart) -> Resul
         tools_hint: inputs.tools_hint.clone(),
         engine_version,
     };
-    if ui {
-        let window = app
+    if let Some(parsed) = page {
+        let navigation = app
             .get_webview_window("main")
-            .ok_or("the ShellX Cut window is gone")?;
-        let index = inputs.resource_dir.join("ui-dist/index.html");
-        let parsed = ui_navigation::navigation_url(&url, &index, false)?;
-        window
-            .navigate(parsed)
-            .map_err(|error| format!("the window could not reload: {error}"))?;
+            .ok_or_else(|| "the ShellX Cut window is gone".to_string())
+            .and_then(|window| {
+                window
+                    .navigate(parsed)
+                    .map_err(|error| format!("the window could not reload: {error}"))
+            });
+        if let Err(error) = navigation {
+            *app.state::<DesktopRelayIdentity>().0.lock().unwrap() = None;
+            *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Unwired {
+                reason: error.clone(),
+            };
+            if let Some(mut child) = app.state::<EngineProcess>().0.lock().unwrap().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            *app.state::<ForegroundRegionBridgeState>().0.lock().unwrap() = None;
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -445,24 +480,81 @@ fn engine_status(state: tauri::State<'_, EngineStatus>) -> serde_json::Value {
 /// authoritative project snapshot before the platform-specific reveal.
 #[tauri::command]
 async fn reveal_registered_source(
+    window: tauri::WebviewWindow,
     asset_id: String,
     state: tauri::State<'_, EngineStatus>,
 ) -> Result<source_reveal::SourceRevealReply, String> {
-    let url = match &*state.0.lock().unwrap() {
-        EngineState::Wired { url, .. } => url.clone(),
+    let (url, owned) = match &*state.0.lock().unwrap() {
+        EngineState::Wired { url, mode, .. } => (url.clone(), *mode == "spawned"),
         EngineState::Unwired { .. } => {
             return Ok(source_reveal::SourceRevealReply::refused(
                 "The desktop engine is not available to resolve this source",
             ))
         }
     };
+    let endpoint = match reveal_engine_endpoint(window.app_handle(), &url, owned) {
+        Ok(endpoint) => endpoint,
+        Err(message) => return Ok(source_reveal::SourceRevealReply::refused(message)),
+    };
     Ok(tauri::async_runtime::spawn_blocking(move || {
-        reveal_registered_source_blocking(url, asset_id)
+        reveal_registered_source_blocking(url, asset_id, endpoint.as_ref())
     })
     .await
     .unwrap_or_else(|_| {
         source_reveal::SourceRevealReply::refused(
             "The desktop shell could not reveal the registered source",
+        )
+    }))
+}
+
+fn reveal_engine_endpoint(
+    app: &tauri::AppHandle,
+    url: &str,
+    owned: bool,
+) -> Result<Option<close_guard::OwnedEngineEndpoint>, &'static str> {
+    if !owned {
+        return Ok(None);
+    }
+    let origin = validated_engine_origin(url).ok();
+    let endpoint = close_guard::owned_engine_addr(app);
+    match (origin, endpoint) {
+        (Some(origin), Some(endpoint))
+            if origin.trim_start_matches("http://")
+                == close_guard::EngineEndpoint::address(&endpoint) =>
+        {
+            Ok(Some(endpoint))
+        }
+        _ => Err("The desktop engine's private connection is unavailable"),
+    }
+}
+
+/// Open the current default export folder or the folder of one named render.
+/// The webview supplies a receipt id only; cutd supplies every path.
+#[tauri::command]
+async fn reveal_export_folder(
+    window: tauri::WebviewWindow,
+    render_id: Option<String>,
+    state: tauri::State<'_, EngineStatus>,
+) -> Result<export_reveal::ExportRevealReply, String> {
+    let (url, owned) = match &*state.0.lock().unwrap() {
+        EngineState::Wired { url, mode, .. } => (url.clone(), *mode == "spawned"),
+        EngineState::Unwired { .. } => {
+            return Ok(export_reveal::ExportRevealReply::refused(
+                "Cut is not connected. Reopen Cut, then try Open folder again.",
+            ))
+        }
+    };
+    let endpoint = match reveal_engine_endpoint(window.app_handle(), &url, owned) {
+        Ok(endpoint) => endpoint,
+        Err(message) => return Ok(export_reveal::ExportRevealReply::refused(message)),
+    };
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        export_reveal::reveal_export_folder_blocking(url, render_id, endpoint.as_ref())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        export_reveal::ExportRevealReply::refused(
+            "Cut could not open the export folder. Try again.",
         )
     }))
 }
@@ -486,6 +578,7 @@ fn open_about_link(
 fn reveal_registered_source_blocking(
     url: String,
     asset_id: String,
+    endpoint: Option<&close_guard::OwnedEngineEndpoint>,
 ) -> source_reveal::SourceRevealReply {
     let origin = match validated_engine_origin(&url) {
         Ok(origin) => origin,
@@ -496,7 +589,7 @@ fn reveal_registered_source_blocking(
         }
     };
     let addr = origin.trim_start_matches("http://");
-    let raw = match http_post_json(addr, "/api/verb/project.state", "{}") {
+    let raw = match http_post_json(addr, "/api/verb/project.state", "{}", endpoint) {
         Ok(raw) => raw,
         Err(_) => {
             return source_reveal::SourceRevealReply::refused(
@@ -541,14 +634,31 @@ fn http_get(addr: &str, path: &str, timeout: Duration) -> Result<String, String>
 /// Blocking loopback POST for a desktop-only, read-only project-state lookup.
 /// The caller already validates `addr` from the shell-owned engine URL; the
 /// function deliberately returns response bytes only to the native shell.
-fn http_post_json(addr: &str, path: &str, body: &str) -> Result<String, String> {
+fn http_post_json(
+    addr: &str,
+    path: &str,
+    body: &str,
+    endpoint: Option<&close_guard::OwnedEngineEndpoint>,
+) -> Result<String, String> {
     let sock_addr: std::net::SocketAddr = addr.parse().map_err(|e| format!("bad addr: {e}"))?;
     let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let authorization = if let Some(endpoint) = endpoint {
+        if close_guard::EngineEndpoint::address(endpoint) != addr {
+            return Err("private editor address changed".into());
+        }
+        let credential = close_guard::EngineEndpoint::credential(endpoint)
+            .ok()
+            .flatten()
+            .ok_or("private editor connection is unavailable")?;
+        format!("Authorization: Bearer {credential}\r\n")
+    } else {
+        String::new()
+    };
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
     );
     stream
@@ -711,7 +821,7 @@ type SpawnedEngine = (
     String,
     bool,
     String,
-    Option<macos_region_bridge::ForegroundRegionBridge>,
+    Option<foreground_region_bridge::ForegroundRegionBridge>,
 );
 
 /// Spawn (or adopt) the cutd engine and wait until it answers.
@@ -846,12 +956,13 @@ fn spawn_engine_once(
     // child it spawned itself; an adopted engine deliberately cannot join.
     #[cfg(any(target_os = "macos", windows))]
     let mut foreground_region_bridge = if ui_present {
-        Some(macos_region_bridge::ForegroundRegionBridge::for_spawned_child(addr.clone())?)
+        Some(foreground_region_bridge::ForegroundRegionBridge::for_spawned_child(addr.clone())?)
     } else {
         None
     };
     #[cfg(not(any(target_os = "macos", windows)))]
-    let mut foreground_region_bridge: Option<macos_region_bridge::ForegroundRegionBridge> = None;
+    let mut foreground_region_bridge: Option<foreground_region_bridge::ForegroundRegionBridge> =
+        None;
 
     // cutd logs (tracing) go to stderr; capture them to a temp file so a
     // startup failure on the INSTALLED app (no console) stays inspectable:
@@ -1129,9 +1240,11 @@ fn grant_engine_origin_capability(
         // path inside the shell from current cutd state, then opens the native
         // file manager; the remote webview never receives the raw source path.
         .permission("allow-reveal-registered-source")
+        .permission("allow-reveal-export-folder")
         .permission("allow-open-about-link")
         .permission("allow-open-permission-settings")
         .permission("allow-desktop-relay-identity")
+        .permission("allow-editor-session")
         .permission("allow-main-view-snapshot")
         // Preview fullscreen fallback for WKWebView/WebKitGTK. The remote UI
         // receives only this window mutation plus the matching read-back; it
@@ -1162,6 +1275,7 @@ fn grant_engine_origin_capability(
     // The connected engine UI may ask the shell to bring the main window to
     // the front (unminimize, show, focus) and read back whether that succeeded.
     let capability = capability.permission("allow-focus-main-window");
+    let capability = capability.permission("allow-region-selection-status");
     let capability = if allow_foreground_region {
         // This is granted only to the exact selected engine origin while this
         // shell retains a successfully bound child. An adopted/external cutd
@@ -1376,12 +1490,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             engine_status,
             desktop_relay_identity,
+            editor_session::editor_session,
             snapshot::main_view_snapshot,
             reveal_registered_source,
+            reveal_export_folder,
             open_about_link,
             permission_steps::open_permission_settings,
-            macos_region_bridge::start_macos_region_capture,
-            windows_region_bridge::start_windows_region_capture,
+            region_selection_commands::get_region_selection_capability,
+            region_selection_commands::choose_region_selection,
+            region_selection_commands::adjust_region_selection,
+            region_selection_commands::cancel_region_selection,
             update_settings::get_update_preferences,
             update_settings::set_update_preferences,
             update_state::get_update_state,
@@ -1495,21 +1613,31 @@ pub fn run() {
                         } else {
                             "external"
                         };
-                        if child.is_some() {
-                            *app.state::<DesktopRelayIdentity>().0.lock().unwrap() =
-                                Some(desktop_identity);
-                        }
                         let allow_foreground_region = foreground_region_bridge.is_some();
                         let capability = if ui {
                             grant_engine_origin_capability(&app, &url, allow_foreground_region)
                         } else {
                             Ok(())
-                        };
+                        }.and_then(|_| {
+                            if mode == "spawned" && ui {
+                                let index = resource_dir.join("ui-dist/index.html");
+                                ui_navigation::navigation_url(&url, &index, false).map(Some)
+                            } else {
+                                Ok(None)
+                            }
+                        });
                         match capability {
-                            Ok(()) => {
+                            Ok(owned_page) => {
+                                let child_id = child.as_ref().map(Child::id);
                                 *app.state::<EngineProcess>().0.lock().unwrap() = child;
                                 *app.state::<ForegroundRegionBridgeState>().0.lock().unwrap() =
                                     foreground_region_bridge;
+                                *app.state::<DesktopRelayIdentity>().0.lock().unwrap() =
+                                    owned_page.as_ref().zip(child_id).map(|(page, child_id)| OwnedEngineIdentity {
+                                        root: desktop_identity,
+                                        page: page.clone(),
+                                        child_id,
+                                    });
                                 *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Wired {
                                     url: url.clone(),
                                     mode,
@@ -1540,11 +1668,9 @@ pub fn run() {
                                 if ui {
                                     if let Some(win) = app.get_webview_window("main") {
                                         let index = resource_dir.join("ui-dist/index.html");
-                                        match ui_navigation::navigation_url(
-                                            &url,
-                                            &index,
-                                            mode == "external",
-                                        ) {
+                                        let page = owned_page.clone().map(Ok).unwrap_or_else(||
+                                            ui_navigation::navigation_url(&url, &index, mode == "external"));
+                                        match page {
                                             Ok(parsed) => {
                                                 if let Err(error) = win.navigate(parsed) {
                                                     *app.state::<EngineStatus>().0.lock().unwrap() = EngineState::Unwired {

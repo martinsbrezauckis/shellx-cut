@@ -25,9 +25,9 @@ async function source(path: string): Promise<string> {
 
 async function verifyGeneratedManual(): Promise<void> {
   await run(process.execPath, [resolve(root, 'scripts/generate-manual-content.mjs'), '--check'], { cwd: root })
-  assert.equal(MANUAL_CONTENT.featureCount, 201, 'the generated manual retains its 201 indexed entries')
-  assert.equal(MANUAL_FEATURES.length, 201, 'the generated feature array retains every indexed entry')
-  assert.equal(new Set(MANUAL_FEATURES.map((feature) => feature.id)).size, 201, 'every indexed manual feature id is unique')
+  assert.equal(MANUAL_CONTENT.featureCount, 206, 'the generated manual retains its 206 indexed entries')
+  assert.equal(MANUAL_FEATURES.length, 206, 'the generated feature array retains every indexed entry')
+  assert.equal(new Set(MANUAL_FEATURES.map((feature) => feature.id)).size, 206, 'every indexed manual feature id is unique')
   assert.equal(MANUAL_CONTENT.unindexed.length, 0, 'every declared web-manual feature is indexed into the frontend content')
 }
 
@@ -40,10 +40,10 @@ async function verifySchemaReferenceParity(): Promise<void> {
   const schemaNames = schema.verbs.map((verb) => verb.name)
   const referenceNames = [...reference.matchAll(/^\| `([^`]+)`/gm)].map((match) => match[1])
 
-  assert.equal(schemaNames.length, 337, 'the public verb schema remains the deliberate 337-verb contract')
-  assert.equal(new Set(schemaNames).size, 337, 'schema verb names remain unique')
-  assert.equal(referenceNames.length, 337, 'the full agent reference remains a 337-verb table')
-  assert.equal(new Set(referenceNames).size, 337, 'agent-reference verb names remain unique')
+  assert.equal(schemaNames.length, 339, 'the public verb schema remains the deliberate 339-verb contract')
+  assert.equal(new Set(schemaNames).size, 339, 'schema verb names remain unique')
+  assert.equal(referenceNames.length, 339, 'the full agent reference remains a 339-verb table')
+  assert.equal(new Set(referenceNames).size, 339, 'agent-reference verb names remain unique')
   assert.deepEqual([...referenceNames].sort(), [...schemaNames].sort(), 'schema and full agent reference retain exact verb parity')
 }
 
@@ -187,7 +187,7 @@ await verifyEmbeddedMockIsReadOnly()
 console.log(JSON.stringify({
   result: 'PASS',
   indexedFeatureCount: MANUAL_FEATURES.length,
-  schemaReferenceVerbCount: 337,
+  schemaReferenceVerbCount: 339,
   ...targetCoverage,
   exactTargetCoverage: `${targetCoverage.exactTargetCount}/${MANUAL_FEATURES.length}`,
 }, null, 2))

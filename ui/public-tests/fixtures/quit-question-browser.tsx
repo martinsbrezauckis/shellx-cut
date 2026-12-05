@@ -14,6 +14,7 @@ target.__TAURI__ = {
   core: {
     invoke: async (command: string, args?: Record<string, unknown>) => {
       calls.push({ command, args })
+      if (command === 'editor_session') return null
       return true
     },
   },

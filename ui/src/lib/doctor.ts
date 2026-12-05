@@ -539,21 +539,14 @@ export function chatAgentBadge(name: ChatAgentName, state: ChatAgentState | null
       hint: `${name} cannot enforce Cut's native-tool denial contract`,
     }
   }
-  // PRESENT. Only surface "Needs login" when the session is CONFIRMED absent
-  // ('no'). When it can't be verified ('unknown' — e.g. grok has NO safe
-  // non-interactive status check, and its creds file persists across token
-  // expiry), show the CLI as AVAILABLE: blocking a working agent behind a false
-  // "needs login" is worse than letting the CLI's own auth prompt fire on first
-  // call, which is exactly what happens during a first-run scan.
+  const login = name === 'claude' ? 'claude auth login' : name === 'antigravity' ? 'agy' : `${name} login`
   if (state.authenticated === 'no') {
-    const login = name === 'antigravity' ? 'agy' : `${name} login`
-    return { kind: 'login', label: 'Needs login', hint: `run \`${login}\`` }
+    return { kind: 'login', label: 'Needs sign-in', hint: `Run ${login} to sign in.` }
   }
-  // 'yes' = confirmed session → Ready; 'unknown' = present but unverifiable →
-  // Available (the CLI signs in on first call if the session has lapsed).
-  return state.authenticated === 'yes'
-    ? { kind: 'ready', label: 'Ready', hint: '' }
-    : { kind: 'ready', label: 'Available', hint: 'signs in on first call if needed' }
+  if (state.authenticated === 'yes') {
+    return { kind: 'ready', label: 'Ready', hint: '' }
+  }
+  return { kind: 'unknown', label: 'Sign-in unverified', hint: `If you need to sign in, run ${login}.` }
 }
 
 /** Display the backend's launch posture. Disabled providers are warning-styled

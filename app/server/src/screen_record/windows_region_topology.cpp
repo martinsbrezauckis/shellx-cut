@@ -1,6 +1,7 @@
 // windows_region_topology.cpp -- exact active DisplayConfig snapshots.
 
 #include "windows_region_topology.h"
+#include "windows_region_topology_facts.h"
 
 #include <bcrypt.h>
 
@@ -15,6 +16,7 @@ namespace {
 struct ActivePath {
     std::wstring source_gdi;
     std::wstring target_path;
+    std::vector<UCHAR> facts;
 };
 
 // DisplayConfig reports physical modes, and the low-level input hook reports
@@ -87,16 +89,20 @@ bool active_paths(std::vector<ActivePath>* output) {
         return false;
     }
     paths.resize(path_count);
+    modes.resize(mode_count);
     output->clear();
     output->reserve(paths.size());
     for (const auto& path : paths) {
         ActivePath active;
-        if (!device_names(path, &active)) return false;
+        if (!device_names(path, &active)
+            || !sxc_topology::append_source_facts(path, modes, active.source_gdi, &active.facts))
+            return false;
         output->push_back(std::move(active));
     }
     std::sort(output->begin(), output->end(), [](const ActivePath& left, const ActivePath& right) {
-        return left.source_gdi == right.source_gdi ? left.target_path < right.target_path
-                                                   : left.source_gdi < right.source_gdi;
+        if (left.source_gdi != right.source_gdi) return left.source_gdi < right.source_gdi;
+        if (left.target_path != right.target_path) return left.target_path < right.target_path;
+        return left.facts < right.facts;
     });
     return !output->empty();
 }
@@ -115,12 +121,15 @@ bool append_utf16(std::vector<UCHAR>* bytes, const std::wstring& value) {
 }
 
 bool topology_digest(const std::vector<ActivePath>& paths, uint8_t output[32]) {
-    static constexpr char prefix[] = "shellx-cut-windows-topology-v1";
+    static constexpr char prefix[] = "shellx-cut-windows-topology-v2";
     std::vector<UCHAR> bytes(prefix, prefix + sizeof(prefix));
     if (paths.size() > UINT32_MAX) return false;
     append_u32(&bytes, static_cast<uint32_t>(paths.size()));
     for (const auto& path : paths) {
-        if (!append_utf16(&bytes, path.source_gdi) || !append_utf16(&bytes, path.target_path)) return false;
+        if (!append_utf16(&bytes, path.source_gdi) || !append_utf16(&bytes, path.target_path)
+            || path.facts.size() > UINT32_MAX) return false;
+        append_u32(&bytes, static_cast<uint32_t>(path.facts.size()));
+        bytes.insert(bytes.end(), path.facts.begin(), path.facts.end());
     }
 
     if (bytes.size() > ULONG_MAX) return false;

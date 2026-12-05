@@ -58,6 +58,88 @@ int sxc_linux_camera_test_timestamp_contract(void) {
     return result;
 }
 
+static int test_camera_picture_accepted(void *user, guint64 mono) {
+    guint *accepted = user;
+    if (mono != 123) return -1;
+    ++*accepted;
+    return 0;
+}
+
+/* Real x264/h264parse output carries a different PTS origin from raw video. */
+int sxc_linux_camera_test_encoded_resume_picture(void) {
+    if (!gst_init_check(NULL, NULL, NULL)) return 1;
+    GError *error = NULL;
+    GstElement *pipeline = gst_parse_launch(
+        "videotestsrc num-buffers=1 ! video/x-raw,format=I420,width=64,height=64 ! "
+        "x264enc tune=zerolatency bframes=0 ! h264parse name=parsed ! fakesink", &error);
+    if (error || !pipeline) {
+        g_clear_error(&error);
+        if (pipeline) gst_object_unref(pipeline);
+        return 2;
+    }
+    guint accepted = 0;
+    SxcCameraRun run = { 0 };
+    g_mutex_init(&run.mutex);
+    run.pending_first_mono = 123;
+    run.pending_first_running = 0;
+    run.accepted = test_camera_picture_accepted;
+    run.gate_user = &accepted;
+    GstElement *parse = gst_bin_get_by_name(GST_BIN(pipeline), "parsed");
+    GstPad *pad = gst_element_get_static_pad(parse, "src");
+    gulong probe = gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, observe_encoded, &run, NULL);
+    GstBus *bus = gst_element_get_bus(pipeline);
+    GstMessage *message = NULL;
+    if (gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE)
+        message = gst_bus_timed_pop_filtered(bus, 2 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    int result = message && GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS &&
+        accepted == 1 && !run.pending_first_mono && !run.bad ? 0 : 3;
+    if (message) gst_message_unref(message);
+    gst_pad_remove_probe(pad, probe);
+    gst_object_unref(bus);
+    gst_object_unref(pad);
+    gst_object_unref(parse);
+    gst_object_unref(pipeline);
+    g_mutex_clear(&run.mutex);
+    return result;
+}
+
+/* A native Stop that starts after screen finalization still checks the exact
+   shared terminal cut. The synthetic accepted frame ends at that cut; the
+   writer is invoked three seconds later, beyond the normal two-second gap. */
+static int terminal_fixture_gate(void *user, guint64 at, guint64 *shift) {
+    (void)user; (void)at; (void)shift; return 0;
+}
+int sxc_linux_camera_test_delayed_terminal_cut(void) {
+    if (!gst_init_check(NULL, NULL, NULL)) return 2;
+    SxcCameraRun *run = g_new0(SxcCameraRun, 1);
+    g_mutex_init(&run->mutex);
+    run->intervals = g_array_new(FALSE, FALSE, sizeof(SxcInterval));
+    run->pipeline = gst_parse_launch("videotestsrc is-live=true ! fakesink sync=false", NULL);
+    run->clock = g_object_new(GST_TYPE_SYSTEM_CLOCK, "clock-type", GST_CLOCK_TYPE_MONOTONIC, NULL);
+    if (!run->pipeline || !run->clock) { release_run(run); return 3; }
+    gst_pipeline_use_clock(GST_PIPELINE(run->pipeline), run->clock);
+    if (gst_element_set_state(run->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+        gst_element_set_state(run->pipeline, GST_STATE_NULL); release_run(run); return 4;
+    }
+    GstClockTime now = gst_clock_get_time(run->clock);
+    if (!GST_CLOCK_TIME_IS_VALID(now) || now < 4 * GST_SECOND) {
+        gst_element_set_state(run->pipeline, GST_STATE_NULL); release_run(run); return 5;
+    }
+    GstClockTime cut = now - 3 * GST_SECOND;
+    SxcInterval accepted = { cut - GST_SECOND / 30, cut };
+    g_array_append_val(run->intervals, accepted);
+    run->opened = TRUE; run->has_seen = TRUE; run->last_seen = accepted.start;
+    run->gate = terminal_fixture_gate;
+    if (!fresh_last_interval(run, cut, 2000) ||
+        fresh_last_interval(run, now, 2000)) {
+        gst_element_set_state(run->pipeline, GST_STATE_NULL); release_run(run); return 6;
+    }
+    int status = sxc_linux_camera_stop(run, 1000, 2000, cut);
+    if (sxc_linux_camera_retired(run)) release_run(run);
+    return status == 0 ? 0 : 7;
+}
+
 /* Internal ABI test seam: a real GStreamer source that emits EOS, no buffers. */
 SxcCameraRun *sxc_linux_camera_test_empty(void) {
     if (!gst_init_check(NULL, NULL, NULL)) return NULL;

@@ -2,7 +2,7 @@ import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'r
 import type { Project } from '../../lib/client'
 import { ASSET_DRAG_DROP, ASSET_DRAG_MOVE, type AssetDragDetail } from '../../lib/dnd'
 import { assetHasAudio, placeLinkedAV, planTimelineAssetDrop, resolvePlacementTargets } from '../../lib/placement'
-import { humanFailureReason, publishUserActionMessage } from '../../lib/userActionFeedback'
+import { humanFailureMessage, publishUserActionMessage } from '../../lib/userActionFeedback'
 import { laidToLinkedPlacementPosition, trackRows, type TrackRow } from './layout'
 import type { AssetDropState } from './TimelineOverlays'
 import { SENTENCES, ruleSentence, unlockTrackStep } from './timelineSentences'
@@ -63,7 +63,7 @@ export function useTimelineAssetDrop({ project, scrollRef, clientXToMs, clientYT
       if (resolved.error) { publishUserActionMessage(resolved.error, resolved.unlockTrackId ? { source: 'app', step: unlockTrackStep(resolved.unlockTrackId) } : undefined); return }
       if (!resolved.plan) return
       const result = await placeLinkedAV({ ...resolved.plan, project })
-      if (!result.ok) publishUserActionMessage(humanFailureReason(result.error, SENTENCES.mediaNotPlaced))
+      if (!result.ok) publishUserActionMessage(humanFailureMessage(result.error, SENTENCES.mediaNotPlaced))
     }
     document.addEventListener(ASSET_DRAG_MOVE, onMove)
     document.addEventListener(ASSET_DRAG_DROP, onDrop)

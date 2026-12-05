@@ -679,6 +679,7 @@ async fn generate_insert_materialized(
 
     {
         let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
         guard.as_ref().ok_or_else(no_project)?;
     }
 
@@ -1133,6 +1134,9 @@ pub(crate) async fn generate_from_prompt(
         ));
     }
     let project_pin = if policy == "insert" {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+        drop(project);
         Some(ProjectMaterializationPin::capture(state, "Generate").await?)
     } else {
         None
@@ -2313,6 +2317,9 @@ pub(crate) async fn generate_storyboard(
         ).with_suggested_action("pass generate.storyboard context as an object with selected media, transcript, brand, or platform details"));
     }
     let project_pin = if policy == "insert" {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+        drop(project);
         Some(ProjectMaterializationPin::capture(state, "Generate").await?)
     } else {
         None

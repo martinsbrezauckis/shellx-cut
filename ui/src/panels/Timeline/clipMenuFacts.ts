@@ -54,9 +54,9 @@ export function linkedPartnerRule(item: LaidItem, allItems: LaidItem[], tracks: 
 }
 
 /** Which rule greys Match Frame. `offline` is the source file being offline (known from the offline-media context). */
-export function matchFrameRule(match: SourceFrameMatch | null, offline: boolean): string | null {
+export function matchFrameRule(match: SourceFrameMatch | null, offline: boolean, changed = false): string | null {
   if (!match) return null
-  if (match.source) return offline ? 'source.offline' : null
+  if (match.source) return offline ? 'source.offline' : changed ? 'source.changed' : null
   switch (match.code) {
     case 'playhead-off':
     case 'none-at-playhead':

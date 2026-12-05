@@ -23,6 +23,7 @@
 // ds/ (Button, EmptyState), ./MixerStrip + ./mixer.css.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { callVerb, exportUrl, type Project, type Track } from '../../lib/client'
+import { editorMedia } from '../../lib/editorMedia'
 import { publishUserActionFailure, publishUserActionMessage, runUserVerb } from '../../lib/userActionFeedback'
 import { Button } from '../../ds/controls'
 import { EmptyState } from '../../ds/feedback'
@@ -232,10 +233,11 @@ export default function MixerDrawer({
           if (cancelled || currentMeasurementKey.current !== measurementKey || !currentProject.ok ||
               !mixerSnapshotMatches(project, currentSnapshot)) return
           const url = exportUrl(res.path)
-          const ab = await fetch(
-            `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(op)}`,
-            { signal: abort.signal },
-          ).then((x) => x.arrayBuffer())
+          const resource = `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(op)}`
+          const ticket = await editorMedia.mint(resource)
+          const response = await fetch(ticket.url, { signal: abort.signal, redirect: 'error' })
+          if (!response.ok) continue
+          const ab = await response.arrayBuffer()
           if (cancelled || currentMeasurementKey.current !== measurementKey) return
           const audio = await ctx.decodeAudioData(ab)
           if (cancelled || !meterMountedRef.current || currentMeasurementKey.current !== measurementKey) return

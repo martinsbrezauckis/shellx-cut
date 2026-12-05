@@ -111,21 +111,29 @@ async fn interchange_verbs_warn_without_changing_serialized_cuts_or_project_hist
     )
     .await;
     assert!(created.ok, "{:?}", created.error);
+    let source = root.path().join("source.mp4");
+    std::fs::write(&source, b"interchange source fixture").unwrap();
     {
         let mut guard = state.project.write().await;
-        let project = &mut guard.as_mut().unwrap().project;
-        project.assets.insert(
-            "source".into(),
-            cut_core::Asset {
-                path: root.path().join("source.mp4").to_string_lossy().into_owned(),
-                hash: "sha256:fixture".into(),
+        let store = guard.as_mut().unwrap();
+        store
+            .record_import(
+                Some("source".into()),
+                cut_core::Asset {
+                    full_file_digest: None,
+                path: source.to_string_lossy().into_owned(),
+                hash: cut_core::hash_file(&source).unwrap(),
                 probe: Some(json!({"kind":"video", "duration_ms":4000, "width":1920, "height":1080, "has_audio":true})),
                 transcript: None,
                 perception: None,
                 proxy: None,
                 filmstrip: None,
-            },
-        );
+                },
+                test_actor(),
+                None,
+            )
+            .unwrap();
+        let project = &mut store.project;
         project.tracks[0]
             .clips
             .push(cut_core::Clip::Media(cut_core::edit::make_media_clip(

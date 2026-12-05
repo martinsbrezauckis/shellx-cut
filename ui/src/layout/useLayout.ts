@@ -52,6 +52,10 @@ export interface LayoutState {
   tlH: number
   /** Review rail width, px. */
   railW: number
+  /** Tools' share of the pinned Tools / Review height. */
+  toolsShare: number
+  /** Review folds independently; Tools and Chat stay open. */
+  reviewCollapsed: boolean
   /** Right review rail collapsed (state survives reload like the sizes do). */
   railCollapsed: boolean
   /** Right rail pinned into layout; false keeps selected-clip tools as an overlay. */
@@ -88,6 +92,8 @@ export const LAYOUT_DEFAULTS: LayoutState = {
   txFrac: 0.4,
   tlH: 280,
   railW: 345,
+  toolsShare: 0.62,
+  reviewCollapsed: false,
   railCollapsed: true,
   railPinned: false,
   leftCollapsed: false,
@@ -102,6 +108,7 @@ export const LAYOUT_BOUNDS = {
   txFrac: [0.15, 0.85],
   tlH: [160, 4000], // upper bound is the 60%-of-column clamp at drag time
   railW: [345, 480],
+  toolsShare: [0.25, 0.85],
 } as const
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -132,6 +139,7 @@ export function loadLayout(): LayoutState {
     const txFrac = 'txFrac' in p ? Number(p.txFrac) : LAYOUT_DEFAULTS.txFrac
     const tlH = 'tlH' in p ? Number(p.tlH) : LAYOUT_DEFAULTS.tlH
     const railW = 'railW' in p ? Number(p.railW) : LAYOUT_DEFAULTS.railW
+    const toolsShare = 'toolsShare' in p ? Number(p.toolsShare) : LAYOUT_DEFAULTS.toolsShare
     const leftTabValue = 'leftTab' in p ? String(p.leftTab) : ''
     // Library used to be a left-sidebar tab. Treat that persisted value like
     // any unknown legacy value; the dedicated workspace opens only on an
@@ -147,6 +155,8 @@ export function loadLayout(): LayoutState {
       txFrac: clamp(txFrac || LAYOUT_DEFAULTS.txFrac, ...LAYOUT_BOUNDS.txFrac),
       tlH: clamp(tlH || LAYOUT_DEFAULTS.tlH, ...LAYOUT_BOUNDS.tlH),
       railW: clamp(railW || LAYOUT_DEFAULTS.railW, ...LAYOUT_BOUNDS.railW),
+      toolsShare: clamp(Number.isFinite(toolsShare) ? toolsShare : LAYOUT_DEFAULTS.toolsShare, ...LAYOUT_BOUNDS.toolsShare),
+      reviewCollapsed: 'reviewCollapsed' in p && p.reviewCollapsed === true,
       railCollapsed: 'railCollapsed' in p && p.railCollapsed === true,
       railPinned: 'railPinned' in p && p.railPinned === true,
       leftCollapsed: 'leftCollapsed' in p && p.leftCollapsed === true,

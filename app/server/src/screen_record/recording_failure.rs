@@ -5,6 +5,9 @@ use record_core::RecordError;
 use record_recovery::{RecoveryReceipt, RecoveryState};
 
 pub(crate) const NOTHING_RECORDED: &str = "nothing was recorded";
+pub(super) const FINISH_FAILED: &str = "The recording could not be finished.";
+pub(super) const CHECK_SAVED_PARTS: &str =
+    "Check Recover recordings for saved parts. Keep the recording folder if recovery is unavailable.";
 
 /// A Stop that arrives before the first screen frame is not a capture fault:
 /// nothing was recorded yet. Native layers report that moment differently
@@ -105,6 +108,20 @@ pub(crate) fn with_kept_take(error: RecordError, receipt: Option<&RecoveryReceip
     .with_action(RECOVER_KEPT_TAKE)
 }
 
+/// Child diagnostics can contain project-controlled text. Keep a bounded tail
+/// in one private Windows engine log entry with control characters escaped.
+/// The desktop can redirect stderr to a shared temporary folder on Unix.
+#[cfg(any(windows, test))]
+pub(super) fn log_recording_tool_failure(operation: &str, detail: &str) {
+    const LOG_BYTES: usize = 4096;
+    let start = detail.ceil_char_boundary(detail.len().saturating_sub(LOG_BYTES));
+    tracing::warn!(
+        operation = ?&operation[..operation.floor_char_boundary(LOG_BYTES)],
+        detail = ?&detail[start..],
+        "recording video tool failed"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +168,25 @@ mod tests {
             error.suggested_action.as_deref(),
             Some("start again, choose a screen or window, and press Share")
         );
+    }
+
+    #[test]
+    fn scene_terminal_failure_does_not_take_its_kind_from_diagnostic_text() {
+        let detail = format!(
+            "scene journal rejected an entry containing {}",
+            record_capture::VIDEO_ENCODER_UNAVAILABLE
+        );
+        let error = super::super::scene_terminal_error(
+            record_capture::PrivateSceneCoordinatorError::from_detail(detail),
+        );
+        let error = explain(
+            error,
+            true,
+            status(CaptureReadinessState::TerminalAfterFirstScreenFrame),
+            None,
+        );
+        assert_eq!(error.code, record_core::error_codes::CAPTURE);
+        assert_eq!(error.cause, FINISH_FAILED);
     }
 
     #[test]

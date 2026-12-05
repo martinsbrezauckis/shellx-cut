@@ -15,13 +15,15 @@ use record_core::{
 use record_recovery::CaptureRoot;
 use serde::Serialize;
 
-use crate::scene_journal::SceneJournalOwner;
+use crate::recording_scenes_engine::RecordingSceneEngineError;
+use crate::scene_journal::{SceneJournalError, SceneJournalOwner};
 
 /// Private scene-owner failure. This stays below every server/public contract.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivateSceneCoordinatorError {
     detail: String,
+    file_io: bool,
 }
 
 /// The sealed private Screen-only projection that a recorder owner may bind to
@@ -48,7 +50,23 @@ impl PrivateSceneCoordinatorError {
     /// Construct a private cross-crate admission error without widening a
     /// server or public recorder contract.
     pub fn from_detail(detail: String) -> Self {
-        Self { detail }
+        Self {
+            detail,
+            file_io: false,
+        }
+    }
+
+    /// Keep a typed journal I/O failure when adapting the public scene engine.
+    pub fn from_recording_scene_error(error: RecordingSceneEngineError) -> Self {
+        Self {
+            detail: format!("public Recording Scenes engine rejected the operation: {error}"),
+            file_io: error.is_file_io(),
+        }
+    }
+
+    /// Whether a real filesystem operation failed while finishing the scene.
+    pub fn is_file_io(&self) -> bool {
+        self.file_io
     }
 }
 
@@ -155,9 +173,9 @@ impl PrivateSceneCoordinator {
             }
         };
         if !terminal {
-            return Err(PrivateSceneCoordinatorError {
-                detail: "private scene projection requires a terminal timer state".into(),
-            });
+            return Err(PrivateSceneCoordinatorError::from_detail(
+                "private scene projection requires a terminal timer state".into(),
+            ));
         }
         Ok(PrivateSceneProjection {
             schema: "shellx-record/private-screen-scene-projection@1".into(),
@@ -181,8 +199,10 @@ impl PrivateSceneCoordinator {
             .state()
             .last_sequence()
             .checked_add(1)
-            .ok_or_else(|| PrivateSceneCoordinatorError {
-                detail: "private scene event sequence is exhausted".into(),
+            .ok_or_else(|| {
+                PrivateSceneCoordinatorError::from_detail(
+                    "private scene event sequence is exhausted".into(),
+                )
             })?;
         let event = SceneEvent {
             sequence,
@@ -222,19 +242,22 @@ fn require_screen_only(
         .iter()
         .all(|preset| matches!(preset.composition(), SceneComposition::ScreenOnly))
         .then_some(())
-        .ok_or_else(|| PrivateSceneCoordinatorError {
-            detail: "private live scene coordination accepts only Screen-only layouts".into(),
+        .ok_or_else(|| {
+            PrivateSceneCoordinatorError::from_detail(
+                "private live scene coordination accepts only Screen-only layouts".into(),
+            )
         })
 }
 
-fn journal(error: impl fmt::Display) -> PrivateSceneCoordinatorError {
+fn journal(error: SceneJournalError) -> PrivateSceneCoordinatorError {
     PrivateSceneCoordinatorError {
         detail: format!("private scene journal rejected the operation: {error}"),
+        file_io: matches!(error, SceneJournalError::FileIo(_)),
     }
 }
 
 fn scene(error: record_core::SceneError) -> PrivateSceneCoordinatorError {
-    PrivateSceneCoordinatorError {
-        detail: format!("private scene projection rejected the operation: {error}"),
-    }
+    PrivateSceneCoordinatorError::from_detail(format!(
+        "private scene projection rejected the operation: {error}"
+    ))
 }

@@ -1,5 +1,6 @@
 import { displayMediaPath } from '../../lib/mediaPath'
 import { engineMediaUrl } from '../../lib/mediaUrl'
+import { MediaImage } from '../../lib/MediaImage'
 import type { GenerateStoryboardResult } from '../../lib/client'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { Icon } from '../../icons'
@@ -261,7 +262,7 @@ export default function StoryboardPanel({
               {storyboardResult.preview.scenes.map((scene) => (
                 <figure key={scene.scene_id} className="gt-storyboard__preview">
                   {scene.url ? (
-                    <img
+                    <MediaImage
                       data-cut-generate-storyboard-preview-img
                       src={engineMediaUrl(scene.url)}
                       alt={`${scene.scene_id} preview`}

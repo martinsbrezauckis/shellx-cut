@@ -401,6 +401,7 @@ pub(crate) async fn apply_editable_motion_import(
     let mapping_result = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project_for_import)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         store.record_motion_editable_import(
             plan_hash,
             package_id,

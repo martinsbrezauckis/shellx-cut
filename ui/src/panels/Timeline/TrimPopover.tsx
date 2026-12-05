@@ -9,6 +9,7 @@
 // Deps: lib/client callVerb, the shared Popover (modal) and Button.
 
 import { useState } from 'react'
+import { linkedTrimFailure, linkedTrimNotice } from './linkedTrimFeedback'
 import { Button } from '../../ds/controls'
 import { Notice } from '../../ds/feedback'
 import { Popover } from '../../ds/overlays'
@@ -55,15 +56,17 @@ export default function TrimPopover({ x, y, clipId, trackId, clipEndMs, fps, onC
     const by = frames * frame
     setNote(null)
     if (kind === 'slip') {
-      const r = await callVerb('edit.slip', { clip: clipId, by_ms: by, rationale: `user slip ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
+      const r = await callVerb('edit.slip', { linked: true, clip: clipId, by_ms: by, rationale: `user slip ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(linkedTrimFailure(r.error) ?? messageWithNextStep(r.error, 'The edit could not be applied.'))
+      else setNote(linkedTrimNotice(r.result))
     } else if (kind === 'slide') {
-      const r = await callVerb('edit.slide_edit', { clip: clipId, by_ms: by, rationale: `user slide ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
+      const r = await callVerb('edit.slide_edit', { linked: true, clip: clipId, by_ms: by, rationale: `user slide ${clipId} ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(linkedTrimFailure(r.error) ?? messageWithNextStep(r.error, 'The edit could not be applied.'))
+      else setNote(linkedTrimNotice(r.result))
     } else {
-      const r = await callVerb('edit.roll', { track: trackId, at_ms: seamMs, by_ms: by, rationale: `user roll cut @ ${seamMs}ms ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
-      if (!r.ok) setNote(messageWithNextStep(r.error, 'The edit could not be applied.'))
-      else setSeamMs((s) => s + by)
+      const r = await callVerb('edit.roll', { linked: true, track: trackId, at_ms: seamMs, by_ms: by, rationale: `user roll cut @ ${seamMs}ms ${frames > 0 ? '+' : ''}${frames}f` }).catch(unreachable)
+      if (!r.ok) setNote(linkedTrimFailure(r.error) ?? messageWithNextStep(r.error, 'The edit could not be applied.'))
+      else { setSeamMs((s) => s + by); setNote(linkedTrimNotice(r.result)) }
     }
   }
 

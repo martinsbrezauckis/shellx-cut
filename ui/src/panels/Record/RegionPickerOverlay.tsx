@@ -1,188 +1,72 @@
-import React, { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useState } from 'react'
 import { Button } from '../../ds/controls'
 import { Dialog } from '../../ds/overlays'
-import { Select } from '../../ds/inputs'
+import { TextField } from '../../ds/inputs'
+import { Notice } from '../../ds/feedback'
 import { useControl } from '../../lib/availability'
+import { regionRectError, recordingRegionSummary, type RecordingRegionRect, type RecordingRegionSelection } from './recordingRegionSelection'
+import type { RecordingSourcePreviewPresentation } from './recordingNativeSourcePreview'
 import './regionPicker.css'
-import {
-  fitRegionToDisplay,
-  nudgeRegion,
-  regionPreviewStyle,
-  type RegionPickerCapability,
-  type RegionPickerDisplay,
-  type RegionRect,
-} from './regionPickerModel'
 
-// The retained source-contract renderer compiles TSX with the classic factory;
-// Vite's automatic runtime still tree-shakes this binding from the product build.
-void React
-
-interface Point { x: number; y: number }
-
+const FIELDS = ['left', 'top', 'width', 'height'] as const
+const LABELS = { left: 'Left', top: 'Top', width: 'Width', height: 'Height' }
 export interface RegionPickerOverlayProps {
-  readonly capability: Extract<RegionPickerCapability, { availability: 'available' }>
-  readonly onCancel: () => void
-  /** Whether this system offers Window recording; the sentence for "no display" names only what is offered. Default: it does. */
-  readonly windowOffered?: boolean
-  /** A later native bridge must convert this UI-local choice to an opaque one-use ticket. */
-  readonly onConfirm: (selection: { displayUiId: string; rect: RegionRect }) => void
+  selection: RecordingRegionSelection
+  preview: RecordingSourcePreviewPresentation
+  previewError: string | null
+  busy: boolean
+  expiresIn: number
+  onCancel: () => void
+  onConfirm: () => void
+  onAdjust: (rect: RecordingRegionRect) => void
 }
 
-function displayById(displays: readonly RegionPickerDisplay[], uiId: string): RegionPickerDisplay | null {
-  return displays.find((display) => display.uiId === uiId) ?? null
-}
-
-function stagePoint(event: PointerEvent<HTMLDivElement>, display: RegionPickerDisplay): Point {
-  const bounds = event.currentTarget.getBoundingClientRect()
-  const x = Math.min(display.width, Math.max(0, ((event.clientX - bounds.left) / bounds.width) * display.width))
-  const y = Math.min(display.height, Math.max(0, ((event.clientY - bounds.top) / bounds.height) * display.height))
-  return { x, y }
-}
-
-function dragRegion(start: Point, end: Point, display: RegionPickerDisplay): RegionRect | null {
-  return fitRegionToDisplay({
-    x: Math.min(start.x, end.x),
-    y: Math.min(start.y, end.y),
-    width: Math.abs(end.x - start.x),
-    height: Math.abs(end.y - start.y),
-  }, display)
-}
-
-export function RegionPickerOverlay({ capability, onCancel, onConfirm, windowOffered = true }: RegionPickerOverlayProps) {
-  const [displayUiId, setDisplayUiId] = useState(capability.displays[0]?.uiId ?? '')
-  const [selection, setSelection] = useState<RegionRect | null>(null)
-  const dragStartRef = useRef<Point | null>(null)
-  const display = useMemo(() => displayById(capability.displays, displayUiId), [capability.displays, displayUiId])
-  const lastRegion = capability.lastRegion
-  const use = useControl('record-region-use', { 'record.region-no-selection': !selection || !display })
-  const suggestion = lastRegion && lastRegion.displayUiId === displayUiId ? lastRegion.rect : null
-
-  useEffect(() => {
-    if (displayById(capability.displays, displayUiId)) return
-    setDisplayUiId(capability.displays[0]?.uiId ?? '')
-    setSelection(null)
-  }, [capability.displays, displayUiId])
-
-  const useSuggestion = () => {
-    if (!display || !suggestion) return
-    setSelection(fitRegionToDisplay(suggestion, display))
-  }
-
-  const onRegionKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented) return
-    if (event.key === 'Enter') {
-      if (!selection || !display) return
-      event.preventDefault()
-      onConfirm({ displayUiId: display.uiId, rect: selection })
+/** Review real cropped pixels from the native owner, never a drawn desktop substitute. */
+export function RegionPickerOverlay({ selection, preview, previewError, busy, expiresIn, onCancel, onConfirm, onAdjust }: RegionPickerOverlayProps) {
+  const [draft, setDraft] = useState(() => Object.fromEntries(FIELDS.map(key => [key, String(selection.rect[key])])) as Record<typeof FIELDS[number], string>)
+  const [error, setError] = useState<string | null>(null)
+  const rect = Object.fromEntries(FIELDS.map(key => [key, Number(draft[key])])) as unknown as RecordingRegionRect
+  const dirty = FIELDS.some(key => draft[key] !== String(selection.rect[key]))
+  const use = useControl('record-region-use', { 'operation.running': busy, 'record.region-unapplied': dirty, 'record.region-preview-pending': !preview.frameUrl || Boolean(previewError) })
+  const apply = useControl('record-region-apply', { 'operation.running': busy })
+  const adjust = () => {
+    const invalidText = FIELDS.find(key => !/^\d+$/.test(draft[key]))
+    const problem = invalidText ? 'Use even whole pixels for position and size.' : regionRectError(rect, selection.pixelWidth, selection.pixelHeight)
+    if (problem) {
+      setError(problem)
+      const field = invalidText ?? FIELDS.find(key => !Number.isSafeInteger(rect[key]) || rect[key] % 2 !== 0 || rect[key] < (key === 'width' || key === 'height' ? 32 : 0)) ?? 'width'
+      document.querySelector<HTMLInputElement>(`[data-cut-rec-region-field="${field}"]`)?.focus()
       return
     }
-    const direction = event.key === 'ArrowLeft' ? 'left'
-      : event.key === 'ArrowRight' ? 'right'
-        : event.key === 'ArrowUp' ? 'up'
-          : event.key === 'ArrowDown' ? 'down' : null
-    if (!direction || !selection || !display) return
-    event.preventDefault()
-    setSelection(nudgeRegion(selection, display, direction, event.shiftKey))
+    setError(null); onAdjust(rect)
   }
-
   return (
-    <Dialog
-      size="lg"
-      className="rec-region"
-      title="Choose the part of one display to record"
-      description={undefined}
-      data-cut-rec-region-picker
-      data-cut-rec-region-state={selection ? 'selected' : 'no-selection'}
-      aria-describedby="cut-region-picker-help"
-      onClose={onCancel}
-      closeProps={{ 'data-cut-action': 'record-region-cancel' }}
-      onKeyDown={onRegionKeyDown}
-      footer={(
-        <>
-          <Button variant="quiet" data-cut-action="record-region-cancel-footer" onClick={onCancel}>Cancel</Button>
-          <Button
-            variant="primary"
-            data-cut-action="record-region-use"
-            availability={use}
-            onClick={() => {
-              if (selection && display) onConfirm({ displayUiId: display.uiId, rect: selection })
-            }}
-          >
-            Use this region
-          </Button>
-        </>
-      )}
+    <Dialog size="lg" title="Review the recording area" className="rec-region" data-cut-rec-region-picker
+      data-cut-rec-region-state="selected" onClose={onCancel} closeProps={{ 'data-cut-action': 'record-region-cancel' }}
+      footer={<>
+        <Button variant="quiet" data-cut-action="record-region-cancel-footer" onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" data-cut-action="record-region-use" availability={use} onClick={onConfirm}>Use area</Button>
+      </>}
     >
-      {capability.displays.length === 0 || !display ? (
-        <p className="rec-region__status" data-cut-rec-region-no-display role="status">
-          {windowOffered ? 'No display is available right now. Choose Display or Window instead.' : 'No display is available right now. Choose Display instead.'}
-        </p>
-      ) : (
-        <>
-          <div className="rec-region__display">
-            <Select
-              label="Display"
-              size="sm"
-              value={displayUiId}
-              options={capability.displays.map((candidate) => ({ value: candidate.uiId, label: `${candidate.label} — ${candidate.width} × ${candidate.height}` }))}
-              data-cut-rec-region-display
-              onChange={(value) => {
-                setDisplayUiId(value)
-                setSelection(null)
-              }}
-            />
-          </div>
-
-          <div
-            className="rec-region__stage"
-            data-cut-rec-region-stage
-            data-cut-rec-region-display-name={display.label}
-            style={{ aspectRatio: `${display.width} / ${display.height}` }}
-            onPointerDown={(event) => {
-              const point = stagePoint(event, display)
-              dragStartRef.current = point
-              event.currentTarget.setPointerCapture(event.pointerId)
-            }}
-            onPointerMove={(event) => {
-              const start = dragStartRef.current
-              if (!start) return
-              setSelection(dragRegion(start, stagePoint(event, display), display))
-            }}
-            onPointerUp={(event) => {
-              dragStartRef.current = null
-              event.currentTarget.releasePointerCapture(event.pointerId)
-            }}
-            onPointerCancel={() => { dragStartRef.current = null }}
-          >
-            <div className="rec-region__display-label" data-cut-rec-region-display-facts>
-              <strong>{display.label}</strong>
-              <span>{display.width} × {display.height}</span>
-            </div>
-            <div className="rec-region__canvas-hint" aria-hidden="true">Drag to choose an area</div>
-            {selection && (
-              <div className="rec-region__selection" data-cut-rec-region-selection style={regionPreviewStyle(selection, display)}>
-                <span>{selection.width} × {selection.height}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="rec-region__guidance" id="cut-region-picker-help">
-            {selection ? (
-              <p data-cut-rec-region-selection-summary>
-                {display.label}, {selection.width} × {selection.height}. This selection stays on this display.
-              </p>
-            ) : (
-              <p data-cut-rec-region-no-selection>Drag over the preview to choose what to record.</p>
-            )}
-            {suggestion && (
-              <Button variant="quiet" size="sm" data-cut-action="record-region-use-last" onClick={useSuggestion}>
-                Use last region as a starting point
-              </Button>
-            )}
-            <p className="rec-region__keys">Arrow keys move the selection. Hold Shift to move farther. Enter uses it; Escape cancels.</p>
-          </div>
-        </>
-      )}
+      <p className="rec-region__summary" data-cut-rec-region-selection-summary data-cut-rec-region-label={selection.displayLabel}
+        data-cut-rec-region-width={selection.rect.width} data-cut-rec-region-height={selection.rect.height}>{recordingRegionSummary(selection)}</p>
+      <div className="rec-region__preview" data-cut-rec-region-preview>
+        {preview.frameUrl
+          ? <img src={preview.frameUrl} alt="Live preview of only the selected recording area" data-cut-rec-region-preview-frame />
+          : <p role="status">{previewError ? 'The area preview could not start. Check screen-recording permission and choose the area again.' : preview.detail}</p>}
+      </div>
+      <p className="rec-region__guidance">Only this fixed part of the display will be saved. It will not follow a window.</p>
+      <div className="rec-region__fields">
+        {FIELDS.map(key => <TextField key={key} label={`${LABELS[key]} (px)`} inputMode="numeric" value={draft[key]}
+          data-cut-rec-region-field={key} invalid={Boolean(error)} aria-describedby={error ? 'cut-region-edit-error' : undefined}
+          onChange={event => { setDraft(current => ({ ...current, [key]: event.target.value })); setError(null) }} />)}
+      </div>
+      <div className="rec-region__adjust">
+        <Button size="sm" variant="secondary" data-cut-action="record-region-apply" availability={apply} onClick={adjust}>Apply position and size</Button>
+        <span>Even pixels · at least 32 × 32 · one display</span>
+      </div>
+      {error && <Notice tone="error" id="cut-region-edit-error" data-cut-rec-region-edit-error>{error}</Notice>}
+      <p className="rec-region__guidance" data-cut-rec-region-review-expiry>Choose again in {expiresIn}s if you have not started.</p>
     </Dialog>
   )
 }

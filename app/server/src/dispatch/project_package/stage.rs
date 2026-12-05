@@ -1,6 +1,48 @@
 struct StageDirectory {
     path: PathBuf,
 }
+
+fn log_package_io_error(error: &std::io::Error) {
+    if tracing::Span::current().metadata().is_some_and(|metadata| {
+        matches!(
+            metadata.name(),
+            "project_package" | "project_package_source"
+        )
+    }) {
+        tracing::warn!(io_kind = ?error.kind(), native_code = ?error.raw_os_error(), "project package I/O failure");
+    }
+}
+
+fn package_stage_io_error(error: std::io::Error) -> CutError {
+    log_package_io_error(&error);
+    package_stage_error()
+}
+
+fn package_write_io_error(error: std::io::Error) -> CutError {
+    log_package_io_error(&error);
+    package_write_error()
+}
+
+fn package_stage_error() -> CutError {
+    CutError::new(
+        error_codes::IO,
+        "Cut could not prepare the project copy folder.",
+        "The selected folder could not be written.",
+    )
+    .with_suggested_action("Choose a writable folder and make the project copy again.")
+}
+
+fn package_write_error() -> CutError {
+    CutError::new(
+        error_codes::IO,
+        "Cut could not save the project copy.",
+        "A project copy file could not be written.",
+    )
+    .with_suggested_action(
+        "Choose a writable folder with enough free space and make the project copy again.",
+    )
+}
+
 fn create_stage(parent: &Path, name: &str) -> Result<StageDirectory, CutError> {
     ensure_plain_dir(parent)?;
     for attempt in 0..PACKAGE_STAGE_ATTEMPTS {
@@ -12,29 +54,41 @@ fn create_stage(parent: &Path, name: &str) -> Result<StageDirectory, CutError> {
             ".{name}.package-{}-{nonce}-{attempt}.stage",
             std::process::id()
         ));
-        match fs::create_dir(&stage) {
+        let builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        match builder.create(&stage) {
             Ok(()) => return Ok(StageDirectory { path: stage }),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(package_stage_io_error(error)),
         }
     }
     Err(CutError::new(
         error_codes::CONFLICT,
         "Could not prepare a folder for the portable copy",
         "several temporary folder names were already taken",
-    ).with_suggested_action("Make the portable copy again; if this repeats, report the chosen copy name."))
+    )
+    .with_suggested_action(
+        "Make the portable copy again; if this repeats, report the chosen copy name.",
+    ))
 }
 
 fn ensure_plain_dir(path: &Path) -> Result<(), CutError> {
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(package_stage_io_error)?;
     if is_plain_dir(&metadata) {
         Ok(())
     } else {
         Err(CutError::new(
             error_codes::INVALID_ARGS,
             "The portable copy folder is not a normal local folder",
-            format!("{} is a link or is not a folder", path.display()),
-        ).with_suggested_action(format!("Choose a normal local folder instead of {} for the portable copy.", path.display())))
+            "The selected location is linked or is not a folder.",
+        )
+        .with_suggested_action("Choose a normal local folder for the portable copy."))
     }
 }
 
@@ -54,7 +108,6 @@ fn is_reparse(metadata: &fs::Metadata) -> bool {
 
 fn cleanup_stage(stage: &Path, name: &str) {
     if !stage_is_expected(stage, name) {
-        tracing::warn!(stage = %stage.display(), "portable package stage retained because it contains unexpected entries");
         return;
     }
     let _ = fs::remove_dir_all(stage);
@@ -185,7 +238,9 @@ fn is_expected_media_stage_file(name: &str) -> bool {
 fn sync_dir(path: &Path) -> Result<(), CutError> {
     #[cfg(unix)]
     {
-        File::open(path)?.sync_all()?;
+        File::open(path)
+            .and_then(|directory| directory.sync_all())
+            .map_err(package_write_io_error)?;
     }
     #[cfg(not(unix))]
     {
@@ -205,15 +260,21 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "A temporary copy path contains a hidden zero character",
-            format!("temporary copy path {} contains a hidden zero character", stage.display()),
-        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
+            "The temporary copy path contains a hidden zero character.",
+        )
+        .with_suggested_action(
+            "Choose a destination folder and copy name without hidden characters, then try again.",
+        )
     })?;
     let to = CString::new(target.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "The portable copy path contains a hidden zero character",
-            format!("selected copy path {} contains a hidden zero character", target.display()),
-        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
+            "The selected copy path contains a hidden zero character.",
+        )
+        .with_suggested_action(
+            "Choose a destination folder and copy name without hidden characters, then try again.",
+        )
     })?;
     let result = unsafe {
         libc::renameat2(
@@ -225,7 +286,7 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
         )
     };
     if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(package_write_io_error(std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -241,19 +302,25 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
         CutError::new(
             error_codes::INVALID_ARGS,
             "A temporary copy path contains a hidden zero character",
-            format!("temporary copy path {} contains a hidden zero character", stage.display()),
-        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
+            "The temporary copy path contains a hidden zero character.",
+        )
+        .with_suggested_action(
+            "Choose a destination folder and copy name without hidden characters, then try again.",
+        )
     })?;
     let to = CString::new(target.as_os_str().as_bytes()).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "The portable copy path contains a hidden zero character",
-            format!("selected copy path {} contains a hidden zero character", target.display()),
-        ).with_suggested_action("Choose a destination folder and copy name without hidden characters, then try again.")
+            "The selected copy path contains a hidden zero character.",
+        )
+        .with_suggested_action(
+            "Choose a destination folder and copy name without hidden characters, then try again.",
+        )
     })?;
     let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
     if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(package_write_io_error(std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -278,7 +345,7 @@ fn publish_new_directory(stage: &Path, target: &Path) -> Result<(), CutError> {
     // SAFETY: the paths are nul-terminated UTF-16 buffers that remain alive
     // for the call. Omitting MOVEFILE_REPLACE_EXISTING is the no-clobber gate.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(package_write_io_error(std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -289,5 +356,84 @@ fn publish_new_directory(_stage: &Path, _target: &Path) -> Result<(), CutError> 
         error_codes::UNIMPLEMENTED,
         "Portable copies cannot be finished on this system",
         "Cut has no verified no-replace directory primitive for this target",
-    ).with_suggested_action("Make the portable copy on Linux, macOS, or Windows instead."))
+    )
+    .with_suggested_action("Make the portable copy on Linux, macOS, or Windows instead."))
+}
+
+#[cfg(all(test, unix))]
+mod stage_failure_tests {
+    use super::*;
+    use crate::dispatch::dispatch;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn job_stage_creation_failure_uses_cut_text() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("copies");
+        fs::create_dir(&destination).unwrap();
+        let state = AppState::new();
+        let created = dispatch(
+            &state,
+            "project.create",
+            json!({"name":"source", "dir":root.path().join("source.cutproj")}),
+            Actor::system(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination":destination,"name":"sendable"}),
+            Actor::system(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination":destination,"name":"sendable","plan_hash":plan_hash}),
+            Actor::system(),
+        )
+        .await;
+        let terminal = if result.ok {
+            let job_id = result.result.unwrap()["job_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let job = state.jobs.get(&job_id).unwrap();
+                if job.state == crate::jobs::JobState::Failed {
+                    break job;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "package job did not fail"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } else {
+            fs::set_permissions(&destination, fs::Permissions::from_mode(0o700)).unwrap();
+            panic!(
+                "a readable destination should reach the package job: {:?}",
+                result.error
+            );
+        };
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = terminal.error.unwrap();
+        assert_eq!(error.code, error_codes::IO);
+        assert_eq!(
+            error.message,
+            "Cut could not prepare the project copy folder."
+        );
+        assert_eq!(error.cause, "The selected folder could not be written.");
+        assert_eq!(
+            error.suggested_action.as_deref(),
+            Some("Choose a writable folder and make the project copy again.")
+        );
+        assert!(!destination.join("sendable.cutproj").exists());
+    }
 }

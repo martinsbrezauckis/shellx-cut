@@ -18,6 +18,7 @@ fn project(w: u32, h: u32, sw: u64, sh: u64, cuts: &[(u64, u64)]) -> (Project, E
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: "/x.mp4".into(),
             hash: "sha256:test".into(),
             probe: Some(json!({

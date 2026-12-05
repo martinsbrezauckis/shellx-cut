@@ -129,6 +129,7 @@ fn start_selected(
         None,
         None,
         None,
+        super::RecordedStartSettings::default(),
         None,
         false,
         project_dir,

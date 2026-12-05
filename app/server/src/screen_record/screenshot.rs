@@ -30,22 +30,14 @@ pub fn capture_screenshot_png(
     // backend does. Keep its private lifecycle stream declaration truthful.
     let control = CaptureSessionControl::new(Some(220), false, false, false);
     let stop = control.stop_signal();
-    let _reservation = reserve_capture(new_capture_id(), control.clone())?;
+    let capture_id = new_capture_id();
+    let _reservation = reserve_capture(capture_id.clone(), control.clone())?;
     let uniq = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!("cutd_shot_{uniq}"));
-    std::fs::create_dir_all(&tmp).map_err(|e| {
-        CutError::new(
-            error_codes::IO,
-            "could not prepare a screenshot",
-            e.to_string(),
-        )
-        .with_suggested_action(
-            "Free space and check access to the temporary folder, then try the screenshot again.",
-        )
-    })?;
+    std::fs::create_dir_all(&tmp).map_err(|error| screenshot_folder_error(&capture_id, error))?;
     let cfg = record_capture::CaptureConfig {
         duration_ms: Some(220),
         fps: 4.0,
@@ -60,6 +52,7 @@ pub fn capture_screenshot_png(
         microphone_level: None,
         system_audio: false,
         capture_keys: false,
+        omit_macos_pointer_events: true,
         out_dir: tmp.to_string_lossy().into_owned(),
         checkpoint: None,
         clock: None,
@@ -77,24 +70,19 @@ pub fn capture_screenshot_png(
         cut_media::ffmpeg::push_ffmpeg_literal_input(
             &mut command,
             std::path::Path::new(&out.source_video),
-        )?;
+        )
+        .map_err(|error| screenshot_save_error(&error.code))?;
         command
             .args(["-frames:v", "1", "-update", "1"])
             .arg(out_png);
         let status = crate::dispatch::run_bounded_foreground_command(
             &mut command,
             "extract screen-record screenshot frame",
-        )?
+        )
+        .map_err(|error| screenshot_save_error(&error.code))?
         .status;
         if !status.success() || !out_png.is_file() {
-            return Err(CutError::new(
-                error_codes::IO,
-                "could not save the screenshot",
-                "the captured image could not be written as a PNG file",
-            )
-            .with_suggested_action(
-                "Check the destination folder and free space, then take the screenshot again.",
-            ));
+            return Err(screenshot_save_error(error_codes::IO));
         }
         let mut command = std::process::Command::new(cut_media::toolpath::ffprobe());
         command.args([
@@ -122,4 +110,48 @@ pub fn capture_screenshot_png(
     });
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+fn screenshot_save_error(code: &str) -> CutError {
+    CutError::new(
+        code,
+        "could not save the screenshot",
+        "The captured image could not be written as a PNG file.",
+    )
+    .with_suggested_action(
+        "Check the destination folder and free space, then take the screenshot again.",
+    )
+}
+
+fn screenshot_folder_error(capture_id: &str, error: std::io::Error) -> CutError {
+    tracing::warn!(capture_id, kind = ?error.kind());
+    CutError::new(
+        error_codes::IO,
+        "could not prepare a screenshot",
+        "The temporary screenshot folder could not be created.",
+    )
+    .with_suggested_action(
+        "Free space and check access to the temporary folder, then try the screenshot again.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_folder_failure_reply_hides_path_and_native_text() {
+        let path = "/private/screenshot-folder-marker";
+        let text = "screenshot-native-diagnostic-marker";
+        let fault = std::io::Error::other(format!("{text}: {path}"));
+        let reply =
+            cut_core::VerbResult::err(screenshot_folder_error("cap_screenshot_test", fault));
+        let public = serde_json::to_string(&reply).unwrap();
+        assert!(!public.contains(path), "screenshot reply exposed the path");
+        assert!(
+            !public.contains(text),
+            "screenshot reply exposed native text"
+        );
+        assert_eq!(reply.error.unwrap().code, error_codes::IO);
+    }
 }

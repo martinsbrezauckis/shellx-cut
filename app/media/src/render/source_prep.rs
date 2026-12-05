@@ -134,6 +134,7 @@ mod tests {
 
     fn asset(stream: Value) -> cut_core::Asset {
         cut_core::Asset {
+            full_file_digest: None,
             path: "/m/clip.mp4".into(),
             hash: "sha256:00".into(),
             probe: Some(json!({"kind": "video", "raw": {"streams": [stream]}})),

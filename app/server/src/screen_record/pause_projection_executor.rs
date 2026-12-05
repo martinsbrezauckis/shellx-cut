@@ -204,17 +204,15 @@ fn verified_existing_source<V: PauseProjectionArtifactVerifier>(
         .flatten()
 }
 
-fn journal_error(error: record_recovery::SessionJournalError) -> CutError {
-    invalid(format!(
-        "durable pause-session journal cannot be replayed: {error}"
-    ))
+fn journal_error(_error: record_recovery::SessionJournalError) -> CutError {
+    invalid("The paused recording journal could not be read.")
 }
 
-fn invalid(detail: impl Into<String>) -> CutError {
+fn invalid(_detail: impl Into<String>) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "cannot execute pause-session legacy projection",
-        detail.into(),
+        "The paused recording could not be prepared.",
     )
     .with_suggested_action(
         "retain the sealed session evidence and retry only with exact completed run inputs",

@@ -64,6 +64,11 @@ export function effectiveTransform(stored: FullTransform, keys: readonly Keyfram
     if (key.param === 'pos_x') next.x = value
     if (key.param === 'pos_y') next.y = value
     if (key.param === 'scale') next.scale = stored.scale * value
+    if (key.param === 'opacity') next.opacity = Math.max(0, Math.min(1, value))
+    if (key.param === 'corner_radius') {
+      next.shape = 'rounded'
+      next.radius = Math.max(0, Math.min(.5, value))
+    }
   }
   return next
 }
@@ -75,6 +80,9 @@ export function dragTransform(stored: FullTransform, effective: FullTransform, n
   camera: boolean, resize: boolean): FullTransform {
   return {
     ...next,
+    shape: stored.shape,
+    radius: stored.radius,
+    opacity: stored.opacity,
     x: camera ? (resize ? stored.x : next.x) : stored.x + next.x - effective.x,
     y: camera ? (resize ? stored.y : next.y) : stored.y + next.y - effective.y,
     // Preserve untouched bases exactly: engine hand-place compares x/y, and a

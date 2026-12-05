@@ -2,6 +2,7 @@ import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } 
 import type { Project } from '../lib/client'
 import { events, type CutEvent, type UiCommandResult } from '../lib/events'
 import type { HighlightSpec } from '../HighlightOverlay'
+import { HIGHLIGHT_RING_SELECTOR, insideWindow, ringBox, RING_MARGIN } from '../ds/overlays/Highlight'
 import type { UiObservableState } from './uiControlState'
 import { UI_COMMAND_CONFIRM_TIMEOUT_MS, waitForCommittedState } from './uiCommandCommit'
 import { handleUiOpenCommand } from './uiOpenCommand'
@@ -51,8 +52,6 @@ function queryTarget(selector: string): HTMLElement | null {
   }
 }
 
-const HIGHLIGHT_MARGIN = 5
-const HIGHLIGHT_GROW = 3
 const HIGHLIGHT_TOLERANCE = 1.5
 
 const closeEnough = (left: number, right: number) => Math.abs(left - right) <= HIGHLIGHT_TOLERANCE
@@ -63,32 +62,24 @@ const closeEnough = (left: number, right: number) => Math.abs(left - right) <= H
 function highlightIsVisible(selector: string, targetId: string): boolean {
   const root = document.querySelector<HTMLElement>('[data-cut-highlight]')
   const target = queryTarget(selector)
-  const ring = root?.querySelector<HTMLElement>('.hl-ring')
+  const ring = root?.querySelector<HTMLElement>(HIGHLIGHT_RING_SELECTOR)
   if (!root || root.dataset.cutHighlight !== targetId || !target || !ring) return false
 
   const targetBox = target.getBoundingClientRect()
-  const ringBox = ring.getBoundingClientRect()
+  const actual = ring.getBoundingClientRect()
   if (
-    targetBox.width <= 0
-    || targetBox.height <= 0
-    || targetBox.left < 0
-    || targetBox.top < 0
-    || targetBox.right > window.innerWidth
-    || targetBox.bottom > window.innerHeight
-    || ringBox.left < HIGHLIGHT_MARGIN - HIGHLIGHT_TOLERANCE
-    || ringBox.top < HIGHLIGHT_MARGIN - HIGHLIGHT_TOLERANCE
-    || ringBox.right > window.innerWidth - HIGHLIGHT_MARGIN + HIGHLIGHT_TOLERANCE
-    || ringBox.bottom > window.innerHeight - HIGHLIGHT_MARGIN + HIGHLIGHT_TOLERANCE
+    !insideWindow(targetBox, window.innerWidth, window.innerHeight)
+    || actual.left < RING_MARGIN - HIGHLIGHT_TOLERANCE
+    || actual.top < RING_MARGIN - HIGHLIGHT_TOLERANCE
+    || actual.right > window.innerWidth - RING_MARGIN + HIGHLIGHT_TOLERANCE
+    || actual.bottom > window.innerHeight - RING_MARGIN + HIGHLIGHT_TOLERANCE
   ) return false
 
-  const expectedLeft = Math.max(HIGHLIGHT_MARGIN, targetBox.left - HIGHLIGHT_GROW)
-  const expectedTop = Math.max(HIGHLIGHT_MARGIN, targetBox.top - HIGHLIGHT_GROW)
-  const expectedRight = Math.min(window.innerWidth - HIGHLIGHT_MARGIN, targetBox.right + HIGHLIGHT_GROW)
-  const expectedBottom = Math.min(window.innerHeight - HIGHLIGHT_MARGIN, targetBox.bottom + HIGHLIGHT_GROW)
-  return closeEnough(ringBox.left, expectedLeft)
-    && closeEnough(ringBox.top, expectedTop)
-    && closeEnough(ringBox.right, expectedRight)
-    && closeEnough(ringBox.bottom, expectedBottom)
+  const expected = ringBox(targetBox, window.innerWidth, window.innerHeight)
+  return closeEnough(actual.left, expected.left)
+    && closeEnough(actual.top, expected.top)
+    && closeEnough(actual.width, expected.width)
+    && closeEnough(actual.height, expected.height)
 }
 
 /** Applies relayed view commands and answers only after a later state revision
@@ -319,7 +310,7 @@ export function useUiCommandController({
           // leave that invisible spec live to surface later. Use the monotonic
           // nonce in the functional update so an older waiter's timeout cannot
           // clear a highlight that a newer command has since replaced.
-          if (highlightNonce.current === nonce) {
+          if (highlightNonce.current === nonce && stateRef.current.overlays.highlight !== null) {
             const failureRevision = stateRef.current.state_revision
             setHighlight((current) => current?.n === nonce ? null : current)
             await waitForCommittedState(

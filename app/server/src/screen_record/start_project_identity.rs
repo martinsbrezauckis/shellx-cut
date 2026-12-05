@@ -7,10 +7,11 @@ use serde_json::Value;
 
 /// Caller holds `project_transition` through this check and capture admission.
 pub(super) async fn admit(state: &AppState, expected: Option<&Value>) -> Result<(), CutError> {
+    let project = state.project.read().await;
+    crate::request_control::origin::ensure_current_origin(project.as_ref())?;
     let Some(expected) = expected else {
         return Ok(());
     };
-    let project = state.project.read().await;
     let store = project.as_ref().ok_or_else(no_project)?;
     if path_free_project_identity(store)? != *expected {
         return Err(CutError::new(

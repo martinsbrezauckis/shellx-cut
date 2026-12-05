@@ -16,6 +16,9 @@ export function pressClosesRail(target: PressTarget | null, railContains: (targe
   if (railContains(target)) return false
   if (target.closest('[data-cut-action="expand-rail"]')) return false
   if (target.closest('[data-cut-timeline-automation]')) return false
+  // At smaller widths More owns Automate. Collapsing the rail on the
+  // pointer press can move More before the click reaches it.
+  if (target.closest('[data-cut-action="timeline-more"]')) return false
   if (target.closest(LAYER_ROOT_SELECTOR)) return false
   return true
 }

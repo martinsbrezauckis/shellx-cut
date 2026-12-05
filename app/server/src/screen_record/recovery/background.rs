@@ -69,6 +69,7 @@ fn needs_work(cache: &Path) -> bool {
     entries.flatten().take(MAX_CHECKED_CAPTURES).any(|entry| {
         let root = entry.path();
         is_plain_dir(&root).unwrap_or(false)
+            && super::super::paused_take_guard::check(&root).is_ok()
             && std::fs::symlink_metadata(root.join(MANIFEST_FILE)).is_ok()
             && read_manifest(&root).map_or(true, |manifest| manifest.receipt.is_none())
     })
@@ -138,12 +139,12 @@ pub(crate) fn start(state: &AppState, project_dir: &Path) -> Result<Option<Strin
                     jobs.finish_with_problems(&task_job, result);
                 }
             }
-            Err(error) => jobs.fail(
+            Err(_) => jobs.fail(
                 &task_job,
                 CutError::new(
                     error_codes::JOB_FAILED,
                     "interrupted recordings could not be prepared",
-                    error.to_string(),
+                    "The saved recording could not be recovered.",
                 )
                 .with_suggested_action("open the project again to retry"),
             ),

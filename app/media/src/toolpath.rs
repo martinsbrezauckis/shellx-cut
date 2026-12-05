@@ -461,6 +461,36 @@ pub fn ffmpeg_for(features: &[FfmpegFeature]) -> OsString {
     .unwrap_or_else(ffmpeg)
 }
 
+/// Select one build that has the ordinary AV1 encoder and every render filter
+/// this export uses. An explicit environment pin is exact: an incapable pin
+/// refuses the export instead of silently switching to another build.
+pub fn ffmpeg_for_av1(features: &[FfmpegFeature]) -> Option<OsString> {
+    let supports = |program: &std::ffi::OsStr| {
+        (features.is_empty() || build_has(program, features))
+            && crate::hwencode::encoder_present_at(program, "libsvtav1") == Some(true)
+    };
+    let pin = std::env::var_os(ENV_FFMPEG)
+        .filter(|value| !value.is_empty())
+        .map(|_| resolve_tool("ffmpeg", ENV_FFMPEG));
+    let chosen = pin.is_none().then(ffmpeg_override).flatten();
+    select_av1_candidate(pin, chosen, all_candidate_caps, supports, features)
+}
+
+fn select_av1_candidate<'a>(
+    pin: Option<OsString>,
+    chosen: Option<OsString>,
+    candidates: impl FnOnce() -> &'a [crate::hwencode::FfmpegCaps],
+    chosen_has_features: impl Fn(&std::ffi::OsStr) -> bool,
+    features: &[FfmpegFeature],
+) -> Option<OsString> {
+    if let Some(pin) = pin {
+        return chosen_has_features(&pin).then_some(pin);
+    }
+    select_render_candidate(None, chosen, candidates, chosen_has_features, |caps| {
+        caps.export_caps[2] && features.iter().all(|feature| caps_has(caps, *feature))
+    })
+}
+
 fn select_render_candidate<'a>(
     pin: Option<OsString>,
     chosen: Option<OsString>,
@@ -847,6 +877,80 @@ mod tests {
     #[test]
     fn ffmpeg_for_empty_features_matches_default() {
         assert_eq!(ffmpeg_for(&[]), ffmpeg());
+    }
+
+    #[test]
+    fn av1_choice_respects_manual_pin_and_filter_intersection() {
+        use crate::hwencode::{FfmpegCaps, HwCaps};
+
+        let candidate = |path: &str, av1: bool, libass: bool| FfmpegCaps {
+            path: path.into(),
+            version: Some("9".into()),
+            hw: HwCaps::default(),
+            cuda_filters: false,
+            libass,
+            vidstab: false,
+            zscale: true,
+            export_caps: [false, false, av1, false],
+            diagnosis: Default::default(),
+        };
+        let candidates = [
+            candidate("fast-without-av1", false, true),
+            candidate("av1-without-captions", true, false),
+            candidate("av1-and-captions", true, true),
+        ];
+        let supports_manual = |program: &std::ffi::OsStr| {
+            program == std::ffi::OsStr::new("manual-capable")
+                || program == std::ffi::OsStr::new("pinned-capable")
+        };
+        let required = [FfmpegFeature::Libass, FfmpegFeature::Zscale];
+
+        assert_eq!(
+            select_av1_candidate(
+                None,
+                Some("manual-capable".into()),
+                || &candidates,
+                supports_manual,
+                &required,
+            ),
+            Some("manual-capable".into())
+        );
+        assert_eq!(
+            select_av1_candidate(
+                None,
+                Some("manual-incapable".into()),
+                || &candidates,
+                supports_manual,
+                &required,
+            ),
+            Some("av1-and-captions".into())
+        );
+        assert_eq!(
+            select_av1_candidate(
+                Some("pinned-incapable".into()),
+                None,
+                || &candidates,
+                supports_manual,
+                &required,
+            ),
+            None,
+            "an explicit pin must refuse instead of searching other builds"
+        );
+        assert_eq!(
+            select_av1_candidate(
+                Some("pinned-capable".into()),
+                None,
+                || &candidates,
+                supports_manual,
+                &required,
+            ),
+            Some("pinned-capable".into())
+        );
+        assert_eq!(
+            select_av1_candidate(None, None, || &candidates[..2], supports_manual, &required,),
+            None,
+            "AV1 and caption filters must exist in the same build"
+        );
     }
 
     /// `caps_has` maps each FfmpegFeature to the right capability bit — the key the

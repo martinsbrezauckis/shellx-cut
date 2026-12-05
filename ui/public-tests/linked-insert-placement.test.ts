@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { placeLinkedAV, planTimelineAssetDrop, resolvePlacementTargets } from '../src/lib/placement'
+import { humanFailureMessage } from '../src/lib/userActionFeedback'
 import { laidToLinkedPlacementPosition } from '../src/panels/Timeline/layout'
 
 const sourceMonitor = readFileSync(new URL('../src/panels/Assets/SourceMonitor.tsx', import.meta.url), 'utf8')
@@ -56,8 +57,8 @@ assert.match(
 )
 assert.match(
   timelineDrop,
-  /publishUserActionMessage\(humanFailureReason\(result\.error, SENTENCES\.mediaNotPlaced\)\)/,
-  'Timeline drops surface a rejected atomic placement instead of silently ignoring it',
+  /publishUserActionMessage\(humanFailureMessage\(result\.error, SENTENCES\.mediaNotPlaced\)\)/,
+  'Timeline drops surface the structured refusal for a rejected atomic placement',
 )
 
 assert.deepEqual(
@@ -151,14 +152,21 @@ try {
     asset: 'muxed-source', at_ms: 3_500, video_track: 'v1', audio_track: 'a1t', src_range_ms: [100, 1_100], ripple: true, rationale: 'place muxed-source',
   })
   assert.equal(missingReceipt.ok, false, 'a committed response without an atomic receipt is not safe to retry')
-  assert.match(missingReceipt.error ?? '', /committed without a receipt.*Refresh the project/i)
+  assert.equal(missingReceipt.error?.code, 'missing_receipt')
+  assert.match(humanFailureMessage(missingReceipt.error, ''), /committed without a receipt.*Refresh the project/i)
 
   requests.length = 0
+  const refusal = {
+    code: 'conflict',
+    message: 'Track is locked',
+    cause: "Track 'a1t' is locked.",
+    suggested_action: 'Call edit.track_lock with {track:"a1t", on:false}, or choose a clip on another track.',
+  }
   globalThis.fetch = async (input, init) => {
     requests.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) })
     return new Response(JSON.stringify({
       ok: false,
-      error: { code: 'conflict', message: 'audio destination is locked' },
+      error: refusal,
     }), { headers: { 'content-type': 'application/json' } })
   }
   const rejectedSecondLeg = await placeLinkedAV({
@@ -173,7 +181,7 @@ try {
   assert.equal(requests.length, 1, 'a rejected audio leg reaches one atomic endpoint rather than a second client insertion')
   assert.deepEqual(
     rejectedSecondLeg,
-    { ok: false, videoOk: false, audioLinked: false, videoTrack: 'v1', audioTrack: 'a1t', error: 'audio destination is locked' },
+    { ok: false, videoOk: false, audioLinked: false, videoTrack: 'v1', audioTrack: 'a1t', error: refusal },
     'a rejected second leg reports no partial video placement to Source Monitor or Timeline',
   )
 } finally {

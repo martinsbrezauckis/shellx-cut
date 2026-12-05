@@ -177,6 +177,7 @@ async fn render_title_asset(
     // (so it persists + replays; it stays registered across the title's undo as
     // a harmless unreferenced asset, never an orphan TRACK).
     let asset = cut_core::Asset {
+        full_file_digest: None,
         path: mov_path.to_string_lossy().into_owned(),
         hash,
         probe: Some(
@@ -189,8 +190,14 @@ async fn render_title_asset(
     };
     let mut guard = state.project.write().await;
     let store = guard.as_mut().ok_or_else(no_project)?;
+    let source_hash = asset.hash.clone();
     let (id, op) =
         store.record_import(None, asset, Actor::system(), Some("generated title".into()))?;
+    if cut_core::store::is_exact_sha256(&source_hash)
+        && !crate::project_copy_source::remember_local_source(&mov_path, &source_hash)
+    {
+        tracing::warn!("Cut could not save the local title source choice");
+    }
     // This engine drew it for exactly this spec: a later open reuses it.
     cut_media::cache_trust::remember_bound(
         &mov_path,

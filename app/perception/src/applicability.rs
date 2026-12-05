@@ -13,8 +13,8 @@
 //!   burn-in or sidecar option; a hidden caption track is not burned in.
 //! - `cut_on_word`: a clip on the timeline whose sound is program audio has a
 //!   transcript (without one, no cut can be compared with words).
-//! - `lufs`, `silence_at_edges`: the timeline has sound: an unmuted
-//!   program-audio clip whose source has an audio stream.
+//! - `lufs`, `silence_at_edges`: the timeline has sound: an audible audio-track
+//!   clip whose source has an audio stream (mute/solo follows the render mix).
 //! - `black_or_frozen_frames`, `uniform_border`: the timeline has picture (a
 //!   clip on a video track). The frozen half of `black_or_frozen_frames` does
 //!   not apply when every picture is a still image (a still is frozen by
@@ -71,7 +71,7 @@ pub struct TimelineScope {
     pub hidden_captions: bool,
     /// A program-audio clip has a transcript.
     pub has_transcript: bool,
-    /// An unmuted program-audio clip's source has sound: `Some(false)` only
+    /// An audible audio-track clip's source has sound: `Some(false)` only
     /// when the timeline places none, or every placed one was measured silent;
     /// `None` when a placed source could not be measured (never waives).
     pub sound: Option<bool>,
@@ -89,14 +89,22 @@ pub fn timeline_scope(
     transcripts: &[&Transcript],
     measured: &MeasuredSources,
 ) -> TimelineScope {
-    let muted = |track: &str| project.tracks.iter().any(|t| t.id == track && t.muted);
     let program_audio = || {
         edl.segments
             .iter()
             .filter(|s| s.asset.is_some() && edl.is_audio_bearing_track(&s.track))
     };
-    let placed_audio: Vec<Option<bool>> = program_audio()
-        .filter(|s| !muted(&s.track))
+    let placed_audio: Vec<Option<bool>> = edl
+        .segments
+        .iter()
+        .filter(|s| s.asset.is_some() && s.track_kind == TrackKind::Audio)
+        .filter(|s| {
+            project
+                .tracks
+                .iter()
+                .find(|t| t.id == s.track)
+                .is_some_and(|t| project.audio_track_audible(t))
+        })
         .map(|s| {
             measured
                 .get(s.asset.as_deref().unwrap_or_default())
@@ -390,7 +398,8 @@ mod tests {
         assert_eq!(r[0].details["reason"], "This export has no captions.");
         assert!(r[0].pass);
         assert_eq!(r[1].details["status"], "not_applicable");
-        assert!(!r[2].pass, "sound is there, so loudness still applies");
+        assert_eq!(r[2].details["status"], "not_applicable");
+        assert_eq!(r[2].details["reason"], "The timeline has no sound.");
     }
 
     #[test]
@@ -439,7 +448,16 @@ mod tests {
     /// unmeasured source waives nothing.
     #[test]
     fn cached_probe_facts_never_waive_a_check() {
-        let forged = project(json!({"kind": "image", "has_audio": false}), None);
+        let mut forged = project(json!({"kind": "image", "has_audio": false}), None);
+        let audio_clip: MediaClip = serde_json::from_value(
+            json!({"id": "ac1", "asset": "a1", "src_in_ms": 0, "src_out_ms": 2_000}),
+        )
+        .unwrap();
+        forged
+            .track_mut("a1t")
+            .unwrap()
+            .clips
+            .push(Clip::Media(audio_clip));
         let checks = [cn::LUFS, cn::SILENCE_AT_EDGES, cn::BLACK_OR_FROZEN_FRAMES];
         // Measured by this engine: audible, moving. The forged cache is ignored.
         let r = rows_with(&forged, &checks, &measured(true, false));

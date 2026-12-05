@@ -1,5 +1,7 @@
 use super::*;
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn claude_policy_allows_only_cutd_mcp_and_denies_native_tools() {
@@ -248,6 +250,16 @@ fn grok_capability_probe_parses_the_complete_contained_argv_without_a_turn() {
 #[test]
 fn workspace_starts_empty_and_supported_providers_are_explicit() {
     let workspace = IsolatedWorkspace::create().unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(workspace.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700,
+        "Agent Chat workspace must be private from creation"
+    );
     assert!(std::fs::read_dir(workspace.path())
         .unwrap()
         .next()
@@ -264,6 +276,7 @@ fn codex_args_keep_native_policy_and_add_cut_mcp() {
         "C:\\Program Files\\ShellX Cut\\cutd.exe",
         "127.0.0.1:6161",
         "agent:turn:agent.chat",
+        "fixture-channel",
         Some("gpt-5.6-codex"),
     );
     assert!(args.starts_with(&[
@@ -281,6 +294,7 @@ fn codex_args_keep_native_policy_and_add_cut_mcp() {
         arg.contains("CUTD_PROXY_ADDR=\"127.0.0.1:6161\"")
             && arg.contains("CUTD_PROXY_ACTOR=\"agent:turn:agent.chat\"")
             && arg.contains("SHELLX_CUT_AGENT_CONTAINED=\"1\"")
+            && arg.contains("SHELLX_CUT_CHAT_GRANT_CHANNEL=\"fixture-channel\"")
     }));
     assert!(args
         .windows(2)
@@ -310,22 +324,49 @@ fn every_agent_chat_provider_forwards_the_restricted_mcp_marker() {
     )
     .unwrap();
     assert!(claude.names().iter().any(|name| name == marker));
-    assert!(
-        codex_args("cutd", "127.0.0.1:6161", "agent:turn:agent.chat", None)
-            .iter()
-            .any(|arg| arg.contains(marker) && arg.contains("\"1\""))
-    );
-    assert!(
-        grok_project_config("cutd", "127.0.0.1:6161", "agent:turn:agent.chat")
-            .contains(&format!("{marker} = \"{value}\""))
+    assert!(codex_args(
+        "cutd",
+        "127.0.0.1:6161",
+        "agent:turn:agent.chat",
+        "fixture-channel",
+        None
+    )
+    .iter()
+    .any(|arg| arg.contains(marker)
+        && arg.contains("\"1\"")
+        && arg.contains("SHELLX_CUT_CHAT_GRANT_CHANNEL=\"fixture-channel\"")));
+    assert!(grok_project_config(
+        "cutd",
+        "127.0.0.1:6161",
+        "agent:turn:agent.chat",
+        "fixture-channel"
+    )
+    .contains(&format!("{marker} = \"{value}\"")));
+    assert!(grok_project_config(
+        "cutd",
+        "127.0.0.1:6161",
+        "agent:turn:agent.chat",
+        "fixture-channel"
+    )
+    .contains("SHELLX_CUT_CHAT_GRANT_CHANNEL = \"fixture-channel\""));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&antigravity_project_config(
+            "cutd",
+            "127.0.0.1:6161",
+            "agent:turn:agent.chat",
+            "fixture-channel",
+        ))
+        .unwrap()["mcpServers"]["cutd"]["env"][marker],
+        value
     );
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&antigravity_project_config(
             "cutd",
             "127.0.0.1:6161",
             "agent:turn:agent.chat",
+            "fixture-channel",
         ))
-        .unwrap()["mcpServers"]["cutd"]["env"][marker],
-        value
+        .unwrap()["mcpServers"]["cutd"]["env"]["SHELLX_CUT_CHAT_GRANT_CHANNEL"],
+        "fixture-channel"
     );
 }

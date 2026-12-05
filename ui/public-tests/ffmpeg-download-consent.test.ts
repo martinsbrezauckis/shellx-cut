@@ -118,7 +118,7 @@ assert.match(mac, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download<
 assert.match(mac, /data-cut-ffmpeg-licence-text/)
 assert.match(
   mac,
-  /FFmpeg has a separate licence: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*data-cut-ffmpeg-licence-link[^>]*>GNU GPL version 3<\/a>\./,
+  /FFmpeg has a separate license: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*data-cut-ffmpeg-licence-link[^>]*>GNU GPL version 3<\/a>\./,
 )
 assert.doesNotMatch(mac, />[^<]*(agreement|consent)[^<]*</i)
 assert.match(mac, /data-cut-ffmpeg-consent-limitation[^>]*>This build cannot stabilize video/)
@@ -150,7 +150,7 @@ for (const [os, system, size] of [['windows', 'Windows', '205'], ['linux', 'Linu
   assert.match(html, /data-cut-env-download="ffmpeg"[^>]*>(?:<span[^>]*>)?Download</, os)
   assert.match(
     html,
-    /FFmpeg has a separate licence: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*>GNU GPL version 3<\/a>\./,
+    /FFmpeg has a separate license: <a[^>]+href="https:\/\/www\.gnu\.org\/licenses\/gpl-3\.0\.html"[^>]*>GNU GPL version 3<\/a>\./,
     `${os} names the licence as a link`,
   )
   assert.doesNotMatch(html, />[^<]*(agreement|consent)[^<]*</i, `${os} has no consent wording`)

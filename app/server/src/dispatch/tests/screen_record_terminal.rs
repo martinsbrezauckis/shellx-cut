@@ -8,7 +8,7 @@ use super::test_actor;
 use crate::state::AppState;
 use record_capture::{Capture, CaptureConfig, CaptureOutput};
 use record_core::{CaptureCadence, EventTrack, RecordError, Settings};
-use serde_json::json;
+use serde_json::{json, Value};
 
 struct FakeBlockedPortal {
     entered_native_backend: std::sync::mpsc::SyncSender<()>,
@@ -276,7 +276,10 @@ fn create_capture(
 }
 
 async fn wait_for(path: &Path) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    // Failure sealing runs `ffmpeg` on published checkpoints before writing
+    // `capture.terminal.json`; slow guests under full-suite load need the same
+    // 30s bound as `wait_for_capture_release` rather than 2s.
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !path.is_file() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -511,9 +514,16 @@ async fn mismatched_private_preprojection_fails_closed_without_complete_receipt(
         manifest.receipt.is_none(),
         "a mismatched private projection must never receive a Complete receipt"
     );
-    assert!(std::fs::read_to_string(capture_dir.join("record.log"))
-        .unwrap()
-        .contains("verify prepublished project.json"));
+    let log = std::fs::read_to_string(capture_dir.join("record.log")).unwrap();
+    let terminal: Value =
+        serde_json::from_slice(&std::fs::read(capture_dir.join("capture.terminal.json")).unwrap())
+            .unwrap();
+    let code = terminal["error"]["code"]
+        .as_str()
+        .expect("recorded error code");
+    let entry = format!("capture failed [{code}] for {capture_id}");
+    assert!(log.lines().any(|line| line == entry), "{log}");
+    assert!(!log.contains("project.json"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -583,11 +593,11 @@ async fn dispatch_stop_returns_the_fake_blocked_portal_terminal_failure_promptly
     assert!(!stopped.ok);
     let error = stopped.error.expect("stop must return the terminal error");
     assert_eq!(error.code, record_core::error_codes::CAPTURE);
-    assert_eq!(
-        error.message,
-        "screen capture stopped before the first frame"
-    );
-    assert!(error.cause.contains("fake portal source selection"));
+    assert_eq!(error.message, "nothing was recorded");
+    assert_eq!(error.cause, "nothing was recorded");
+    assert!(!serde_json::to_string(&error)
+        .unwrap()
+        .contains("fake portal source selection"));
     assert!(started.elapsed() < Duration::from_secs(2));
     wait_for(&capture_dir.join("capture.terminal.json")).await;
     wait_for_capture_release(capture_id).await;

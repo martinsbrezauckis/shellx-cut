@@ -8,6 +8,7 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 const PROJECT_A = `sha256:${'a'.repeat(64)}`
+const PROJECT_B = `sha256:${'b'.repeat(64)}`
 
 const doctor = {
   ready: true, start_allowed: true, cards: [],
@@ -51,6 +52,11 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
       let recovered = false
       let imported = false
       let stateReads = 0
+      let projectOrigin = PROJECT_A
+      const openProject = async (label, origin) => {
+        projectOrigin = origin
+        await page.locator(`[data-test-project-${label}]`).click()
+      }
       const reply = (route, value) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) })
       await page.route('**/api/verb/**', route => {
         const name = new URL(route.request().url()).pathname.split('/').at(-1)
@@ -65,7 +71,15 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
           : name === 'screen_record.start' ? { capture_id: `take-${take}`, pause: { enabled: false } }
             : name === 'screen_record.stop' ? { capture_id: `take-${take}`, raw_path: '/fixture/reused-raw.mp4' }
               : name === 'media.import' ? { asset_id: 'raw-asset', job_id: 'raw-job' }
-                : name === 'project.state' ? { assets: imported ? { 'raw-asset': { probe: { kind: 'video', duration_ms: 1000 } } } : {}, tracks: [{ id: 'v1', kind: 'video', clips: imported ? [{ id: 'raw-clip', asset: 'raw-asset' }] : [] }] }
+                : name === 'project.state' ? {
+                    project_identity: {
+                      schema: 'shellx-cut/project-identity/1',
+                      origin_path_sha256: projectOrigin,
+                      project_name: projectOrigin === PROJECT_A ? 'Record handoff fixture' : 'Other project',
+                    },
+                    assets: imported ? { 'raw-asset': { probe: { kind: 'video', duration_ms: 1000 } } } : {},
+                    tracks: [{ id: 'v1', kind: 'video', clips: imported ? [{ id: 'raw-clip', asset: 'raw-asset' }] : [] }],
+                  }
                   : name === 'screen_record.pending' ? { recordings: scenario === 'recovery banner' ? [{ capture_id: 'recovered-take', situation: 'interrupted', can_recover: true, message: 'Saved recording can be recovered.' }] : [] }
                     : name === 'screen_record.recover' ? { clip_id: 'recovered-clip' }
                       : name === 'screen_record.status' ? { capture_id: `take-${take}`, ready: true, terminal: false, since_first_screen_frame_ms: 0 } : {}
@@ -107,9 +121,9 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
             assert.equal(await page.locator('[data-cut-rec-export-note]').textContent(), expected)
           }
           if (scenario === 'pending project return') {
-            await page.locator('[data-test-project-b]').click()
+            await openProject('b', PROJECT_B)
             assert.equal(await note(), '')
-            await page.locator('[data-test-project-a]').click()
+            await openProject('a', PROJECT_A)
             assert.equal(await note(), '')
             holdImport = false
             imported = true
@@ -125,7 +139,7 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
             await page.locator('[data-test-stop]').click()
             await phase('done')
           } else if (scenario === 'other project') {
-            await page.locator('[data-test-project-b]').click()
+            await openProject('b', PROJECT_B)
             assert.equal(await note(), '', 'project switch clears another project confirmation immediately')
             await page.locator('[data-test-reset]').click()
           } else await page.locator('[data-cut-action="record-new-take"]').click()
@@ -156,7 +170,7 @@ test('raw timeline feedback belongs to one capture and project', { timeout: 120_
   }
 })
 
-test('recording delivery survives conditional Record and keyed project workspace changes', async t => {
+async function startDeliveryBrowser(t) {
   const cacheDir = mkdtempSync(join(tmpdir(), 'cut-record-delivery-'))
   t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
   const server = await createServer({
@@ -184,6 +198,11 @@ test('recording delivery survives conditional Record and keyed project workspace
   await server.listen()
   const browser = await chromium.launch({ headless: true })
   t.after(() => browser.close())
+  return { browser, url: new URL('/__record_handoff__', server.resolvedUrls.local[0]).href }
+}
+
+test('recording delivery survives conditional Record and keyed project workspace changes', async t => {
+  const { browser, url } = await startDeliveryBrowser(t)
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(String(error)))
@@ -224,7 +243,7 @@ test('recording delivery survives conditional Record and keyed project workspace
     fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
     keys: false, raw: false, studio: { background: 'gradient' },
   })))
-  await page.goto(new URL('/__record_handoff__', server.resolvedUrls.local[0]).href)
+  await page.goto(url)
   await page.locator('[data-cut-panel="record"]').waitFor()
   await page.locator('[data-cut-action="record-start"]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
@@ -310,10 +329,14 @@ test('recording delivery survives conditional Record and keyed project workspace
   await page.locator('[data-test-stop]').click()
   await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'done')
   assert.equal(await page.locator('[data-test-export-job]').textContent(), 'export-3', 'new take with reused source paths still retains old admitted ID')
-  assert.equal(await page.locator('[data-cut-action="record-export"]').getAttribute('aria-busy'), 'true', 'the export shows its own work as busy and ignores a second press')
+  const newTakeExport = page.locator('[data-cut-action="record-export"]')
+  assert.equal(await newTakeExport.getAttribute('aria-disabled'), 'true', 'the previous job still blocks a concurrent export')
+  assert.notEqual(await newTakeExport.getAttribute('aria-busy'), 'true', 'the previous job is not work this button started')
+  assert.equal(await page.locator('[data-cut-action="record-export-cancel"]').count(), 0, 'new take cannot cancel the old take export')
+  assert.equal(await page.locator('[data-cut-rec-export-note]').count(), 0, 'new take cannot show an in-flight old take notice')
   await reply(oldTakeStatus, { ok: true, result: record('export-3', 'screen_record_export', 'done') })
   await page.waitForFunction(() => document.querySelector('[data-test-export-job]')?.textContent === '')
-  assert.match(await page.locator('[data-test-export-note]').textContent(), /Previous recording export finished/, 'old take completion is not new take success')
+  assert.equal(await page.locator('[data-test-export-note]').textContent(), '', 'old take completion leaves the new take without a notice')
 
   await page.evaluate(() => localStorage.setItem('cut.outputDir', '/fixture/output'))
   holdAuthorization = true
@@ -325,7 +348,8 @@ test('recording delivery survives conditional Record and keyed project workspace
   await page.waitForFunction(() => document.querySelector('[data-test-owns-result]')?.textContent === 'true')
   holdAuthorization = false
   await reply(heldAuthorization, { ok: true, result: {} })
-  await page.waitForFunction(() => document.querySelector('[data-test-export-note]')?.textContent?.includes('Recording changed before export started'))
+  await page.waitForFunction(() => document.querySelector('[data-cut-action="record-export"]')?.getAttribute('aria-disabled') !== 'true')
+  assert.equal(await page.locator('[data-test-export-note]').textContent(), '', 'the retired intent cannot write a notice after returning')
   assert.equal(exports.length, 3, 'held authorization cannot revive an old intent after A to B to A')
   await page.locator('[data-cut-action="record-export"]').click()
   await reply(await waitFor(exports, 4), { ok: true, result: { job_id: 17 } })
@@ -355,6 +379,37 @@ test('recording delivery survives conditional Record and keyed project workspace
   await reply(oldTakeCopyStatus, { ok: true, result: record('copy-2', 'screen_record_copy_raw', 'done') })
   await page.waitForFunction(() => document.querySelector('[data-test-copy-job]')?.textContent === '')
   assert.match(await page.locator('[data-test-copy-note]').textContent(), /Previous recording copy finished/, 'old copy is not labelled as new take save')
+
+  const failureNotice = 'The export could not be completed. Check your export settings and try again.'
+  const notice = page.locator('[data-cut-rec-export-note]')
+  const cancelExport = page.locator('[data-cut-action="record-export-cancel"]')
+  await page.locator('[data-cut-action="record-export"]').click()
+  await reply(await waitFor(exports, 7), { ok: true, result: { job_id: 'export-7' } })
+  const staleFailure = {
+    ...record('other-export', 'screen_record_export', 'failed'),
+    error: { code: 'ffmpeg', message: 'The video tool could not finish the recording.' },
+  }
+  await reply(await waitFor(statuses, 10), { ok: true, result: staleFailure })
+  const retryStatus = await waitFor(statuses, 11)
+  assert.equal(await notice.textContent(), 'Queueing MP4 export…', 'a mismatched job cannot change the active export notice')
+  assert.equal(await cancelExport.count(), 1)
+  const awaitingFrames = {
+    ...record('export-7', 'screen_record_export', 'running'), progress: 0.08,
+    message: 'Rendering MP4 recording with ffmpeg… awaiting frames',
+    retry: { attempt: 2, root_job_id: 'prior-export', eligible: false },
+  }
+  await reply(retryStatus, { ok: true, result: awaitingFrames })
+  const finalStatus = await waitFor(statuses, 12)
+  assert.equal(await cancelExport.count(), 1)
+  assert.equal(await notice.textContent(), 'Exporting recording…')
+  await reply(finalStatus, { ok: true, result: { ...staleFailure, job_id: 'export-7' } })
+  const finalNotice = page.locator('[data-cut-rec-result]').getByText(failureNotice, { exact: true })
+  await finalNotice.waitFor()
+  assert.equal(await finalNotice.count(), 1)
+  assert.equal(await cancelExport.count(), 0)
+  await page.waitForTimeout(650)
+  assert.equal(statuses.length, 12, 'the terminal failure ends polling')
+
   holdAuthorization = true
   await page.locator('[data-cut-action="record-export"]').click()
   const unmountedAuthorization = await waitFor(authorizations, 2)
@@ -363,6 +418,152 @@ test('recording delivery survives conditional Record and keyed project workspace
   holdAuthorization = false
   await reply(unmountedAuthorization, { ok: true, result: {} })
   await page.waitForTimeout(100)
-  assert.equal(exports.length, 6, 'authorization released after owner unmount cannot submit')
+  assert.equal(exports.length, 7, 'authorization released after owner unmount cannot submit')
   assert.deepEqual(errors, [])
+})
+
+test('each new delivery starts without the previous export receipt', { timeout: 60_000 }, async t => {
+  const { browser, url } = await startDeliveryBrowser(t)
+  for (const switchProject of [false, true]) {
+    const scenario = switchProject ? 'another project' : 'same project'
+    await t.test(scenario, async () => {
+      const page = await browser.newPage()
+      const errors = []
+      page.on('pageerror', error => errors.push(String(error)))
+      let take = 0
+      let origin = PROJECT_A
+      let submitted = 0
+      let poll = 0
+      const statusRequests = []
+      const wrongFailure = { kind: 'screen_record_export', state: 'failed', error: { code: 'ffmpeg', message: 'Unrelated failure' } }
+      await page.route('**/api/verb/**', route => {
+        const name = new URL(route.request().url()).pathname.split('/').at(-1)
+        const args = route.request().postDataJSON()
+        let result = {}
+        if (name === 'screen_record.doctor') result = doctor
+        if (name === 'screen_record.start') {
+          take += 1
+          result = { capture_id: `take-${take}`, pause: { enabled: false } }
+        }
+        // Keep the paths identical across takes so only the delivery identity distinguishes them.
+        if (name === 'screen_record.stop') result = {
+          capture_id: `take-${take}`, raw_path: '/fixture/raw.mp4', source: '/fixture/source.mp4', plan: '/fixture/plan.json',
+        }
+        if (name === 'screen_record.status') result = { capture_id: `take-${take}`, ready: true, terminal: false, since_first_screen_frame_ms: 0 }
+        if (name === 'screen_record.studio_event') result = { last_event: args.event }
+        if (name === 'screen_record.polish') result = { clip_id: `clip-${take}` }
+        if (name === 'screen_record.export') {
+          poll = 0
+          submitted += 1
+          result = { job_id: `export-${submitted}` }
+        }
+        if (name === 'jobs.list') result = { jobs: [{ ...wrongFailure, job_id: 'unrelated' }] }
+        if (name === 'jobs.status') {
+          statusRequests.push([args.expected_origin_path_sha256, args.job_id])
+          poll += 1
+          if (submitted === 2 && poll === 1) result = { ...wrongFailure, job_id: 'unrelated' }
+          else if (submitted === 2 && poll === 2) result = { ...wrongFailure, job_id: args.job_id, kind: 'screen_record_copy_raw' }
+          else if (submitted === 2 && poll === 3) result = { job_id: args.job_id, kind: 'screen_record_export', state: 'running', message: 'Rendering MP4…' }
+          else result = { job_id: args.job_id, kind: 'screen_record_export', state: 'done', result: { elapsed_ms: submitted * 1000 } }
+        }
+        return route.fulfill({ json: { ok: true, result } })
+      })
+      await page.addInitScript(() => localStorage.setItem('shellx-cut.recording-preset.v1', JSON.stringify({
+        schema: 'shellx-cut/recording-preset/1', source: { kind: 'display', monitorId: 'display-A' },
+        fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
+        keys: false, raw: false, studio: { background: 'gradient' },
+      })))
+      const phase = expected => page.waitForFunction(value => document.querySelector('[data-test-phase]')?.textContent === value, expected, { timeout: 7_000 }).catch(async () => {
+        assert.fail(`Expected phase ${expected}; saw ${await page.locator('[data-test-phase]').textContent()}: ${(await page.locator('[data-cut-panel="record"]').textContent()).slice(0, 1200)}`)
+      })
+      const notice = page.locator('[data-cut-rec-export-note]')
+      const record = async () => {
+        await page.locator('[data-cut-action="record-start"]').click()
+        await phase('recording')
+        await page.locator('[data-test-stop]').click()
+        await phase('done')
+        await page.locator('[data-cut-rec-result="saved"]').waitFor()
+      }
+      try {
+        await page.goto(url)
+        await record()
+        await page.locator('[data-cut-action="record-export"]').click()
+        await notice.getByText('Saved MP4. (1.0s)', { exact: true }).waitFor()
+        if (switchProject) {
+          await page.locator('[data-test-project-b]').click()
+          origin = PROJECT_B
+          await page.locator('[data-test-reset]').click()
+        } else await page.locator('[data-cut-action="record-new-take"]').click()
+        await phase('idle')
+        await record()
+        assert.equal(await page.locator('[data-test-result-project]').textContent(), origin)
+        assert.equal(submitted, 1)
+        assert.deepEqual(statusRequests, [[PROJECT_A, 'export-1']])
+        assert.equal(await notice.count(), 0, `delivery B must start without a receipt (showed "${(await notice.allTextContents()).join('')}")`)
+
+        await page.evaluate(() => {
+          window.exportNotices = []
+          new MutationObserver(() => {
+            const text = document.querySelector('[data-cut-rec-export-note]')?.textContent
+            if (text) window.exportNotices.push(text)
+          }).observe(document.body, { childList: true, characterData: true, subtree: true })
+        })
+        await page.locator('[data-cut-action="record-export"]').click()
+        await notice.getByText(/^Rendering MP4… · /).waitFor()
+        await notice.getByText('Saved MP4. (2.0s)', { exact: true }).waitFor()
+        const seen = await page.evaluate(() => window.exportNotices)
+        assert.ok(seen.length > 0)
+        assert.ok(seen.every(text => /^(Queueing MP4 export…|Rendering MP4… · |Saved MP4\. \(2\.0s\))/.test(text)), JSON.stringify(seen))
+        assert.deepEqual(statusRequests, [[PROJECT_A, 'export-1'], ...Array.from({ length: 4 }, () => [origin, 'export-2'])])
+        assert.deepEqual(errors, [])
+      } finally { await page.close() }
+    })
+  }
+})
+
+test('delivery shows the extent of the saved take and identifies its shorter screen part', async t => {
+  const { browser, url } = await startDeliveryBrowser(t)
+  const page = await browser.newPage()
+  await page.addInitScript(() => localStorage.setItem('shellx-cut.recording-preset.v1', JSON.stringify({
+    schema: 'shellx-cut/recording-preset/1', source: { kind: 'display', monitorId: 'display-A' },
+    fps: 30, durationMs: null, startCountdownSeconds: 0, audio: false, systemAudio: false,
+    keys: false, raw: false, studio: { background: 'gradient' },
+  })))
+  const gap = { kind: 'gap', duration_ms: 2000 }
+  const media = (id, length) => ({ id, asset: id, src_in_ms: 0, src_out_ms: length })
+  const frameRate = { num: 30, den: 1 }
+  const results = {
+    'screen_record.doctor': doctor,
+    'screen_record.start': { capture_id: 'take-tail', pause: { enabled: false } },
+    'screen_record.status': { capture_id: 'take-tail', ready: true, terminal: false, since_first_screen_frame_ms: 0 },
+    'screen_record.stop': {
+      capture_id: 'take-tail', raw_path: '/fixture/raw.mp4', source: '/fixture/source.mp4', plan: '/fixture/plan.json',
+      cadence: {
+        schema: 'shellx-record/capture-cadence/1', requested: frameRate, backend_requested: frameRate,
+        probed_media: { duration_ms: 7867 },
+      },
+    },
+    'screen_record.polish': { placed: true, clip_id: 'screen-prefix', camera_clip_id: 'camera-with-tail' },
+    'project.state': {
+      project_identity: { origin_path_sha256: PROJECT_A, project_name: 'Record handoff fixture' },
+      tracks: [
+        { id: 'v1', kind: 'video', clips: [gap, media('screen-prefix', 7900), media('unrelated', 60_000)] },
+        { id: 'v2', kind: 'video', clips: [gap, media('camera-with-tail', 15_967)] },
+      ],
+    },
+  }
+  await page.route('**/api/verb/**', route => {
+    const name = new URL(route.request().url()).pathname.split('/').at(-1)
+    const result = name === 'screen_record.studio_event' ? { last_event: route.request().postDataJSON().event } : results[name] ?? {}
+    return route.fulfill({ json: { ok: true, result } })
+  })
+  await page.goto(url)
+  await page.locator('[data-cut-action="record-start"]').click()
+  await page.waitForFunction(() => document.querySelector('[data-test-phase]')?.textContent === 'recording')
+  await page.locator('[data-test-stop]').click()
+  await page.waitForFunction(() => ['done', 'error'].includes(document.querySelector('[data-test-phase]')?.textContent))
+  const card = page.locator('[data-cut-rec-result]')
+  assert.equal(await card.getAttribute('data-cut-rec-result'), 'saved', await card.textContent())
+  assert.equal(await page.locator('[data-cut-rec-result-duration]').textContent(),
+    'Recorded video · about 0:16 · Screen part about 0:08')
 })

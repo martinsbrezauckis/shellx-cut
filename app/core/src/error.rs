@@ -100,6 +100,17 @@ pub struct CutError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Boxed so an error stays small inside the many enums that carry one.
     pub requirement: Option<Box<MissingRequirement>>,
+    /// Numeric I/O diagnostics for callers that replace the wire text.
+    #[serde(skip)]
+    pub io_diagnostic: Option<IoDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IoDiagnostic {
+    pub kind: std::io::ErrorKind,
+    pub native_code: Option<i32>,
+    /// The operation whose journal append was attempted.
+    pub journal_op_id: Option<Box<str>>,
 }
 
 /// The missing tool or condition named by a refusal.
@@ -138,6 +149,7 @@ impl CutError {
             cause: cause.into(),
             suggested_action: None,
             requirement: None,
+            io_diagnostic: None,
         }
     }
 
@@ -181,6 +193,13 @@ impl CutError {
 }
 
 impl CutError {
+    pub(crate) fn with_journal_op_id(mut self, op_id: impl FnOnce() -> String) -> Self {
+        if let Some(io) = &mut self.io_diagnostic {
+            io.journal_op_id = Some(op_id().into_boxed_str());
+        }
+        self
+    }
+
     /// Describe a failed file operation, keeping the operating-system detail.
     pub fn file_operation(operation: &str, path: &std::path::Path, error: std::io::Error) -> Self {
         let mut result = Self::from(error);
@@ -196,7 +215,12 @@ impl CutError {
 impl From<std::io::Error> for CutError {
     fn from(e: std::io::Error) -> Self {
         use std::io::ErrorKind;
-        let (kind, action) = match e.kind() {
+        let diagnostic = IoDiagnostic {
+            kind: e.kind(),
+            native_code: e.raw_os_error(),
+            journal_op_id: None,
+        };
+        let (kind, action) = match diagnostic.kind {
             ErrorKind::NotFound => (
                 "the file or folder was not found",
                 "Check that the folder exists, then try again.",
@@ -210,17 +234,18 @@ impl From<std::io::Error> for CutError {
                 "an unexpected file error occurred",
                 "Try again; report the failure if it continues.",
             ),
-            _ => {
-                return CutError::new(
-                    codes::IO,
-                    "File operation failed",
-                    format!("{}: {e}", e.kind()),
-                )
-                .with_suggested_action("Try again; report the failure if it continues.")
+            kind => {
+                let mut error =
+                    CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
+                        .with_suggested_action("Try again; report the failure if it continues.");
+                error.io_diagnostic = Some(diagnostic);
+                return error;
             }
         };
-        CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
-            .with_suggested_action(action)
+        let mut error = CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
+            .with_suggested_action(action);
+        error.io_diagnostic = Some(diagnostic);
+        error
     }
 }
 

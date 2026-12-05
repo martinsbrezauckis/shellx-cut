@@ -106,12 +106,11 @@
     {
       "name": "media.relink",
       "domain": "media",
-      "description": "Repoint an imported asset at a new source file — the recovery verb for OFFLINE media (source moved, renamed, or restored elsewhere). Two modes decided by content hash: SAME hash = the file merely moved, pure repath and every derived artifact (probe/proxy/filmstrip/transcript/perception) is KEPT; NEW hash = different content, derived state is cleared and regenerated via the same import chain a fresh media.import runs (result carries the chain job_id — poll jobs.status), while every timeline clip keeps referencing the same asset id (no re-editing needed). Refuses INVALID_ARGS on a KIND mismatch (e.g. relinking a video asset to an audio file — clips assume the kind; import a new asset + edit.replace instead). WARNS (code relink_shorter_than_used) when the new file is shorter than the furthest source point used by any clip — re-trim those clips or renders come up short. REPLAY-SAFE metadata op off the undo cursor (relink back to the old path to restore). Requires an open project. media.check lists which assets are offline. Before any repath, still pictures must decode one non-looped frame within ten seconds; damaged pictures are refused with unreadable_media, filename, cause and suggested_action. Local media uses self-contained video, audio and image formats supported by the installed FFmpeg. HLS, concat and other playlist inputs are rejected before they can open nested files; Cut-generated internal concatenation remains supported.",
+      "description": "Repoint an imported asset at a new source file — the recovery verb for OFFLINE media (source moved, renamed, or restored elsewhere). Two modes decided by content hash: SAME hash = the file merely moved, pure repath and every derived artifact (probe/proxy/filmstrip/transcript/perception) is KEPT; NEW hash = different content, derived state is cleared and regenerated via the same import chain a fresh media.import runs (result carries the chain job_id — poll jobs.status), while every timeline clip keeps referencing the same asset id (no re-editing needed). Refuses INVALID_ARGS on a KIND mismatch (e.g. relinking a video asset to an audio file — clips assume the kind; import a new asset + edit.replace instead). WARNS (code relink_shorter_than_used) when the new file is shorter than the furthest source point used by any clip — re-trim those clips or renders come up short. REPLAY-SAFE metadata op off the undo cursor (relink back to the old path to restore). Requires an open project. media.check lists which assets are offline. Before any repath, still pictures must decode one non-looped frame within ten seconds; damaged pictures are refused with unreadable_media, filename, cause and suggested_action. Local media uses self-contained video, audio and image formats supported by the installed FFmpeg. HLS, concat and other playlist inputs are rejected before they can open nested files; Cut-generated internal concatenation remains supported. For a source intentionally replaced at its recorded path, the Assets Use the new file action asks the person to confirm, then calls this verb with use_current_path:true and a captured project-origin digest. The server resolves a relative stored path inside the bound project folder; the person does not have to browse to it. A shorter replacement warns when existing clips use beyond its duration and may proceed. Agent Chat remains denied. A caller acting for an already shown project can pass expected_origin_path_sha256 from project.state.project_identity; if the open project changes before the relink, Cut refuses under the transition lock before touching the file or project. This digest is required with use_current_path:true and optional for legacy path calls.",
       "args": {
         "type": "object",
         "required": [
-          "asset",
-          "path"
+          "asset"
         ],
         "additionalProperties": false,
         "properties": {
@@ -121,12 +120,19 @@
           },
           "path": {
             "type": "string",
-            "description": "Absolute path to the new source media file (must exist and be readable)."
+            "description": "Absolute path to the new source media file (must exist and be readable). Use exactly one target mode: path or use_current_path:true."
           },
           "rationale": {
             "type": "string"
-          }
-        }
+          },
+          "expected_origin_path_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "Project origin digest from project.state.project_identity. Required with use_current_path:true; optional with an explicit path. A mismatch refuses before relinking; the Assets confirmation and file picker pass this to bind their action to the shown project."
+          },
+          "use_current_path": {"type":"boolean","default":false,"description":"Use the existing recorded source path for this asset, resolving a relative path inside the bound open project. Requires expected_origin_path_sha256 and no path; intended for the human-confirmed Use the new file action."}
+        },
+        "oneOf": [{"required":["path"],"properties":{"use_current_path":{"const":false}}},{"required":["use_current_path","expected_origin_path_sha256"],"properties":{"use_current_path":{"const":true}},"not":{"required":["path"]}}]
       },
       "result": "{asset, path, old_path, hash_changed, content_changed, locked_tracks_affected: [{id, name, clip_count}], locked_tracks_affected_more: count, derived_cleared, freed: [<stale derived files unlinked>], job_id?: <import-chain job when content changed>} (at most 200 tracks; ids are project data; names are cleaned; more is the omitted track count) — NOT_FOUND if the asset id or target path is unknown, INVALID_ARGS on kind mismatch; warning relink_shorter_than_used when clips use source beyond the new duration",
       "behavior": {
@@ -151,7 +157,7 @@
     {
       "name": "media.check",
       "domain": "media",
-      "description": "Read-only OFFLINE-media report: for every imported asset (or one, with {asset}), does its SOURCE file currently exist on disk, can a still picture be decoded, and how many timeline clips reference it. readable is false for a missing source or an undecodable still; a missing readable means the picture is not checked yet and a later request will retry. exists continues to report file existence. offline_count includes unreadable stills, not pictures awaiting a check. Existing projects with damaged pictures still open; the preview shows those clips as unreadable sources. Existence is computed from the filesystem at call time — never persisted — so the answer cannot go stale (a moved file shows offline immediately; a restored file shows online immediately). Run before render/export to catch missing media early (render fails with NOT_FOUND on the first offline asset it needs); fix offline assets via media.relink {asset, path} or by restoring the file at its recorded path. The UI's asset tray polls this for offline badges. Requires an open project.",
+      "description": "Read-only media-source health report for imported assets (or one with {asset}). A missing, unreadable, or unverified source counts as offline; a checked source whose bytes differ from the import record counts as changed. A present source awaiting its first local check is ordinary pending verification, not a warning or request to relink. changed_count is separate from offline_count. Each asset includes changed and unverified flags; either state includes cause and suggested_action. exists still means file existence, checked live on every call; the remembered verdict avoids repeated full-file hashing. readable:false covers a missing or undecodable still, while readable is omitted when a picture has not been checked. Run before render/export; resolve a changed source with Relink or, after human confirmation in Assets, Use the new file. Requires an open project.",
       "args": {
         "type": "object",
         "required": [],
@@ -163,7 +169,7 @@
           }
         }
       },
-      "result": "{count, offline_count, assets: [{asset, path, exists, readable?: <false for missing or undecodable still; omitted when a picture is not checked yet>, modified_ms?: <source file Unix epoch ms>, referenced: <number of timeline clips using it>}]} — NOT_FOUND when a requested asset id is unknown",
+      "result": "{count, offline_count, offline, changed_count, assets:[{asset,path,exists,readable?,modified_ms?,referenced,changed,unverified,cause?,suggested_action?}]} — offline and offline_count count missing, unreadable, or unverified sources; changed_count counts checked changed sources; changed:true has exists:true and a cause/action. An unverified source has unverified:true, cause/action, and withholds readable and modified_ms. A present source awaiting local verification has both flags false and no warning. NOT_FOUND when a requested asset id is unknown",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {
@@ -186,7 +192,7 @@
     {
       "name": "media.bin_save",
       "domain": "media",
-      "description": "Save (upsert) a SMART BIN — a NAMED SAVED SEARCH over the project's asset tray (a standard saved-search convention). Membership is COMPUTED at list time (media.bin_list) from the query, never stored, so a bin can't go stale as assets are imported/removed or placed/unplaced. Criteria are AND-combined: media type, name text, unused/used, minimum resolution, missing/offline state, and source modified-time range. At least ONE criterion is required (a bin matching everything is just the tray — refused). Name-keyed: a re-save under the same name REPLACES the query. Replay-safe non-timeline metadata op (the grade.save pattern, off the undo cursor); media.bin_delete removes. The Assets tray renders bins as filter chips with live counts.",
+      "description": "Save (upsert) a SMART BIN — a NAMED SAVED SEARCH over the project's asset tray (a standard saved-search convention). Membership is COMPUTED at list time (media.bin_list) from the query, never stored, so a bin can't go stale as assets are imported/removed or placed/unplaced. Criteria are AND-combined: media type, name text, unused/used, minimum resolution, missing/offline state, and source modified-time range. For offline:false and modified-time filters, media.bin_list excludes changed or unverified sources and reports how many it skipped. At least ONE criterion is required (a bin matching everything is just the tray — refused). Name-keyed: a re-save under the same name REPLACES the query. Replay-safe non-timeline metadata op (the grade.save pattern, off the undo cursor); media.bin_delete removes. The Assets tray renders bins as filter chips with live counts.",
       "args": {
         "type": "object",
         "required": [
@@ -305,14 +311,14 @@
     {
       "name": "media.bin_list",
       "domain": "media",
-      "description": "Read-only: every smart bin with its LIVE membership — matching asset ids computed against the current tray, timeline usage, source-file availability, source resolution, and modified times at call time (never cached). Use to browse saved searches or to fetch 'unused media' / 'missing media' / '4K clips' style groupings for further edits.",
+      "description": "Read-only: every smart bin with its LIVE membership — matching asset ids computed against the current tray, timeline usage, source-file availability, source resolution, and modified times at call time (never cached). Use to browse saved searches or to fetch 'unused media' / 'missing media' / '4K clips' style groupings for further edits. Changed or unverified sources are excluded from offline:false and modified-time filters, with counts and a plain cause/action in each affected bin.",
       "args": {
         "type": "object",
         "required": [],
         "additionalProperties": false,
         "properties": {}
       },
-      "result": "{count, bins: [{name, kind?, text?, unused?, min_width?, min_height?, offline?, modified_after_ms?, modified_before_ms?, matches: [asset ids], match_count}]}",
+      "result": "{count, bins:[{name,kind?,text?,unused?,min_width?,min_height?,offline?,modified_after_ms?,modified_before_ms?,matches:[asset ids],match_count,changed_skipped,unverified_skipped,cause?,suggested_action?}]}",
       "behavior": {
         "mutation_class": "read",
         "side_effects": {
@@ -335,7 +341,7 @@
     {
       "name": "media.probe",
       "domain": "media",
-      "description": "Probe an asset (ffprobe) and store the normalized result on the asset. Still pictures also require one non-looped decode within ten seconds; a damaged picture is refused with unreadable_media, filename, cause and suggested_action. Synchronous (probing is fast). Local media uses self-contained video, audio and image formats supported by the installed FFmpeg. HLS, concat and other playlist inputs are rejected before they can open nested files; Cut-generated internal concatenation remains supported.",
+      "description": "Probe an asset (ffprobe) and store the normalized result on the asset. Still pictures also require one non-looped decode within ten seconds; a damaged picture is refused with unreadable_media, filename, cause and suggested_action. Synchronous (probing is fast). Local media uses self-contained video, audio and image formats supported by the installed FFmpeg. HLS, concat and other playlist inputs are rejected before they can open nested files; Cut-generated internal concatenation remains supported. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -372,7 +378,7 @@
     {
       "name": "media.waveform",
       "domain": "media",
-      "description": "Per-bucket audio peaks (abs-max amplitude, 0..1, left->right in time) for the timeline waveform. Synchronous + deterministic; the decode rate is bounded by the probed duration so memory stays small for any clip length. Errors when the asset has no audio stream.",
+      "description": "Per-bucket audio peaks (abs-max amplitude, 0..1, left->right in time) for the timeline waveform. Synchronous + deterministic; the decode rate is bounded by the probed duration so memory stays small for any clip length. Errors when the asset has no audio stream. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -414,7 +420,7 @@
     {
       "name": "media.filmstrip",
       "domain": "media",
-      "description": "Build a timeline THUMBNAIL TILE for a video asset from its proxy — a horizontal row of evenly-spaced frames. TWO modes: (1) WHOLE-ASSET (no range_ms) = the base strip over [0,duration], stored on the asset (field `filmstrip`), idempotent, built automatically in the import chain after the proxy step; the UI slices it per clip by the linear fraction t/duration. (2) WINDOWED / ZOOM (range_ms given) = sample just that SOURCE sub-range at `count` frames — the per-zoom density path: the UI requests exactly the frames visible for a clip at the current zoom (≈1 thumb per fixed pixel width), so as you zoom in the window shrinks and density rises, approaching per-frame at sub-second zoom; ephemeral (NOT stored on the asset), returns {thumbs, range_ms, count, h}. Cost is bounded because only the visible window is ever sampled. Windowed mode requires a video asset with a proxy. Whole-asset mode also supports a still-image thumbnail from the source without a proxy.",
+      "description": "Build a timeline THUMBNAIL TILE for a video asset from its proxy — a horizontal row of evenly-spaced frames. TWO modes: (1) WHOLE-ASSET (no range_ms) = the base strip over [0,duration], stored on the asset (field `filmstrip`), idempotent, built automatically in the import chain after the proxy step; the UI slices it per clip by the linear fraction t/duration. (2) WINDOWED / ZOOM (range_ms given) = sample just that SOURCE sub-range at `count` frames — the per-zoom density path: the UI requests exactly the frames visible for a clip at the current zoom (≈1 thumb per fixed pixel width), so as you zoom in the window shrinks and density rises, approaching per-frame at sub-second zoom; ephemeral (NOT stored on the asset), returns {thumbs, range_ms, count, h}. Cost is bounded because only the visible window is ever sampled. Windowed mode requires a video asset with a proxy. Whole-asset mode also supports a still-image thumbnail from the source without a proxy. If the source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -473,7 +479,7 @@
     {
       "name": "media.transcribe",
       "domain": "media",
-      "description": "Run word-level transcription on an asset (job, returns {job_id}). It can be run again at any time; a successful run replaces that asset's previous word transcript. Uses the active STT model from system.set_stt_model: Parakeet v3 by default, Canary-1B-v2 + MMS_FA for smaller-language accuracy, or Whisper large-v3 fallback. Writes receipts/<asset>.words.json and links it on the asset. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry.",
+      "description": "Run word-level transcription on an asset (job, returns {job_id}). It can be run again at any time; a successful run replaces that asset's previous word transcript. Uses the active STT model from system.set_stt_model: Parakeet v3 by default, Canary-1B-v2 + MMS_FA for smaller-language accuracy, or Whisper large-v3 fallback. Writes receipts/<asset>.words.json and links it on the asset. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -513,7 +519,7 @@
     {
       "name": "media.perception",
       "domain": "media",
-      "description": "Full instrument run on an asset (words, silences, scenes, beats, loudness) → receipts/<asset>.perception.json (job, returns {job_id}). Cached by asset hash. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry.",
+      "description": "Full instrument run on an asset (words, silences, scenes, beats, loudness) → receipts/<asset>.perception.json (job, returns {job_id}). Cached by asset hash. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [
@@ -549,7 +555,7 @@
     {
       "name": "media.diarize",
       "domain": "media",
-      "description": "SPEAKER DIARIZATION ('who spoke when') on an asset as a background job (returns {job_id}) — the heavier, separately-provisioned sibling of media.transcribe. Extracts the asset's audio to 16 kHz mono and POSTs it to the diarization service (NVIDIA Sortformer streaming v2, CC-BY-4.0, ≤4 speakers; arrival-order labels S1..Sn), then writes the normalized speaker turns into receipts/<asset>.perception.json as `speaker_turns` AND labels each transcript word with the speaker of the turn it overlaps MOST in time (`WordSpan.speaker`, refreshed into receipts/<asset>.words.json) — so transcript.get / transcript.timeline / captions are speaker-labeled and edit.multicam_switch / audio.dub can key by speaker identity. Also writes receipts/<asset>.diarize.json. If the asset has no transcript yet, the turns are still recorded (words get labeled on the next media.transcribe + media.diarize). Endpoint: CUT_DIARIZE_ENDPOINT (default http://127.0.0.1:9002; set it before launch when the service uses a custom address). The runtime absent / the service unreachable or still loading → an actionable SETUP error (like media.index), never faked turns. The job FAILS with code invalid_args (the message is the plain reason, the suggested_action the next step) when the asset's audio is longer than 2 hours per run (trim or split it) or has no readable audio; a service failure keeps code sidecar.",
+      "description": "SPEAKER DIARIZATION ('who spoke when') on an asset as a background job (returns {job_id}) — the heavier, separately-provisioned sibling of media.transcribe. Extracts the asset's audio to 16 kHz mono and POSTs it to the diarization service (NVIDIA Sortformer streaming v2, CC-BY-4.0, ≤4 speakers; arrival-order labels S1..Sn), then writes the normalized speaker turns into receipts/<asset>.perception.json as `speaker_turns` AND labels each transcript word with the speaker of the turn it overlaps MOST in time (`WordSpan.speaker`, refreshed into receipts/<asset>.words.json) — so transcript.get / transcript.timeline / captions are speaker-labeled and edit.multicam_switch / audio.dub can key by speaker identity. Also writes receipts/<asset>.diarize.json. If the asset has no transcript yet, the turns are still recorded (words get labeled on the next media.transcribe + media.diarize). Endpoint: CUT_DIARIZE_ENDPOINT (default http://127.0.0.1:9002; set it before launch when the service uses a custom address). The runtime absent / the service unreachable or still loading → an actionable SETUP error (like media.index), never faked turns. The job FAILS with code invalid_args (the message is the plain reason, the suggested_action the next step) when the asset's audio is longer than 2 hours per run (trim or split it) or has no readable audio; a service failure keeps code sidecar. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [

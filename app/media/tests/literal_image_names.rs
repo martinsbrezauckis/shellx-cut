@@ -487,6 +487,7 @@ fn still_project(asset_path: &Path, w: u32, h: u32, with_probe: bool) -> Project
     p.assets.insert(
         "img".into(),
         Asset {
+            full_file_digest: None,
             path: asset_path.display().to_string(),
             hash: "sha256:literalimg".into(),
             probe: probe_val,

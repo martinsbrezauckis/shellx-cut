@@ -83,7 +83,7 @@ pub(crate) async fn screen_record_studio_event(
     let Some(capture_dir) = capture_dir else {
         return Err(CutError::new(
             error_codes::NOT_FOUND,
-            format!("no such capture '{}' ({})", a.capture_id, dir.display()),
+            format!("no such capture '{}'", a.capture_id),
             "the capture_id does not name a capture dir under <project>/cache/screen_record/",
         )
         .with_suggested_action("pass a capture_id returned by screen_record.start"));
@@ -93,11 +93,13 @@ pub(crate) async fn screen_record_studio_event(
     // Marker hotkeys and the Studio background picker are separate async UI
     // paths. They meet at the recorder-owned server writer, which assigns the
     // durable order before append+sync rather than racing a whole-log rewrite.
-    let log = state
-        .studio_journal
-        .lock()
-        .await
-        .append(&events_path, a.event)?;
+    let mut journal = state.studio_journal.lock().await;
+    let log = crate::screen_record::append_studio_marker(
+        &a.capture_id,
+        a.event,
+        &mut journal,
+        &events_path,
+    )?;
     let last_event = log.events.last().cloned().unwrap_or_else(|| StudioEvent {
         logical_ts: None,
         t_ms: 0,
@@ -139,11 +141,11 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
     if !path.exists() {
         return Ok(StudioEventLog::default());
     }
-    let meta = path.metadata().map_err(|e| {
+    let meta = path.metadata().map_err(|_| {
         CutError::new(
             error_codes::IO,
-            format!("could not inspect Studio changes at {}", path.display()),
-            e.to_string(),
+            "Could not inspect Studio changes.",
+            "The Studio changes file could not be accessed.",
         )
         .with_suggested_action("Check access to the named file, then try the recording edit again.")
     })?;
@@ -155,22 +157,22 @@ pub(crate) fn read_studio_events(path: &Path) -> Result<StudioEventLog, CutError
                 meta.len(),
                 MAX_STUDIO_EVENTS_JSON_BYTES
             ),
-            format!("oversized Studio event metadata at {}", path.display()),
+            "The saved Studio changes exceed the allowed file size.",
         ).with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording."));
     }
-    let bytes = std::fs::read(path).map_err(|e| {
+    let bytes = std::fs::read(path).map_err(|_| {
         CutError::new(
             error_codes::IO,
-            format!("could not read {}: {e}", path.display()),
-            e.to_string(),
+            "Could not read the Studio changes file.",
+            "The Studio changes file could not be read.",
         )
         .with_suggested_action("Check access to the named file, then try the recording edit again.")
     })?;
-    let log: StudioEventLog = serde_json::from_slice(&bytes).map_err(|e| {
+    let log: StudioEventLog = serde_json::from_slice(&bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            format!("studio-events.json is not valid JSON: {e}"),
-            format!("malformed Studio event metadata at {}", path.display()),
+            "studio-events.json is not valid JSON",
+            "The saved Studio changes are malformed.",
         )
         .with_suggested_action("Keep the recording folder and restore its Studio changes from a matching backup, or make a new recording.")
     })?;
@@ -344,8 +346,8 @@ fn studio_shape_to_record_shape(
         }),
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("unsupported camera shape '{shape}'"),
-            format!("the supplied shape value is '{shape}'"),
+            "unsupported camera shape",
+            "The camera shape is unsupported.",
         )
         .with_suggested_action("Pass shape as circle or rounded_rect.")),
     }
@@ -363,8 +365,8 @@ fn studio_background_to_record_background(
         "blur_screen" => Ok(record_core::Background::BlurScreen { sigma: 8.0 }),
         _ => Err(CutError::new(
             error_codes::INVALID_ARGS,
-            format!("unsupported Studio background '{background}'"),
-            format!("the supplied background value is '{background}'"),
+            "unsupported Studio background",
+            "The background value is unsupported.",
         )
         .with_suggested_action("Pass background as gradient, solid, blur_screen, or none.")),
     }

@@ -21,9 +21,16 @@ async fn other_export_refuses_before_job(verb: &str, args: Value) {
     {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().unwrap();
-        store.project.assets.insert("a1".into(), serde_json::from_value(json!({
-            "path": Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/valid-still.png"), "hash": "h"
-        })).unwrap());
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/valid-still.png");
+        let hash = cut_core::hash_file(&source).unwrap();
+        store.project.assets.insert(
+            "a1".into(),
+            serde_json::from_value(json!({
+                "path": source, "hash": hash
+            }))
+            .unwrap(),
+        );
         store.project.tracks[0].clips.push(
             serde_json::from_value(json!({
                 "id": "c1", "asset": "a1", "src_in_ms": 0, "src_out_ms": 1000

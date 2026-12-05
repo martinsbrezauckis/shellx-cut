@@ -12,6 +12,8 @@ use judge_files::RenderReport;
 pub(super) mod receipt_file;
 mod rerun;
 mod scope_outputs;
+#[cfg(test)]
+mod scopes_admission_tests;
 pub(super) use rerun::{retry_verify_rerun, verify_rerun};
 
 /// Resolve `receipts/<render_id>.json` — the explicit id, or the LATEST
@@ -171,8 +173,13 @@ pub(super) async fn verify_pregate(state: &AppState, args: Value) -> Result<Verb
         }
     }
 
-    let report =
-        cut_perception::pregate(&edl, fps, &reports, cut_perception::PregateOpts::default());
+    let report = cut_perception::pregate_with_project(
+        &project,
+        &edl,
+        fps,
+        &reports,
+        cut_perception::PregateOpts::default(),
+    );
     // The list of every check and its state: information beside the verdict,
     // never a reason to refuse an export.
     let list_report = report.clone();
@@ -560,14 +567,27 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
         ],
     };
     let generation = state.frame_generation();
-    let (asset_path, asset_hash) = match &a.asset {
+    let (asset_path, asset_hash, project, edl, dir, at_op) = match &a.asset {
         Some(id) => {
             let (p, h) = asset_info(state, id).await?;
-            (Some(p), Some(h))
+            let (project, edl, dir, at_op) = snapshot(state).await?;
+            if state.frame_generation() != generation {
+                return Err(CutError::new(
+                    cut_core::error_codes::RENDER_CANCELLED,
+                    "The picture is no longer needed",
+                    "The project changed while the picture was being prepared",
+                )
+                .with_suggested_action("Request the picture again in the open project."));
+            }
+            (Some(p), Some(h), project, edl, dir, at_op)
         }
-        None => (None, None),
+        None => {
+            let (project, edl, dir, at_op) =
+                snapshot_for_media_io(state, "verify.scopes.nests").await?;
+            super::rendering::admit_snapshot_sources(state, &project, &edl, &dir).await?;
+            (None, None, project, edl, dir, at_op)
+        }
     };
-    let (project, edl, dir, at_op) = snapshot(state).await?;
     let scope_outputs = scope_outputs::image_paths(&dir, at_ms, want_images, &kinds)?;
     // The frame the scopes describe is written here (kept as evidence); scope images
     // land beside it. `fence_output_path` creates the literal project-relative

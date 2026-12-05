@@ -8,7 +8,6 @@ pub(crate) fn refused_fallback_reply(
     error: CutError,
     outcome: RollbackOutcome,
 ) -> cut_core::VerbResult {
-    tracing::warn!(error = %error, outcome = ?outcome, "no-project recording start refused");
     cut_core::VerbResult {
         ok: false,
         result: Some(outcome.as_reply_payload()),
@@ -26,7 +25,7 @@ pub(crate) fn running_take_failure_reply(
     capture_id: &str,
     duration_ms: Option<u64>,
 ) -> cut_core::VerbResult {
-    tracing::warn!(error = %error, capture_id = %capture_id, "recording started but its project could not be activated");
+    tracing::warn!(failure_kind = "project_activation", capture_id = %capture_id);
     let mut payload = RollbackOutcome::Incomplete.as_reply_payload();
     payload["capture_id"] = json!(capture_id);
     payload["status"] = json!("recording");
@@ -43,48 +42,55 @@ pub(crate) fn running_take_failure_reply(
     }
 }
 
-fn token_is_path_like(token: &str) -> bool {
-    let t = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '`' | ',' | ';'));
-    let bytes = t.as_bytes();
-    t.contains('\\')
-        || t.starts_with('/')
-        || t.starts_with('~')
-        || t.starts_with("./")
-        || t.starts_with("../")
-        || t.contains("=/")
-        || t.contains(":/")
-        || (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
-}
-
-fn text_is_path_free(text: &str) -> bool {
-    !text.split_whitespace().any(token_is_path_like)
-}
-
-/// Keep the error code; drop any text that names an absolute path (the full
-/// error goes to the server log only) and keep a safe next step.
+/// Keep the stable code and use a fixed public refusal. Native and I/O text
+/// remains private regardless of whether it happens to contain a path.
 pub(crate) fn path_free_error(error: &CutError) -> CutError {
-    let message = if text_is_path_free(&error.message) {
-        error.message.clone()
+    let (message, cause, action) = if error.code == cut_core::error_codes::IO
+        && error.message == crate::projects_index::LOCK_BUSY_MESSAGE
+    {
+        (
+            crate::projects_index::LOCK_BUSY_MESSAGE,
+            crate::projects_index::LOCK_BUSY_MESSAGE,
+            "Wait for the other ShellX Cut to finish saving your project list, then try again.",
+        )
+    } else if error
+        .requirement
+        .as_ref()
+        .is_some_and(|requirement| requirement.id == "microphone_permission")
+    {
+        match error.cause.as_str() {
+            "macos_denied" => (
+                "microphone permission is needed to record voiceover",
+                "macos_denied",
+                "Turn on ShellX Cut in System Settings > Privacy & Security > Microphone, then press Record voiceover again",
+            ),
+            "macos_restricted" => (
+                "microphone permission is needed to record voiceover",
+                "macos_restricted",
+                "Turn on ShellX Cut in System Settings > Privacy & Security > Microphone, then press Record voiceover again",
+            ),
+            _ => (
+                "Recording did not start.",
+                "The project could not be prepared for recording.",
+                "Check the recording settings and try again.",
+            ),
+        }
     } else {
-        "Recording did not start".to_string()
-    };
-    let cause = if text_is_path_free(&error.cause) {
-        error.cause.clone()
-    } else {
-        "the details are in the Cut log".to_string()
-    };
-    let suggested_action = match error.suggested_action.as_deref() {
-        Some(text) if text_is_path_free(text) => Some(text.to_string()),
-        _ => Some("Check the recording settings and try again.".to_string()),
+        (
+            "Recording did not start.",
+            "The project could not be prepared for recording.",
+            "Check the recording settings and try again.",
+        )
     };
     CutError {
         code: error.code.clone(),
-        message,
+        message: message.into(),
         clip_id: error.clip_id.clone(),
         at_ms: error.at_ms,
-        cause,
-        suggested_action,
+        cause: cause.into(),
+        suggested_action: Some(action.into()),
         requirement: error.requirement.clone(),
+        io_diagnostic: None,
     }
 }
 

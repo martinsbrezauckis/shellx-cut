@@ -1,10 +1,10 @@
 # ShellX Cut local-machine trust threat model
 
-<!-- shellx-cut-release-truth: published; version=0.6.202; published=0.6.202 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
 
 ## Executive summary
 
-This v0.6.202 published contract covers the current source and the local
+This v0.6.203 source contract covers the current source and the local
 Debug API, WebSocket endpoint, and `cutd mcp` proxy. ShellX Cut supports **one personal workstation /
 one trusted interactive environment**. Its unauthenticated loopback listener is
 a whole-machine trust boundary, not same-user or per-process isolation. Under
@@ -101,24 +101,11 @@ uses with their own projects; it will be revisited if Cut gains project
 sharing, templates from others, or agents exchanging projects. Open projects
 only from people you trust.
 
-Since 0.6.200 the features that copy a project's media out of where it lies (a
-portable copy, a copy of a project asset into the Library, and a project asset
-handed to picture generation as a reference) take a file only when it lies
-inside the project's own folder or still matches the record made when it was
-added. For a file outside the project's folder whose record holds a SHA-256
-hash of the whole file, Cut compares the whole file with that record. Ordinary
-imports and relinks of files larger than 256 MiB record a hash of only the
-file's size, beginning and end; imports backed by verified full-file evidence
-can instead record a hash of the whole file. A file outside the project folder
-with a size-and-ends record must also have been added or relinked on this
-computer. Otherwise they refuse and ask for a relink. This check is not
-complete: a file inside the project's folder is copied without it, and a
-record of size, beginning and end does not notice a change in the middle of
-the file. When someone adds a file to the Library by path, Cut looks for assets
-in the open project whose recorded source is the same file, whether named by
-that path or another name; if it finds any, it applies this rule to every
-matching record. A path with no such match is treated as a file named directly
-by the person or agent and is not compared with a project record.
+Project packaging, project-derived Library adds, and project references sent to generation require a saved whole-file SHA-256 that matches the current source. An asset's location grants no permission to copy it. Large media can retain a sampled cache key for ordinary editing. Cut records a separate complete digest after a live import or relink. Projects without that receipt can relink the file to obtain one. Cut checks that referenced recording files match their take's saved member receipts before copying editable recording information.
+
+A received `.cutpackage` is restored into a separate project. Cut checks the bounded header, file size, safe relative names and each media checksum before publishing the new project without replacing an existing item. The header's checksums detect damage and do not authenticate the sender. Cut constructs a fresh journal and copies only listed media with the project snapshot. Importing the package does not change the received file.
+
+When someone adds a file to the Library by path, Cut applies the copy rule to every project asset that names that same file. It still accepts a file directly chosen by a person or agent when no record matches.
 If the recorded source path no longer exists, a surviving hard link cannot be matched through that record. If no other record matches, a direct Library path is treated as unmatched. On Windows, a file-index collision can instead make distinct files appear to match and cause an add to be refused. Playback and renders are not restricted in this way.
 
 What Cut does enforce for any project, trusted or not: renders, exports and

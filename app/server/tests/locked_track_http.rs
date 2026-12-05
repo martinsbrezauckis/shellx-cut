@@ -34,6 +34,7 @@ fn locked_clip_refusal_is_actionable_over_http() {
         .record_import(
             None,
             Asset {
+                full_file_digest: None,
                 path: "/testdata/clip.mp4".into(),
                 hash: "sha256:test".into(),
                 probe: Some(json!({"duration_ms":10000})),

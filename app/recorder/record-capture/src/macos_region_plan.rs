@@ -127,17 +127,15 @@ impl MacosRegionPlan {
     }
 }
 
-/// Preserve the configured output fact only when probing is unavailable. Once
-/// a completed file reports dimensions, its native frame must equal the exact
-/// selected crop; callers refuse `None` rather than remapping input against an
-/// unexpected output frame.
+/// A completed file proves its region size only after it has been measured.
+/// Missing or mismatched dimensions cannot certify the selected native crop.
 pub(crate) fn completed_region_output_size(
     expected: (u32, u32),
     observed: Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
     match observed {
         Some(actual) => (actual == expected).then_some(actual),
-        None => Some(expected),
+        None => None,
     }
 }
 
@@ -228,8 +226,8 @@ mod tests {
         );
         assert_eq!(
             completed_region_output_size((1_280, 720), None),
-            Some((1_280, 720)),
-            "an unavailable optional probe preserves the configured ScreenCaptureKit fact"
+            None,
+            "an unmeasured file cannot prove the selected region was saved exactly"
         );
         assert_eq!(
             completed_region_output_size((1_280, 720), Some((1_278, 720))),

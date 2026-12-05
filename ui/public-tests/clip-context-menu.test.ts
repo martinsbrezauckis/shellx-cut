@@ -150,11 +150,15 @@ function renderMenu(
   return renderToStaticMarkup(createElement(OfflineMediaContext.Provider, {
     value: {
       offlineAssetIds,
+      changedAssetIds: new Set<string>(),
+      changedCauseByAsset: {},
       modifiedMs: new Map(),
       checking: false,
+      healthKnown: true,
       relinkingAssetId: null,
       refresh: async () => undefined,
       relinkAsset: async () => false,
+      acceptChangedAsset: noop,
     },
   }, menu))
 }

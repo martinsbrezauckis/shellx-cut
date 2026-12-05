@@ -31,9 +31,13 @@ test('all human delivery verbs share persistent refusal feedback, but dry-run pl
     assert.equal(notices.at(-1),'Export failed: the export folder is read-only. Choose a writable export folder, then try again.')
     assert.equal(reveals,routes.length)
     const noticeCount=notices.length
+    let requestStarted!: () => void
+    const started = new Promise<void>(resolve => { requestStarted = resolve })
     let release!: (response: Response) => void
-    globalThis.fetch = () => new Promise(resolve => { release=resolve })
-    const oldRequest=callVerb('render.final',{})
+    const delayedResponse = new Promise<Response>(resolve => { release = resolve })
+    globalThis.fetch = () => { requestStarted(); return delayedResponse }
+    const oldRequest = callVerb('render.final', {})
+    await started
     setDeliveryFeedbackSession(1)
     release(new Response(JSON.stringify({ok:false,error:{code:'invalid_args',message:'Update video first'}})))
     await oldRequest

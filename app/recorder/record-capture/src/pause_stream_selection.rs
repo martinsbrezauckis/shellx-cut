@@ -43,6 +43,34 @@ impl SelectedCaptureStreams {
         &self.streams
     }
 
+    pub(crate) fn remove(&mut self, stream: RecordingStream) -> bool {
+        if let Ok(index) = self.streams.binary_search(&stream) {
+            self.streams.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Add an audio owner after a paused cut has prepared its real native
+    /// worker. The coordinator guards phase and pending boundaries; this
+    /// primitive only preserves the canonical stream order.
+    pub(crate) fn insert_audio(&mut self, stream: RecordingStream) -> bool {
+        if !matches!(
+            stream,
+            RecordingStream::MicrophoneAudio | RecordingStream::SystemAudio
+        ) {
+            return false;
+        }
+        match self.streams.binary_search(&stream) {
+            Ok(_) => false,
+            Err(index) => {
+                self.streams.insert(index, stream);
+                true
+            }
+        }
+    }
+
     pub(crate) fn contains(&self, stream: RecordingStream) -> bool {
         self.streams.contains(&stream)
     }

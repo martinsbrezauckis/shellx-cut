@@ -4,6 +4,7 @@ use super::*;
 
 fn muxed_asset() -> cut_core::Asset {
     cut_core::Asset {
+        full_file_digest: None,
         path: "/fixture/linked.mp4".into(),
         hash: "sha256:linked".into(),
         probe: Some(json!({"duration_ms": 6_000, "kind": "video", "has_audio": true})),

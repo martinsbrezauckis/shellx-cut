@@ -130,6 +130,7 @@ export interface LaidItem {
   editorialStartMs: number
   /** Display label: asset id for AV, text for captions. */
   label: string
+  syncOffsets?: { partner: string; ms: number }[]
   /** AV clips only — source range (for trim math). */
   srcInMs?: number
   srcOutMs?: number

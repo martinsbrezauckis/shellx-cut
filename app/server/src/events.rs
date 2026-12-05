@@ -59,8 +59,9 @@ pub enum Event {
         name: Option<String>,
     },
     /// The export destination changed (a person chose or cleared a folder in the
-    /// app, or an agent called `project.set_output_dir`). `status` is the same
-    /// object `project.get_output_dir` returns.
+    /// app, or an agent called `project.set_output_dir`). `status` carries the
+    /// preference and usability fields; `project.get_output_dir` also resolves
+    /// the open project's folder for display.
     OutputFolderChanged { status: serde_json::Value },
     /// The environment doctor report changed: a capability flipped —
     /// e.g. ffmpeg went missing→present after system.fetch_tool, or a refresh

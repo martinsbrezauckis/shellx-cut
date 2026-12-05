@@ -5,7 +5,7 @@ import { Notice } from '../../ds/feedback'
 import { RecordingInputHookWarning } from './RecordingInputHookWarning'
 import { UNOBSERVED_INPUT_HOOK, type RecordingInputHook } from './recordingInputHook'
 import { cursorCorrelationLabel, type CursorCorrelation, type StudioRawStreams } from './studioTypes'
-import { recordingNotice } from './recordingUiModel'
+import { RECORDING_EXPORT_FAILURE_NOTICE, recordingNotice } from './recordingUiModel'
 import type { RecordingQualityResolution } from './recordingQuality'
 import './recordingResultPanel.css'
 
@@ -14,6 +14,7 @@ interface RecordingResultPanelProps {
   raw: boolean
   message: string
   duration: string | null
+  shorterScreenDuration?: string | null
   rawSaved: boolean
   polishedClipSaved: boolean
   hasMic: boolean
@@ -27,6 +28,7 @@ interface RecordingResultPanelProps {
   exportFormat: 'mp4' | 'gif'
   exportRunning: boolean
   exportCancelable: boolean
+  exportBlocked?: 'project' | 'delivery' | null
   rawCopyRunning: boolean
   rawCopyCancelable: boolean
   exportNote: string
@@ -46,14 +48,18 @@ interface RecordingResultPanelProps {
 
 /** Post-Stop facts and actions. Paths stay in the native owner, not ordinary DOM. */
 export function RecordingResultPanel({
-  outcome, raw, message, duration, rawSaved, polishedClipSaved, hasMic, hasSystem,
+  outcome, raw, message, duration, shorterScreenDuration, rawSaved, polishedClipSaved, hasMic, hasSystem,
   streams, inputHook = UNOBSERVED_INPUT_HOOK, cursorCorrelation, cadence, quality, hotkeyScope, exportFormat, exportRunning,
-  rawCopyRunning, rawCopyCancelable, exportCancelable, exportNote, rawCopyNote, recoveryAction, onFormat, onExport,
+  rawCopyRunning, rawCopyCancelable, exportCancelable, exportBlocked, exportNote, rawCopyNote, recoveryAction, onFormat, onExport,
   onCancelExport, onSaveRawCopy, onCancelRawCopy, onAddRawToTimeline,
   onOpenEdit, onNewRecording, onOpenOutputSettings, onRecovery,
 }: RecordingResultPanelProps) {
   const chooser = useAvailability('shell.desktop')
   const formatAnswer = useControl('record-export-format', { 'record.export-running': exportRunning })
+  const exportAnswer = useControl('record-export', {
+    'record.export-other-project': exportBlocked === 'project',
+    'record.export-running': exportBlocked === 'delivery',
+  })
   const newTakeAnswer = useControl('record-new-take', { 'record.exit-finalizing': outcome === 'processing' })
   const saved = outcome === 'saved'
   const title = saved
@@ -74,7 +80,10 @@ export function RecordingResultPanel({
       </div>
       <RecordingInputHookWarning input={inputHook} saved={rawSaved} />
       <div className="rec-result__facts" aria-label="Recording result">
-        <span data-cut-rec-result-duration><strong>Recorded video</strong> · {duration === null ? 'length unavailable' : `about ${duration}`}</span>
+        <span data-cut-rec-result-duration>
+          <strong>Recorded video</strong> · {duration === null ? 'length unavailable' : `about ${duration}`}
+          {shorterScreenDuration && ` · Screen part about ${shorterScreenDuration}`}
+        </span>
         <span><strong>Raw MP4</strong> · {rawSaved ? 'saved in the default export folder' : 'not confirmed saved'}</span>
         <span><strong>Current project</strong> · {polishedClipSaved ? 'polished editable clip added' : raw ? 'unchanged until Add to timeline' : 'clip not confirmed'}</span>
         {quality && <span data-cut-rec-result-dimensions><strong>Video</strong> · {quality.width} × {quality.height}</span>}
@@ -112,7 +121,7 @@ export function RecordingResultPanel({
                     props: { 'data-cut-action': 'record-export-format', 'data-cut-rec-export-fmt': format },
                   }))}
                 />
-                <Button data-cut-action="record-export" busy={exportRunning} onClick={onExport}>Export as recorded</Button>
+                <Button data-cut-action="record-export" availability={exportAnswer} busy={exportRunning} onClick={onExport}>Export as recorded</Button>
                 {exportCancelable && <Button data-cut-action="record-export-cancel" onClick={onCancelExport}>Cancel export</Button>}
               </>
             )}
@@ -128,7 +137,11 @@ export function RecordingResultPanel({
           </div>
           {rawCopyNote && <Notice tone="info" className="rec__export-note" data-cut-rec-copy-note>{recordingNotice(rawCopyNote, 'The recording copy could not be saved. Choose a destination and try again.')}</Notice>}
           {!raw && <Notice tone="neutral" live="off" className="rec__export-note">Edits you make later in Edit are not in this file. Export from Edit to include them.</Notice>}
-          {exportNote && <Notice tone="info" className="rec__export-note" data-cut-rec-export-note>{recordingNotice(exportNote, 'The export could not be completed. Check your export settings and try again.')}</Notice>}
+          {exportNote && (
+            <Notice tone="info" className="rec__export-note" data-cut-rec-export-note>
+              {recordingNotice(exportNote, exportRunning ? 'Exporting recording…' : RECORDING_EXPORT_FAILURE_NOTICE)}
+            </Notice>
+          )}
         </div>
       )}
 

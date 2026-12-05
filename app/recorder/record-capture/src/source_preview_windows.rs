@@ -96,6 +96,11 @@ pub(crate) fn start(
     let mailbox = SourcePreviewMailbox::default();
     let control = match request.source {
         SourcePreviewSource::Monitor { monitor_id } => {
+            if region.is_some_and(|crop| {
+                !crate::region_display_source::region_guard_is_current(&monitor_id, crop)
+            }) {
+                return Err(stale_region_preview());
+            }
             let monitor = crate::windows_monitor_target::resolve_monitor(&monitor_id)
                 .map_err(|detail| capture_error("resolve selected display", detail))?;
             Handler::start_free_threaded(Settings::new(
@@ -147,6 +152,15 @@ pub(crate) fn start(
 
 fn capture_error(context: &str, detail: impl std::fmt::Display) -> RecordError {
     RecordError::new(error_codes::CAPTURE, context, detail.to_string())
+}
+
+fn stale_region_preview() -> RecordError {
+    RecordError::new(
+        error_codes::CAPTURE,
+        "The selected display changed. Choose the area again.",
+        "the native display geometry no longer matches the region preview guard",
+    )
+    .with_action("Choose the area again in Record.")
 }
 
 fn unavailable(detail: &str) -> RecordError {

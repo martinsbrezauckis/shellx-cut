@@ -2,6 +2,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { CutError } from '../../lib/client'
 import type { DoctorReport } from '../../lib/doctor'
+import { editorMedia } from '../../lib/editorMedia'
+import { useEditorMediaUrl } from '../../lib/useEditorMediaUrl'
 
 export interface PreviewFrameFailure { url: string; status: number | null; error: CutError }
 export const FRAME_RECOVERY_MS = 3000
@@ -74,6 +76,14 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
   const activeRef = useRef(active)
   activeRef.current = active
   const url = attempt ? `${src}${src.includes('?') ? '&' : '?'}retry=${attempt}` : src
+  const mediaUrl = useEditorMediaUrl(url, message => publish({ url, status: null, error: {
+    code: 'frame_connection_failed', message: 'The preview could not reach Cut.',
+    cause: message, suggested_action: 'Check that the engine is running, then try again.',
+  } }))
+  // Keep the existing bitmap while the next scoped URL is being acquired.
+  // Removing src would clear it before the browser can retain it during load.
+  const lastMediaUrl = useRef<string | undefined>(undefined)
+  if (mediaUrl) lastMediaUrl.current = mediaUrl
   const wanted = useRef({ request, url })
   wanted.current = { request, url }
   const clearTimer = () => { if (request.timer !== null) clearTimeout(request.timer); request.timer = null }
@@ -111,7 +121,8 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
     request.controller = abort
     try {
       callbacks.current.onRequest?.()
-      const response = await fetch(address, { signal: abort.signal, cache: 'no-store' })
+      const ticket = await editorMedia.mint(address)
+      const response = await fetch(ticket.url, { signal: abort.signal, cache: 'no-store', redirect: 'error' })
       if (!current(address)) return
       if (response.ok) {
         void response.body?.cancel().catch(() => {})
@@ -145,12 +156,12 @@ export function PreviewPoster({ src, alt, className, style, composed, active = t
       }
     } finally { request.diagnosing = false }
   }
-  return <img src={url} alt={alt} className={className} style={{ ...style, visibility: hidden ? 'hidden' : undefined }}
+  return <img src={mediaUrl ?? lastMediaUrl.current} alt={alt} className={className} style={{ ...style, visibility: hidden ? 'hidden' : undefined }}
     data-cut-poster data-cut-composed-frame={composed || undefined}
     onLoad={() => {
-      if (!current(url)) return
+      if (!mediaUrl || !current(url)) return
       clearTimer(); request.failures = 0; request.busyAttempts = 0; request.undecodable = 0; request.shownFailure = ''
       updateImage(false); callbacks.current.onLoad()
     }}
-    onError={() => { if (current(url)) { updateImage(true); void diagnose(url) } }} />
+    onError={() => { if (mediaUrl && current(url)) { updateImage(true); void diagnose(url) } }} />
 }

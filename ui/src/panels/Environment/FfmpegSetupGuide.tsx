@@ -42,7 +42,7 @@ export function FfmpegLicenceNote({ offer }: { offer: FfmpegDownloadOffer | null
         </p>
       )}
       <p className="env-ffsetup-consent" data-cut-ffmpeg-licence-text>
-        FFmpeg has a separate licence:{' '}
+        FFmpeg has a separate license:{' '}
         <a
           href={licenceUrl}
           target="_blank"

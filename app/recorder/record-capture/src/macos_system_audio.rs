@@ -160,18 +160,16 @@ pub(crate) fn publish_stopped_tap(
             return;
         }
     };
-    let (channels, sample_rate) =
-        crate::macos_system_audio_spool::wav_format(result.channels, result.rate);
-    match publish_padded_system_wav(
+    match crate::macos_system_audio_spool::SystemAudioSpool::publish_tap(
         out_dir,
         samples.as_slice(),
-        channels,
-        sample_rate,
+        result.channels,
+        result.rate,
         result.first_packet_offset_ms,
+        result.gaps.as_ref(),
     ) {
         Ok(()) => spool.discard(),
-        Err(error) => {
-            eprintln!("warning: {error}");
+        Err(_) => {
             spool.keep();
         }
     }

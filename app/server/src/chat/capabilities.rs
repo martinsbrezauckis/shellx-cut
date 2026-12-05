@@ -7,9 +7,9 @@
 use crate::registry::VerbSpec;
 use cut_core::AgentChatCapability;
 
-/// Broker-owned marker forwarded only to the `cutd mcp` child for an Agent Chat
-/// turn. A normal user-configured MCP server never receives this marker and
-/// therefore retains the full, machine-local MCP surface.
+/// Discovery marker forwarded to Cut's MCP child for an Agent Chat turn. It is
+/// not authority: the server authenticates the separate restricted turn grant
+/// before dispatch, and a forged marker cannot create that grant.
 pub const RESTRICTED_MCP_MARKER: &str = "SHELLX_CUT_AGENT_CONTAINED";
 pub const RESTRICTED_MCP_MARKER_VALUE: &str = "1";
 
@@ -24,18 +24,25 @@ pub fn allows(spec: &VerbSpec) -> bool {
     )
 }
 
-/// Requiring the attributed proxy actor too avoids limiting a normal
-/// user-configured MCP. The marker is provider-independent: every Agent Chat
-/// broker route must pass this same pair to its `cutd mcp` child.
-pub fn restricted_mcp_environment(marker: Option<&str>, actor: Option<&str>) -> bool {
-    marker == Some(RESTRICTED_MCP_MARKER_VALUE)
-        && actor.is_some_and(|actor| actor.starts_with("agent:") && actor.ends_with(":agent.chat"))
+/// Any part of a Chat launch context makes the MCP child take the private
+/// route. Missing or malformed companions then fail when grant delivery is
+/// attempted; they can never select a later external credential route.
+/// These hints are forgeable and grant no authority by themselves.
+pub fn restricted_mcp_environment(
+    marker_present: bool,
+    actor: Option<&str>,
+    locator_present: bool,
+) -> bool {
+    marker_present
+        || locator_present
+        || actor.is_some_and(|actor| actor.starts_with("agent:") && actor.ends_with(":agent.chat"))
 }
 
 pub fn active_broker_environment() -> bool {
-    let marker = std::env::var(RESTRICTED_MCP_MARKER).ok();
+    let marker_present = std::env::var_os(RESTRICTED_MCP_MARKER).is_some();
     let actor = std::env::var("CUTD_PROXY_ACTOR").ok();
-    restricted_mcp_environment(marker.as_deref(), actor.as_deref())
+    let locator_present = std::env::var_os(crate::chat::grant_channel::LOCATOR_ENV).is_some();
+    restricted_mcp_environment(marker_present, actor.as_deref(), locator_present)
 }
 
 pub fn denied_message(verb: &str) -> String {

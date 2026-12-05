@@ -37,6 +37,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, ProjectSnapshot) {
     project.assets.insert(
         "a1".into(),
         Asset {
+            full_file_digest: None,
             path: source.display().to_string(),
             hash: "sha256:fixture-a1".into(),
             probe: Some(json!({

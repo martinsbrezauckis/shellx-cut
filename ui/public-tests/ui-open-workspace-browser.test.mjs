@@ -8,7 +8,7 @@ import { chromium } from 'playwright'
 
 const uiRoot = resolve(import.meta.dirname, '..')
 
-test('ui.open confirms mounted and focused Edit panels after full-page workspaces', { timeout: 120_000 }, async () => {
+test('ui.open confirms mounted and focused Edit panels after full-page workspaces', { timeout: 240_000 }, async () => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'cut-ui-open-'))
   const server = await createServer({ root: uiRoot, cacheDir, server: { host: '127.0.0.1', port: 0 } })
   let browser

@@ -81,6 +81,7 @@ print(json.dumps({
             .apply_atomic_media_insert_plan_with_links(
                 &"b".repeat(64),
                 vec![cut_core::Asset {
+            full_file_digest: None,
                     path: "/fixture/original-motion.mp4".into(),
                     hash: "sha256:original-motion".into(),
                     probe: Some(json!({"kind":"video","duration_ms":1000})),

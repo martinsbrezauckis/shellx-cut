@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ShellX Cut",
-  "version": "0.6.202",
+  "version": "0.6.203",
   "identifier": "lv.shellx.cut",
   "build": {
     "frontendDist": "../fallback"
@@ -109,7 +109,6 @@
           "libxtst6",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
-          "gstreamer1.0-tools",
           "gstreamer1.0-pipewire"
         ],
         "recommends": [
@@ -133,7 +132,6 @@
           "libX11.so.6()(64bit)",
           "libXi.so.6()(64bit)",
           "libXtst.so.6()(64bit)",
-          "/usr/bin/gst-launch-1.0",
           "pipewire-gstreamer"
         ],
         "recommends": [

@@ -247,9 +247,20 @@ pub(super) async fn comment_export(state: &AppState, args: Value) -> Result<Verb
         "review render",
         "render into this project's exports folder, then export its review package",
     )?;
+    // A received receipt is a claim. Only a digest of every byte can authorize
+    // copying its named render, including renders larger than 256 MiB.
+    if !cut_core::store::is_exact_sha256(&receipt.output_hash) {
+        return Err(CutError::new(
+            error_codes::CONFLICT,
+            "The saved render has no complete file check",
+            "The saved render has no complete file check in its receipt.",
+        )
+        .with_suggested_action("Render this cut again, then export its review copy."));
+    }
     let source_for_fingerprint = source.clone();
     let actual_fingerprint = run_blocking("comment.export.verify_render", move || {
-        cut_core::hash_file(&source_for_fingerprint)
+        crate::project_copy_source::full_file_digest(&source_for_fingerprint)
+            .map(|digest| format!("sha256:{digest}"))
     })
     .await?;
     if actual_fingerprint != receipt.output_hash {
@@ -366,7 +377,10 @@ pub(super) async fn comment_export(state: &AppState, args: Value) -> Result<Verb
     let html_for_write = html_path.clone();
     run_blocking("comment.export.package", move || {
         copy_file_atomic(&source_for_copy, &media_for_write)?;
-        let copied_fingerprint = cut_core::hash_file(&media_for_write)?;
+        let copied_fingerprint = format!(
+            "sha256:{}",
+            crate::project_copy_source::full_file_digest(&media_for_write)?
+        );
         if copied_fingerprint != expected_copy_fingerprint {
             let _ = std::fs::remove_file(&media_for_write);
             return Err(CutError::new(
@@ -414,6 +428,10 @@ pub(super) async fn comment_import(
         rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
+    {
+        let guard = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
+    }
     let path = PathBuf::from(&a.path);
     if path
         .extension()
@@ -500,6 +518,7 @@ pub(super) async fn comment_import(
     }
 
     let mut guard = state.project.write().await;
+    crate::request_control::origin::ensure_current_origin(guard.as_ref())?;
     let store = guard.as_mut().ok_or_else(no_project)?;
     let receipt = rendering::read_receipt(&store.receipts_dir(), Some(&feedback.render_id))?;
     if receipt.at_op != feedback.source_op_id || receipt.output_hash != feedback.render_hash {

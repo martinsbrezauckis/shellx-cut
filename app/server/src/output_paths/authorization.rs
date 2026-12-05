@@ -26,7 +26,8 @@ impl OutputAuthorization {
         }
         let default_dir = super::unscoped_session_output_dir()
             .map(|dir| dir.canonicalize())
-            .transpose()?;
+            .transpose()
+            .map_err(|error| super::output_root_refusal(error.into()))?;
         let fence = super::make_fence_with_default(project_dir, default_dir.as_deref())?;
         Ok(Self { fence, default_dir })
     }
@@ -36,7 +37,10 @@ impl OutputAuthorization {
     }
 
     fn fence_for(&self, project_dir: &Path) -> Result<PathFence, CutError> {
-        if project_dir.canonicalize()? != self.fence.project_dir() {
+        let project_dir = project_dir
+            .canonicalize()
+            .map_err(|error| super::project_folder_refusal(error.into()))?;
+        if project_dir != self.fence.project_dir() {
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "Cut may write only to folders you chose",

@@ -26,19 +26,11 @@
 .si__row {
   flex: none;
   min-width: 0;
-  display: grid;
-  grid-template-columns: var(--control-sm) minmax(0, 1fr) auto;
-  gap: var(--space-2);
-  align-items: start;
-  padding: var(--space-2);
   border: 1px solid var(--hairline-2);
   border-radius: var(--radius-md);
   background: var(--surface-2);
 }
-.si__row-icon { width: var(--control-sm); height: var(--control-sm); display: flex; align-items: center; justify-content: center; color: var(--ink-3); }
-.si__row-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-0_5); }
-.si__row-main strong { overflow: hidden; color: var(--ink); font: var(--type-ui-strong); text-overflow: ellipsis; white-space: nowrap; }
-.si__row-main span { overflow: hidden; color: var(--ink-3); font: var(--type-mono-micro); text-overflow: ellipsis; white-space: nowrap; }
+.si__row strong { color: var(--ink); font: var(--type-ui-strong); }
 .si__badges { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
 .si__badges span {
   max-width: 100%;
@@ -54,5 +46,11 @@
 }
 .si__badges span[data-kind='issue'] { border-color: var(--amber-line); color: var(--amber); }
 .si__badges span[data-kind='effect'] { color: var(--ink-2); }
-.si__row-main p { margin: var(--space-0_5) 0 0; color: var(--ink-3); font: var(--type-caption); }
-.si__row-actions { display: flex; gap: var(--space-1); }
+.si__note { margin: var(--space-0_5) 0 0; color: var(--ink-3); font: var(--type-caption); }
+
+/* In the minimum-height editor the filters consume most of the Find pane.
+   Scroll the entire surface so a result can come fully above the timeline. */
+@media (max-height: 740px) {
+  .si { overflow-y: auto; }
+  .si__results { flex: none; overflow: visible; }
+}

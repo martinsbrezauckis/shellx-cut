@@ -17,7 +17,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::frames::{frames_ms, part_frames_with_unit, part_graph, PartFrames};
-use super::plan::{plan_segment, SegmentPlan};
+use super::plan::{plan_segment_with_pauses, SegmentPlan};
 use crate::manifest::{
     checkpoint_path, is_local_checkpoint_file, is_plain_regular_file, read_manifest, sha256,
 };
@@ -68,11 +68,10 @@ pub fn prepare_cfr_segment(
         .media
         .as_ref()
         .ok_or_else(|| ManifestError::Invalid("checkpoint has no verified media facts".into()))?;
-    let grid = super::grid(
-        read_manifest(root)?.start.output_cadence,
-        std::slice::from_ref(media),
-    );
-    let plan = plan_segment(index, segment, media, next_start_ms)?;
+    let manifest = read_manifest(root)?;
+    let grid = super::grid(manifest.start.output_cadence, std::slice::from_ref(media));
+    let plan =
+        plan_segment_with_pauses(index, segment, media, next_start_ms, manifest.pause_spans())?;
     if cached(root, segment, &plan, &grid).is_some() {
         return Ok(());
     }

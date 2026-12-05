@@ -103,13 +103,14 @@ export function savingProgressText(saving: unknown, plain: string): string {
 }
 
 
-/** A finished recording's notice (saved, clip added, input events) belongs to the project
- *  it was made in: once another project is open, or none, it is no longer true to show. */
+/** Delivery feedback belongs to the open project session that owned Stop. */
 export function recordingNoticeBelongsElsewhere(
-  state: { phase: string; resultProjectIdentity?: { origin_path_sha256?: string } | null },
+  state: { phase: string; resultProjectIdentity?: { origin_path_sha256?: string } | null; resultProjectSession?: number | null },
   openProject: { origin_path_sha256?: string } | null | undefined,
+  projectSession: number,
 ): boolean {
   if (state.phase !== 'done' && state.phase !== 'error') return false
+  if (state.resultProjectSession != null && state.resultProjectSession !== projectSession) return true
   if (!state.resultProjectIdentity) return false
   return !openProject || openProject.origin_path_sha256 !== state.resultProjectIdentity.origin_path_sha256
 }

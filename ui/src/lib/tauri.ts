@@ -128,6 +128,24 @@ export async function desktopRelayIdentity(): Promise<string | null> {
   } catch { return null }
 }
 
+/** Private editor role from this shell's selected main window. */
+export async function nativeEditorSession(): Promise<string | null> {
+  const t = tauri()
+  if (!t) return null
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    const session = await Promise.race([
+      t.core.invoke<unknown>('editor_session'),
+      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('The desktop editor connection timed out. Restart Cut and try again.')), 500) }),
+    ])
+    if (session === null) return null
+    if (typeof session === 'string' && /^[a-f0-9]{64}$/.test(session)) return session
+    throw new Error('The desktop editor connection was invalid. Restart Cut and try again.')
+  } catch {
+    throw new Error('The desktop editor connection is unavailable. Restart Cut and try again.')
+  } finally { if (timeout) clearTimeout(timeout) }
+}
+
 export type PermissionKind = 'microphone' | 'camera' | 'screen'
 export type PermissionSettingsReply =
   | { status: 'opened'; cause: string; suggested_action: string }
@@ -208,6 +226,24 @@ export async function revealRegisteredSource(assetId: string): Promise<Registere
     return { status: 'refused', message: 'The desktop shell returned an invalid source-reveal result' }
   } catch {
     return { status: 'refused', message: 'The desktop shell could not reveal the registered source' }
+  }
+}
+
+/** The shell resolves the current default or a named render; the UI sends no path. */
+export async function revealExportFolder(renderId?: string): Promise<{ status: 'launch_requested' | 'refused'; message: string }> {
+  const t = tauri()
+  if (!t) return { status: 'refused', message: 'Open the desktop app to show the export folder in the file manager.' }
+  try {
+    const reply = await t.core.invoke<unknown>('reveal_export_folder', { renderId: renderId ?? null })
+    if (reply && typeof reply === 'object') {
+      const value = reply as { status?: unknown; message?: unknown }
+      if ((value.status === 'launch_requested' || value.status === 'refused') && typeof value.message === 'string') {
+        return { status: value.status, message: value.message }
+      }
+    }
+    return { status: 'refused', message: 'Cut could not read the export folder. Try again.' }
+  } catch {
+    return { status: 'refused', message: 'Cut could not open the export folder. Copy its path from Settings instead.' }
   }
 }
 
@@ -600,6 +636,24 @@ export async function pickFolder(options: { title?: string } = {}): Promise<stri
     return typeof sel === 'string' ? sel : (sel as { path?: string })?.path ?? null
   } catch (error) {
     reportPickerFailure('pickFolder', error)
+    return null
+  }
+}
+
+/** Choose one portable Cut project package received from another editor. */
+export async function pickProjectPackage(): Promise<string | null> {
+  if (!isTauri()) return null
+  try {
+    const { open } = await loadTrackedDialogs('pickProjectPackage')
+    const selected = await open({
+      multiple: false,
+      title: 'Open project package — ShellX Cut',
+      filters: [{ name: 'ShellX Cut project package', extensions: ['cutpackage'] }],
+    })
+    if (!selected) return null
+    return typeof selected === 'string' ? selected : (selected as { path?: string }).path ?? null
+  } catch (error) {
+    publishUserActionMessage('The project package chooser could not open. Try again; if it keeps failing, restart ShellX Cut.', { source: 'app', code: 'picker_failed' })
     return null
   }
 }

@@ -1,5 +1,6 @@
-import { callVerb, type LibItem, type Project } from '../../lib/client'
+import { callVerb, currentEditorProjectOrigin, type LibItem, type Project } from '../../lib/client'
 import { placeLinkedAV } from '../../lib/placement'
+import { messageWithNextStep } from '../../lib/jobFailureText'
 import { notAddedToProjectSentence, notPlacedSentence } from './model'
 
 export interface LibraryPlacementRequest {
@@ -33,9 +34,10 @@ export async function insertLibraryItemAtPlayhead({
   project,
   playheadMs,
 }: LibraryPlacementRequest): Promise<LibraryPlacementResult> {
+  const origin = project?.project_identity?.origin_path_sha256 ?? currentEditorProjectOrigin()
   const beforeProject = await currentProject(project)
   const timelineEmpty = (beforeProject?.tracks ?? []).every((track) => track.clips.length === 0)
-  const imported = await callVerb('library.add_to_project', { id: item.id })
+  const imported = await callVerb('library.add_to_project', { id: item.id, expected_project_origin_sha256: origin })
   const assetId = imported.ok
     ? (imported.result as { asset_id?: string } | null)?.asset_id
     : undefined
@@ -44,7 +46,7 @@ export async function insertLibraryItemAtPlayhead({
     return {
       ok: false,
       projectChanged: false,
-      message: notAddedToProjectSentence(item.name),
+      message: messageWithNextStep(imported.error, notAddedToProjectSentence(item.name)),
       detail: `${imported.error?.code ?? 'failed'}: ${imported.error?.message ?? 'could not add to project'}`,
     }
   }
@@ -60,6 +62,13 @@ export async function insertLibraryItemAtPlayhead({
   let latestProject = beforeProject
   for (let attempt = 0; attempt < 60; attempt++) {
     latestProject = await currentProject(latestProject)
+    if (origin && latestProject?.project_identity?.origin_path_sha256 !== origin) {
+      return {
+        ok: false,
+        projectChanged: true,
+        message: 'This edit belongs to a different project. Return to the project where you started the edit and try again.',
+      }
+    }
     if (latestProject?.assets?.[assetId]?.probe) break
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
@@ -78,6 +87,7 @@ export async function insertLibraryItemAtPlayhead({
     at_ms: Math.max(0, Math.round(playheadMs)),
     duration_ms: item.type === 'image' ? 5000 : undefined,
     project: latestProject,
+    expectedProjectOrigin: origin,
     rationale: `insert "${item.name}" from Library at the playhead`,
   })
 
@@ -90,7 +100,7 @@ export async function insertLibraryItemAtPlayhead({
     : {
         ok: false,
         projectChanged: true,
-        message: notPlacedSentence(item.name),
-        detail: placement.error ?? undefined,
+        message: messageWithNextStep(placement.error, notPlacedSentence(item.name)),
+        detail: placement.error?.message,
       }
 }

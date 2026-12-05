@@ -49,11 +49,11 @@ pub(crate) async fn probe_handler(args: Value) -> Result<VerbResult, CutError> {
     let probe = match tokio::time::timeout(PROBE_WORKER_TIMEOUT, worker).await {
         Ok(Ok(Ok(probe))) => probe,
         Ok(Ok(Err(error))) => return Err(super::record_err(error)),
-        Ok(Err(error)) => {
+        Ok(Err(_)) => {
             return Err(CutError::new(
                 cut_core::error_codes::JOB_FAILED,
                 "system audio test failed",
-                error.to_string(),
+                "The system audio test could not finish.",
             )
             .with_suggested_action(
                 "Try the system audio test again; if it still fails, restart ShellX Cut.",
@@ -99,8 +99,14 @@ pub(crate) fn finalize_worker(
         return Ok(());
     };
     if worker_finished_within(&worker, SYSTEM_AUDIO_FINALIZE_GRACE) {
-        let _ = worker.join();
-        return Ok(());
+        return worker.join().map_err(|_| {
+            RecordError::new(
+                "capture",
+                "system-sound worker stopped unexpectedly",
+                "the native sound worker panicked before its capture outcome was sealed",
+            )
+            .with_action("Stop and save the recorded prefix, then start a new take")
+        });
     }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -131,8 +137,43 @@ pub(crate) fn capture_system_audio_until(
     capture_started: Instant,
     meter: Option<Arc<record_capture::RollingAudioLevel>>,
 ) -> Result<Option<record_capture::SystemAudioCapture>, CutError> {
+    capture_system_audio_until_with_pause_gate(out, duration_ms, stop, capture_started, meter, None)
+}
+
+pub(crate) fn capture_system_audio_until_with_pause_gate(
+    out: &Path,
+    duration_ms: Option<u64>,
+    stop: Arc<AtomicBool>,
+    capture_started: Instant,
+    meter: Option<Arc<record_capture::RollingAudioLevel>>,
+    gate: Option<record_capture::PauseGate>,
+) -> Result<Option<record_capture::SystemAudioCapture>, CutError> {
+    // The coordinator owns active duration for a paused take. Legacy calls
+    // retain their separate wall-clock deadline.
+    let duration_ms = if gate.is_some() { None } else { duration_ms };
     #[cfg(windows)]
     {
+        #[allow(clippy::needless_return)]
+        if let Some(gate) = gate {
+            let meter = meter.ok_or_else(|| {
+                CutError::new(
+                    cut_core::error_codes::CONFLICT,
+                    "System sound is not ready to pause.",
+                    "the selected stream has no callback meter",
+                )
+                .with_suggested_action("Stop and start a new recording with system sound.")
+            })?;
+            return record_capture::capture_system_loopback_with_pause_gate(
+                &out.to_string_lossy(),
+                duration_ms,
+                stop,
+                capture_started,
+                Some(meter),
+                Some(gate),
+            )
+            .map(Some)
+            .map_err(super::record_err);
+        }
         #[allow(clippy::needless_return)]
         return match meter {
             Some(meter) => record_capture::capture_system_loopback_with_level(
@@ -155,6 +196,27 @@ pub(crate) fn capture_system_audio_until(
     #[cfg(target_os = "linux")]
     {
         #[allow(clippy::needless_return)]
+        if let Some(gate) = gate {
+            let meter = meter.ok_or_else(|| {
+                CutError::new(
+                    cut_core::error_codes::CONFLICT,
+                    "System sound is not ready to pause.",
+                    "the selected stream has no callback meter",
+                )
+                .with_suggested_action("Stop and start a new recording with system sound.")
+            })?;
+            return record_capture::capture_system_pipewire_with_pause_gate(
+                out,
+                duration_ms,
+                stop,
+                capture_started,
+                Some(meter),
+                Some(gate),
+            )
+            .map(Some)
+            .map_err(super::record_err);
+        }
+        #[allow(clippy::needless_return)]
         return match meter {
             Some(meter) => record_capture::capture_system_pipewire_with_level(
                 out,
@@ -172,6 +234,14 @@ pub(crate) fn capture_system_audio_until(
     }
     #[cfg(all(not(windows), not(target_os = "linux")))]
     {
+        if gate.is_some() {
+            return Err(CutError::new(
+                error_codes::CONFLICT,
+                "System sound cannot pause on this route.",
+                "the selected system-audio backend has no gated writer",
+            )
+            .with_suggested_action("Turn off system sound or use a supported native recorder."));
+        }
         let _ = meter;
         let _ = capture_started;
         if let Some(ms) = duration_ms {
@@ -214,11 +284,11 @@ pub(crate) fn capture_system_audio_until(
         if stop.load(Ordering::Relaxed) && wrote {
             return Ok(None);
         }
-        let status = result.map_err(|error| {
+        let status = result.map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "system-audio capture process stopped unexpectedly",
-                error.to_string(),
+                "System sound could not be recorded.",
             )
             .with_suggested_action("Check system audio permissions and the selected audio device, then start a new recording.")
         })?;

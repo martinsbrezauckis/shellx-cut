@@ -1,4 +1,4 @@
-//! Durable caller idempotency and optimistic project-revision controls.
+//! Durable caller idempotency and optimistic project revision and origin guards.
 
 use crate::state::AppState;
 use cut_core::{
@@ -7,6 +7,7 @@ use cut_core::{
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod origin;
 mod receipt;
 #[cfg(test)]
 mod receipt_tests;
@@ -15,6 +16,7 @@ pub(crate) struct PreparedRequest {
     pub args: Value,
     pub actor: Actor,
     pub controlled: bool,
+    pub expected_origin: Option<String>,
 }
 
 pub(crate) fn prepare(
@@ -22,25 +24,22 @@ pub(crate) fn prepare(
     mut args: Value,
     actor: Actor,
 ) -> Result<PreparedRequest, CutError> {
-    let Some(object) = args.as_object_mut() else {
+    // Voiceover Out correlates with the admitted take rather than starting
+    // another durable mutation with its retry key.
+    let Some(object) = args
+        .as_object_mut()
+        .filter(|_| name != "voiceover.observe_playhead")
+    else {
         return Ok(PreparedRequest {
             args,
             actor,
             controlled: false,
+            expected_origin: None,
         });
     };
-    // Out observes an already admitted voiceover session. Its request_id is
-    // domain correlation, not a second durable mutation sharing Start's retry
-    // key. The coordinator authenticates the owner, fingerprint, and epoch.
-    if name == "voiceover.observe_playhead" {
-        return Ok(PreparedRequest {
-            args,
-            actor,
-            controlled: false,
-        });
-    }
     let request_id = take_string(object, "request_id")?;
     let expected_revision = take_string(object, "expected_revision")?;
+    let expected_origin = take_string(object, "expected_project_origin_sha256")?;
     let Some(request_id) = request_id else {
         if expected_revision.is_some() {
             return Err(CutError::new(
@@ -54,6 +53,7 @@ pub(crate) fn prepare(
             args,
             actor,
             controlled: false,
+            expected_origin,
         });
     };
     let caller = serde_json::to_string(&(actor.kind, actor.name.as_str(), actor.via.as_str()))?;
@@ -62,11 +62,11 @@ pub(crate) fn prepare(
     // session, but is not part of the user-selected recording target. Keep
     // the original request fingerprint stable so the active/terminal receipt
     // can replay without reserving a second microphone.
-    let fingerprint = fingerprint(
-        name,
-        &fingerprint_args(name, &args),
-        expected_revision.as_deref(),
-    )?;
+    let mut fingerprint_input = fingerprint_args(name, &args);
+    if let Some(origin) = &expected_origin {
+        fingerprint_input["expected_project_origin_sha256"] = json!(origin);
+    }
+    let fingerprint = fingerprint(name, &fingerprint_input, expected_revision.as_deref())?;
     Ok(PreparedRequest {
         args,
         actor: actor.with_request(MutationRequest {
@@ -76,6 +76,7 @@ pub(crate) fn prepare(
             expected_revision,
         }),
         controlled: true,
+        expected_origin,
     })
 }
 
@@ -132,9 +133,14 @@ fn canonicalize(value: Value) -> Value {
 pub(crate) async fn preflight(
     state: &AppState,
     verb: &str,
-    actor: &Actor,
+    prepared: &PreparedRequest,
 ) -> Result<Option<VerbResult>, CutError> {
+    let actor = &prepared.actor;
     let guard = state.project.read().await;
+    origin::ensure_origin(guard.as_ref(), prepared.expected_origin.as_deref())?;
+    if !prepared.controlled {
+        return Ok(None);
+    }
     let Some(store) = guard.as_ref() else {
         return Ok(None);
     };
@@ -179,7 +185,10 @@ pub(crate) async fn finalize_terminal_without_ops(
         return;
     }
     let guard = state.project.read().await;
-    let Some(store) = guard.as_ref() else {
+    let Some(store) = guard
+        .as_ref()
+        .filter(|store| origin::ensure_current_origin(Some(store)).is_ok())
+    else {
         return;
     };
     let revision = match store.log.current_revision() {
@@ -229,7 +238,10 @@ pub(crate) async fn finalize(
         return;
     }
     let guard = state.project.read().await;
-    let Some(store) = guard.as_ref() else {
+    let Some(store) = guard
+        .as_ref()
+        .filter(|store| origin::ensure_current_origin(Some(store)).is_ok())
+    else {
         return;
     };
     let revision = match store.log.current_revision() {

@@ -31,6 +31,180 @@ fn resume_ready(stream: RecordingStream, generation: u64) -> StreamAcknowledgeme
 }
 
 #[test]
+fn camera_only_stays_closed_until_first_camera_frame_then_retires_screen_and_input() {
+    let origin = Instant::now();
+    let mut coordinator = started(SelectedCaptureStreams::new(true, false, true, true), origin);
+    coordinator
+        .register_resume_activation(RecordingStream::ScreenVideo)
+        .unwrap();
+    coordinator
+        .register_resume_activation(RecordingStream::CameraVideo)
+        .unwrap();
+    let gate = coordinator.pause_gate();
+    let pause = issued(coordinator.request_pause_at(at(origin, 100)));
+    for &stream in pause.streams() {
+        coordinator.acknowledge_at(pause_sealed(stream, pause.generation), at(origin, 101));
+    }
+    assert_eq!(coordinator.phase(), SessionPhase::Paused);
+    let resume = issued(coordinator.request_camera_only_resume_at(at(origin, 200)));
+    assert_eq!(
+        resume.streams(),
+        &[
+            RecordingStream::MicrophoneAudio,
+            RecordingStream::CameraVideo
+        ]
+    );
+    for &stream in resume.streams() {
+        coordinator.acknowledge_at(resume_ready(stream, resume.generation), at(origin, 201));
+    }
+    assert!(gate.is_paused());
+    assert_eq!(coordinator.timestamp_at(at(origin, 210)), None);
+    assert_eq!(
+        gate.provisional_camera_only_compact_duration(at(origin, 250)),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        gate.provisional_camera_only_compact_duration(at(origin, 199)),
+        None
+    );
+    assert_eq!(gate.screen_active_since(), None);
+    assert!(gate.take_camera_only_edges().is_empty());
+    gate.note_camera_only_picture(resume.generation, at(origin, 250))
+        .unwrap();
+    assert!(gate.is_paused());
+    assert_eq!(
+        gate.provisional_camera_only_compact_duration(at(origin, 250)),
+        None
+    );
+    assert!(gate.service_camera_only_resume(|generation, picture| {
+        assert_eq!((generation, picture), (resume.generation, at(origin, 250)));
+        assert!(gate.is_paused());
+        Ok(())
+    }));
+    assert_eq!(
+        coordinator.timestamp_at(at(origin, 260)),
+        Some(Duration::from_millis(110))
+    );
+    assert_eq!(gate.screen_active_since(), None);
+    assert_eq!(
+        gate.compact_for_stream(RecordingStream::InputEvents, at(origin, 260)),
+        None
+    );
+    assert!(coordinator.retire_screen_after_camera_only(resume.generation));
+    assert_eq!(coordinator.selected_streams().streams(), resume.streams());
+    let later_pause = issued(coordinator.request_pause_at(at(origin, 300)));
+    assert_eq!(
+        gate.take_camera_only_edges(),
+        vec![crate::pause_gate::CameraOnlyEdge::Pause(at(origin, 300))]
+    );
+    assert_eq!(later_pause.streams(), resume.streams());
+    for &stream in later_pause.streams() {
+        coordinator.acknowledge_at(
+            pause_sealed(stream, later_pause.generation),
+            at(origin, 301),
+        );
+    }
+    let later_resume = issued(coordinator.request_resume_at(at(origin, 400)));
+    for &stream in later_resume.streams() {
+        coordinator.acknowledge_at(
+            resume_ready(stream, later_resume.generation),
+            at(origin, 401),
+        );
+    }
+    assert!(gate.is_paused());
+    gate.note_camera_only_picture(later_resume.generation, at(origin, 450))
+        .unwrap();
+    assert!(gate.is_paused());
+    assert!(gate.service_camera_only_resume(|generation, picture| {
+        assert_eq!(
+            (generation, picture),
+            (later_resume.generation, at(origin, 450))
+        );
+        assert!(gate.is_paused());
+        Ok(())
+    }));
+    assert_eq!(gate.screen_active_since(), None);
+    assert_eq!(
+        coordinator.timestamp_at(at(origin, 460)),
+        Some(Duration::from_millis(160))
+    );
+}
+
+#[test]
+fn refused_camera_only_resume_keeps_screen_for_an_explicit_retry() {
+    let origin = Instant::now();
+    let mut coordinator = started(
+        SelectedCaptureStreams::new(false, false, true, true),
+        origin,
+    );
+    coordinator
+        .register_resume_activation(RecordingStream::ScreenVideo)
+        .unwrap();
+    let pause = issued(coordinator.request_pause_at(at(origin, 100)));
+    for &stream in pause.streams() {
+        coordinator.acknowledge_at(pause_sealed(stream, pause.generation), at(origin, 101));
+    }
+    let camera_only = issued(coordinator.request_camera_only_resume_at(at(origin, 200)));
+    assert_eq!(camera_only.streams(), &[RecordingStream::CameraVideo]);
+    assert!(matches!(
+        coordinator.acknowledge_at(
+            StreamAcknowledgement::ResumeRefused {
+                stream: RecordingStream::CameraVideo,
+                generation: camera_only.generation,
+            },
+            at(origin, 210),
+        ),
+        AcknowledgementResult::ResumeRefused(_)
+    ));
+    assert_eq!(coordinator.phase(), SessionPhase::Paused);
+    assert!(!coordinator.pause_gate().screen_is_retired());
+    let retry = issued(coordinator.request_resume_at(at(origin, 300)));
+    assert_eq!(retry.streams(), pause.streams());
+}
+
+#[test]
+fn camera_only_probe_failure_returns_to_paused_without_new_recorded_time() {
+    let origin = Instant::now();
+    let mut coordinator = started(
+        SelectedCaptureStreams::new(false, false, true, false),
+        origin,
+    );
+    let pause = issued(coordinator.request_pause_at(at(origin, 100)));
+    for &stream in pause.streams() {
+        coordinator.acknowledge_at(pause_sealed(stream, pause.generation), at(origin, 101));
+    }
+    let resume = issued(coordinator.request_camera_only_resume_at(at(origin, 200)));
+    coordinator.acknowledge_at(
+        resume_ready(RecordingStream::CameraVideo, resume.generation),
+        at(origin, 201),
+    );
+    let gate = coordinator.pause_gate();
+    assert!(gate.is_paused());
+    gate.report_resume_activation_failure(
+        RecordingStream::CameraVideo,
+        resume.generation,
+        at(origin, 220),
+        "The selected camera disconnected.".into(),
+    )
+    .unwrap();
+    assert!(coordinator
+        .pause_after_resume_activation_failure()
+        .unwrap()
+        .is_none());
+    assert_eq!(coordinator.phase(), SessionPhase::Paused);
+    assert_eq!(coordinator.timestamp_at(at(origin, 300)), None);
+    assert!(!gate.screen_is_retired());
+    assert_eq!(
+        coordinator.status_at(at(origin, 300)).logical_elapsed_ms,
+        100
+    );
+    assert!(matches!(
+        coordinator.request_resume_at(at(origin, 320)),
+        BoundaryRequestResult::Issued(_)
+    ));
+}
+
+#[test]
 fn selected_stream_registration_is_immutable_exact_and_uses_recovery_taxonomy() {
     let selected = SelectedCaptureStreams::new(true, false, true, false);
     assert_eq!(

@@ -15,6 +15,7 @@ use windows_capture::{
     graphics_capture_api::InternalCaptureControl,
 };
 
+use crate::windows_writer_rotation::frame_clock::GateFrameClock;
 use crate::{
     region_geometry::NativePixelCrop, windows::cap_err, windows_wgc_run::WgcNativeControl,
     windows_wgc_timing::WgcTimingRecorder, CaptureReadiness, CaptureSourceLifecycle,
@@ -42,9 +43,22 @@ pub(crate) struct LiveWgcControl {
     pub(crate) close: Option<crate::windows_writer_rotation::CloseCapture>,
     pub(crate) source_lifecycle: Option<CaptureSourceLifecycle>,
     pub(crate) rotate: Option<crate::windows_writer_rotation::RotateWriter>,
+    pub(crate) take_writer: Option<crate::windows_writer_rotation::TakeWriter>,
+    pub(crate) take_empty_writer: Option<crate::windows_writer_rotation::TakeEmptyWriter>,
+    pub(crate) insert_writer: Option<crate::windows_writer_rotation::InsertWriter>,
+    pub(crate) source_closed: Arc<AtomicBool>,
+    pub(crate) capture_halted: Arc<AtomicBool>,
+    /// True between Resume preparation and native activation resolution.
+    pub(crate) resume_activation_pending: Arc<AtomicBool>,
+    pub(crate) picture_suspended: Arc<AtomicBool>,
+    pub(crate) effects: Option<SessionEffects>,
 }
 
 impl LiveWgcControl {
+    pub(crate) fn suspend_picture(&self, suspended: bool) {
+        self.picture_suspended.store(suspended, Ordering::Release);
+    }
+
     pub(crate) fn close_at(&mut self, boundary: Instant) -> Result<()> {
         self.close_inner(Some(boundary))
     }
@@ -63,7 +77,7 @@ impl LiveWgcControl {
     pub(crate) fn rotate_writer(
         &mut self,
         next: crate::windows_writer_rotation::WriterSwap,
-    ) -> Result<crate::windows_writer_rotation::RetiredWriter> {
+    ) -> Result<crate::windows_writer_rotation::WriterRotation> {
         self.rotate.as_mut().ok_or_else(|| {
             cap_err(
                 "rotate recording writer",
@@ -90,7 +104,15 @@ impl WgcNativeControl for LiveWgcControl {
 /// Encoder flags handed to the WGC callback (its `new` builds the encoder).
 #[derive(Clone)]
 pub(crate) struct EncFlags {
+    pub(crate) pause_gate: Option<crate::PauseGate>,
+    pub(crate) terminal_gate: Option<crate::pause_gate::PauseGateCloser>,
+    pub(crate) source_closed: Arc<AtomicBool>,
+    pub(crate) source_epoch: Option<u64>,
+    pub(crate) resume_activation_pending: Arc<AtomicBool>,
+    pub(crate) picture_suspended: Arc<AtomicBool>,
     pub(crate) window_clicks: Option<crate::windows_window_clicks::WindowClickCapture>,
+    pub(crate) window_capture: bool,
+    pub(crate) fit_to_recording: bool,
     pub(crate) w: u32,
     pub(crate) h: u32,
     pub(crate) fps: u32,
@@ -112,10 +134,18 @@ pub(crate) struct EncFlags {
 /// `windows-capture` handler: frames enter the encoder and a closed exact
 /// window can conclude source loss before the outer wait loop exits.
 pub(crate) struct Handler {
+    pause_gate: Option<crate::PauseGate>,
+    terminal_gate: Option<crate::pause_gate::PauseGateCloser>,
+    source_closed: Arc<AtomicBool>,
+    source_epoch: Option<u64>,
+    resume_activation_pending: Arc<AtomicBool>,
+    picture_suspended: Arc<AtomicBool>,
+    gate_frame_clock: Option<GateFrameClock>,
     window_clicks: Option<crate::windows_window_clicks::WindowClickCapture>,
+    window_capture: bool,
+    fit_to_recording: bool,
     encoder: Option<crate::windows_wgc_encoder::WgcVideoEncoder>,
     crop: Option<NativePixelCrop>,
-    crop_surface: Option<crate::windows_gpu_crop::GpuCropSurface>,
     readiness: Option<CaptureReadiness>,
     source_lifecycle: Option<CaptureSourceLifecycle>,
     stop: Arc<AtomicBool>,
@@ -125,58 +155,9 @@ pub(crate) struct Handler {
     preview_started: Instant,
 }
 
-impl Handler {
-    /// The callback mutex serializes this exchange with every arriving frame.
-    /// The retired encoder is returned without closing or verifying it here.
-    pub(crate) fn rotate_writer(
-        &mut self,
-        next: crate::windows_writer_rotation::WriterSwap,
-    ) -> Result<crate::windows_writer_rotation::RetiredWriter> {
-        if self.encoder.is_none() || self.timing.is_none() {
-            return Err(cap_err(
-                "rotate recording writer",
-                "capture writer already closed",
-            ));
-        }
-        let boundary_at = Instant::now();
-        let encoder = self
-            .encoder
-            .replace(next.encoder)
-            .expect("writer was checked");
-        let timing = self
-            .timing
-            .replace(next.timing)
-            .expect("timing was checked");
-        Ok(crate::windows_writer_rotation::RetiredWriter {
-            encoder,
-            timing,
-            boundary_at,
-        })
-    }
-
-    pub(crate) fn current_timing(&self) -> Option<WgcTimingRecorder> {
-        self.timing.clone()
-    }
-
-    pub(crate) fn finish_after_control_stop(
-        &mut self,
-        stop_at: Instant,
-    ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        // A source-close callback may already have consumed the encoder. It
-        // must never be recast as a successful owned still-pixel Stop.
-        if let Some(encoder) = self.encoder.take() {
-            let finished = encoder.finish_after_control_stop(stop_at);
-            if let Some(timing) = &self.timing {
-                timing.encoder_finished(Instant::now(), finished.is_ok());
-                if let Ok(Some(held_ms)) = finished.as_ref() {
-                    timing.held_pixel_duration(*held_ms);
-                }
-            }
-            finished?;
-        }
-        Ok(())
-    }
-}
+mod effects;
+mod writers;
+pub(crate) use effects::{HandlerEffects, SessionEffects};
 
 impl GraphicsCaptureApiHandler for Handler {
     type Flags = EncFlags;
@@ -184,6 +165,11 @@ impl GraphicsCaptureApiHandler for Handler {
 
     fn new(ctx: Context<Self::Flags>) -> std::result::Result<Self, Self::Error> {
         let flags = ctx.flags;
+        let gate_frame_clock = flags
+            .pause_gate
+            .as_ref()
+            .map(|_| GateFrameClock::sample().map_err(std::io::Error::other))
+            .transpose()?;
         let encoder = crate::windows_wgc_encoder::WgcVideoEncoder::new_with_clock(
             flags.w,
             flags.h,
@@ -192,10 +178,18 @@ impl GraphicsCaptureApiHandler for Handler {
             flags.timed_clock,
         )?;
         Ok(Self {
+            pause_gate: flags.pause_gate,
+            terminal_gate: flags.terminal_gate,
+            source_closed: flags.source_closed,
+            source_epoch: flags.source_epoch,
+            resume_activation_pending: flags.resume_activation_pending,
+            picture_suspended: flags.picture_suspended,
+            gate_frame_clock,
             encoder: Some(encoder),
             window_clicks: flags.window_clicks,
+            window_capture: flags.window_capture,
+            fit_to_recording: flags.fit_to_recording,
             crop: flags.crop,
-            crop_surface: None,
             readiness: flags.readiness,
             source_lifecycle: flags.source_lifecycle,
             stop: flags.stop,
@@ -211,8 +205,24 @@ impl GraphicsCaptureApiHandler for Handler {
         frame: &mut Frame,
         _control: InternalCaptureControl,
     ) -> std::result::Result<(), Self::Error> {
-        if let Some(crop) = self.crop {
-            crate::windows_gpu_crop::crop_frame_to_origin(frame, crop, &mut self.crop_surface)?;
+        if self.picture_suspended.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // Let the first real screen frame establish the shared capture origin.
+        // Every later frame is admitted before copying pixels, including late
+        // callbacks stamped inside a pause but delivered after Resume.
+        if self.first_frame.is_none() {
+            if let Some(gate) = &self.pause_gate {
+                let accepted = self.gate_frame_clock.as_ref().is_some_and(|clock| {
+                    frame
+                        .timestamp()
+                        .ok()
+                        .is_some_and(|timestamp| clock.accepts(gate, timestamp.Duration))
+                });
+                if !accepted {
+                    return Ok(());
+                }
+            }
         }
         if let Some(encoder) = self.encoder.as_mut() {
             let sample = if self.timing.is_some() || self.first_frame.is_some() {
@@ -229,15 +239,15 @@ impl GraphicsCaptureApiHandler for Handler {
                 .as_ref()
                 .and_then(|clicks| clicks.geometry());
             let mut window_fit = None;
-            let accepted = if self.window_clicks.is_some() {
-                if let Some(fit) = encoder.send_window_frame(frame)? {
+            let accepted = if self.window_capture || self.fit_to_recording {
+                if let Some(fit) = encoder.send_fitted_frame(frame, self.crop)? {
                     window_fit = Some(fit);
                     true
                 } else {
                     false
                 }
             } else {
-                encoder.send_frame(frame)?
+                encoder.send_frame(frame, self.crop)?
             };
             if !accepted {
                 return Ok(());
@@ -252,13 +262,20 @@ impl GraphicsCaptureApiHandler for Handler {
                     timing.set_origin(origin_instant);
                 }
             }
-            if let (Some(clicks), Some(fit)) = (self.window_clicks.as_ref(), window_fit) {
-                clicks.accepted_frame(geometry, frame.width(), frame.height(), fit);
-            }
             if let (Some(timing), Some((native_timestamp_100ns, callback_at))) =
                 (&self.timing, sample)
             {
                 timing.accepted_frame(native_timestamp_100ns, callback_at);
+            }
+            if self
+                .pause_gate
+                .as_ref()
+                .is_some_and(crate::PauseGate::is_paused)
+            {
+                return Ok(());
+            }
+            if let (Some(clicks), Some(fit)) = (self.window_clicks.as_ref(), window_fit) {
+                clicks.accepted_frame(geometry, frame.width(), frame.height(), fit);
             }
             // WGC delivered a native frame and the encoder accepted it. A
             // callback/start success alone is not enough for readiness.
@@ -266,13 +283,31 @@ impl GraphicsCaptureApiHandler for Handler {
                 readiness.mark_first_screen_frame_delivered();
             }
             if let Some((preview, generation)) = self.active_preview.as_ref() {
-                preview.observe_wgc_frame(*generation, frame, self.preview_started);
+                preview.observe_wgc_frame(*generation, frame, self.preview_started, self.crop);
             }
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> std::result::Result<(), Self::Error> {
+        self.source_closed.store(true, Ordering::Release);
+        // A source disappearing during a pause refuses the next Resume. It
+        // must not destroy the saved prefix or turn Pause into an implicit Stop.
+        if self.first_frame.is_none()
+            && self
+                .pause_gate
+                .as_ref()
+                .is_some_and(|gate| gate.is_paused())
+        {
+            return Ok(());
+        }
+        // Activation owns the refusal path. The coordinator will close the
+        // shared gate and issue a real Pause; its writer must stay available
+        // for that Pause to seal the saved prefix. A native close here is not
+        // permission to turn the user's pending Resume into terminal Stop.
+        if self.resume_activation_pending.load(Ordering::Acquire) {
+            return Ok(());
+        }
         if let Some(clicks) = self.window_clicks.as_ref() {
             clicks.source_closed();
         }
@@ -289,12 +324,21 @@ impl GraphicsCaptureApiHandler for Handler {
         // source loss only for an armed exact-window item and only before a
         // Cut-owned close; monitor and generic capture termination stay out.
         let _source_lost = self.source_lifecycle.as_ref().is_some_and(|lifecycle| {
-            lifecycle.selected_source_closed("The exact selected Windows window closed.")
+            self.source_epoch.is_some_and(|epoch| {
+                lifecycle.selected_source_closed_for_epoch(
+                    epoch,
+                    "The exact selected Windows window closed.",
+                )
+            })
         });
         // Every native close ends the shared wait.  The lifecycle transition
         // above remains the sole authority for whether this was exact-window
         // source loss rather than an ordinary terminal capture event.
-        self.stop.store(true, Ordering::Release);
+        if let Some(gate) = self.terminal_gate.as_ref() {
+            gate.close_terminal_and_stop_at(&self.stop, Instant::now());
+        } else {
+            crate::CaptureClock::new().stop_capture_at(&self.stop, Instant::now());
+        }
         if let Some(encoder) = self.encoder.take() {
             let finished = encoder.finish();
             if let Some(timing) = &self.timing {

@@ -137,6 +137,29 @@ async fn autoedit_retains_each_take_and_changed_options_in_one_project() {
         !occupied.ok,
         "a published identity must reject changed bytes"
     );
+    let error = occupied.error.as_ref().unwrap();
+    assert_eq!(error.code, error_codes::IO);
+    let wire = serde_json::to_string(&occupied).unwrap();
+    for marker in [
+        dir.path().file_name().unwrap(),
+        project_dir.file_name().unwrap(),
+        changed_path.file_name().unwrap(),
+    ] {
+        assert!(
+            !wire.contains(marker.to_str().unwrap()),
+            "Autoedit refusal exposed the plan cache location: {wire}"
+        );
+    }
+    assert_eq!(error.message, "recorder plan cache identity is occupied");
+    assert_eq!(
+        error.cause,
+        "Existing plan bytes differ from the new recording plan."
+    );
+    assert!(error
+        .suggested_action
+        .as_deref()
+        .unwrap()
+        .contains("recording ID"));
     assert_eq!(std::fs::read(&changed_path).unwrap(), b"occupied-plan");
 }
 
@@ -1004,6 +1027,14 @@ fn screen_record_polish_subverb_failure_names_system_audio_step() {
     assert_eq!(err.code, error_codes::INVALID_ARGS);
     assert!(err.message.contains("system audio insert failed"));
     assert!(err.cause.contains("audio cannot be inserted"));
+
+    let res = VerbResult::err(CutError::new(
+        error_codes::INVALID_ARGS,
+        "track kind mismatch",
+        "audio cannot be inserted on a video track at /private/polish-input.wav",
+    ));
+    let err = screen_record_polish_subverb_error("system audio insert", &res).unwrap();
+    assert!(!serde_json::to_string(&err).unwrap().contains("/private/"));
 }
 
 #[tokio::test]
@@ -1192,3 +1223,6 @@ async fn screen_record_polish_and_twice_updated_video_keeps_earlier_renders_unti
 }
 
 include!("screen_record_camera.rs");
+
+#[path = "screen_record_region_start.rs"]
+mod region_start;

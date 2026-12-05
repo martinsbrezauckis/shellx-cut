@@ -116,6 +116,10 @@ pub(super) async fn media_relink_apply(
     // operation IDs repeat across projects, so a revision check alone cannot
     // bind this grouped mutation to the project that was previewed.
     let _transition = state.project_transition.lock().await;
+    {
+        let project = state.project.read().await;
+        crate::request_control::origin::ensure_current_origin(project.as_ref())?;
+    }
     #[cfg(test)]
     wait_for_relink_project_transition_gate_after_pin(&args.root).await;
     let snapshot = snapshot(state, PathBuf::from(args.root.clone())).await?;
@@ -149,6 +153,7 @@ pub(super) async fn media_relink_apply(
     let (op, post_revision, warnings, locked_tracks_affected, locked_tracks_affected_more) = {
         let mut guard = state.project.write().await;
         let store = guard.as_mut().ok_or_else(no_project)?;
+        crate::request_control::origin::ensure_current_origin(Some(store))?;
         ensure_prepared_source(store, &prepared)?;
         let actual = store.log.current_revision()?.unwrap_or_default();
         if actual != expected_revision {
@@ -178,8 +183,20 @@ pub(super) async fn media_relink_apply(
             locked_tracks_affected_more,
         )
     };
+    for change in &accepted {
+        if !crate::project_copy_source::remember_local_source(
+            Path::new(&change.chosen_path),
+            &change.expected_hash,
+        ) {
+            tracing::warn!("Cut could not save a local source choice from Relink");
+        }
+    }
     #[cfg(test)]
     wait_for_relink_project_transition_gate_after_commit(&args.root).await;
+    let relinked_ids: Vec<&str> = accepted.iter().map(|c| c.asset_id.as_str()).collect();
+    state
+        .source_verdicts
+        .forget_asset_ids(&prepared.project_dir, &relinked_ids);
     state.events.publish(Event::OpApplied { op: op.clone() });
     let rows = accepted
         .iter()

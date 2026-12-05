@@ -126,7 +126,7 @@ impl TokenSid {
     }
 }
 
-fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<OwnedHandle, CutError> {
+fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<std::fs::File, CutError> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: `wide` is NUL-terminated and remains live across the Win32 call.
     let raw = unsafe {
@@ -171,7 +171,7 @@ fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<OwnedHa
             "Relaunch Cut with SHELLX_CUT_HOME set to a private local folder, then retry export.",
         ));
     }
-    Ok(OwnedHandle::from(file))
+    Ok(file)
 }
 
 /// Harden `path` with a protected DACL granting full access ONLY to the current
@@ -179,15 +179,28 @@ fn open_dir_handle_no_follow(path: &Path, desired_access: u32) -> Result<OwnedHa
 pub(super) fn harden_and_verify_private_dir(path: &Path) -> Result<(), CutError> {
     let user = TokenSid::user()?;
     let user_sid = user.as_psid();
-    let handle = open_dir_handle_no_follow(
-        path,
-        FILE_LIST_DIRECTORY
-            | FILE_READ_ATTRIBUTES
-            | READ_CONTROL
-            | WRITE_DAC
-            | WRITE_OWNER
-            | SYNCHRONIZE,
-    )?;
+    let read_access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+    let handle = open_dir_handle_no_follow(path, read_access)?;
+    let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut descriptor = read_security_descriptor(handle.as_raw_handle().cast(), requested)?;
+    if verify_private_user_acl(path, &mut descriptor, user_sid).is_ok() {
+        return Ok(());
+    }
+
+    // Only request the rights needed to correct the existing descriptor.
+    // Modify access can omit WRITE_OWNER even when the user owns the folder.
+    let already_owned = descriptor_owner_is(&descriptor, user_sid)?;
+    let write_access = WRITE_DAC | if already_owned { 0 } else { WRITE_OWNER };
+    let writable = open_dir_handle_no_follow(path, read_access | write_access)?;
+    let (volume, index, _) = cut_core::reparse::handle_identity(&handle)?;
+    let (write_volume, write_index, _) = cut_core::reparse::handle_identity(&writable)?;
+    if (volume, index) != (write_volume, write_index) {
+        return Err(acl_error(
+            path,
+            "private staging directory changed before its permissions could be set",
+        ));
+    }
+    let handle = writable;
 
     let sid_len = unsafe { GetLengthSid(user_sid) } as usize;
     let acl_bytes = std::mem::size_of::<ACL>() + std::mem::size_of::<ACCESS_ALLOWED_ACE>()
@@ -210,7 +223,6 @@ pub(super) fn harden_and_verify_private_dir(path: &Path) -> Result<(), CutError>
     let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
     let sd_ptr: *mut core::ffi::c_void = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
     if unsafe { InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION) } == 0
-        || unsafe { SetSecurityDescriptorOwner(sd_ptr, user_sid, 0) } == 0
         || unsafe { SetSecurityDescriptorDacl(sd_ptr, 1, acl_ptr, 0) } == 0
         // `SetKernelObjectSecurity` ignores PROTECTED_DACL_SECURITY_INFORMATION:
         // the protection must be carried by the descriptor's own control bits.
@@ -220,9 +232,13 @@ pub(super) fn harden_and_verify_private_dir(path: &Path) -> Result<(), CutError>
         return Err(std::io::Error::last_os_error().into());
     }
 
-    let info_flags = OWNER_SECURITY_INFORMATION
-        | DACL_SECURITY_INFORMATION
-        | PROTECTED_DACL_SECURITY_INFORMATION;
+    let mut info_flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    if !already_owned {
+        if unsafe { SetSecurityDescriptorOwner(sd_ptr, user_sid, 0) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        info_flags |= OWNER_SECURITY_INFORMATION;
+    }
     if unsafe { SetKernelObjectSecurity(handle.as_raw_handle().cast(), info_flags, sd_ptr) } == 0 {
         return Err(std::io::Error::last_os_error().into());
     }
@@ -313,12 +329,7 @@ fn owned_by_current_user(path: &Path) -> Result<bool, CutError> {
         })
 }
 
-fn verify_handle_private_user_acl(
-    path: &Path,
-    handle: HANDLE,
-    user_sid: PSID,
-) -> Result<(), CutError> {
-    let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+fn read_security_descriptor(handle: HANDLE, requested: u32) -> Result<Vec<u64>, CutError> {
     let mut needed = 0u32;
     unsafe {
         GetKernelObjectSecurity(handle, requested, null_mut(), 0, &mut needed);
@@ -345,6 +356,35 @@ fn verify_handle_private_user_acl(
         return Err(std::io::Error::last_os_error().into());
     }
 
+    Ok(sd_buf)
+}
+
+fn descriptor_owner_is(descriptor: &[u64], user_sid: PSID) -> Result<bool, CutError> {
+    let mut owner: PSID = null_mut();
+    let mut owner_defaulted = 0;
+    let sd_ptr = descriptor.as_ptr().cast_mut().cast();
+    if unsafe { GetSecurityDescriptorOwner(sd_ptr, &mut owner, &mut owner_defaulted) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(!owner.is_null() && unsafe { EqualSid(owner, user_sid) } != 0)
+}
+
+fn verify_handle_private_user_acl(
+    path: &Path,
+    handle: HANDLE,
+    user_sid: PSID,
+) -> Result<(), CutError> {
+    let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut descriptor = read_security_descriptor(handle, requested)?;
+    verify_private_user_acl(path, &mut descriptor, user_sid)
+}
+
+fn verify_private_user_acl(
+    path: &Path,
+    descriptor: &mut [u64],
+    user_sid: PSID,
+) -> Result<(), CutError> {
+    let sd_ptr = descriptor.as_mut_ptr().cast();
     let mut control = 0u16;
     let mut rev = 0u32;
     if unsafe { GetSecurityDescriptorControl(sd_ptr, &mut control, &mut rev) } == 0 {
@@ -357,12 +397,7 @@ fn verify_handle_private_user_acl(
         ));
     }
 
-    let mut owner: PSID = null_mut();
-    let mut owner_defaulted = 0;
-    if unsafe { GetSecurityDescriptorOwner(sd_ptr, &mut owner, &mut owner_defaulted) } == 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    if owner.is_null() || unsafe { EqualSid(owner, user_sid) } == 0 {
+    if !descriptor_owner_is(descriptor, user_sid)? {
         return Err(acl_error(
             path,
             "private staging directory owner is not the current user",
@@ -415,6 +450,14 @@ fn verify_handle_private_user_acl(
             "private staging ACL sole ACE is not an allow entry",
         ));
     }
+    if ace.Mask != FILE_ALL_ACCESS
+        || u32::from(ace.Header.AceFlags) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
+    {
+        return Err(acl_error(
+            path,
+            "private staging ACL must grant the owner full access inherited by files and folders",
+        ));
+    }
     let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
     if unsafe { EqualSid(ace_sid, user_sid) } == 0 {
         return Err(acl_error(
@@ -460,6 +503,33 @@ mod tests {
             .args(["/setowner", account])
             .output()
             .is_ok_and(|out| out.status.success())
+    }
+
+    #[test]
+    fn windows_interrupted_recovery_can_secure_owned_staging_with_modify_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = std::process::Command::new("whoami").output().unwrap();
+        assert!(account.status.success());
+        let account = String::from_utf8(account.stdout).unwrap();
+        let account = account.trim();
+        assert!(set_owner(dir.path(), account), "set the fixture owner");
+        let grant = format!("{account}:(OI)(CI)(M)");
+        let restricted = std::process::Command::new("icacls")
+            .arg(dir.path())
+            .args(["/inheritance:r", "/grant:r", &grant])
+            .output()
+            .unwrap();
+        assert!(
+            restricted.status.success(),
+            "set Modify rights on staging: {}",
+            String::from_utf8_lossy(&restricted.stdout)
+        );
+
+        harden_and_verify_private_dir(dir.path()).unwrap();
+        verify_existing_private_dir(dir.path()).unwrap();
+        let child = dir.path().join("child.mp4");
+        std::fs::write(&child, b"recording").unwrap();
+        assert_eq!(std::fs::read(child).unwrap(), b"recording");
     }
 
     #[test]

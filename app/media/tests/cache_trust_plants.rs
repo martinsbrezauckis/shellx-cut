@@ -79,6 +79,7 @@ fn project_with(
     p.assets.insert(
         "a1".into(),
         cut_core::Asset {
+            full_file_digest: None,
             path: path.display().to_string(),
             hash: hash.into(),
             probe: Some(serde_json::to_value(cut_media::probe(path).unwrap()).unwrap()),

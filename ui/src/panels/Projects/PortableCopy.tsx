@@ -25,12 +25,15 @@ import './portableCopy.css'
 
 interface PortableCopyDialogProps {
   projectName: string
+  format: 'file' | 'folder'
   b5Receipt: PortableB5RelinkReceipt | null
   scopeKey: string
   onClose: () => void
+  onOpenCopy: (path: string) => void
+  onOpenPackage: (path: string) => void
 }
 
-function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyDialogProps) {
+function CopyDialog({ projectName, format, b5Receipt, scopeKey, onClose, onOpenCopy, onOpenPackage }: PortableCopyDialogProps) {
   const [name, setName] = useState(() => portableNameForProject(projectName))
   const [destination, setDestination] = useState<string | null>(null)
   const [phase, setPhase] = useState<PortableCopyPhase>('form')
@@ -76,6 +79,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
       const response = await callVerb('project.package_plan', {
         destination,
         name,
+        ...(format === 'file' ? { format } : {}),
         ...(b5Receipt ? { b5_receipt: b5Receipt } : {}),
       })
       if (activeScope.current !== scopeKey) return
@@ -99,7 +103,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
       setError('Cut could not reach the local engine. No copy was created.')
       setPhase('form')
     }
-  }, [b5Receipt, destination, name, nameError, scopeKey])
+  }, [b5Receipt, destination, format, name, nameError, scopeKey])
 
   const create = useCallback(async () => {
     if (!destination || !plan || !planHash || targetOccupied || !sourceInventoryComplete || !reviewedSources) return
@@ -110,6 +114,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
         destination,
         name,
         plan_hash: planHash,
+        ...(format === 'file' ? { format } : {}),
         ...(b5Receipt ? { b5_receipt: b5Receipt } : {}),
       })
       if (activeScope.current !== scopeKey) return
@@ -125,7 +130,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
       setError('Cut could not reach the local engine. No copy was confirmed.')
       resetPreview()
     }
-  }, [b5Receipt, destination, name, plan, planHash, resetPreview, reviewedSources, scopeKey, sourceInventoryComplete, targetOccupied])
+  }, [b5Receipt, destination, format, name, plan, planHash, resetPreview, reviewedSources, scopeKey, sourceInventoryComplete, targetOccupied])
 
   // A B5 receipt is current-revision-bound. Drop any plan created under an
   // earlier value instead of allowing a stale review dialog to imply it can
@@ -211,18 +216,24 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
 
   const duplicateReferences = plan ? plan.source_file_count - plan.unique_media_count : 0
   const savedBytes = plan ? plan.total_source_bytes - plan.total_package_bytes : 0
+  const finishedPath = job?.state === 'done' && job.result && typeof job.result === 'object'
+    && 'destination' in job.result && typeof job.result.destination === 'string'
+    && job.result.destination === plan?.target ? job.result.destination : null
+  const packageExtension = format === 'file' ? '.cutpackage' : '.cutproj'
+  const insufficientSpace = format === 'file' && plan?.available_bytes != null
+    && plan.estimated_required_bytes != null && plan.available_bytes < plan.estimated_required_bytes
   // The form gives way to the progress and then to the result; it is drawn while the copy is being set up.
   const showForm = phase === 'form' || phase === 'previewing' || phase === 'ready' || phase === 'confirming'
 
   return (
     <Dialog
-      title="Take this project with you"
+      title={format === 'file' ? 'Save project package' : 'Take this project with you'}
       description="Collect used media and available recording editing files. Originals stay where they are."
       size="lg"
       className="pj-portable-dialog"
       data-cut-portable-copy
       data-cut-portable-state={phase}
-      aria-label="Make a portable copy"
+      aria-label={format === 'file' ? 'Save project package' : 'Make a portable copy'}
       closeLabel="Close portable copy"
       closeProps={{ 'data-cut-action': 'portable-copy', 'data-cut-portable-close': '' }}
       scrimProps={{ 'data-cut-portable-scrim': '' }}
@@ -233,14 +244,17 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
           {phase === 'previewing' && <span className="pj-portable-wait" aria-live="polite">Checking used media…</span>}
           {phase === 'ready' && <>
             <Button data-cut-action="portable-copy" data-cut-portable-edit onClick={resetPreview}>Edit copy</Button>
-            <ReviewButton taken={targetOccupied} onClick={() => setPhase('confirming')} />
+            <ReviewButton taken={targetOccupied} noSpace={insufficientSpace} onClick={() => setPhase('confirming')} />
           </>}
           {phase === 'confirming' && <>
             <Button data-cut-action="portable-copy" data-cut-portable-confirm-cancel onClick={() => setPhase('ready')}>Back</Button>
             <CreateButton reviewed={reviewedSources} onClick={() => void create()} />
           </>}
           {phase === 'creating' && <Button data-cut-action="portable-copy" data-cut-portable-background onClick={onClose}>Continue in background</Button>}
-          {phase === 'complete' && <Button variant="primary" data-cut-action="portable-copy" data-cut-portable-done onClick={onClose}>Done</Button>}
+          {phase === 'complete' && <>
+            {finishedPath && <Button variant="primary" data-cut-action="portable-copy-open" data-cut-portable-open-copy onClick={() => { onClose(); if (format === 'file') onOpenPackage(finishedPath); else onOpenCopy(finishedPath) }}>{format === 'file' ? 'Open package…' : 'Open the copy'}</Button>}
+            <Button variant="quiet" data-cut-action="portable-copy" data-cut-portable-done onClick={onClose}>Done</Button>
+          </>}
         </>
       )}
     >
@@ -255,7 +269,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
               value={name}
               invalid={!!nameError}
               errorText={nameError ?? undefined}
-              help={nameError ? undefined : `${PORTABLE_NAME_HINT}. Cut adds .cutproj.`}
+              help={nameError ? undefined : `${PORTABLE_NAME_HINT}. Cut adds ${packageExtension}.`}
               onChange={(event) => updateName(event.target.value)}
             />
             <NativeFolderPicker
@@ -273,13 +287,16 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
 
         {plan && showForm && (
           <section className="pj-portable-preview" data-cut-portable-preview>
-            <div className="pj-portable-preview-title"><strong>Copy preview</strong><span>{plan.name}.cutproj</span></div>
+            <div className="pj-portable-preview-title"><strong>Copy preview</strong><span>{plan.name}{packageExtension}</span></div>
             <dl>
               <div><dt>Files to carry</dt><dd data-cut-portable-source-files>{plan.source_file_count}</dd></div>
               <div><dt>Unique files to copy</dt><dd data-cut-portable-unique-files>{plan.unique_media_count}</dd></div>
               <div><dt>Copy size</dt><dd data-cut-portable-size>{formatPortableBytes(plan.total_package_bytes)}</dd></div>
+              {format === 'file' && <div><dt>Space needed</dt><dd data-cut-package-space-needed>{plan.estimated_required_bytes == null ? 'Estimate unavailable' : formatPortableBytes(plan.estimated_required_bytes)}</dd></div>}
+              {format === 'file' && <div><dt>Space available</dt><dd data-cut-package-space-available>{plan.available_bytes == null ? 'Unavailable' : formatPortableBytes(plan.available_bytes)}</dd></div>}
               <div><dt>Duplicates avoided</dt><dd>{duplicateReferences > 0 ? `${duplicateReferences} · ${formatPortableBytes(savedBytes)} saved` : 'None'}</dd></div>
             </dl>
+            {insufficientSpace && <Notice tone="error" data-cut-package-space-error>There is not enough space for this project package. Choose another destination with more free space.</Notice>}
             <div className="pj-portable-sources" data-cut-portable-source-list>
               <strong>Source files included</strong>
               {plan.assets.length === 0 ? <p>No media files are referenced by this project.</p> : (
@@ -300,7 +317,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
               <li>Timeline media and available recording editing files are included.</li>
               <li>Offline timeline media refuses the copy; unavailable recording editing files are listed above.</li>
               <li>Rebuildable caches are excluded; original files are never changed.</li>
-              <li>{targetOccupied ? 'That copy name already exists in this folder.' : 'The name is free now; Cut checks it again before saving and never replaces an existing folder.'}</li>
+              <li>{targetOccupied ? 'That copy name already exists in this folder.' : `The name is free now; Cut checks it again before saving and never replaces an existing ${format === 'file' ? 'file' : 'folder'}.`}</li>
             </ul>
           </section>
         )}
@@ -308,7 +325,7 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
         {phase === 'confirming' && plan && !targetOccupied && (
           <section className="pj-portable-confirm" data-cut-portable-confirm>
             <strong>Ready to create this copy?</strong>
-            <p>Cut will copy {plan.unique_media_count} used media file{plan.unique_media_count === 1 ? '' : 's'}, check the used media, then save the new project copy as {plan.name}.cutproj. Your open project will not change.</p>
+            <p>Cut will copy {plan.unique_media_count} used media file{plan.unique_media_count === 1 ? '' : 's'}, check the used media, then save the new project copy as {plan.name}{packageExtension}. Your open project will not change.</p>
             {plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} will have rendered clips only.</p>}
             <Checkbox data-cut-action="portable-copy" data-cut-portable-source-reviewed checked={reviewedSources} onChange={(event) => setReviewedSources(event.target.checked)} label="I reviewed the source files listed above." />
           </section>
@@ -325,7 +342,8 @@ function CopyDialog({ projectName, b5Receipt, scopeKey, onClose }: PortableCopyD
 
         {phase === 'complete' && (
           <Notice tone="success" title="Portable copy is ready." data-cut-portable-success>
-            <p>{plan?.name}.cutproj was published in the selected folder. The original project and media were not changed.</p>
+            <p>{plan?.name}{packageExtension} was saved in the selected folder. The original project and media were not changed.</p>
+            {!finishedPath && <p>Cut could not confirm the copy's folder here. Use Open project folder in Projects to choose it.</p>}
             {plan && plan.recordings_not_carried.length > 0 && <p>{plan.recordings_not_carried.length} recording{plan.recordings_not_carried.length === 1 ? '' : 's'} kept rendered clips without recording edit controls.</p>}
           </Notice>
         )}
@@ -339,8 +357,8 @@ function PreviewButton({ destination, nameError, failed, onClick }: { destinatio
   return <Button variant="primary" data-cut-action="portable-copy-preview" data-cut-portable-preview availability={answer} onClick={onClick}>{failed ? 'Try preview again' : 'Preview copy'}</Button>
 }
 
-function ReviewButton({ taken, onClick }: { taken: boolean; onClick: () => void }) {
-  const answer = useControl('portable-copy-review', { 'library.projects-copy-name-taken': taken })
+function ReviewButton({ taken, noSpace, onClick }: { taken: boolean; noSpace?: boolean; onClick: () => void }) {
+  const answer = useControl('portable-copy-review', { 'library.projects-copy-name-taken': taken, 'library.projects-insufficient-space': !!noSpace })
   return <Button variant="primary" data-cut-action="portable-copy-review" data-cut-portable-review availability={answer} onClick={onClick}>Review copy</Button>
 }
 
@@ -351,15 +369,15 @@ function CreateButton({ reviewed, onClick }: { reviewed: boolean; onClick: () =>
 
 /** Discoverable Projects route for the verified, non-destructive package flow. The card is drawn only with an open
  * project, and only where a folder can be chosen (the desktop app). */
-export default function PortableCopy({ projectName, b5Receipt, scopeKey }: { projectName: string | null; b5Receipt: PortableB5RelinkReceipt | null; scopeKey: string }) {
-  const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(false), [scopeKey])
+export default function PortableCopy({ projectName, b5Receipt, scopeKey, onOpenCopy, onOpenPackage }: { projectName: string | null; b5Receipt: PortableB5RelinkReceipt | null; scopeKey: string; onOpenCopy: (path: string) => void; onOpenPackage: (path: string) => void }) {
+  const [format, setFormat] = useState<'file' | 'folder' | null>(null)
+  useEffect(() => setFormat(null), [scopeKey])
   if (!projectName) return null
   return (
     <Availability rule="shell.desktop">
-      <Card className="pj-portable-launch" data-cut-portable-launch title="Take this project with you" footer={<Button variant="secondary" data-cut-action="portable-copy" data-cut-portable-open onClick={() => setOpen(true)}>Make a copy…</Button>}>
+      <Card className="pj-portable-launch" data-cut-portable-launch title="Take this project with you" footer={<><Button variant="secondary" data-cut-action="portable-copy" data-cut-portable-open onClick={() => setFormat('folder')}>Make a copy…</Button><Button variant="secondary" data-cut-action="project-package-save" data-cut-package-save-open onClick={() => setFormat('file')}>Save project package…</Button></>}>
         <span>Collect the media this project uses into a new copy.</span>
-        {open && <CopyDialog projectName={projectName} b5Receipt={b5Receipt} scopeKey={scopeKey} onClose={() => setOpen(false)} />}
+        {format && <CopyDialog key={format} projectName={projectName} format={format} b5Receipt={b5Receipt} scopeKey={scopeKey} onClose={() => setFormat(null)} onOpenCopy={onOpenCopy} onOpenPackage={onOpenPackage} />}
       </Card>
     </Availability>
   )

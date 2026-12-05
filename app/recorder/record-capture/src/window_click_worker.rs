@@ -1,5 +1,6 @@
 //! One bounded geometry observer for the selected Windows capture owner.
 //! The low-level hook only retains transitions and attempts a nonblocking enqueue.
+use crate::input_listener::InputClock;
 use crate::window_click_coordinates::{WindowClicks, WindowRect, MAX_EVENT_AGE_MS};
 use record_core::MouseButton;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -10,7 +11,7 @@ const QUEUE_CAPACITY: usize = 64;
 const FINISH_WAIT: Duration = Duration::from_millis(100);
 struct ClickJob {
     index: usize,
-    callback_ms: u64,
+    raw_callback_ms: u64,
     point: Option<(f64, f64, u32)>,
 }
 enum Work {
@@ -20,6 +21,7 @@ enum Work {
 
 pub(crate) struct WindowClickWorker {
     state: Arc<Mutex<WindowClicks>>,
+    clock: InputClock,
     tx: mpsc::SyncSender<Work>,
     done: Mutex<mpsc::Receiver<()>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -40,8 +42,18 @@ impl WindowClickWorker {
     pub(crate) fn new_deferred(
         state: Arc<Mutex<WindowClicks>>,
         origin: Arc<OnceLock<Instant>>,
+        geometry: impl FnMut((f64, f64)) -> Option<WindowRect> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::new_deferred_with_pause_gate(state, origin, None, geometry)
+    }
+
+    pub(crate) fn new_deferred_with_pause_gate(
+        state: Arc<Mutex<WindowClicks>>,
+        origin: Arc<OnceLock<Instant>>,
+        gate: Option<crate::PauseGate>,
         mut geometry: impl FnMut((f64, f64)) -> Option<WindowRect> + Send + 'static,
     ) -> std::io::Result<Self> {
+        let clock = InputClock::Deferred(origin.clone()).with_gate(gate);
         let (tx, rx) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (done_tx, done) = mpsc::channel();
         let observed = state.clone();
@@ -68,9 +80,12 @@ impl WindowClickWorker {
                         continue;
                     };
                     let age_at = |age: u32| {
+                        // Geometry ages on the original raw callback clock.
+                        // Time waiting for the input mutex still counts.
                         let now = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                         age.saturating_add(
-                            u32::try_from(now.saturating_sub(job.callback_ms)).unwrap_or(u32::MAX),
+                            u32::try_from(now.saturating_sub(job.raw_callback_ms))
+                                .unwrap_or(u32::MAX),
                         )
                     };
                     let rect = job.point.and_then(|(x, y, age)| {
@@ -90,12 +105,14 @@ impl WindowClickWorker {
             })?;
         Ok(Self {
             state,
+            clock,
             tx,
             done: Mutex::new(done),
             thread: Mutex::new(Some(thread)),
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn enqueue(
         &self,
         callback_ms: u64,
@@ -103,6 +120,45 @@ impl WindowClickWorker {
         button: MouseButton,
         down: bool,
     ) {
+        self.enqueue_clocked(
+            callback_ms,
+            callback_ms,
+            point,
+            button,
+            down,
+            Instant::now(),
+        );
+    }
+
+    #[cfg(all(windows, feature = "capture-windows"))]
+    pub(crate) fn enqueue_at(
+        &self,
+        callback_ms: u64,
+        point: Option<(f64, f64, u32)>,
+        button: MouseButton,
+        down: bool,
+        at: Instant,
+    ) {
+        let Some(raw_ms) = self.clock.raw_ms(at) else {
+            return;
+        };
+        self.enqueue_clocked(callback_ms, raw_ms, point, button, down, at);
+    }
+
+    fn enqueue_clocked(
+        &self,
+        callback_ms: u64,
+        raw_callback_ms: u64,
+        point: Option<(f64, f64, u32)>,
+        button: MouseButton,
+        down: bool,
+        at: Instant,
+    ) {
+        if self.clock.elapsed_ms(at).is_none()
+            || point.is_some_and(|(_, _, age)| !self.clock.accepts_age(at, age))
+        {
+            return;
+        }
         if point.is_some_and(|(_, _, age)| u64::from(age) > callback_ms) {
             return;
         }
@@ -114,7 +170,7 @@ impl WindowClickWorker {
             .queue_click(t_ms, point, button, down);
         let job = Work::Click(ClickJob {
             index,
-            callback_ms,
+            raw_callback_ms,
             point,
         });
         if let Err(error) = self.tx.try_send(job) {
@@ -189,7 +245,7 @@ impl Drop for WindowClickWorker {
         // The reaper owns the join until query return and worker exit.
         let retained = Arc::new(Mutex::new(Some(thread)));
         let reaper = retained.clone();
-        if let Err(error) = thread::Builder::new()
+        if thread::Builder::new()
             .name("cut-window-click-reaper".into())
             .spawn(move || {
                 if let Some(thread) = reaper
@@ -200,8 +256,8 @@ impl Drop for WindowClickWorker {
                     let _ = thread.join();
                 }
             })
+            .is_err()
         {
-            eprintln!("window click reaper could not start; ownership retained: {error}");
             Box::leak(Box::new(retained));
         }
     }

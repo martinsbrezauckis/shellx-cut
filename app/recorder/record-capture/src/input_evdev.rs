@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -108,13 +108,43 @@ pub(crate) struct EvdevListener {
     cancel: Arc<AtomicBool>,
     external_stop: Arc<AtomicBool>,
     readers: Vec<JoinHandle<()>>,
+    live_readers: Arc<AtomicUsize>,
     initial_paths: Option<Vec<PathBuf>>,
     initial_uevent: Option<String>,
+    pause_timestamps_failed: bool,
 }
 
 impl EvdevListener {
     pub(crate) fn has_readers(&self) -> bool {
         !self.readers.is_empty()
+    }
+
+    pub(crate) fn pause_timestamps_failed(&self) -> bool {
+        self.pause_timestamps_failed
+    }
+
+    pub(crate) fn pause_handle(&self, gate: crate::PauseGate) -> Arc<dyn crate::PauseHandle> {
+        let state = Arc::downgrade(&self.state);
+        let live_readers = self.live_readers.clone();
+        let expected = self.readers.len();
+        let cancel = self.cancel.clone();
+        let stop = self.external_stop.clone();
+        use crate::input_listener::pause_handle::{InputPauseHandle, OwnerState};
+        InputPauseHandle::new(gate, move || {
+            let Some(state) = state.upgrade() else {
+                return Some(OwnerState::Stopped);
+            };
+            let Ok(state) = state.try_lock() else {
+                return None;
+            };
+            Some(if !state.accepting || readers_should_stop(&cancel, &stop) {
+                OwnerState::Stopped
+            } else if live_readers.load(Ordering::Acquire) == expected {
+                OwnerState::Ready
+            } else {
+                OwnerState::Unavailable
+            })
+        })
     }
 
     fn new(external_stop: Arc<AtomicBool>, screen_w: u32, screen_h: u32) -> Self {
@@ -130,8 +160,10 @@ impl EvdevListener {
             cancel: Arc::new(AtomicBool::new(false)),
             external_stop,
             readers: Vec::new(),
+            live_readers: Arc::new(AtomicUsize::new(0)),
             initial_paths: None,
             initial_uevent: None,
+            pause_timestamps_failed: false,
         }
     }
 
@@ -215,9 +247,14 @@ impl Drop for EvdevListener {
         // Normal sealing drains this list first and reports a reader panic through
         // its Result; Drop has no error channel, so it can only make cleanup best effort.
         self.cancel.store(true, Ordering::Release);
-        if self.join_readers() {
-            eprintln!("evdev: reader panicked during cleanup");
-        }
+        let _ = self.join_readers();
+    }
+}
+
+struct LiveReader(Arc<AtomicUsize>);
+impl Drop for LiveReader {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -247,6 +284,7 @@ fn snapshot_before(input: &Input, duration_ms: u64) -> EvdevSnapshot {
     (cursor, clicks, scrolls, keys)
 }
 
+#[cfg(test)]
 fn append_raw_event(
     state: &Mutex<EvdevState>,
     event: InputEvent,
@@ -262,6 +300,39 @@ fn append_raw_event(
         state.evidence.complete = false;
         return false;
     }
+    append_locked(&mut state, event, t, capture_keys, sw, sh)
+}
+
+fn append_timed_event(
+    state: &Mutex<EvdevState>,
+    event: InputEvent,
+    clock: &crate::input_listener::InputClock,
+    now: Instant,
+    event_at: Instant,
+    capture_keys: bool,
+    size: (f64, f64),
+) -> bool {
+    let mut state = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.accepting {
+        state.evidence.complete = false;
+        return false;
+    }
+    let Some(t) = input_timestamp(clock, now, event_at) else {
+        return false;
+    };
+    append_locked(&mut state, event, t, capture_keys, size.0, size.1)
+}
+
+fn append_locked(
+    state: &mut EvdevState,
+    event: InputEvent,
+    t: u64,
+    capture_keys: bool,
+    sw: f64,
+    sh: f64,
+) -> bool {
     let kernel_time = event.timestamp();
     match event.destructure() {
         EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
@@ -361,6 +432,28 @@ enum RawDisposition {
 }
 
 impl DeviceRecovery {
+    fn discard_paused_span(&mut self) {
+        self.dropping = false;
+        self.recovered = false;
+        self.pressed.clear();
+    }
+
+    fn record(
+        &mut self,
+        state: &Mutex<EvdevState>,
+        event: InputEvent,
+        clock: &crate::input_listener::InputClock,
+        (now, event_at): (Instant, Instant),
+        capture_keys: bool,
+        size: (f64, f64),
+    ) -> bool {
+        let accepted = append_timed_event(state, event, clock, now, event_at, capture_keys, size);
+        if !accepted {
+            self.discard_paused_span();
+        }
+        accepted
+    }
+
     fn classify(&mut self, event: InputEvent) -> RawDisposition {
         match event.destructure() {
             EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
@@ -428,6 +521,25 @@ pub(crate) fn spawn_evdev_listener(
     screen_w: u32,
     screen_h: u32,
 ) -> EvdevListener {
+    spawn_evdev_listener_with_pause_gate(
+        start,
+        external_stop,
+        capture_keys,
+        screen_w,
+        screen_h,
+        None,
+    )
+}
+
+pub(crate) fn spawn_evdev_listener_with_pause_gate(
+    start: Instant,
+    external_stop: Arc<AtomicBool>,
+    capture_keys: bool,
+    screen_w: u32,
+    screen_h: u32,
+    gate: Option<crate::PauseGate>,
+) -> EvdevListener {
+    let clock = crate::input_listener::InputClock::Immediate(start).with_gate(gate.clone());
     let mut listener = EvdevListener::new(external_stop, screen_w, screen_h);
     let (sw, sh) = (screen_w as f64, screen_h as f64);
     listener.initial_uevent = uevent_sequence().ok();
@@ -444,9 +556,8 @@ pub(crate) fn spawn_evdev_listener(
     for path in listener.initial_paths.clone().unwrap_or_default() {
         let mut dev = match evdev::raw_stream::RawDevice::open(&path) {
             Ok(dev) => dev,
-            Err(error) => {
+            Err(_) => {
                 inventory_complete = false;
-                eprintln!("evdev: cannot observe {}: {error}", path.display());
                 continue;
             }
         };
@@ -463,29 +574,28 @@ pub(crate) fn spawn_evdev_listener(
         // and join deterministically during sealing.
         let (nonblocking, monotonic) = set_raw_nonblocking_and_monotonic(&dev);
         if !nonblocking {
-            eprintln!("evdev: cannot poll {} without blocking", path.display());
             inventory_complete = false;
             continue;
         }
         if !monotonic {
-            eprintln!(
-                "evdev: cannot establish monotonic timestamps for {}",
-                path.display()
-            );
             inventory_complete = false;
         }
-        if std::env::var("SHELLX_RECORD_DEBUG").is_ok() {
-            eprintln!(
-                "evdev: reading {} ({})",
-                path.display(),
-                dev.name().unwrap_or("?")
-            );
+        let kernel_clock = input_kernel_clock::KernelClock::sample();
+        if gate.is_some() && (!monotonic || kernel_clock.is_none()) {
+            inventory_complete = false;
+            listener.pause_timestamps_failed = true;
+            continue;
         }
         opened += 1;
         let state = listener.state.clone();
         let cancel = listener.cancel.clone();
         let external_stop = listener.external_stop.clone();
+        let clock = clock.clone();
+        let gated = gate.is_some();
+        let live_readers = listener.live_readers.clone();
+        live_readers.fetch_add(1, Ordering::Release);
         listener.readers.push(thread::spawn(move || {
+            let _live = LiveReader(live_readers);
             let mut recovery = DeviceRecovery::default();
             match dev.get_key_state() {
                 Ok(keys) => {
@@ -494,16 +604,12 @@ pub(crate) fn spawn_evdev_listener(
                         .filter(|code| map_btn(*code).is_some() || capture_keys)
                         .collect();
                 }
-                Err(error) => {
+                Err(_) => {
                     state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .evidence
                         .complete = false;
-                    eprintln!(
-                        "evdev: cannot inspect initial key state on {}: {error}",
-                        path.display()
-                    );
                 }
             }
             loop {
@@ -518,13 +624,12 @@ pub(crate) fn spawn_evdev_listener(
                         thread::sleep(std::time::Duration::from_millis(4));
                         continue;
                     }
-                    Err(error) => {
+                    Err(_) => {
                         state
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .evidence
                             .complete = false;
-                        eprintln!("evdev: reader lost {}: {error}", path.display());
                         break;
                     }
                 };
@@ -537,10 +642,32 @@ pub(crate) fn spawn_evdev_listener(
                             .complete = false;
                         continue;
                     }
-                    let t = start.elapsed().as_millis() as u64;
+                    let now = Instant::now();
+                    let event_at = if gated {
+                        let Some(event_at) = kernel_clock
+                            .as_ref()
+                            .and_then(|clock| clock.event_at(event.timestamp()))
+                        else {
+                            continue;
+                        };
+                        event_at
+                    } else {
+                        now
+                    };
+                    let Some(_) = input_timestamp(&clock, now, event_at) else {
+                        recovery.discard_paused_span();
+                        continue;
+                    };
                     match recovery.classify(event) {
                         RawDisposition::Dropped => {
-                            append_raw_event(&state, event, t, capture_keys, sw, sh);
+                            recovery.record(
+                                &state,
+                                event,
+                                &clock,
+                                (now, event_at),
+                                capture_keys,
+                                (sw, sh),
+                            );
                         }
                         RawDisposition::Discard => {}
                         RawDisposition::Recover => {
@@ -553,20 +680,32 @@ pub(crate) fn spawn_evdev_listener(
                                     .iter()
                                     .filter(|code| map_btn(*code).is_some() || capture_keys)
                                     .collect(),
-                                Err(error) => {
-                                    eprintln!(
-                                        "evdev: cannot recover key state on {}: {error}",
-                                        path.display()
-                                    );
+                                Err(_) => {
                                     return;
                                 }
                             };
                             for edge in recovery.reconcile(current) {
-                                append_raw_event(&state, edge, t, capture_keys, sw, sh);
+                                if !recovery.record(
+                                    &state,
+                                    edge,
+                                    &clock,
+                                    (now, event_at),
+                                    capture_keys,
+                                    (sw, sh),
+                                ) {
+                                    break;
+                                }
                             }
                         }
                         RawDisposition::Ordinary if recovery.observe_key(event, capture_keys) => {
-                            append_raw_event(&state, event, t, capture_keys, sw, sh);
+                            recovery.record(
+                                &state,
+                                event,
+                                &clock,
+                                (now, event_at),
+                                capture_keys,
+                                (sw, sh),
+                            );
                         }
                         RawDisposition::Ordinary => {}
                     }
@@ -585,9 +724,6 @@ pub(crate) fn spawn_evdev_listener(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .evidence
         .complete &= inventory_complete && opened != 0;
-    if opened == 0 {
-        eprintln!("evdev: NO readable input devices — need `input` group or root");
-    }
     listener
 }
 
@@ -596,7 +732,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn test_listener() -> EvdevListener {
+    pub(super) fn test_listener() -> EvdevListener {
         EvdevListener::new(Arc::new(AtomicBool::new(false)), 1920, 1080)
     }
 
@@ -903,3 +1039,14 @@ mod tests {
         assert!(keys.is_empty());
     }
 }
+
+fn input_timestamp(
+    clock: &crate::input_listener::InputClock,
+    now: Instant,
+    event_at: Instant,
+) -> Option<u64> {
+    clock.event_ms(now, event_at)
+}
+
+#[path = "input_kernel_clock.rs"]
+mod input_kernel_clock;

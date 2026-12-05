@@ -330,17 +330,14 @@ fn is_open_plain_regular(metadata: &std::fs::Metadata) -> bool {
 fn is_reparse(metadata: &std::fs::Metadata) -> bool {
     cut_core::reparse::names_another_entry(metadata)
 }
-fn source_error(error: impl std::fmt::Display) -> CutError {
-    invalid(
-        format!("a recording file could not be accessed: {error}"),
-        CHECK_ACCESS,
-    )
+fn source_error(_error: impl std::fmt::Display) -> CutError {
+    invalid("A recording file could not be accessed.", CHECK_ACCESS)
 }
-fn invalid(detail: impl Into<String>, action: &str) -> CutError {
+fn invalid(_detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,
         "the paused recording video could not be prepared",
-        detail.into(),
+        "The paused recording video could not be prepared.",
     )
     .with_suggested_action(action)
 }

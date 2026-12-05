@@ -20,6 +20,7 @@ async fn assembled_state(name: &str, width: u32, height: u32) -> (tempfile::Temp
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+            full_file_digest: None,
                     path: "/fixture/assemble.mp4".into(),
                     hash: "sha256:assemble".into(),
                     probe: Some(json!({"kind":"video","width":1920,"height":1080,"duration_ms":8000,"has_audio":true})),
@@ -284,6 +285,7 @@ pub(super) async fn motion_editable_import_keeps_locked_video_content_unchanged_
             .record_import(
                 Some("a1".into()),
                 cut_core::Asset {
+                    full_file_digest: None,
                     path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("assets/first-edit-sample.mp4")
                         .display()

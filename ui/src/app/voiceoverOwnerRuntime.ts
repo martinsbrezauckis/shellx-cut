@@ -10,6 +10,7 @@ export interface VoiceoverOwnerClaim {
 export interface VoiceoverReattachIdentity {
   request_id: string
   expected_revision: string
+  expected_project_origin_sha256: string
   audio_track: string
   start_ms: number
   out_ms: number | null
@@ -35,6 +36,8 @@ function isIdentity(value: unknown): value is VoiceoverReattachIdentity {
   const candidate = value as Record<string, unknown>
   return typeof candidate.request_id === 'string'
     && typeof candidate.expected_revision === 'string'
+    && typeof candidate.expected_project_origin_sha256 === 'string'
+    && /^sha256:[a-f0-9]{64}$/.test(candidate.expected_project_origin_sha256)
     && typeof candidate.audio_track === 'string'
     && Number.isSafeInteger(candidate.start_ms)
     && (candidate.out_ms === null || Number.isSafeInteger(candidate.out_ms))
@@ -61,6 +64,7 @@ export function readVoiceoverReattach(): VoiceoverReattachIdentity | null {
       ? {
           request_id: parsed.request_id,
           expected_revision: parsed.expected_revision,
+          expected_project_origin_sha256: parsed.expected_project_origin_sha256,
           audio_track: parsed.audio_track,
           start_ms: parsed.start_ms,
           out_ms: parsed.out_ms,

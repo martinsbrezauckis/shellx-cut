@@ -5,6 +5,7 @@
 import type { JobRecord, ProjectIdentity, VerbResult } from '../../lib/client'
 import type { DoctorCard } from '../../lib/doctor'
 import { humanFailureMessage } from '../../lib/userActionFeedback'
+import { changedSourceConflictText } from './transcriptAvailability'
 
 export type SpeechServiceAction = 'diarize' | 'dub'
 
@@ -129,7 +130,7 @@ export async function startDiarization(
     args: { asset },
     fallback: 'Could not start speaker labels.',
   })
-  if (!result?.ok) return { state: 'error', message: 'Could not start speaker labels.' }
+  if (!result?.ok) return { state: 'error', message: changedSourceConflictText(result?.error) ?? 'Could not start speaker labels.' }
   const jobId = nonEmpty(record(result.result)?.job_id)
   return jobId
     ? { state: 'running', run: { action: 'diarize', asset, projectIdentity, jobId } }
@@ -148,7 +149,7 @@ export async function startDubbing(
     fallback: 'Could not create the dubbed track.',
   })
   const run: DubRun = { action: 'dub', asset, targetLang, projectIdentity }
-  if (!result?.ok) return { state: 'error', message: 'Could not create the dubbed track.' }
+  if (!result?.ok) return { state: 'error', message: changedSourceConflictText(result?.error) ?? 'Could not create the dubbed track.' }
   const completion = settleDubbing(run, result.result, projectIdentity)
   return completion.state === 'success'
     ? { state: 'success', run, message: completion.message }

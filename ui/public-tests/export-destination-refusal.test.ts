@@ -70,7 +70,7 @@ documentEvents.addEventListener('cut:user-action-feedback', (event) => {
 })
 Object.assign(globalThis, { document: documentEvents })
 const projectExports = outputFolderStatusFrom({ dir: null, destination: 'project_exports', usable: true })!
-const chosen = (dir: string) => ({ ...projectExports, dir, destination: 'chosen' as const })
+const chosen = (dir: string) => ({ ...projectExports, dir, resolved_dir: dir, destination: 'chosen' as const })
 let engine = projectExports
 let refused: string | null = null
 let beforeRead: (() => Promise<void>) | null = null

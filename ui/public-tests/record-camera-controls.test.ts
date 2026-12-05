@@ -64,6 +64,25 @@ const recording = render({ lock: 'recording' })
 assert.match(recording, /Stop the recording to change these settings\./)
 assert.match(recording, /data-cut-action="record-camera-toggle"[^>]*aria-disabled="true"/)
 assert.doesNotMatch(recording, /data-cut-action="record-camera-layout-reset"[^>]*aria-disabled/, 'the camera layout can still be adjusted while recording')
+const permissionRequired: CameraCapability = {
+  ...ready,
+  devices: [{
+    ...ready.devices[0], state: 'permission_required', detail: 'Camera access is needed to continue.', action: 'open_privacy_settings',
+  }],
+}
+const unopened: CameraCapability = {
+  ...ready,
+  devices: [{ ...ready.devices[0], state: 'permission_required', detail: 'Start recording to open and check this camera.' }],
+}
+const unopenedCamera = render({ capability: unopened })
+assert.match(unopenedCamera, /Start recording to open and check this camera\./)
+assert.doesNotMatch(unopenedCamera, /Open privacy settings|data-cut-rec-permission-settings="camera"/)
+assert.match(render({ capability: permissionRequired }), /Open privacy settings/)
+
+const recordingCamera = render({ lock: 'recording', capability: permissionRequired })
+assert.match(recordingCamera, /data-cut-rec-camera-device/)
+assert.doesNotMatch(recordingCamera, /Camera access is needed|Open privacy settings|data-cut-rec-permission-settings="camera"/)
+
 const saving = render({ lock: 'saving' })
 assert.match(saving, /Wait for the recording to finish saving\./)
 assert.match(saving, /data-cut-action="record-camera-layout-reset"[^>]*aria-disabled="true"/)

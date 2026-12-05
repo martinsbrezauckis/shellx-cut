@@ -24,6 +24,7 @@ pub mod ordinary_stt;
 pub mod output_checks;
 pub mod prepared_stt;
 pub mod sidecar;
+pub mod sound_export;
 pub mod types;
 pub mod whisper_aligner;
 
@@ -33,8 +34,8 @@ pub use applicability::{
 };
 pub use candidates::{clip_candidates, CandidateOpts, ClipCandidate};
 pub use checks::{
-    brand_check, caption_qc, delivery, pacing, pregate, propose_profile, run_all,
-    run_all_for_export, run_all_with_profile, uniform_border, BrandSpec, CaptionQcOpts,
+    brand_check, caption_qc, delivery, pacing, pregate, pregate_with_project, propose_profile,
+    run_all, run_all_for_export, run_all_with_profile, uniform_border, BrandSpec, CaptionQcOpts,
     DeliveryOpts, FootageProfile, PregateOpts, PregateReport, PregateRisk, ProfileProposal,
     RenderFacts, CUT_ON_WORD_TOLERANCE_MS, FOOTAGE_PROFILE_CHECK, STUCK_RENDER_MIN_FRACTION,
     UNIFORM_BORDER_MAX_INSET_PX,
@@ -53,6 +54,9 @@ pub use sidecar::{
     run_instruments_progress, run_subject, run_subject_owned, run_subject_recorded, sidecar_paths,
     sidecar_runtime, stt_settings_path, transcribe, transcribe_owned_progress, transcribe_progress,
     write_stt_setting, EffectiveSttSelection, InstrumentSet, SidecarProgress, SidecarRuntime,
+};
+pub use sound_export::{
+    apply_sound_profile, measure_sound_in_export, measure_sound_in_export_owned, sound_in_export,
 };
 pub use types::{
     BeatGrid, ContentBbox, Diarization, Loudness, LoudnessWindow, PerceptionReport, SceneCut,

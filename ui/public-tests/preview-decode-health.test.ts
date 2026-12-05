@@ -72,9 +72,11 @@ assert.deepEqual(observable.preview.media_problem, read, 'ui.state carries the s
 const deck = readFileSync(new URL('../src/panels/Preview/BaseVideoDeck.tsx', import.meta.url), 'utf8')
 const layers = readFileSync(new URL('../src/panels/Preview/PreviewLayers.tsx', import.meta.url), 'utf8')
 const preview = readFileSync(new URL('../src/panels/Preview/index.tsx', import.meta.url), 'utf8')
-assert.match(deck, /video\.kind === 'proxy'\) \{ decode\.onDecodeError\(e\.currentTarget, video\.assetId\)/)
+assert.match(deck, /if \(video\.kind === 'proxy'\) \{\s*if \(\(code === 3 \|\| code === 4\) && !mediaHandleIsRecovering\(e\.currentTarget\)\) decode\.onDecodeError\(e\.currentTarget, video\.assetId\)/,
+  'only current-ticket decode errors may mark the proxy decoder missing')
 assert.match(deck, /onLoadedData=\{\(e\) => \{ if \(video\?\.kind === 'proxy'\) decode\.onDecoded\(e\.currentTarget, video\.assetId\) \}\}/)
-assert.match(layers, /decode\?\.onDecodeError\(e\.currentTarget, layer\.assetId\)/)
+assert.match(layers, /if \(layer\.kind === 'proxy' && \(e\.currentTarget\.error\?\.code === 3 \|\| e\.currentTarget\.error\?\.code === 4\) && !mediaHandleIsRecovering\(e\.currentTarget\)\) decode\?\.onDecodeError\(e\.currentTarget, layer\.assetId\)/,
+  'overlay proxy decode verdict must ignore an expired handle while retaining current-ticket decode errors')
 assert.match(preview, /<PreviewDecodeNotice problem=\{decodeProblem\} \/>/)
 
 console.log('PASS preview names a system that cannot decode its video')
