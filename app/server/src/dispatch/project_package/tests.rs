@@ -99,6 +99,8 @@ mod tests {
             &baked,
             &format!("sha256:{:x}", Sha256::digest(b"baked")),
         ));
+        // A live take saves checks under fenced, canonical member names.
+        // Leave the declared take paths in their original spelling.
         let member_sha256 = [
             capture.join("source.mp4"),
             capture.join("events.json"),
@@ -109,6 +111,7 @@ mod tests {
         ]
         .into_iter()
         .map(|path| {
+            let path = path.canonicalize().unwrap();
             let bytes = fs::read(&path).unwrap();
             (
                 path.to_string_lossy().into_owned(),
@@ -194,7 +197,15 @@ mod tests {
         let mut snapshot = snapshot_source(&state).await.unwrap();
         snapshot.project.recordings[0]
             .member_sha256
-            .remove(capture.join("mic.wav").to_string_lossy().as_ref());
+            .remove(
+                capture
+                    .join("mic.wav")
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref(),
+            )
+            .expect("microphone check recorded by the fixture");
         let files = add_one_take(&snapshot, &snapshot.project.recordings[0]).unwrap();
         assert!(files
             .iter()

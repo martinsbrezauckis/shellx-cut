@@ -304,7 +304,7 @@ pub(crate) use polish::{
     gif_with_control, mux_raw_with_control, plan_cache_tag, render_polish_with_control_progress,
     render_with_control_progress, screen_record_autoedit,
 };
-pub(crate) use raw_copy_job::screen_record_copy_raw;
+pub(crate) use raw_copy_job::{record_saved_raw, screen_record_copy_raw};
 pub(crate) use raw_mux::mux_raw_sources;
 pub(crate) use recovery::recovery_status_handler;
 pub(crate) use scene_projection_start::completed_receipt_for_stop;

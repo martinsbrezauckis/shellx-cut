@@ -297,6 +297,22 @@ pub(crate) fn folder_identity(dir: &Path) -> Option<Vec<u8>> {
 }
 
 fn tag(key: &[u8; KEY_BYTES], folder: &[u8], random: &[u8]) -> [u8; 32] {
+    installation_tag(key, b"shellx-cut-owned-job-temp-v2\0", folder, random)
+}
+
+pub(crate) fn installation_key() -> Option<[u8; KEY_BYTES]> {
+    match current_key() {
+        KeyState::Ready(key) => Some(key),
+        KeyState::Unavailable(_) => None,
+    }
+}
+
+pub(crate) fn installation_tag(
+    key: &[u8; KEY_BYTES],
+    domain: &[u8],
+    scope: &[u8],
+    payload: &[u8],
+) -> [u8; 32] {
     // HMAC-SHA-256 with the 32-byte installation key and SHA-256's 64-byte block.
     let mut inner_pad = [0x36u8; 64];
     let mut outer_pad = [0x5cu8; 64];
@@ -306,10 +322,10 @@ fn tag(key: &[u8; KEY_BYTES], folder: &[u8], random: &[u8]) -> [u8; 32] {
     }
     let mut inner = Sha256::new();
     inner.update(inner_pad);
-    inner.update(b"shellx-cut-owned-job-temp-v2\0");
-    inner.update((folder.len() as u64).to_le_bytes());
-    inner.update(folder);
-    inner.update(random);
+    inner.update(domain);
+    inner.update((scope.len() as u64).to_le_bytes());
+    inner.update(scope);
+    inner.update(payload);
     let inner = inner.finalize();
     let mut outer = Sha256::new();
     outer.update(outer_pad);

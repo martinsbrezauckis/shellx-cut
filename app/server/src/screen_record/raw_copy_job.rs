@@ -1,7 +1,7 @@
 //! Copy a saved raw recording through the existing export fence and job owner.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::dispatch::{parse_args, run_blocking_cancellable, snapshot};
@@ -11,8 +11,151 @@ use crate::output_paths::{
 use crate::state::AppState;
 use cut_core::{error_codes, CutError, VerbResult};
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 
 const COPY_LIMIT_KEY: &str = "screen_record.copy_raw";
+const RECEIPT_DOMAIN: &[u8] = b"shellx-cut-raw-recording-v1\0";
+
+fn file_generation(birth_nanos: Option<i128>) -> std::io::Result<[u8; 13]> {
+    const NANOS_PER_SECOND: i128 = 1_000_000_000;
+    const BIRTH_TIME_TAG: u8 = 1;
+    let timestamp =
+        birth_nanos.ok_or_else(|| std::io::Error::other("the file has no usable creation time"))?;
+    let seconds = i64::try_from(timestamp.div_euclid(NANOS_PER_SECOND))
+        .map_err(|_| std::io::Error::other("file creation time is out of range"))?;
+    let nanos = timestamp.rem_euclid(NANOS_PER_SECOND) as u32;
+    let mut generation = [0; 13];
+    generation[..8].copy_from_slice(&seconds.to_le_bytes());
+    generation[8..12].copy_from_slice(&nanos.to_le_bytes());
+    generation[12] = BIRTH_TIME_TAG;
+    Ok(generation)
+}
+
+#[cfg(any(windows, test))]
+fn windows_birth_time(
+    filetime: u64,
+    created: Option<std::time::SystemTime>,
+) -> Option<std::time::SystemTime> {
+    // Rust converts a zero FILETIME to a SystemTime even when Windows reports
+    // that the filesystem does not support creation time.
+    created.filter(|_| filetime != 0)
+}
+
+fn file_identity(file: &File) -> std::io::Result<[u8; 37]> {
+    let mut identity = [0; 37];
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+        identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+        };
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: file owns the live handle and info is an initialized ABI buffer.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as _,
+                FileIdInfo,
+                std::ptr::addr_of_mut!(info).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if ok != 0 {
+            identity[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
+            identity[8..24].copy_from_slice(&info.FileId.Identifier);
+        } else {
+            let error = std::io::Error::last_os_error();
+            if !matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+            ) {
+                return Err(error);
+            }
+            // FAT and exFAT lack the 128-bit identifier used by NTFS and ReFS.
+            let (volume, index, _) = cut_core::reparse::handle_identity(file)?;
+            if index == u64::MAX {
+                return Err(error);
+            }
+            identity[..8].copy_from_slice(&u64::from(volume).to_le_bytes());
+            identity[8..16].copy_from_slice(&index.to_le_bytes());
+        }
+    }
+    if identity[8..24].iter().all(|byte| *byte == 0) {
+        return Err(std::io::Error::other("the file has no usable identifier"));
+    }
+    // Filesystems can recycle IDs. Require the opened file's birth time.
+    let created = metadata.created().ok();
+    #[cfg(windows)]
+    let created = windows_birth_time(
+        std::os::windows::fs::MetadataExt::creation_time(&metadata),
+        created,
+    );
+    let birth_nanos = created.map(|time| {
+        time.duration_since(std::time::UNIX_EPOCH).map_or_else(
+            |error| -(error.duration().as_nanos() as i128),
+            |time| time.as_nanos() as i128,
+        )
+    });
+    identity[24..].copy_from_slice(&file_generation(birth_nanos)?);
+    Ok(identity)
+}
+
+fn receipt_tag(key: &[u8; 32], project: &Path, identity: &[u8], digest: &str) -> [u8; 32] {
+    let mut payload = Vec::with_capacity(identity.len() + digest.len());
+    payload.extend_from_slice(identity);
+    payload.extend_from_slice(digest.as_bytes());
+    crate::jobs::installation_tag(
+        key,
+        RECEIPT_DOMAIN,
+        project.as_os_str().as_encoded_bytes(),
+        &payload,
+    )
+}
+
+/// Record the identity and whole-file check of the output actually published by Stop.
+pub(crate) fn record_saved_raw(
+    state: &AppState,
+    project_dir: &Path,
+    output: &Path,
+) -> Result<(), CutError> {
+    let mut input = open_raw_recording(output)?;
+    let digest = format!(
+        "sha256:{}",
+        crate::project_copy_source::full_open_file_digest(&mut input)?
+    );
+    let proof = file_identity(&input)
+        .ok()
+        .zip(crate::jobs::installation_key())
+        .map(|(identity, key)| hex::encode(receipt_tag(&key, project_dir, &identity, &digest)));
+    let record = state.jobs.create("raw_recording");
+    state.jobs.finish(
+        &record.job_id,
+        json!({"path": output.display().to_string(), "sha256": digest, "file_check": proof}),
+    );
+    Ok(())
+}
+
+fn open_raw_recording(path: &Path) -> Result<File, CutError> {
+    cut_core::store::open_plain_file(path).map_err(|_| {
+        CutError::new(
+            error_codes::INVALID_ARGS,
+            "raw recording is not a plain file",
+            "the saved recording could not be opened as an ordinary file",
+        )
+        .with_suggested_action(
+            "Restore the original recording file, then call screen_record.copy_raw again.",
+        )
+    })
+}
 
 /// `source` is the successful Stop result's `raw_path`. Read authority is the
 /// active project's existing export-read roots, never an arbitrary local file.
@@ -31,7 +174,9 @@ pub(crate) async fn screen_record_copy_raw(
     crate::project_origin::admit(state, args.expected_origin_path_sha256.as_deref()).await?;
     let (_project, _edl, dir, _revision) = snapshot(state).await?;
     let source = resolve_saved_raw_source(&dir, &args.source)?;
-    let receipt_source = super::strip_verbatim_prefix(&source);
+    let mut input = open_raw_recording(&source)?;
+    let identity = file_identity(&input).map_err(|_| missing_saved_file_check())?;
+    let key = crate::jobs::installation_key();
     let saved_digests = state
         .jobs
         .list()
@@ -40,26 +185,26 @@ pub(crate) async fn screen_record_copy_raw(
             (job.kind == "raw_recording" && job.state == crate::jobs::JobState::Done)
                 .then_some(job.result?)
                 .and_then(|result| {
-                    let path = Path::new(result["path"].as_str()?);
-                    if super::strip_verbatim_prefix(path) != receipt_source {
+                    let digest = result["sha256"].as_str()?;
+                    let mut proof = [0; 32];
+                    if !cut_core::store::is_exact_sha256(digest)
+                        || hex::decode_to_slice(result["file_check"].as_str()?, &mut proof).is_err()
+                    {
                         return None;
                     }
-                    result["sha256"].as_str().map(str::to_owned)
+                    // Recovered job JSON is project-controlled. Match the installation
+                    // proof against the already fenced handle without opening its path.
+                    let expected = receipt_tag(key.as_ref()?, &dir, &identity, digest);
+                    bool::from(expected.ct_eq(&proof)).then(|| digest.to_owned())
                 })
         })
-        .filter(|value| cut_core::store::is_exact_sha256(value))
         .collect::<Vec<_>>();
     if saved_digests.is_empty() {
-        return Err(CutError::new(
-            error_codes::CONFLICT,
-            "This raw recording has no complete saved file check",
-            "The saved raw recording has no complete file check.",
-        )
-        .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
+        return Err(missing_saved_file_check());
     }
     let expected = format!(
         "sha256:{}",
-        crate::project_copy_source::full_file_digest(&source)?
+        crate::project_copy_source::full_open_file_digest(&mut input)?
     );
     if !saved_digests.contains(&expected) {
         return Err(CutError::new(
@@ -69,28 +214,16 @@ pub(crate) async fn screen_record_copy_raw(
         )
         .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
     }
-    let input = File::open(&source).map_err(|error| io_error("open raw recording", error))?;
-    if !input
-        .metadata()
-        .map_err(|error| io_error("inspect raw recording", error))?
-        .is_file()
-    {
-        return Err(CutError::new(
-            error_codes::INVALID_ARGS,
-            "raw recording is not a regular file",
-            "the saved recording is not a regular file",
-        )
-        .with_suggested_action(
-            "Restore the original recording file, then call screen_record.copy_raw again.",
-        ));
-    }
+    input
+        .rewind()
+        .map_err(|error| io_error("rewind raw recording", error))?;
     let output = fence_output_path(
         &dir,
         args.path.as_deref(),
         "exports/raw_recording-copy.mp4",
         OutputPathPolicy::MP4,
     )?;
-    if output.as_ref() == source {
+    if output.as_ref() == source || output.canonicalize().is_ok_and(|path| path == source) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "copy destination is the raw recording itself",
@@ -121,6 +254,15 @@ pub(crate) async fn screen_record_copy_raw(
     Ok(VerbResult::ok(
         json!({"job_id": job_id, "path": path, "status": "queued"}),
     ))
+}
+
+fn missing_saved_file_check() -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "This raw recording has no complete saved file check",
+        "The saved raw recording has no complete file check.",
+    )
+    .with_suggested_action("Save the raw recording again with Stop, then make its copy.")
 }
 
 fn resolve_saved_raw_source(project_dir: &Path, requested: &str) -> Result<PathBuf, CutError> {
@@ -239,6 +381,33 @@ mod tests {
     use cut_core::Actor;
     use std::time::Duration;
 
+    #[test]
+    fn missing_birth_time_refuses_file_generation() {
+        assert!(file_generation(None).is_err());
+    }
+
+    #[test]
+    fn windows_zero_filetime_is_missing_birth_time() {
+        let windows_epoch = std::time::UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+        assert_eq!(windows_birth_time(0, Some(windows_epoch)), None);
+    }
+
+    #[test]
+    fn out_of_range_birth_times_refuse_file_generation() {
+        let first = i128::from(i64::MIN) * 1_000_000_000;
+        let end = (i128::from(i64::MAX) + 1) * 1_000_000_000;
+        assert!(file_generation(Some(first - 1)).is_err());
+        assert!(file_generation(Some(end)).is_err());
+    }
+
+    #[test]
+    fn no_file_generation_uses_the_zero_generation_marker() {
+        let epoch = file_generation(Some(0)).unwrap();
+        assert_ne!(epoch, [0; 13]);
+        let file = tempfile::tempfile().unwrap();
+        assert_ne!(file_identity(&file).unwrap()[24..], [0; 13]);
+    }
+
     async fn wait_copy(state: &AppState, job_id: &str) -> Value {
         for _ in 0..200 {
             let record = state.jobs.get(job_id).expect("raw copy job");
@@ -284,11 +453,40 @@ mod tests {
                 Actor::system(),
             ).await;
             assert!(!missing.ok, "a folder path without a saved full check must fail");
-            let saved = state.jobs.create("raw_recording");
-            state.jobs.finish(&saved.job_id, json!({
+            let claimed = state.jobs.create("raw_recording");
+            state.jobs.finish(&claimed.job_id, json!({
                 "path": source.display().to_string(),
                 "sha256": format!("sha256:{}", crate::project_copy_source::full_file_digest(&source).unwrap()),
+                "file_check": "0".repeat(64),
             }));
+            let forged = dispatch(
+                &state, "screen_record.copy_raw",
+                json!({"source": source, "expected_origin_path_sha256": origin}),
+                Actor::system(),
+            ).await;
+            assert!(!forged.ok, "a project job cannot manufacture a saved raw check");
+
+            let project_dir = project.canonicalize().unwrap();
+            let saved_path = source.canonicalize().unwrap();
+            record_saved_raw(&state, &project_dir, &saved_path).unwrap();
+            #[cfg(windows)]
+            let source = {
+                // Change only the physical spelling. The receipt still names the
+                // same file, and a short TEMP can alias an ancestor as well.
+                let intermediate = source.with_file_name("case-change.mp4");
+                let renamed = source.with_file_name("Raw_Recording.mp4");
+                std::fs::rename(&source, &intermediate).unwrap();
+                std::fs::rename(&intermediate, &renamed).unwrap();
+                assert_ne!(saved_path, renamed.canonicalize().unwrap());
+                let self_copy = dispatch(
+                    &state, "screen_record.copy_raw",
+                    json!({"source": renamed, "path": source, "expected_origin_path_sha256": origin}),
+                    Actor::system(),
+                ).await;
+                assert!(!self_copy.ok);
+                assert!(self_copy.error.unwrap().message.contains("recording itself"));
+                renamed
+            };
 
             for (index, expected) in ["raw_recording-copy.mp4", "raw_recording-copy-2.mp4"]
                 .into_iter()
@@ -318,20 +516,28 @@ mod tests {
                 let done = wait_copy(&state, response["job_id"].as_str().unwrap()).await;
                 assert_eq!(done["bytes"], 19);
                 assert_eq!(std::fs::read(path).unwrap(), b"raw recording bytes");
-                if index == 0 {
-                    std::fs::write(&source, b"raw recording changed").unwrap();
-                    let changed = dispatch(
-                        &state,
-                        "screen_record.copy_raw",
-                        json!({"source": source, "expected_origin_path_sha256": origin}),
-                        Actor::system(),
-                    ).await;
-                    assert!(!changed.ok, "changed bytes must not be copied");
-                    assert!(changed.error.unwrap().cause.contains("no longer matches"));
-                    std::fs::write(&source, b"raw recording bytes").unwrap();
-                }
             }
             assert_eq!(std::fs::read(&source).unwrap(), b"raw recording bytes");
+            std::fs::write(&source, b"RAW recording bytes").unwrap();
+            let changed = dispatch(
+                &state,
+                "screen_record.copy_raw",
+                json!({"source": source, "expected_origin_path_sha256": origin}),
+                Actor::system(),
+            ).await;
+            assert!(!changed.ok, "changed bytes must not be copied");
+            let cause = changed.error.unwrap().cause;
+            assert!(cause.contains("no longer matches"), "{cause}");
+            // Replacing the source with byte-identical content does not preserve
+            // the identity of the file that Stop actually checked.
+            std::fs::rename(&source, source.with_file_name("original.mp4")).unwrap();
+            std::fs::write(&source, b"raw recording bytes").unwrap();
+            let replaced = dispatch(
+                &state, "screen_record.copy_raw",
+                json!({"source": source, "expected_origin_path_sha256": origin}),
+                Actor::system(),
+            ).await;
+            assert!(!replaced.ok, "replacement file must not inherit the saved raw check");
 
             let outside = temp.path().join("unrelated.mp4");
             std::fs::write(&outside, b"unrelated").unwrap();

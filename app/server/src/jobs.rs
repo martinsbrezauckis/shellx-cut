@@ -23,6 +23,7 @@ use crate::events::EventBus;
 use cut_core::CutError;
 pub use dependency::JobDependencyInfo;
 pub(crate) use outcome::{JobOutcome, JobOutcomeReason};
+pub(crate) use persistence::owned_temp::{installation_key, installation_tag};
 use persistence::{persist, recover, JobPersistenceNotice};
 #[cfg(test)]
 pub(crate) use process::TEST_CHILD_OUTPUT_READ_FAILURE;

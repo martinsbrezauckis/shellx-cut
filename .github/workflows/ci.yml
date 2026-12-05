@@ -437,6 +437,15 @@ jobs:
         run: cargo check --lib
         working-directory: app/desktop/src-tauri
 
+      # Hosted macOS runners have no usable VideoToolbox: each hardware test encode waits out its
+      # probe budget and can hang while exiting, which pushed the Rust step past its 50-minute limit.
+      # The suite still runs every software encoder and filter there; hardware encoding is covered
+      # by the native Mac runs before each release.
+      - name: Use software video encoders on hosted macOS
+        if: matrix.platform == 'macos-26'
+        shell: bash
+        run: echo "SHELLX_CUT_NO_HWENC=1" >> "$GITHUB_ENV"
+
       - name: cargo test --workspace
         id: cargo_test
         continue-on-error: true

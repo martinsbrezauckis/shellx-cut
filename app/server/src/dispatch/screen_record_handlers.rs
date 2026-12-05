@@ -392,15 +392,7 @@ async fn screen_record_stop_complete(
         raw_has_mic = inputs.mic.is_some();
         raw_has_system = inputs.system.is_some();
         raw_link_note = take_markers::link_raw_take(&out_dir, &a.capture_id, &raw_out);
-        let digest = crate::project_copy_source::full_file_digest(&raw_out)?;
-        let record = state.jobs.create("raw_recording");
-        state.jobs.finish(
-            &record.job_id,
-            json!({
-                "path": raw_out.display().to_string(),
-                "sha256": format!("sha256:{digest}"),
-            }),
-        );
+        crate::screen_record::record_saved_raw(state, &dir, &raw_out)?;
         raw_path = Some(raw_out.display().to_string());
     }
 

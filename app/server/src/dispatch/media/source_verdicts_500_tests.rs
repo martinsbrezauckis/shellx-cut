@@ -171,23 +171,25 @@ async fn proxy_check_terminal_waits_for_the_pinned_cold_source_pass() {
 #[tokio::test]
 async fn old_open_pass_wait_releases_on_project_switch_without_finishing_new_pass() {
     let root = tempfile::tempdir().unwrap();
-    let old_dir = root.path().join("old.cutproj");
-    let new_dir = root.path().join("new.cutproj");
-    fs::create_dir_all(&old_dir).unwrap();
-    fs::create_dir_all(&new_dir).unwrap();
+    // A real project switch passes ProjectStore::dir, even when TEMP uses 8.3 names.
+    let old_dir = ProjectStore::create(root.path(), "old", None).unwrap().dir;
+    let new_dir = ProjectStore::create(root.path(), "new", None).unwrap().dir;
     let state = AppState::new();
     let old_generation = state.source_verdicts.switch_project_async(&old_dir).await;
     let _old_cancel = state
         .source_verdicts
         .mark_open_pass_started(&old_dir, old_generation)
         .unwrap();
-    let verdicts = state.source_verdicts.clone();
-    let waiting_dir = old_dir.clone();
-    let old_waiter = tokio::spawn(async move {
-        verdicts
-            .wait_for_pinned_open_pass(&waiting_dir, old_generation)
-            .await;
-    });
+    let old_waiter = state
+        .source_verdicts
+        .wait_for_pinned_open_pass(&old_dir, old_generation);
+    tokio::pin!(old_waiter);
+    // Poll once so the wait is armed before the switch, independent of scheduling.
+    tokio::select! {
+        biased;
+        () = &mut old_waiter => panic!("old pass should still be running"),
+        () = std::future::ready(()) => {}
+    }
     let new_generation = state.source_verdicts.switch_project_async(&new_dir).await;
     let _new_cancel = state
         .source_verdicts
@@ -195,8 +197,10 @@ async fn old_open_pass_wait_releases_on_project_switch_without_finishing_new_pas
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), old_waiter)
         .await
-        .expect("old generation wait must release on switch")
-        .unwrap();
+        .expect("old generation wait must release on switch");
+    state
+        .source_verdicts
+        .mark_open_pass_finished(&old_dir, old_generation);
     assert!(state.source_verdicts.open_pass_running());
     state
         .source_verdicts

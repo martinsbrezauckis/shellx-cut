@@ -241,19 +241,19 @@ pub(crate) fn open_library_source(
 }
 
 pub(crate) fn full_file_digest(path: &Path) -> Result<String, CutError> {
-    digest_file(cut_core::store::open_plain_file(path).map_err(|_| not_plain())?)
+    full_open_file_digest(&mut cut_core::store::open_plain_file(path).map_err(|_| not_plain())?)
 }
 
 pub(crate) fn full_library_source_digest(
     path: &Path,
     package_member: bool,
 ) -> Result<String, CutError> {
-    digest_file(open_library_source(path, package_member)?)
+    full_open_file_digest(&mut open_library_source(path, package_member)?)
 }
 
-fn digest_file(mut file: std::fs::File) -> Result<String, CutError> {
+pub(crate) fn full_open_file_digest(file: &mut std::fs::File) -> Result<String, CutError> {
     let before = file.metadata().map_err(|_| read_failed())?;
-    let digest = full_reader_digest(&mut file)?;
+    let digest = full_reader_digest(file)?;
     let after = file.metadata().map_err(|_| read_failed())?;
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
         return Err(refused(
