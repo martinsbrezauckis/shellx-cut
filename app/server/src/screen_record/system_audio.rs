@@ -149,8 +149,10 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
     if !publication::local_regular_file_or_absent(&path, "inspect system-audio timing")? {
         return Ok(None);
     }
-    let file = std::fs::File::open(&path).map_err(|_| timing_read_error())?;
-    let metadata = file.metadata().map_err(|_| timing_read_error())?;
+    let file = std::fs::File::open(&path).map_err(|error| timing_read_error(error.kind()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| timing_read_error(error.kind()))?;
     if !metadata.is_file() || metadata.len() > MAX_SYSTEM_AUDIO_TIMING_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
@@ -161,7 +163,7 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
     let mut bytes = Vec::new();
     file.take(MAX_SYSTEM_AUDIO_TIMING_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| timing_read_error())?;
+        .map_err(|error| timing_read_error(error.kind()))?;
     if bytes.len() as u64 > MAX_SYSTEM_AUDIO_TIMING_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
@@ -186,13 +188,20 @@ pub(crate) fn read_timing(capture_dir: &Path) -> Result<Option<SystemAudioTiming
     Ok(Some(timing))
 }
 
-fn timing_read_error() -> CutError {
+pub(super) fn timing_read_error(kind: std::io::ErrorKind) -> CutError {
+    let cause = match kind {
+        std::io::ErrorKind::NotFound => "The system-audio timing file is missing.",
+        std::io::ErrorKind::PermissionDenied => {
+            "Cut does not have permission to read the system-audio timing file."
+        }
+        _ => "The system-audio timing file could not be read.",
+    };
     CutError::new(
         error_codes::IO,
-        "The system-audio timing could not be read.",
-        "The system-audio timing could not be read.",
+        "Cut could not read when the system sound started.",
+        cause,
     )
-    .with_suggested_action("Restore access to the matching recording timing file, then try again.")
+    .with_suggested_action("Make the timing file for this recording available and try again.")
 }
 
 pub(crate) fn plan_placement(

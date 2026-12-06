@@ -7,7 +7,7 @@ const verb = schema.verbs.find((entry) => entry.name === 'ui.theme')
 if (!verb) throw new Error('ui.theme is missing from the registry')
 const values = verb.args.properties.theme.enum
 const type = values.map((value) => `'${value}'`).join(' | ')
-const row = `| \`ui.theme\` | \`{theme: "${values.join('"|"')}"}\` | Returns \`window:"desktop"|"browser"\` after applying the appearance. Returns \`changed:false\` when already active. Read \`ui.state.theme\` and \`ui.state.state_window\`; the choice is remembered when storage is available. |`
+const row = `| \`ui.theme\` | \`{theme}\` | Returns \`window:"desktop"|"browser"\` after applying the appearance. Returns \`changed:false\` when already active. Read \`ui.state.theme\` and \`ui.state.state_window\`; the choice is remembered when storage is available. |`
 function update(path, transform) {
   const before = readFileSync(path, 'utf8')
   const after = transform(before)

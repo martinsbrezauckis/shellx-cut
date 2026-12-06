@@ -131,14 +131,18 @@ fn split_runs(
     Ok((runs.into_iter().map(|(_, entry)| entry).collect(), legacy))
 }
 
+fn report_file(report: &mut CameraRecoveryReport, name: &str, recovered: bool) {
+    let public_name = record_recovery::public_camera_file_name(name, report.files.len());
+    report.files.push(json!({
+        "name": public_name,
+        "kind": if recovered { "camera (not finalized)" } else { "unreadable" },
+        "recovered": recovered,
+    }));
+}
+
 fn unreadable(report: &mut CameraRecoveryReport, capture_dir: &Path, entry: UnsealedCameraFile) {
     let original = camera_path(capture_dir, &entry.name);
-    report.files.push(json!({
-        "name": entry.name,
-        "kind": "unreadable",
-        "recovered": false,
-        "path": original.display().to_string(),
-    }));
+    report_file(report, &entry.name, false);
     report.unreadable.push((entry.name, original));
 }
 
@@ -209,12 +213,7 @@ fn recover_runs(
     }
     if !staged.is_empty() {
         for name in &recovered_names {
-            report.files.push(json!({
-                "name": name,
-                "kind": "camera (not finalized)",
-                "recovered": true,
-                "path": dest.display().to_string(),
-            }));
+            report_file(report, name, true);
         }
         report
             .recovered_takes
@@ -245,12 +244,7 @@ fn recover_legacy(
         let dest_path = capture_dir.join(dest_name);
         match verify_and_extract(capture_dir, &entry, Some(&dest_path), false)? {
             VerifyOutcome::Playable => {
-                report.files.push(json!({
-                    "name": entry.name,
-                    "kind": "camera (not finalized)",
-                    "recovered": true,
-                    "path": dest_path.display().to_string(),
-                }));
+                report_file(report, &entry.name, true);
                 report.recovered_takes.push((entry.name, dest_path));
             }
             VerifyOutcome::Unreadable => unreadable(report, capture_dir, entry),

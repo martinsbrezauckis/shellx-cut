@@ -71,7 +71,7 @@ const paused = readPreviewView(doc(
   el({ cutPreviewMode: 'composed', cutPreviewShowing: 'composed_frame', cutPreviewHidden: '', cutPreviewMedia: 'proxy' }),
   el({ cutComposedFrameState: 'shown', cutComposedFrameAt: '3000', cutComposedFrameLatency: '412', cutComposedFrameRequests: '2' }),
 ))
-assert.deepEqual(paused, { mode: 'composed', showing: 'composed_frame', hidden_elements: [], media: 'proxy', composed_frame: { state: 'shown', at_ms: 3000, reason: null, latency_ms: 412, requests: 2 } })
+assert.deepEqual(paused, { mode: 'composed', sound: true, guides: 'off', showing: 'composed_frame', hidden_elements: [], media: 'proxy', composed_frame: { state: 'shown', at_ms: 3000, reason: null, latency_ms: 412, requests: 2 } })
 const playing = readPreviewView(doc(
   el({ cutPreviewMode: 'composed', cutPreviewShowing: 'live_preview', cutPreviewHidden: 'titles fades' }),
   el({ cutComposedFrameState: 'off', cutComposedFrameRequests: '2' }),

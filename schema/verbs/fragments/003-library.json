@@ -402,7 +402,7 @@
     {
       "name": "library.add_to_project",
       "domain": "library",
-      "description": "Import a library asset into the OPEN project — reuses media.import (hash/probe/proxy/transcribe/perception chain + auto-place when the timeline is empty) so the asset becomes a normal project asset (then place it with edit.insert). Also bumps the library use counter. Requires an open project; errors if the item's linked original has gone missing (re-add it, or use an item stored as a Library copy). Returns the media.import result (the new project asset).",
+      "description": "Import a library asset into the open project. Reuses media.import (hash/probe/proxy/transcribe/perception chain + auto-place when the timeline is empty) so the asset becomes a normal project asset (then place it with edit.insert). Also bumps the library use counter. Requires an open project; errors if the item's linked original has gone missing (re-add it, or use an item stored as a Library copy). Returns the media.import result (the new project asset).",
       "args": {
         "type": "object",
         "required": [

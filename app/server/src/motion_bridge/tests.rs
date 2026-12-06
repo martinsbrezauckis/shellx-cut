@@ -2483,3 +2483,81 @@ fn placement_hash(placement: &Value) -> String {
         .collect::<Vec<_>>();
     sha256_hex(format!("{{{}}}", fields.join(",")).as_bytes())
 }
+
+static MUTATE_NEXT_PLAN_READ: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn arm_next_plan_read_mutation() {
+    MUTATE_NEXT_PLAN_READ.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(super) fn maybe_mutate_plan_during_read(plan_path: &std::path::Path) {
+    if MUTATE_NEXT_PLAN_READ.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(plan_path)
+            .expect("open plan for test mutation");
+        file.write_all(b" ").expect("mutate plan during read");
+    }
+}
+
+pub(crate) async fn read_plan_for_conflict_test(path: std::path::PathBuf) -> CutError {
+    let err = read_rendered_media_import_plan(&MotionImportRequest {
+        path,
+        package_dir: None,
+        dry_run: false,
+        background: false,
+    })
+    .await
+    .expect_err("mutated plan read must refuse");
+    sanitize_motion_insert_error(err)
+}
+
+#[tokio::test]
+async fn apply_motion_import_project_changed_conflict_keeps_message_without_path() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let active = root.path().join("active.cutproj");
+    let expected = root.path().join("expected.cutproj");
+    let created = crate::dispatch::dispatch(
+        &state,
+        "project.create",
+        json!({"name": "active", "dir": active}),
+        Actor::system(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    let plan = MotionImportPlan {
+        plan_path: root.path().join("plan.json"),
+        plan_hash: "a".repeat(64),
+        package_dir: None,
+        package_id: "pkg".to_string(),
+        motion_id: "mot".to_string(),
+        target_id: "shellx-cut".to_string(),
+        mode: "rendered_media".to_string(),
+        integration: json!({}),
+        rendered_operations: Vec::new(),
+        editable: None,
+        editable_steps: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let err = apply_motion_import_plan(&state, &plan, Actor::system(), Some(&expected))
+        .await
+        .expect_err("project mismatch must refuse");
+    let sanitized = sanitize_motion_insert_error(err);
+    assert_eq!(sanitized.code, error_codes::CONFLICT);
+    assert_eq!(
+        sanitized.message,
+        "project changed while Motion import was queued"
+    );
+    assert_eq!(
+        sanitized.suggested_action.as_deref(),
+        Some("submit the import again for the currently open project")
+    );
+    let text = serde_json::to_string(&sanitized).unwrap();
+    assert!(
+        !text.contains(&root.path().to_string_lossy().to_string()),
+        "leaked path: {text}"
+    );
+}

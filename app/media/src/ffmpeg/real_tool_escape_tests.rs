@@ -432,7 +432,7 @@ fn ffprobe_reads_a_name_that_starts_with_a_dash_as_a_file() {
     }
     let error = ffprobe_json(Path::new("-version")).unwrap_err();
     assert!(
-        error.message.starts_with("ffprobe failed on"),
+        error.marker == Some(cut_core::ErrorMarker::ProbeRejected),
         "the name ran as an ffprobe option: {error:?}"
     );
 }

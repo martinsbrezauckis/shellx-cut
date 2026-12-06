@@ -88,7 +88,7 @@
     {
       "name": "project.checkpoint",
       "domain": "project",
-      "description": "Record a named checkpoint pointing at the current op-log head. Checkpoints are pointers, never copies. IS an op itself.",
+      "description": "Record a named checkpoint. It points at the current op-log head. Checkpoints are pointers, never copies. IS an op itself.",
       "args": {
         "type": "object",
         "required": [
@@ -128,7 +128,7 @@
     {
       "name": "project.revert",
       "domain": "project",
-      "description": "Revert the timeline to a checkpoint or op id by APPENDING one atomic op with the materialized target timeline (the log is never rewritten). The restore is ONE new history step named \"Restored an earlier point\" (the target stays in its detail as reverted_to): like any new edit it clears the redo side, then one project.undo gives back exactly the timeline from immediately before the restore, and project.redo restores again. This holds for every target: an edit, a checkpoint (Autopilot's autopilot-start, a recipe's recipe-<name>-start, your own), a point inside a grouped step or on an abandoned line of edits, the baseline. Only the timeline is restored; assets stay, except the assets of a Motion import whose checkpoint is the target, which are removed and come back with Undo. Optional if_tip is an atomic optimistic-concurrency guard: a stale history head returns conflict without mutating the project.",
+      "description": "Revert the timeline to a checkpoint or op id. It APPENDS one atomic op with the materialized target timeline (the log is never rewritten). The restore is ONE new history step named \"Restored an earlier point\" (the target stays in its detail as reverted_to): like any new edit it clears the redo side, then one project.undo gives back exactly the timeline from immediately before the restore, and project.redo restores again. This holds for every target: an edit, a checkpoint (Autopilot's autopilot-start, a recipe's recipe-<name>-start, your own), a point inside a grouped step or on an abandoned line of edits, the baseline. Only the timeline is restored; assets stay, except the assets of a Motion import whose checkpoint is the target, which are removed and come back with Undo. Optional if_tip is an atomic optimistic-concurrency guard: a stale history head returns conflict without mutating the project.",
       "args": {
         "type": "object",
         "required": [
@@ -172,7 +172,7 @@
     {
       "name": "project.undo",
       "domain": "project",
-      "description": "Step the linear edit-history cursor back ONE edit and set the timeline to that older state — the Ctrl+Z primitive. Unlike edit.restore{tip} (which makes each restore the new tip, so a 2nd undo redid it), this moves a cursor: undoing twice lands on a strictly OLDER state, never the redo. APPENDS one project.undo nav op with its materialized timeline result; the cursor is reconstructed from journal navigation records on reopen, so redo remains available. Refuses with a guardrail at the baseline (nothing to undo). For a deliberate jump to a checkpoint/op use project.revert{to} (itself one undoable step); for selective non-tip undo use edit.restore{mode:rebase}.",
+      "description": "Undo one edit (the Ctrl+Z primitive). Steps the linear edit-history cursor back ONE edit and sets the timeline to that older state — the Ctrl+Z primitive. Unlike edit.restore{tip} (which makes each restore the new tip, so a 2nd undo redid it), this moves a cursor: undoing twice lands on a strictly OLDER state, never the redo. APPENDS one project.undo nav op with its materialized timeline result; the cursor is reconstructed from journal navigation records on reopen, so redo remains available. Refuses with a guardrail at the baseline (nothing to undo). For a deliberate jump to a checkpoint/op use project.revert{to} (itself one undoable step); for selective non-tip undo use edit.restore{mode:rebase}.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -201,7 +201,7 @@
     {
       "name": "project.redo",
       "domain": "project",
-      "description": "Step the linear edit-history cursor FORWARD one edit (re-applying an edit you undid) and set the timeline to that state — the Ctrl+Shift+Z / Ctrl+Y primitive, the counterpart of project.undo. APPENDS one project.redo nav op with its materialized timeline result. A fresh edit after an undo clears the redo branch (standard behavior), and so does a project.revert, which is itself one new history step. Navigation records reconstruct the cursor on reopen, preserving eligible redo. Refuses with a guardrail at the tip (nothing to redo).",
+      "description": "Redo one edit that you undid. Steps the linear edit-history cursor FORWARD one edit and sets the timeline to that state — the Ctrl+Shift+Z / Ctrl+Y primitive, the counterpart of project.undo. APPENDS one project.redo nav op with its materialized timeline result. A fresh edit after an undo clears the redo branch (standard behavior), and so does a project.revert, which is itself one new history step. Navigation records reconstruct the cursor on reopen, preserving eligible redo. Refuses with a guardrail at the tip (nothing to redo).",
       "args": {
         "type": "object",
         "additionalProperties": false,

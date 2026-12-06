@@ -1,6 +1,6 @@
 {
   "schema": "shellx-cut/manual-content@1",
-  "appVersion": "0.6.203",
+  "appVersion": "0.6.204",
   "featureCount": 206,
   "features": [
     {
@@ -2009,9 +2009,9 @@
       "group": "api",
       "title": "MCP server",
       "where": "cutd command line",
-      "description": "Expose Cut verbs to MCP-capable clients through the cutd MCP command.",
-      "requirement": "Requires cutd installed and a running Cut server for proxy mode.",
-      "api": "cutd mcp"
+      "description": "Expose Cut verbs to MCP-capable clients through the cutd MCP command. On a Linux AppImage install, run <path to ShellX-Cut.AppImage> mcp.",
+      "requirement": "Requires cutd installed (or a Linux AppImage) and a running Cut server for proxy mode.",
+      "api": "cutd mcp, <path to ShellX-Cut.AppImage> mcp"
     },
     {
       "id": "cut.api.motion_jobs",

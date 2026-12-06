@@ -373,9 +373,10 @@ fn inspect_asset_source(
     Ok(inspected)
 }
 
-fn verify_source(
+fn verify_source_with_progress(
     file: &PackageSourceFile,
     cancel: Option<&crate::jobs::JobCancellation>,
+    on_bytes: impl FnMut(u64),
 ) -> Result<(), CutError> {
     let mut input = open_plain_regular(&file.source)
         .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
@@ -389,7 +390,7 @@ fn verify_source(
     if before != file.stamp {
         return Err(source_changed(&file.recorded_path));
     }
-    let (bytes, sha256) = stream_sha256(&mut input, cancel)
+    let (bytes, sha256) = stream_sha256_with_progress(&mut input, cancel, on_bytes)
         .map_err(|error| name_source_error(error, &file.source, &file.recorded_path))?;
     let after = file_stamp(&input.metadata().map_err(|error| {
         name_source_error(

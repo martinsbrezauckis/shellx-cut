@@ -5,7 +5,7 @@
     {
       "name": "generate.list",
       "domain": "generate",
-      "description": "List the built-in Generate catalog: reusable native Cut definitions plus promoted rich ShellX Motion families that preview and insert as receipt-bound rendered media. Pure READ: no project required, no op, no checkpoint. This is NOT assets.generate; it returns typed template metadata for editable or linked timeline generation.",
+      "description": "List the built-in Generate catalog. It has reusable native Cut definitions plus promoted rich ShellX Motion families that preview and insert as receipt-bound rendered media. Pure READ: no project required, no op, no checkpoint. This is NOT assets.generate; it returns typed template metadata for editable or linked timeline generation.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -62,7 +62,7 @@
     {
       "name": "generate.describe",
       "domain": "generate",
-      "description": "Describe ONE Generate template in full before preview/insert: bounded params (including decimal minimum/maximum/step), defaults, lowering verb/args, capabilities, and verification expectations. Pure READ. NOT_FOUND for an unknown id (ids come from generate.list).",
+      "description": "Describe ONE Generate template in full. Use before preview/insert: bounded params (including decimal minimum/maximum/step), defaults, lowering verb/args, capabilities, and verification expectations. Pure READ. NOT_FOUND for an unknown id (ids come from generate.list).",
       "args": {
         "type": "object",
         "required": [

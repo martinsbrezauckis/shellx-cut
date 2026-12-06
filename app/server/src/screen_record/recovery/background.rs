@@ -132,6 +132,10 @@ pub(crate) fn start(state: &AppState, project_dir: &Path) -> Result<Option<Strin
                     "recovered": scan.recovered,
                     "deferred": scan.deferred,
                     "failed_closed": scan.failed_closed,
+                    "journal_problems": scan.journal_problems.iter().map(|(id, problem)| json!({
+                        "capture_id": id,
+                        "journal_problem": problem,
+                    })).collect::<Vec<_>>(),
                 });
                 if scan.failed_closed.is_empty() {
                     jobs.finish(&task_job, result);

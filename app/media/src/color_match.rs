@@ -185,6 +185,7 @@ fn decode_sample_rgb24(asset_path: &Path, at_s: f64) -> Result<Vec<u8>, CutError
             format!("could not sample a frame from '{}'", asset_path.display()),
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         )
+        .with_path_in_text_outside_cause(asset_path)
         .with_suggested_action("pass a clip whose source is a decodable video with pixels"));
     }
     Ok(out.stdout)

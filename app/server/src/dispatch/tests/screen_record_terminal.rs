@@ -90,6 +90,7 @@ impl Capture for FakeSuccessfulPortal {
                     codec_name: None,
                     avg_frame_rate: None,
                     r_frame_rate: None,
+                    color: None,
                 },
             )
             .map_err(manifest_error)?;
@@ -180,6 +181,7 @@ impl Capture for FakePrepublishedPauseProjection {
                     codec_name: None,
                     avg_frame_rate: None,
                     r_frame_rate: None,
+                    color: None,
                 },
             )
             .map_err(manifest_error)?;

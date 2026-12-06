@@ -375,7 +375,7 @@ pub fn new_capture_id() -> String {
 pub fn record_err(e: record_core::RecordError) -> CutError {
     #[cfg(windows)]
     if e.code == record_core::error_codes::FFMPEG {
-        log_recording_tool_failure(&e.message, &e.cause);
+        log_recording_tool_failure(None, &e.code);
     }
     let public_code = match e.code.as_str() {
         "screen_share_cancelled" | "screen_share_denied" | "permission_denied" => e.code.as_str(),
@@ -389,49 +389,8 @@ pub fn record_err(e: record_core::RecordError) -> CutError {
         record_core::error_codes::GUARDRAIL => record_core::error_codes::GUARDRAIL,
         _ => record_core::error_codes::CAPTURE,
     };
-    let (message, action) = match e.code.as_str() {
-        record_core::error_codes::CAPTURE if recording_failure::nothing_recorded(&e) => (
-            recording_failure::NOTHING_RECORDED,
-            "Start the recording again and wait for the timer before you stop.",
-        ),
-        record_core::error_codes::CAPTURE if e.message == recording_failure::FINISH_FAILED => (
-            recording_failure::FINISH_FAILED,
-            recording_failure::CHECK_SAVED_PARTS,
-        ),
-        _ if e.message == recording_failure::KEPT_TAKE => (
-            recording_failure::KEPT_TAKE,
-            recording_failure::RECOVER_KEPT_TAKE,
-        ),
-        "screen_share_cancelled" => (
-            "The screen sharing question was closed without a choice.",
-            "Start again, choose a screen or window, and press Share.",
-        ),
-        "screen_share_denied" | "permission_denied" => (
-            "Screen recording permission was not granted.",
-            "Allow screen recording for Cut, then start again.",
-        ),
-        record_capture::VIDEO_ENCODER_UNAVAILABLE => (
-            "The video encoder is unavailable.",
-            "Choose an available video encoder and start again.",
-        ),
-        record_core::error_codes::FFMPEG => (
-            "The video tool could not finish the recording.",
-            "Check the video tool in Settings, then try the recording again.",
-        ),
-        record_core::error_codes::IO => (
-            "The recording folder could not be accessed.",
-            "Check access and free space in the recording folder, then try again.",
-        ),
-        record_core::error_codes::GUARDRAIL => (
-            "The recording could not be saved within its safety limit.",
-            "Keep the recording folder and contact support for recovery.",
-        ),
-        _ => (
-            "The recording could not be completed.",
-            "Try the recording again; if it still fails, report the recording id to support.",
-        ),
-    };
-    CutError::new(public_code, message, message).with_suggested_action(action)
+    let (message, cause, action) = recording_failure::public_error_parts(&e);
+    CutError::new(public_code, message, cause).with_suggested_action(action)
 }
 
 /// Refresh the Recorder tool path while honoring operator overrides.

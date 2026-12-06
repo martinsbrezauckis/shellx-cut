@@ -69,7 +69,16 @@ struct State {
     disabled_at_cut: bool,
     next_generation: u64,
     last_failure: Option<String>,
+    /// A new device is opening outside this lock (CUT-203-FZ-06), so a stalled
+    /// open cannot hold up Stop's save. Only one opens at a time.
+    opening: bool,
+    /// Stop's save has joined the sealed runs; a late open adds nothing.
+    finished: bool,
 }
+
+/// Longest time Stop's save waits for a microphone that is still opening.
+/// A paused open records nothing, so the save can go on without it.
+const OPENING_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A single microphone pause handle even as the native CPAL device changes.
 /// Every physical run is an immutable private leaf; only the joined mic.wav
@@ -92,6 +101,24 @@ impl SwitchableMicrophoneCapture {
                 .ok()
                 .and_then(|state| state.current.as_ref().map(|run| run.owner.is_open()))
                 .unwrap_or(false)
+    }
+
+    /// An owner whose replacement device is still opening, with no native
+    /// device behind it: the state a stalled open leaves for Stop's save.
+    #[cfg(test)]
+    #[allow(dead_code)] // called by the private test suite only
+    pub(super) fn opening_for_test(dir: PathBuf, gate: PauseGate) -> Arc<Self> {
+        Arc::new(Self {
+            dir,
+            origin: Instant::now(),
+            gate,
+            terminal: AtomicBool::new(false),
+            terminal_at_ms: AtomicU64::new(u64::MAX),
+            state: Mutex::new(State {
+                opening: true,
+                ..State::default()
+            }),
+        })
     }
 
     pub(super) fn start(
@@ -137,6 +164,9 @@ impl SwitchableMicrophoneCapture {
                 "This take has reached its microphone source-change limit.",
             ));
         }
+        if state.opening {
+            return Err(error("Wait for the microphone to finish opening."));
+        }
         let now_ms = self.bounded_end_ms();
         if let Some(current) = state.current.take() {
             current.owner.stop();
@@ -166,14 +196,34 @@ impl SwitchableMicrophoneCapture {
         }
         let generation = state.next_generation;
         let leaf = format!(".mic-source-{generation:04}.wav");
-        let worker = match LateMicrophoneCapture::start(
+        // The device opens without this lock: Stop's save may seal and join
+        // the earlier runs meanwhile, and only then is this open settled.
+        state.opening = true;
+        drop(state);
+        let opened = LateMicrophoneCapture::start(
             self.dir.join(&leaf).to_string_lossy().into_owned(),
             source,
             Arc::new(AtomicBool::new(false)),
             self.origin,
             Some(meter),
             self.gate.clone(),
-        ) {
+        );
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.opening = false;
+        if state.finished {
+            // Stop's save already joined the take's microphone without this
+            // device. It was opened at a paused cut, so it recorded nothing.
+            drop(state);
+            if let Ok(worker) = opened {
+                worker.stop();
+                let _ = worker.finish();
+            }
+            return Err(error("The recording stopped during the microphone change."));
+        }
+        let worker = match opened {
             Ok(worker) => worker,
             Err(cause) => {
                 state.last_failure = Some("The selected microphone could not be opened.".into());
@@ -300,10 +350,19 @@ impl SwitchableMicrophoneCapture {
 
     pub(super) fn finish(&self) -> Result<(Option<String>, MicrophoneCaptureOutcome), CutError> {
         self.stop();
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| error("Microphone controls are unavailable."))?;
+        let deadline = Instant::now() + OPENING_WAIT;
+        let mut state = loop {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| error("Microphone controls are unavailable."))?;
+            if !state.opening || Instant::now() >= deadline {
+                break state;
+            }
+            drop(state);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        state.finished = true;
         if let Some(current) = state.current.take() {
             // Stop's nonblocking signal may have missed this worker while a
             // source replacement held the state lock.

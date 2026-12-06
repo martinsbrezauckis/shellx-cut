@@ -126,9 +126,11 @@ fn arm() -> std::io::Result<()> {
             Ok(())
         });
     }
-    let mut child = command.spawn()?;
-    // The write end stays open for the engine's whole life. std creates it
-    // close-on-exec, so no helper inherits it and keeps the watcher waiting.
+    #[allow(clippy::disallowed_methods)]
+    let mut child = cut_media::process_start::exclusive(|| command.spawn())?;
+    // The write end stays open for the engine's whole life. It is close-on-exec
+    // (on macOS marked under the start lock), so no helper inherits it and
+    // keeps the watcher waiting.
     let writer = child
         .stdin
         .take()

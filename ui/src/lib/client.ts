@@ -1110,6 +1110,10 @@ export interface VerbArgs {
   'ui.select': { clip_ids: string[] }
   // The preview monitor's COMPOSED mode (exact frame while paused).
   'ui.preview': { composed: boolean }
+  // Timeline zoom, preview sound and guides, tool rail pin and collapse.
+  'ui.view': { timeline_zoom?: number; preview_sound?: boolean; guides?: 'off' | 'thirds' | 'safe' | 'both'; tools_pinned?: boolean; tools_collapsed?: boolean; review_collapsed?: boolean }
+  // The Dismiss button of one status note listed in ui.state.notices.
+  'ui.dismiss_note': { job_id: string }
   'ui.theme': { theme: 'dark' | 'light' }
   'ui.keymap': { operation: 'read' | 'bind' | 'clear' | 'reset' | 'reset_all' | 'export' | 'import' | 'preset'; action?: string; binding?: string; profile?: string; preset?: string }
   'ui.update': { operation: 'read' | 'check' }

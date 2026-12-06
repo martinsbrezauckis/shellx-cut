@@ -19,6 +19,7 @@
 //! Clean-room / MIT: the cursor struct + buffer walk use the MIT libspa-rs `MetaCursor`
 //! wrapper, without incorporating GPL recorder source.
 
+use cut_media::video_color::{SDR_BT709_ARGS, TO_SDR_BT709};
 use std::cell::RefCell;
 use std::os::fd::OwnedFd;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -215,6 +216,8 @@ struct State {
     /// has been written into ffmpeg's active encoder input.
     readiness: Option<crate::CaptureReadiness>,
     pause: Option<crate::linux::pause::SegmentGate>,
+    /// First picture of a Resume, held in memory until its journal edge.
+    held: Option<pixels::HeldPicture>,
     spawn_failed: bool,
     region: Option<crate::CaptureRegion>,
     negotiated_format: Option<(u32, u32, u32)>,
@@ -265,9 +268,13 @@ fn spawn_ffmpeg(st: &mut State, pix_fmt: &str) {
         "-i",
         "-",
     ]);
-    if let Some(filter) = fit_filter.as_deref() {
-        command.args(["-vf", filter]);
-    }
+    // Name the matrix of the RGB conversion: FFmpeg's default is BT.601.
+    let color = format!("{TO_SDR_BT709},format=yuv420p");
+    let filter = match fit_filter {
+        Some(fit) => format!("{fit},{color}"),
+        None => color,
+    };
+    command.args(["-vf", &filter]);
     command
         .args([
             "-c:v",
@@ -282,8 +289,9 @@ fn spawn_ffmpeg(st: &mut State, pix_fmt: &str) {
             // duplicates frames at EOF, extrapolating beyond the capture clock.
             "-fps_mode",
             "passthrough",
-            &st.raw_path,
         ])
+        .args(SDR_BT709_ARGS)
+        .arg(&st.raw_path)
         .stdin(Stdio::piped())
         .stderr(Stdio::null());
     // A just-written program can be briefly busy (cut_media::process_start).
@@ -439,6 +447,7 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCaptureOutput,
         capture_start_ms: None,
         readiness,
         pause: pause.clone(),
+        held: None,
         spawn_failed: false,
         region,
         negotiated_format: None,
@@ -770,6 +779,11 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCaptureOutput,
                 clock.stop_capture_at(&timer_stop, Instant::now());
             }
         }
+        if let Ok(mut state) = timer_state.try_borrow_mut() {
+            // The owner's verdict on the held first picture may arrive while
+            // the screen is static and no further callback follows.
+            pixels::settle_held_picture(&mut state);
+        }
         let now = Instant::now();
         let paused = timer_pause.as_ref().is_some_and(|gate| {
             gate.cancelled()
@@ -791,7 +805,7 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCaptureOutput,
             && preparing_since.elapsed() >= Duration::from_secs(5)
             && timer_state
                 .try_borrow()
-                .is_ok_and(|state| state.pixel_frames == 0)
+                .is_ok_and(|state| state.pixel_frames == 0 && state.held.is_none())
             && timer_pause
                 .as_ref()
                 .is_some_and(|gate| gate.waiting_for_picture());
@@ -853,6 +867,9 @@ pub fn capture(request: PipewireCaptureRequest) -> Result<PipewireCaptureOutput,
         encoder_failed,
     ) = {
         let mut st = state.borrow_mut();
+        // An admitted Resume whose first picture was not written yet.
+        pixels::settle_held_picture(&mut st);
+        st.held = None;
         encoder::park_preflight(&mut st);
         (
             st.ff_stdin.take(),
@@ -1249,6 +1266,7 @@ mod tests {
             capture_start_ms: None,
             readiness: None,
             pause: None,
+            held: None,
             spawn_failed: false,
             region: None,
             negotiated_format: None,

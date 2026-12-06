@@ -1,6 +1,7 @@
 import { Button } from '../../ds/controls'
 import { List, Row } from '../../ds/containers'
-import { useStatusNotes } from '../../topbar/useTopbarJobs'
+import { toast } from '../../ds/feedback'
+import { noteDismissFailureToast, useStatusNotes } from '../../topbar/useTopbarJobs'
 
 /** Every current status note (shown and overflowed in the status bar, including
  * interrupted work), newest first, from the same store as the status bar. */
@@ -37,7 +38,11 @@ export default function StatusNotesList() {
                 size="sm"
                 data-cut-health-status-note-dismiss={note.job_id}
                 aria-label={`Dismiss: ${note.title.toLowerCase()}`}
-                onClick={() => dismiss(note.job_id)}
+                onClick={() => {
+                  void Promise.resolve(dismiss(note.job_id)).then((result) => {
+                    if (result && !result.ok) toast.show(noteDismissFailureToast(note.job_id, result.kind))
+                  })
+                }}
               >
                 Dismiss
               </Button>

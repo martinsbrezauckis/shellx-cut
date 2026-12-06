@@ -29,7 +29,7 @@ impl GateFrameClock {
     /// Reject a delayed callback stamped inside Pause even after Resume opens.
     /// Invalid or pre-sample native timestamps fail closed before pixel access.
     pub(crate) fn accepts(&self, gate: &PauseGate, native_hns: i64) -> bool {
-        gate.screen_active_since().is_some_and(|opened| {
+        gate.screen_picture_admitted_since().is_some_and(|opened| {
             self.qpc
                 .native_cut(self.sampled_at, native_hns)
                 .ok()
@@ -40,3 +40,28 @@ impl GateFrameClock {
         })
     }
 }
+
+/// The one admission rule of the screen writer, applied before a callback's
+/// pixels are copied or queued. `send` runs only for an admitted frame.
+pub(crate) fn admit_then<T>(
+    clock: Option<&GateFrameClock>,
+    gate: Option<&PauseGate>,
+    establishes_origin: bool,
+    native_hns: Option<i64>,
+    send: impl FnOnce() -> T,
+) -> Option<T> {
+    let admitted = match gate {
+        None => true,
+        // The take's first frame sets the capture origin, so it arrives before
+        // the gate has opened. Stop closes that way in too.
+        Some(gate) if establishes_origin => !gate.is_terminal(),
+        Some(gate) => clock
+            .zip(native_hns)
+            .is_some_and(|(clock, native)| clock.accepts(gate, native)),
+    };
+    admitted.then(send)
+}
+
+#[cfg(test)]
+#[path = "frame_clock_tests.rs"]
+mod tests;

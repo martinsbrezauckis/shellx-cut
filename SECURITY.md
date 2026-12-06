@@ -1,7 +1,7 @@
 # Security policy
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
-This policy covers the v0.6.203 source and the latest published v0.6.202 release.
+<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
+This policy covers the v0.6.204 prepublication source and the v0.6.203 release.
 
 ## Supported versions
 

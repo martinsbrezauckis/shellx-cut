@@ -12,6 +12,9 @@ import {
   type RecordingSceneCapability,
   type RecordingSceneTimerAction,
 } from './recordingScenes'
+import { recoveryMessage, type RecordingRecoveryRow, type RecordingRecoveryState } from './recordingRecoveryStatus'
+
+export type { RecordingRecoveryRow, RecordingRecoveryState }
 
 export type RecordingSceneSaveState = 'draft' | 'ready' | 'switching' | 'saved' | 'active_unsaved' | 'error' | 'unavailable'
 
@@ -25,36 +28,6 @@ export type RecordingSceneTimerState = 'not_started' | 'awaiting_ack' | 'running
 export interface RecordingSceneTimerStatus {
   state: RecordingSceneTimerState
   message: string
-}
-
-export interface RecordingRecoveryRow {
-  capture_id: string
-  state: 'complete' | 'recovered' | 'quarantined' | 'interrupted' | 'owner_ambiguous' | 'torn_journal' | 'corrupt'
-  receipt?: { state?: string; recovered_segments?: number; lost_tail_ms?: number | null }
-}
-
-export interface RecordingRecoveryState {
-  state: 'unavailable' | 'checking' | 'clear' | 'attention' | 'error'
-  message: string
-}
-
-function recoveryMessage(captures: RecordingRecoveryRow[]): RecordingRecoveryState {
-  const attention = captures.find((capture) => capture.state !== 'complete')
-  if (!attention) return { state: 'clear', message: 'No interrupted recordings are reported for this project.' }
-  if (attention.state === 'recovered') {
-    const segments = attention.receipt?.recovered_segments
-    return {
-      state: 'attention',
-      message: `A prior recording was recovered${typeof segments === 'number' ? ` (${segments} saved segment${segments === 1 ? '' : 's'})` : ''}. Add it to the timeline with Recover recordings in Settings > Health & recovery.`,
-    }
-  }
-  const damaged = attention.state === 'corrupt' || attention.state === 'torn_journal' || attention.state === 'quarantined'
-  return {
-    state: 'attention',
-    message: damaged
-      ? 'A prior recording could not be fully recovered. Use Recover recordings in Settings > Health & recovery to add what could be read.'
-      : 'A prior recording was interrupted. Use Recover recordings in Settings > Health & recovery to add what was saved to the timeline.',
-  }
 }
 
 function timerMessageAfter(action: RecordingSceneTimerAction, state: RecordingSceneTimerState): string {

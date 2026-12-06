@@ -2,6 +2,7 @@
 //! The screen prefix is already producer-bound to the pause manifest. Publish
 //! exactly one final source only after the joined camera passes its SHA proof.
 
+use cut_media::video_color::{NAME_SDR_BT709, SDR_BT709_ARGS};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -12,6 +13,9 @@ use record_recovery::{PrivateStaging, RecordedCameraPresentation};
 
 const PREFIX: &str = "screen-prefix.mp4";
 const FINAL: &str = "source.mp4";
+/// Journal edges are whole milliseconds while the shared clock keeps exact
+/// instants, so a take that ends at its cut can read slightly before it.
+const CUT_ROUNDING_MS: u64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TailPlan {
@@ -28,7 +32,10 @@ fn plan(
     camera: &CameraArtifact,
     mode: RecordedCameraPresentation,
 ) -> Result<TailPlan, RecordError> {
-    if cut_ms == 0 || cut_ms >= take_ms {
+    // A tail of zero is real: Stop can win while the camera-only "pause ended"
+    // write is still on its way to the drive. The journal then ends the screen
+    // and nothing was recorded after it.
+    if cut_ms == 0 || cut_ms > take_ms.saturating_add(CUT_ROUNDING_MS) {
         return Err(failure("the camera-only cut has no recorded tail"));
     }
     if camera.clock.first_frame_offset_ms > cut_ms {
@@ -43,7 +50,7 @@ fn plan(
         cut_ms,
         take_ms,
         camera_seek_ms: cut_ms - camera.clock.first_frame_offset_ms,
-        tail_ms: take_ms - cut_ms,
+        tail_ms: take_ms.saturating_sub(cut_ms),
         mode,
     })
 }
@@ -163,12 +170,7 @@ pub(super) fn finish(capture_dir: &Path, out: &mut CaptureOutput) -> Result<(), 
     let stage = PrivateStaging::create(capture_dir, "camera-only-source", FINAL)
         .map_err(|error| failure(format!("the final source could not be staged: {error}")))?;
     match tail.mode {
-        RecordedCameraPresentation::Separate => {
-            std::fs::copy(&prefix, stage.path()).map_err(|error| {
-                failure(format!("the screen prefix could not be staged: {error}"))
-            })?;
-        }
-        RecordedCameraPresentation::Baked => {
+        RecordedCameraPresentation::Baked if tail.tail_ms > 0 => {
             render_baked(
                 &ffmpeg,
                 &prefix,
@@ -179,6 +181,13 @@ pub(super) fn finish(capture_dir: &Path, out: &mut CaptureOutput) -> Result<(), 
                 height,
                 out.settings.fps,
             )?;
+        }
+        // Separate camera, or nothing recorded after the cut: the screen
+        // picture up to the cut is the whole source.
+        _ => {
+            std::fs::copy(&prefix, stage.path()).map_err(|error| {
+                failure(format!("the screen prefix could not be staged: {error}"))
+            })?;
         }
     }
     let media = record_recovery::verify_media(
@@ -255,8 +264,10 @@ fn render_baked(
     let prefix_secs = format!("{:.6}", tail.cut_ms as f64 / 1000.0);
     let seek_secs = format!("{:.6}", tail.camera_seek_ms as f64 / 1000.0);
     let tail_secs = format!("{:.6}", tail.tail_ms as f64 / 1000.0);
+    // The screen prefix is BT.709 limited range. The camera is converted to the
+    // same from what it names (FFmpeg's default when it names nothing).
     let filter = format!(
-        "[0:v]trim=duration={prefix_secs},setpts=PTS-STARTPTS,fps={fps},format=yuv420p[p];[1:v]trim=start={seek_secs}:duration={tail_secs},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,fps={fps},format=yuv420p[c];[p][c]concat=n=2:v=1:a=0[v]"
+        "[0:v]trim=duration={prefix_secs},setpts=PTS-STARTPTS,fps={fps},format=yuv420p,{NAME_SDR_BT709}[p];[1:v]trim=start={seek_secs}:duration={tail_secs},setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,fps={fps},format=yuv420p,{NAME_SDR_BT709}[c];[p][c]concat=n=2:v=1:a=0[v]"
     );
     let mut command = Command::new(ffmpeg);
     command.args(["-v", "error", "-nostdin", "-n"]);
@@ -277,6 +288,7 @@ fn render_baked(
         "-movflags",
         "+faststart",
     ]);
+    command.args(SDR_BT709_ARGS);
     command.arg(output);
     let budget = Duration::from_secs((tail.take_ms / 500).saturating_add(60).clamp(60, 900));
     let control = cut_media::ffmpeg::OwnedProcessControl::bounded(budget, || false);
@@ -372,6 +384,18 @@ mod tests {
         let plan = plan(1000, 3000, &camera(), RecordedCameraPresentation::Baked).unwrap();
         assert_eq!(plan.camera_seek_ms, 1000);
         assert_eq!(plan.tail_ms, 2000);
+    }
+
+    #[test]
+    fn a_camera_only_cut_with_no_time_after_it_is_not_refused() {
+        // Stop won while the camera-only "pause ended" write was stalled: the
+        // journal ends the screen, and the take ends at that same instant.
+        for take_ms in [1000, 999] {
+            let plan = plan(1000, take_ms, &camera(), RecordedCameraPresentation::Baked)
+                .expect("the screen picture up to the cut is the whole take");
+            assert_eq!(plan.tail_ms, 0);
+        }
+        assert!(plan(1000, 500, &camera(), RecordedCameraPresentation::Baked).is_err());
     }
 
     #[test]

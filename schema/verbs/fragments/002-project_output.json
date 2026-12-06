@@ -46,7 +46,7 @@
     {
       "name": "project.get_output_dir",
       "domain": "project",
-      "description": "Read where exports + renders go when a verb isn't given an explicit `path`: the engine's one truth, the same value the status bar shows. `dir` is the chosen export folder or null; `resolved_dir` is the actual default destination, including the open project's exports folder, or null until a project opens; `authorized_roots` lists the canonical authorized export directories for the open project. `destination` is `chosen` or `project_exports`; `usable:false` includes a plain `problem` and `suggested_action` when a chosen folder cannot be written. Read-only; works with or without an open project; the `output_folder_changed` event announces changes.",
+      "description": "Read the default folder for exports and renders. It is where they go when a verb isn't given an explicit `path`: the engine's one truth, the same value the status bar shows. `dir` is the chosen export folder or null; `resolved_dir` is the actual default destination, including the open project's exports folder, or null until a project opens; `authorized_roots` lists the canonical authorized export directories for the open project. `destination` is `chosen` or `project_exports`; `usable:false` includes a plain `problem` and `suggested_action` when a chosen folder cannot be written. Read-only; works with or without an open project; the `output_folder_changed` event announces changes.",
       "args": {
         "type": "object",
         "additionalProperties": false,

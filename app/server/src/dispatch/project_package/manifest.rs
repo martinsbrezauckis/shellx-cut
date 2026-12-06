@@ -107,6 +107,7 @@ fn verify_manifest_members(
     package_dir: &Path,
     manifest: &PackageManifest,
     cancel: &crate::jobs::JobCancellation,
+    mut on_fraction: impl FnMut(f32),
 ) -> Result<(), CutError> {
     if cancel.is_cancelled() {
         return Err(cancelled());
@@ -132,6 +133,8 @@ fn verify_manifest_members(
             ),
         ).with_suggested_action("Make the portable copy again; if this repeats, report the planned and found file counts."));
     }
+    let total_bytes: u64 = manifest.members.iter().map(|member| member.bytes).sum();
+    let mut verified_before = 0u64;
     for member in &manifest.members {
         if cancel.is_cancelled() {
             return Err(cancelled());
@@ -148,7 +151,11 @@ fn verify_manifest_members(
             )));
         }
         let mut file = open_plain_regular(&package_dir.join(&member.path))?;
-        let (bytes, sha256) = stream_sha256(&mut file, Some(cancel))?;
+        let (bytes, sha256) = stream_sha256_with_progress(&mut file, Some(cancel), |hashed| {
+            let progress_bytes = verified_before.saturating_add(hashed);
+            on_fraction((progress_bytes as f32 / total_bytes.max(1) as f32).clamp(0.0, 1.0));
+        })?;
+        verified_before = verified_before.saturating_add(bytes);
         if bytes != member.bytes || format!("sha256:{sha256}") != member.sha256 {
             return Err(CutError::new(
                 error_codes::CONFLICT,

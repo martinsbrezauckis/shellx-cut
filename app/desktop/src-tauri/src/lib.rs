@@ -119,8 +119,10 @@ mod source_reveal;
 mod spawn_gate;
 mod tools;
 mod ui_navigation;
+mod update_appimage;
 mod update_handoff;
 mod update_identity;
+mod update_install_mode;
 mod update_settings;
 mod update_state;
 #[cfg(desktop)]
@@ -1319,8 +1321,8 @@ fn grant_engine_origin_capability(
 /// updater public key, so a forged/unsigned artifact is rejected. This
 /// comparator separately requires every release URL to name the manifest
 /// version; `update_state.rs` then binds the verified bytes to that version
-/// with a second signed identity before installing. Linux packages skip all
-/// checks — see the linux-cfg `run_automatic_checks` in update_state.rs.
+/// with a second signed identity before installing. A Linux DEB/RPM install
+/// checks too but never installs (update_install_mode.rs).
 #[cfg(desktop)]
 fn updater_release_urls_match_version(current: &tauri_plugin_updater::RemoteRelease) -> bool {
     let expected_tag_segment = format!("/v{}/", current.version);

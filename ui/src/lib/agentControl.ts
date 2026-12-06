@@ -1,5 +1,6 @@
 import { API_BASE } from './clientUrls'
 import { editorFetch } from './editorSession'
+import { displayMediaPath } from './mediaPath'
 
 export interface AgentDiscovery {
   schema: 'shellx-cut/agent-docs/2'
@@ -15,9 +16,11 @@ export interface AgentDiscovery {
       authority: string
     }
     standalone: {
-      command: string
-      args: ['mcp', '--standalone']
+      available?: boolean
+      command: string | null
+      args: string[]
       advanced_only: true
+      reason?: string
       warning: string
     }
   }
@@ -48,4 +51,14 @@ export async function fetchAgentDiscovery(signal?: AbortSignal): Promise<AgentDi
 
 export function mcpConfigText(discovery: AgentDiscovery): string {
   return JSON.stringify(discovery.mcp_client_config, null, 2)
+}
+
+/** Shell-quote the MCP proxy command line without double-quote `$()` or backtick expansion. */
+export function formatMcpCommand(executable: string): string {
+  const displayed = displayMediaPath(executable)
+  const isWindows = /^[A-Za-z]:[\\/]|^\\\\/.test(displayed) || displayed.includes('\\')
+  if (isWindows) {
+    return `& '${displayed.replaceAll("'", "''")}' mcp`
+  }
+  return `'${displayed.replaceAll("'", "'\\''")}' mcp`
 }

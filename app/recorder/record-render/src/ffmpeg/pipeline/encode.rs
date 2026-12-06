@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use cut_media::video_color::{SDR_BT709_ARGS, TO_SDR_BT709};
 use record_core::Result;
 
 use super::{
@@ -62,6 +63,8 @@ pub(super) fn encode_frames_with_control<F: FnMut(u64) -> Vec<u8>>(
             &fps_str(fps),
             "-i",
             "-",
+            "-vf",
+            &format!("{TO_SDR_BT709},format=yuv420p"),
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -70,8 +73,9 @@ pub(super) fn encode_frames_with_control<F: FnMut(u64) -> Vec<u8>>(
             "20",
             "-preset",
             "medium",
-            out,
         ])
+        .args(SDR_BT709_ARGS)
+        .arg(out)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = ManagedChild::spawn(&mut command, control.clone(), "ffmpeg encode spawn")?;

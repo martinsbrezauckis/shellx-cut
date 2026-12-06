@@ -5,7 +5,7 @@
     {
       "name": "project.package_plan",
       "domain": "project",
-      "description": "Preview a project package with its used media. Cut checks each referenced media source against a previously recorded full SHA-256, includes every sequence, refuses offline or unsupported linked media, and returns a content- and destination-bound plan_hash. File packages include a disk-space estimate and current available bytes. Preview changes no project or media. If the current revision is a grouped relink, supply its exact immutable B5 receipt.",
+      "description": "Preview a project package with its used media. Cut checks each referenced media source against a previously recorded full SHA-256, includes every sequence, refuses offline or unsupported linked media, and returns a content- and destination-bound plan_hash. File packages include a disk-space estimate and current available bytes. Preview changes no project or media. If you just applied a bulk media relink, pass its `b5_receipt`.",
       "args": {
         "type": "object",
         "required": [
@@ -27,7 +27,7 @@
           },
           "b5_receipt": {
             "type": "object",
-            "description": "Optional immutable shellx-cut/media-relink-receipt/1 returned by B5 for media repaired before packaging. It is validated against the source journal but its source paths are not emitted in the package."
+            "description": "Optional immutable shellx-cut/media-relink-receipt/1 returned by media.relink_apply for media repaired before packaging. It is validated against the source journal but its source paths are not emitted in the package."
           },
           "format": {
             "type": "string",
@@ -90,7 +90,7 @@
           },
           "b5_receipt": {
             "type": "object",
-            "description": "The same optional immutable B5 receipt supplied to project.package_plan."
+            "description": "The same optional immutable relink receipt supplied to project.package_plan."
           },
           "format": {
             "type": "string",
@@ -102,7 +102,7 @@
           }
         }
       },
-      "result": "{job_id,plan_hash,source_revision,target,status:'queued'} — poll jobs.status; successful result is {status:'published'|'published_with_warnings',destination,manifest_sha256,source_revision,file_count,bytes,warnings?}. The warning status is only possible after final publication, when a post-publication durability or private-stage cleanup warning is retained for the operator. Existing destinations, stale plan/source/B5 evidence, offline media, checksums, cancellation, and unsupported hosts fail without publishing a final package. For a file package, bytes is its on-disk length, file_count counts media members, and manifest_sha256 is the package header checksum.",
+      "result": "{job_id,plan_hash,source_revision,target,status:'queued'} — poll jobs.status; successful result is {status:'published'|'published_with_warnings',destination,manifest_sha256,source_revision,file_count,bytes,warnings?}. The warning status is only possible after final publication, when a post-publication durability or private-stage cleanup warning is retained for the operator. Existing destinations, stale plan/source/relink-receipt evidence, offline media, checksums, cancellation, and unsupported hosts fail without publishing a final package. For a file package, bytes is its on-disk length, file_count counts media members, and manifest_sha256 is the package header checksum.",
       "behavior": {
         "mutation_class": "external_side_effect",
         "side_effects": {

@@ -15,7 +15,7 @@ use windows_capture::{
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
     settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     },
 };
@@ -67,7 +67,7 @@ pub(crate) fn screen_probe() -> ScreenProbe {
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
-        ColorFormat::Rgba8,
+        crate::windows_wgc_encoder_profile::CAPTURE_COLOR_FORMAT,
         delivered.clone(),
     );
     let control = match ProbeHandler::start_free_threaded(settings) {

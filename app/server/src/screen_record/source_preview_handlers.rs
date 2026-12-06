@@ -85,8 +85,11 @@ pub(crate) async fn start_handler(state: &AppState, args: Value) -> Result<VerbR
         if !args.region_selection && !native_region {
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                "Choose an area while this recording is paused.",
-                "paused_capture_id is accepted only for an explicit Region review",
+                "You can choose an area for a paused recording only in Region preview.",
+                "paused_capture_id is accepted only for a Region preview (`region_selection: true` or a `region` source).",
+            )
+            .with_suggested_action(
+                "Start a Region preview with the active capture ID by passing `region_selection: true` or a `region` source.",
             ));
         }
         let control =
@@ -94,8 +97,11 @@ pub(crate) async fn start_handler(state: &AppState, args: Value) -> Result<VerbR
         if !control.is_paused_for_settings() {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "Pause this recording before choosing another area.",
-                "the selected recording is no longer paused",
+                "This recording is no longer paused.",
+                "The selected recording is not paused for settings changes.",
+            )
+            .with_suggested_action(
+                "Pause it again, then choose the area by starting a Region preview with the active capture ID and `region_selection: true` or a `region` source.",
             ));
         }
     }

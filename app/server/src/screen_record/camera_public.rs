@@ -107,17 +107,36 @@ fn device_projection(device: &CameraDevice, readiness: CameraReadiness) -> Value
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn readiness_error(_device: &CameraDevice, readiness: &CameraReadiness) -> CutError {
-    let (state, _) = readiness_parts(readiness);
+    let (cause, action) = match readiness {
+        CameraReadiness::PermissionDenied { .. } => (
+            "Camera access is off.",
+            "Allow Camera access in system privacy settings, then retry.",
+        ),
+        CameraReadiness::PermissionRequired { .. } => (
+            "Camera access is needed before recording.",
+            "Allow Camera access in system privacy settings, then retry.",
+        ),
+        CameraReadiness::Busy { .. } => (
+            "The camera is already in use.",
+            "Close the other app or recording that is using the camera, then retry.",
+        ),
+        CameraReadiness::NoFrame { .. } => (
+            "The selected camera has not delivered a picture.",
+            "Reconnect or reselect the camera, then retry.",
+        ),
+        CameraReadiness::Missing { .. }
+        | CameraReadiness::Enumerated { .. }
+        | CameraReadiness::Ready { .. } => (
+            "The selected camera could not be found.",
+            "Reconnect or reselect the camera, then retry.",
+        ),
+    };
     CutError::new(
         error_codes::INVALID_ARGS,
-        "The selected camera is not ready for recording.",
-        "The selected camera is not ready for recording.",
+        "The selected camera is unavailable.",
+        cause,
     )
-    .with_suggested_action(match state {
-        "permission_denied" => "allow Camera access in system privacy settings, then retry",
-        "busy" => "close the other app or recording that is using the camera, then retry",
-        _ => "reconnect or reselect the camera, then retry",
-    })
+    .with_suggested_action(action)
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -183,6 +202,59 @@ mod tests {
                 "Start recording to open and check this camera."
             );
             assert!(row.get("action").is_none());
+        }
+    }
+
+    #[test]
+    fn camera_readiness_error_carries_measured_cause_and_matching_action() {
+        let device = CameraDevice {
+            id: "camera-test".into(),
+            label: "Test camera".into(),
+        };
+        let cases = [
+            (
+                CameraReadiness::PermissionDenied {
+                    device: device.clone(),
+                    detail: "native permission denied /private/cam".into(),
+                },
+                "Camera access is off.",
+                "privacy settings",
+            ),
+            (
+                CameraReadiness::Busy {
+                    detail: "native busy handle".into(),
+                },
+                "The camera is already in use.",
+                "other app",
+            ),
+            (
+                CameraReadiness::Missing {
+                    detail: "native missing".into(),
+                },
+                "The selected camera could not be found.",
+                "reconnect",
+            ),
+            (
+                CameraReadiness::NoFrame {
+                    device: device.clone(),
+                    detail: "native no frame".into(),
+                },
+                "The selected camera has not delivered a picture.",
+                "reconnect",
+            ),
+        ];
+        for (readiness, expected_cause, action_fragment) in cases {
+            let err = readiness_error(&device, &readiness);
+            assert_eq!(err.message, "The selected camera is unavailable.");
+            assert_ne!(err.cause, err.message);
+            assert_eq!(err.cause, expected_cause);
+            assert!(
+                err.suggested_action
+                    .as_deref()
+                    .is_some_and(|a| a.to_lowercase().contains(action_fragment)),
+                "{err:?}"
+            );
+            assert!(!serde_json::to_string(&err).unwrap().contains("/private/"));
         }
     }
 }

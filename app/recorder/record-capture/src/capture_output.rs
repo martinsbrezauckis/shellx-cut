@@ -91,6 +91,7 @@ mod tests {
             codec_name: Some("h264".into()),
             avg_frame_rate: Some(FrameRate::new(30_000, 1_001).unwrap()),
             r_frame_rate: Some(FrameRate::new(30, 1).unwrap()),
+            color: None,
         }))
         .into_project_with_capture_cadence(CaptureCadence::from_server_fps(29.97).unwrap());
         let cadence = project.capture_cadence.unwrap();

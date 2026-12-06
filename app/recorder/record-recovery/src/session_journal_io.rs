@@ -80,6 +80,18 @@ impl RecordingSessionJournalFile {
         RecordingSessionJournal::replay(read_exact_entries(&mut file, &path)?)
     }
 
+    /// Replay the session journal that sits directly in `capture_dir`, read-only,
+    /// for the damaged-journal notice. The leaf is the fixed literal name; a
+    /// link or a non-regular file is refused like in [`Self::replay`].
+    pub(crate) fn replay_in_folder(
+        capture_dir: &Path,
+    ) -> Result<RecordingSessionJournal, SessionJournalError> {
+        let path = capture_dir.join(RECORDING_SESSION_JOURNAL_FILE);
+        let mut file = open_read_nofollow(&path)?;
+        ensure_open_regular(&file, &path)?;
+        RecordingSessionJournal::replay(read_exact_entries(&mut file, &path)?)
+    }
+
     /// Reopen a completed-or-live journal for later appends. Opening itself does
     /// not write; callers that need a read-only replay should use [`Self::replay`]
     /// so the journal is never opened with append capability. Every line must be
@@ -324,9 +336,7 @@ fn read_exact_entries(
         return Err(invalid("recording session journal exceeds its byte limit"));
     }
     if !bytes.ends_with(b"\n") {
-        return Err(invalid(
-            "recording session journal has a torn final entry; read does not repair it",
-        ));
+        return Err(invalid(crate::journal_problem::SESSION_TORN_TAIL));
     }
 
     let mut entries = Vec::new();

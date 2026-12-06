@@ -76,7 +76,14 @@ fn camera_only_stays_closed_until_first_camera_frame_then_retires_screen_and_inp
         gate.provisional_camera_only_compact_duration(at(origin, 250)),
         None
     );
-    assert!(gate.service_camera_only_resume(|generation, picture| {
+    assert!(gate.service_camera_only_resume(|step| {
+        let crate::pause_gate::CameraOnlyJournal::Commit {
+            generation,
+            at: picture,
+        } = step
+        else {
+            panic!("an admitted cut is not taken back")
+        };
         assert_eq!((generation, picture), (resume.generation, at(origin, 250)));
         assert!(gate.is_paused());
         Ok(())
@@ -115,7 +122,14 @@ fn camera_only_stays_closed_until_first_camera_frame_then_retires_screen_and_inp
     gate.note_camera_only_picture(later_resume.generation, at(origin, 450))
         .unwrap();
     assert!(gate.is_paused());
-    assert!(gate.service_camera_only_resume(|generation, picture| {
+    assert!(gate.service_camera_only_resume(|step| {
+        let crate::pause_gate::CameraOnlyJournal::Commit {
+            generation,
+            at: picture,
+        } = step
+        else {
+            panic!("an admitted cut is not taken back")
+        };
         assert_eq!(
             (generation, picture),
             (later_resume.generation, at(origin, 450))

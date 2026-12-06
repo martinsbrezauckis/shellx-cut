@@ -62,9 +62,9 @@ fn publication_refused() -> CutError {
     CutError::new(
         record_core::error_codes::CAPTURE,
         "The recording failure could not be saved.",
-        "The recording failure could not be saved.",
+        "The failure record could not be written.",
     )
-    .with_suggested_action("Keep the recording folder and report the recording id to support.")
+    .with_suggested_action("Keep the recording folder and give support the recording ID.")
 }
 
 pub(crate) fn read_failure(
@@ -189,6 +189,11 @@ mod tests {
         let refused = publish_failure(project.path(), capture_id, &native).unwrap_err();
         assert_eq!(refused.code, record_core::error_codes::CAPTURE);
         assert_eq!(refused.message, "The recording failure could not be saved.");
+        assert_eq!(refused.cause, "The failure record could not be written.");
+        assert_eq!(
+            refused.suggested_action.as_deref(),
+            Some("Keep the recording folder and give support the recording ID.")
+        );
         let stored = read_failure(project.path(), capture_id).unwrap().unwrap();
         let reply = super::super::record_err(stored);
         assert_eq!(reply.code, record_core::error_codes::IO);

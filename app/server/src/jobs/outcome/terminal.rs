@@ -116,6 +116,8 @@ impl JobManager {
         message: &str,
         result: Option<serde_json::Value>,
     ) {
+        // The ONE boundary between a job's error and its failed-job record.
+        let error = super::failure_text::for_failed_job(job_id, error);
         let mut final_progress = 1.0_f32;
         let kind = self.update(job_id, |record| {
             record.state = JobState::Failed;

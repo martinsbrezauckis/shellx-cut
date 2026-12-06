@@ -196,6 +196,7 @@ fn paused_sealed_receipt_never_claims_a_saved_or_lost_time() {
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();

@@ -71,11 +71,10 @@ impl ProjectStore {
             // The journal is already durable and live memory reflects it. A
             // simple error here would invite a duplicate non-idempotent retry.
             let cache_rebuilt = self.save().is_ok();
-            let mut detail = serde_json::Map::new();
+            let mut detail = error.warning_detail();
             detail.insert("committed".into(), Value::Bool(true));
             detail.insert("op_id".into(), Value::String(op.op_id.clone()));
             detail.insert("cache_rebuilt".into(), Value::Bool(cache_rebuilt));
-            detail.insert("cause".into(), Value::String(error.to_string()));
             self.commit_warnings
                 .entry(op.op_id.clone())
                 .or_default()
@@ -156,6 +155,17 @@ mod tests {
         assert_eq!(warnings[0].detail["committed"], true);
         assert_eq!(warnings[0].detail["op_id"], record.op_id);
         assert_eq!(warnings[0].detail["cache_rebuilt"], true);
+        // The injected error's own text never reaches the warning.
+        assert_eq!(
+            warnings[0].detail["cause"],
+            "Cut could not finish a project file write."
+        );
+        assert_eq!(warnings[0].detail["error_code"], codes::IO);
+        let wire = serde_json::to_string(&warnings[0]).unwrap();
+        assert!(
+            !wire.contains("injected") && !wire.contains("test fault"),
+            "{wire}"
+        );
         assert!(store
             .take_commit_warnings(std::slice::from_ref(&record.op_id))
             .is_empty());
@@ -163,6 +173,37 @@ mod tests {
         let reopened = ProjectStore::open(&store.dir).unwrap();
         assert_eq!(reopened.project.markers.len(), 1);
         assert_eq!(reopened.log.read_all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cache_write_io_failure_warning_names_the_kind_and_never_the_os_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::create(dir.path(), "demo", None).unwrap();
+        let mut next = store.project.clone();
+        let args = json!({"at_ms": 250, "label": "durable"});
+        let effects = apply_edit_verb(&mut next, "edit.add_marker", &args).unwrap();
+        let record = OpRecord {
+            op_id: store.log.next_id().unwrap(),
+            ts: OpRecord::now_ts(),
+            actor: Actor::system(),
+            verb: "edit.add_marker".into(),
+            args,
+            rationale: None,
+            effects,
+            inverse: None,
+            status: OpStatus::Applied,
+        };
+        store
+            .commit_staged_with_cache_writer(next, &record, |_store, _encoded| {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+            })
+            .unwrap();
+        let warnings = store.take_commit_warnings(std::slice::from_ref(&record.op_id));
+        assert_eq!(
+            warnings[0].detail["cause"],
+            "Cut could not finish a project file write: access was denied."
+        );
+        assert_eq!(warnings[0].detail["error_code"], codes::IO);
     }
 
     #[test]
@@ -210,6 +251,10 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].code, "journal_identity_refresh_degraded");
         assert_eq!(warnings[0].detail["committed"], true);
+        assert_eq!(
+            warnings[0].detail["cause"],
+            "Cut could not read the journal file's identity after saving: an unexpected file error occurred."
+        );
         assert_eq!(warnings[0].detail["op_id"], record.op_id);
 
         let retry = store.log.append(&record).unwrap_err();

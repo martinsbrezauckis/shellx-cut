@@ -192,7 +192,7 @@
     {
       "name": "media.bin_save",
       "domain": "media",
-      "description": "Save (upsert) a SMART BIN — a NAMED SAVED SEARCH over the project's asset tray (a standard saved-search convention). Membership is COMPUTED at list time (media.bin_list) from the query, never stored, so a bin can't go stale as assets are imported/removed or placed/unplaced. Criteria are AND-combined: media type, name text, unused/used, minimum resolution, missing/offline state, and source modified-time range. For offline:false and modified-time filters, media.bin_list excludes changed or unverified sources and reports how many it skipped. At least ONE criterion is required (a bin matching everything is just the tray — refused). Name-keyed: a re-save under the same name REPLACES the query. Replay-safe non-timeline metadata op (the grade.save pattern, off the undo cursor); media.bin_delete removes. The Assets tray renders bins as filter chips with live counts.",
+      "description": "Save or update a smart bin (saved search). A NAMED SAVED SEARCH over the project's asset tray (a standard saved-search convention). Membership is COMPUTED at list time (media.bin_list) from the query, never stored, so a bin can't go stale as assets are imported/removed or placed/unplaced. Criteria are AND-combined: media type, name text, unused/used, minimum resolution, missing/offline state, and source modified-time range. For offline:false and modified-time filters, media.bin_list excludes changed or unverified sources and reports how many it skipped. At least ONE criterion is required (a bin matching everything is just the tray — refused). Name-keyed: a re-save under the same name REPLACES the query. Replay-safe non-timeline metadata op (the grade.save pattern, off the undo cursor); media.bin_delete removes. The Assets tray renders bins as filter chips with live counts.",
       "args": {
         "type": "object",
         "required": [
@@ -311,7 +311,7 @@
     {
       "name": "media.bin_list",
       "domain": "media",
-      "description": "Read-only: every smart bin with its LIVE membership — matching asset ids computed against the current tray, timeline usage, source-file availability, source resolution, and modified times at call time (never cached). Use to browse saved searches or to fetch 'unused media' / 'missing media' / '4K clips' style groupings for further edits. Changed or unverified sources are excluded from offline:false and modified-time filters, with counts and a plain cause/action in each affected bin.",
+      "description": "List smart bins with live membership. Read-only: matching asset ids computed against the current tray, timeline usage, source-file availability, source resolution, and modified times at call time (never cached). Use to browse saved searches or to fetch 'unused media' / 'missing media' / '4K clips' style groupings for further edits. Changed or unverified sources are excluded from offline:false and modified-time filters, with counts and a plain cause/action in each affected bin.",
       "args": {
         "type": "object",
         "required": [],
@@ -519,7 +519,7 @@
     {
       "name": "media.perception",
       "domain": "media",
-      "description": "Full instrument run on an asset (words, silences, scenes, beats, loudness) → receipts/<asset>.perception.json (job, returns {job_id}). Cached by asset hash. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
+      "description": "Run the full media analysis on an asset. Words, silences, scenes, beats, loudness → receipts/<asset>.perception.json (job, returns {job_id}). Cached by asset hash. If the captions analysis process exits unsuccessfully, its sidecar error preserves the diagnostic in cause and supplies suggested_action: install or repair captions tools in Settings > AI & transcription, or call system.setup_perception, wait for its job, then retry. If a source changed on disk, this command refuses with conflict before using it. The error names the file and gives a cause and suggested_action to Relink or use the new file in Assets.",
       "args": {
         "type": "object",
         "required": [

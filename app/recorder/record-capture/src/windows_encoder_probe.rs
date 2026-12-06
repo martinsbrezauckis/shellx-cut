@@ -1,5 +1,6 @@
 //! File-free preparation of the same Media Foundation writer used by WGC.
 
+use crate::video_encoder::WriterCodec;
 use crate::{VideoEncoderPurpose, VideoEncoderReadiness, VideoEncoderRequest};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -33,7 +34,9 @@ pub(crate) fn region_readiness(
                 ),
             );
         }
-        prepare_region_crop(region, fps, prepare)
+        prepare_region_crop(region, fps, |width, height, fps| {
+            prepare(width, height, fps).map(|_| ())
+        })
     })
     .join()
     .unwrap_or_else(|_| {
@@ -104,7 +107,8 @@ fn check_source(
     let dimensions = dimensions(request, purpose);
     match dimensions {
         Ok((width, height)) => {
-            VideoEncoderReadiness::from_setup(width, height, fps, prepare(width, height, fps))
+            let setup = prepare(width, height, fps).map(|_| ());
+            VideoEncoderReadiness::from_setup(width, height, fps, setup)
         }
         Err(error) => source_unavailable(fps, error),
     }
@@ -158,8 +162,9 @@ fn dimensions(
     ))
 }
 
-fn prepare(width: u32, height: u32, fps: u32) -> Result<(), String> {
-    let setup = || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// Returns the codec the writer will choose for this size and rate.
+pub(crate) fn prepare(width: u32, height: u32, fps: u32) -> Result<WriterCodec, String> {
+    let setup = || -> Result<WriterCodec, Box<dyn std::error::Error + Send + Sync>> {
         crate::windows_runtime::pin_process_mta()?;
         // The check runs on a dedicated fresh thread, just like native WGC.
         // SAFETY: this initializes only this thread; the guard balances it.
@@ -169,22 +174,26 @@ fn prepare(width: u32, height: u32, fps: u32) -> Result<(), String> {
             )?;
         }
         let _runtime = ProbeRuntime;
-        let (descriptor, profile) =
-            crate::windows_wgc_encoder_profile::encoding_properties(width, height, fps)?;
-        let source = MediaStreamSource::CreateFromDescriptor(&descriptor)?;
-        source.SetBufferTime(TimeSpan { Duration: 300_000 })?;
         let memory = InMemoryRandomAccessStream::new()?;
         let stream = memory.cast()?;
-        let prepared = crate::windows_wgc_encoder_setup::prepare(
-            &source,
-            &stream,
-            &profile,
-            Some(Duration::from_secs(5)),
-        )?;
+        let prepared =
+            crate::windows_wgc_encoder_setup::prepare(&stream, (width, height, fps), || {
+                let descriptor =
+                    crate::windows_wgc_encoder_profile::input_descriptor(width, height, fps)?;
+                let source = MediaStreamSource::CreateFromDescriptor(&descriptor)?;
+                source.SetBufferTime(TimeSpan { Duration: 300_000 })?;
+                // Never transcoded, so no sample events are registered.
+                Ok(crate::windows_wgc_encoder_setup::SampleSource {
+                    source,
+                    handlers: None,
+                    feed: Default::default(),
+                })
+            })?;
+        let codec = prepared.codec;
         // Deliberately do not call TranscodeAsync: no frame or recording is made.
         drop(prepared);
         memory.Close()?;
-        Ok(())
+        Ok(codec)
     };
     setup().map_err(|error| error.to_string())
 }

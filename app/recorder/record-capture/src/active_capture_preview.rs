@@ -399,7 +399,6 @@ impl ActiveCapturePreview {
             self.mark_readback_unavailable(generation);
             return;
         }
-        // The recording WGC session requests RGBA8 for both source types.
         self.publish_native(
             generation,
             at_ms,
@@ -408,7 +407,7 @@ impl ActiveCapturePreview {
                 height,
                 stride,
                 offset: 0,
-                format: crate::source_preview_bitmap::SourcePreviewPixelFormat::Rgba,
+                format: crate::windows_wgc_encoder_profile::CAPTURE_PREVIEW_FORMAT,
                 pixels,
             },
         );

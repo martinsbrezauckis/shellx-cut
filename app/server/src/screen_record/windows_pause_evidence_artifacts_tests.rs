@@ -26,6 +26,7 @@ fn checkpoint(root: &Path) -> Checkpoint {
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap()
@@ -134,4 +135,16 @@ fn symlink_leaf_is_rejected_before_open() {
             .verify(&checkpoint)
             .is_err()
     );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn an_evidence_file_named_like_a_windows_device_is_refused() {
+    let capture = tempfile::tempdir().unwrap();
+    for name in ["NUL.mp4", "COM1.wav", "lpt2"] {
+        write(capture.path().join(name), b"evidence").unwrap();
+        assert!(contained_file(capture.path(), name).is_err(), "{name}");
+    }
+    write(capture.path().join("part.mp4"), b"evidence").unwrap();
+    assert!(contained_file(capture.path(), "part.mp4").is_ok());
 }

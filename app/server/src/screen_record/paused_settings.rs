@@ -373,12 +373,12 @@ impl PausedSettings {
         expected_revision: Option<u64>,
     ) -> Result<(), PausedSettingsError> {
         if expected_revision != Some(self.revision) {
-            let message = format!(
-                "Use recording settings revision {} to choose settings again or resume, or Stop and save.",
+            let reason = format!(
+                "The settings changed before this request arrived; the current recording settings revision is {}.",
                 self.revision
             );
             return Err(PausedSettingsError::Revision(conflict(
-                &message,
+                &reason,
                 "Read the current recording status, then use its settings revision or Stop and save.",
             )));
         }
@@ -436,6 +436,11 @@ impl PausedSettings {
     }
 }
 
-fn conflict(message: &str, action: &str) -> CutError {
-    CutError::new(error_codes::CONFLICT, message, message).with_suggested_action(action)
+fn conflict(reason: &str, action: &str) -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cut could not use these paused recording settings.",
+        reason,
+    )
+    .with_suggested_action(action)
 }

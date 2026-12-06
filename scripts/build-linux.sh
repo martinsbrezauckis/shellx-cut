@@ -199,4 +199,62 @@ while IFS= read -r rel; do
   cmp -s "$rel" "$packaged" || { echo "FAIL: .rpm agent-docs/$rel differs from source" >&2; exit 1; }
 done <<<"$agent_doc_paths"
 
+# AppImage (the Linux in-app update artifact). The deb/rpm above are final; this
+# stage only adds the AppImage and never renames or rewrites them. Tauri's own
+# updater signature is off here: it would sign the image before the host-stack
+# repack below, so only the repacked file may be signed.
+version=$(node -p "require('./app/desktop/src-tauri/tauri.conf.json').version")
+rm -rf "$bundle_root/appimage"
+echo "[build-linux] Tauri $MODE package -> appimage"
+appimage_log=$(cd app/desktop && "${TAURI[@]}" build "${TAURI_FLAG[@]}" \
+  --config '{"bundle":{"createUpdaterArtifacts":false}}' \
+  --bundles appimage --target "$TARGET" 2>&1) || {
+  echo "$appimage_log"
+  echo "FAIL: Tauri AppImage build failed" >&2
+  exit 1
+}
+echo "$appimage_log"
+appimage="$bundle_root/appimage/ShellX Cut_${version}_amd64.AppImage"
+appimage_dir="$bundle_root/appimage/ShellX Cut.AppDir"
+[ -f "$appimage" ] && [ -d "$appimage_dir" ] || { echo "FAIL: Tauri produced no AppImage/AppDir" >&2; exit 1; }
+grep -aq '__TAURI_BUNDLE_TYPE_VAR_APP' "$appimage_dir/usr/bin/shellx-cut" || {
+  echo "FAIL: the AppImage's shellx-cut is not marked as an AppImage build (in-app updates need it)" >&2
+  exit 1
+}
+bash scripts/lib/appimage-host-stack.sh "$appimage_dir"
+# Repack with the appimage plugin Tauri itself downloaded for this bundle.
+appimage_tool="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/linuxdeploy-plugin-appimage.AppImage"
+[ -x "$appimage_tool" ] || { echo "FAIL: $appimage_tool is missing after the Tauri AppImage build" >&2; exit 1; }
+rm -f -- "$appimage"
+(cd "$manifest_dir" && ARCH=x86_64 OUTPUT="$ROOT/$appimage" \
+  "$appimage_tool" --appimage-extract-and-run --appdir "$ROOT/$appimage_dir" >"$manifest_dir/appimage-repack.log" 2>&1) || {
+  cat "$manifest_dir/appimage-repack.log"
+  echo "FAIL: AppImage repack failed" >&2
+  exit 1
+}
+[ -s "$appimage" ] && [ "$(mtime "$appimage")" -ge "$started" ] || { echo "FAIL: repacked AppImage missing or stale" >&2; exit 1; }
+# Check the shipped bytes, not the AppDir: extract and compare.
+(cd "$manifest_dir" && "$ROOT/$appimage" --appimage-extract >/dev/null)
+appimage_root="$manifest_dir/squashfs-root"
+cmp -s "$appimage_root/AppRun" "$appimage_dir/AppRun" || { echo "FAIL: AppImage AppRun is not the host-stack entry" >&2; exit 1; }
+[ ! -e "$appimage_root/apprun-hooks" ] && [ ! -e "$appimage_root/AppRun.wrapped" ] || {
+  echo "FAIL: AppImage still carries the bundled-GTK AppRun hooks" >&2
+  exit 1
+}
+if find "$appimage_root/usr/lib" -maxdepth 1 \( -name 'libgst*' -o -name 'libglib-2.0*' \) | grep -q .; then
+  echo "FAIL: AppImage still bundles GStreamer or GLib" >&2
+  exit 1
+fi
+assert_no_python_bytecode "$appimage_root" '.AppImage'
+while IFS= read -r rel; do
+  packaged=$(find "$appimage_root" -type f -path "*/agent-docs/$rel" -print -quit)
+  [ -n "$packaged" ] || { echo "FAIL: .AppImage is missing agent-docs/$rel" >&2; exit 1; }
+  cmp -s "$rel" "$packaged" || { echo "FAIL: .AppImage agent-docs/$rel differs from source" >&2; exit 1; }
+done <<<"$agent_doc_paths"
+ls -lh "$appimage"
+sha256sum "$appimage"
+# The AppImage is built unsigned here; the release's separate signing step
+# signs these exact bytes and writes their signed version/platform identity.
+# An unsigned AppImage cannot be offered by the release feed.
+
 echo "[build-linux] OK ($MODE) in $(( $(date +%s) - started ))s"

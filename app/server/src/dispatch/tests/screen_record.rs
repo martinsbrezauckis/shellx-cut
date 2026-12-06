@@ -1,3 +1,6 @@
+use super::super::screen_record_handlers::{
+    open_recording_project, read_recording_project, stop_timeout_error, write_events_file,
+};
 use super::super::{dispatch, screen_record_polish_subverb_error};
 use super::test_actor;
 use crate::output_paths::resolve_existing_project_file;
@@ -207,6 +210,9 @@ async fn recovery_status_is_project_scoped_paginated_and_path_safe() {
                 note: "test receipt".into(),
             })
             .unwrap();
+        // A finished recording has its video; a receipt naming a file that is
+        // absent is a damaged log and is not projected.
+        std::fs::write(root.join("source.mp4"), b"finished").unwrap();
     }
 
     let first = dispatch(
@@ -1035,6 +1041,112 @@ fn screen_record_polish_subverb_failure_names_system_audio_step() {
     ));
     let err = screen_record_polish_subverb_error("system audio insert", &res).unwrap();
     assert!(!serde_json::to_string(&err).unwrap().contains("/private/"));
+
+    let mut empty = VerbResult::err(CutError::new(error_codes::JOB_FAILED, "unused", "unused"));
+    empty.error = None;
+    let none_err = screen_record_polish_subverb_error("timeline insert", &empty).unwrap();
+    assert_eq!(
+        none_err.message,
+        "Cut could not add this recording to the timeline."
+    );
+    assert_eq!(
+        none_err.cause,
+        "Cut received no error details while adding the recording."
+    );
+    assert_ne!(none_err.cause, none_err.message);
+}
+
+#[tokio::test]
+async fn stop_with_damaged_project_json_reports_distinct_cause_and_recovery_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new();
+    let project_dir = dir.path().join("damaged_stop.cutproj");
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name": "damaged_stop", "dir": project_dir}),
+        test_actor(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    let capture_dir = crate::screen_record::screen_record_cache_dir(&project_dir)
+        .unwrap()
+        .join("cap_damaged");
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    std::fs::write(capture_dir.join("project.json"), b"{not valid json").unwrap();
+
+    let stopped = dispatch(
+        &state,
+        "screen_record.stop",
+        json!({"capture_id": "cap_damaged"}),
+        test_actor(),
+    )
+    .await;
+    assert!(!stopped.ok);
+    let err = stopped.error.unwrap();
+    assert_eq!(err.code, error_codes::INVALID_ARGS);
+    assert_eq!(err.message, "The saved recording information is damaged.");
+    assert_eq!(err.cause, "Cut could not read its format.");
+    assert_ne!(err.cause, err.message);
+    assert!(
+        err.suggested_action
+            .as_deref()
+            .is_some_and(|a| a.contains("restore")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn stop_timeout_open_read_and_events_save_errors_keep_distinct_causes() {
+    let timeout = stop_timeout_error();
+    assert_eq!(
+        timeout.message,
+        "The recording did not finish saving in time."
+    );
+    assert_ne!(timeout.cause, timeout.message);
+    assert!(
+        timeout
+            .suggested_action
+            .as_deref()
+            .is_some_and(|a| a.contains("screen_record.pending") && !a.contains("PersistMode")),
+        "{timeout:?}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("private-stop-dir/project.json");
+    let open_err = open_recording_project(&missing).unwrap_err();
+    assert_eq!(
+        open_err.message,
+        "Cut could not open the saved recording information."
+    );
+    assert!(
+        open_err.cause.contains("could not be found"),
+        "{open_err:?}"
+    );
+    assert!(!serde_json::to_string(&open_err)
+        .unwrap()
+        .contains("private-stop-dir"));
+
+    let dir_as_file = dir.path().join("project_dir");
+    std::fs::create_dir(&dir_as_file).unwrap();
+    if let Ok(file) = std::fs::File::open(&dir_as_file) {
+        let read_err = read_recording_project(file, 1024).unwrap_err();
+        assert_eq!(
+            read_err.message,
+            "Cut opened the recording information but could not read it completely."
+        );
+        assert_ne!(read_err.cause, read_err.message);
+    }
+
+    let events_err = write_events_file(&missing, b"{}").unwrap_err();
+    assert_eq!(
+        events_err.message,
+        "The recording events could not be saved."
+    );
+    assert_ne!(events_err.cause, events_err.message);
+    assert!(!serde_json::to_string(&events_err)
+        .unwrap()
+        .contains("private-stop-dir"));
 }
 
 #[tokio::test]

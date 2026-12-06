@@ -100,6 +100,8 @@ mod source_facts;
 pub use source_facts::{measured_for_reverse, measured_reverse_part_bytes};
 pub mod hdr;
 mod region_blocks;
+mod sdr_color;
+use sdr_color::output_color_args;
 pub mod source_color;
 pub mod source_prep;
 mod stabilization;
@@ -396,27 +398,6 @@ pub fn needs_color_conversion(
     color: &cut_core::ColorConfig,
 ) -> bool {
     !colorspace_filter(input, color).is_empty()
-}
-
-/// Output-stream color TAGGING flags for the final encode (`-colorspace`/
-/// `-color_primaries`/`-color_trc`) so ffprobe reports the delivered file's OUTPUT
-/// color space. Emitted ONLY when output ≠ rec709 (the default): a rec709 output is
-/// the universal assumed-default, so leaving it untagged keeps the default + near-
-/// default renders byte-identical, while a rec2020/srgb/linear delivery is explicitly
-/// tagged. The per-clip `zscale` already converts the PIXELS; these flags make the
-/// container metadata explicit + robust across encoders. Empty Vec = no flags.
-fn output_color_args(color: &cut_core::ColorConfig) -> Vec<String> {
-    if color.output == cut_core::ColorSpace::Rec709 {
-        return Vec::new();
-    }
-    vec![
-        "-colorspace".into(),
-        color.output.zs_matrix().to_string(),
-        "-color_primaries".into(),
-        color.output.zs_primaries().to_string(),
-        "-color_trc".into(),
-        color.output.zs_transfer().to_string(),
-    ]
 }
 
 fn rounded_u32_clamped(v: f64, cap: u32) -> u32 {
@@ -817,6 +798,7 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                 "A temporary title file could not be created",
                 e.to_string(),
             )
+            .with_outside_detail()
             .with_suggested_action(
                 "Check access and free space in the temporary folder, then try again.",
             )
@@ -830,6 +812,8 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                     "A title frame could not be created",
                     e.to_string(),
                 )
+                .with_outside_detail()
+                .with_outside_cause()
                 .with_suggested_action(
                     "Try the title again; if it still fails, report this message.",
                 )
@@ -840,6 +824,7 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                     "A title frame could not be saved",
                     e.to_string(),
                 )
+                .with_outside_detail()
                 .with_suggested_action(
                     "Check access and free space in the temporary folder, then try again.",
                 )
@@ -851,6 +836,7 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                 "The title could not be saved",
                 e.to_string(),
             )
+            .with_outside_detail()
             .with_suggested_action(
                 "Check access and free space in the temporary folder, then try again.",
             )
@@ -2309,7 +2295,7 @@ fn build_graph_with_hdr(
                     let opac = if gc.keep_hdr() {
                         hdr::overlay_static_opacity(&t, &vopac, true)
                     } else if t.opacity < 1.0 && vopac.is_empty() {
-                        format!(",colorchannelmixer=aa={}", t.opacity)
+                        hdr::sdr_alpha_scale(t.opacity)
                     } else {
                         String::new()
                     };
@@ -2545,6 +2531,10 @@ fn build_graph_with_hdr(
         f.truncate(video_start);
         (String::new(), None)
     };
+    let mut video_out = video_out;
+    if with_video && !gc.keep_hdr() {
+        sdr_color::state_sdr_bt709(&mut f, &mut video_out, project, &input_idx);
+    }
 
     // --- audio: per-track atrim+concat chains, then amix across tracks -----
     // MUTE/SOLO (edit.mute / edit.solo): a non-audible track is DROPPED from the
@@ -3269,7 +3259,7 @@ fn build_graph_gpu(
                 // opacity<1 scales the alpha plane; skipped when opacity is keyframed.
                 if t.opacity < 1.0 && vopac.is_empty() {
                     let o = (t.opacity.clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
-                    sp.push_str(&format!(",colorchannelmixer=aa={o}"));
+                    sp.push_str(&hdr::sdr_alpha_scale(o));
                 }
                 sp
             };
@@ -3354,11 +3344,10 @@ fn build_graph_gpu(
         };
         // Normalize to yuva420p, then hwupload onto the same CUDA device as the
         // base so overlay_cuda composites (alpha-honored). The `format=yuva420p`
-        // is REQUIRED: an opacity<1 segment ends in `colorchannelmixer=aa`, which
-        // emits rgba — software `overlay` accepts that, but `overlay_cuda` rejects
-        // any non-yuva overlay ("Unsupported overlay input format: rgba"). It also
-        // unifies any format concat negotiated across mixed segments. (rgba→yuva420p
-        // preserves the scaled alpha — verified.) eof_action=pass: frame-count
+        // is REQUIRED: `overlay_cuda` rejects any non-yuva overlay
+        // ("Unsupported overlay input format: rgba"). It also unifies any format
+        // concat negotiated across mixed segments. (An opacity<1 segment now scales
+        // its alpha in place with `lut`, so it stays yuva420p.) eof_action=pass: frame-count
         // rounding must never stall the base.
         let oup = format!("og{ti}u");
         writeln!(f, "[{ostream}]format=yuva420p,hwupload[{oup}];").unwrap();
@@ -3553,9 +3542,7 @@ pub fn render_final(
     let mut args = graph_args(&graph, &graph.video_out, graph.audio_out.as_deref())?;
     args.extend(preset.video_args.iter().cloned());
     args.extend(resources::encoder_thread_args(&preset.video_args, gw, gh));
-    // Output color tagging (project.color output ≠ rec709): make the delivered file's
-    // color space explicit in the container. Empty (no flags) on the default rec709
-    // output, so a default render stays byte-identical.
+    // Output color tagging: the delivered file names its color space.
     if opts.color == RenderColorMode::KeepHdr {
         if let Some(p) = hdr::analyze_hdr_plan(project, edl) {
             hdr::apply_hdr_encode_args(&mut args, p.target, Some(&p.metadata));
@@ -3815,7 +3802,7 @@ fn render_window_video(
     let (ww, wh) = opts.output_geometry(project, wedl);
     args.extend(resources::encoder_thread_args(&preset.video_args, ww, wh));
     // Tag each segmented-render window with the project output color space so the
-    // concat (stream-copy) carries it into the final file. Empty on default rec709.
+    // concat (stream-copy) carries it into the final file.
     if opts.color == RenderColorMode::KeepHdr {
         if let Some(p) = hdr_plan {
             hdr::apply_hdr_encode_args(&mut args, p.target, Some(&p.metadata));
@@ -4719,7 +4706,8 @@ pub fn extract_scrub_frame(plan: &ScrubPlan, h: u32) -> Result<Vec<u8>, CutError
     // Fit into the project's frame aspect like the composed path (contain).
     let w = ((u64::from(h) * u64::from(plan.frame.0) / u64::from(plan.frame.1)) as u32 + 1) & !1;
     let fit = format!(
-        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+        "scale={w}:{h}:force_original_aspect_ratio=decrease:{jpeg},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+        jpeg = crate::video_color::JPEG_MATRIX
     );
     let vf = match plan.proxy_crop {
         Some([x, y, cw, ch]) => format!("crop={cw}:{ch}:{x}:{y},{fit}"),
@@ -4954,7 +4942,8 @@ pub fn extract_frame_with_args(
     let v = graph.video_out.clone();
     write!(
         graph.filter,
-        "[{v}]trim=start_frame={frame_index},setpts=PTS-STARTPTS[vframe];"
+        "[{v}]trim=start_frame={frame_index},setpts=PTS-STARTPTS,scale={jpeg}[vframe];",
+        jpeg = crate::video_color::JPEG_MATRIX
     )
     .unwrap();
 

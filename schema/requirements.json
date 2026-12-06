@@ -21,7 +21,7 @@
         "args": {
           "tool": "ffmpeg"
         },
-        "person": "FFmpeg has a separate licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which licence applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first."
+        "person": "FFmpeg has a separate license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which license applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first."
       }
     },
     {
@@ -43,7 +43,7 @@
         "args": {
           "tool": "ffmpeg"
         },
-        "person": "comes with FFmpeg: the same download and separate licence as FFmpeg"
+        "person": "comes with FFmpeg: the same download and separate license as FFmpeg"
       }
     },
     {
@@ -220,7 +220,7 @@
         "args": {
           "model": "matanyone"
         },
-        "person": "Premium has a separate licence: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU"
+        "person": "Premium has a separate license: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU"
       }
     },
     {
@@ -1321,6 +1321,8 @@
         "ui.playhead",
         "ui.select",
         "ui.preview",
+        "ui.view",
+        "ui.dismiss_note",
         "ui.theme",
         "ui.keymap",
         "ui.update",

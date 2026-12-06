@@ -101,6 +101,16 @@ const output = {
 }
 
 const schema = JSON.parse(schemaJson)
+const releaseTruth = schema.release_truth
+if (releaseTruth && releaseTruth.version !== appVersion) {
+  throw new Error(`schema/verbs.json release_truth.version (${releaseTruth.version}) differs from ui/package.json (${appVersion})`)
+}
+if (releaseTruth) {
+  versionedIndex = versionedIndex.replace(
+    /(<span class="manual-version"\s+data-app-version=")[^"]*("\s+data-release-status=")[^"]*("\s+data-published-version=")[^"]*("[^>]*>)[^<]*(<\/span>)/,
+    `$1${releaseTruth.version}$2${releaseTruth.status}$3${releaseTruth.published_version}$4${releaseTruth.version}$5`,
+  )
+}
 const readOnlyVerbs = schema.verbs
   .filter((verb) => verb?.behavior?.mutation_class === 'read')
   .map((verb) => verb.name)

@@ -14,7 +14,7 @@ use crate::{
 ///   decoded frame count as `frame=N` lines, ending with `progress=end`;
 /// - any other run writes its last argument (the output file);
 /// - FFprobe reports a positive duration and one video stream.
-fn tools(dir: &Path) -> (String, String) {
+pub(crate) fn tools(dir: &Path) -> (String, String) {
     #[cfg(not(windows))]
     let ffmpeg = dir.join("ffmpeg");
     #[cfg(windows)]
@@ -40,7 +40,7 @@ fn tools(dir: &Path) -> (String, String) {
     (ffmpeg.display().to_string(), ffprobe.display().to_string())
 }
 
-fn segment(owner: &mut ManifestOwner, sequence: u64) {
+pub(crate) fn segment(owner: &mut ManifestOwner, sequence: u64) {
     let staging = owner.begin_segment(sequence, sequence * 100).unwrap();
     fs::write(&staging, format!("segment-{sequence}")).unwrap();
     owner
@@ -62,6 +62,7 @@ fn segment(owner: &mut ManifestOwner, sequence: u64) {
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();

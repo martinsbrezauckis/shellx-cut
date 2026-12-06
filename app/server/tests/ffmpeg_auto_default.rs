@@ -303,10 +303,12 @@ fn downloaded_complete_build_wins_equal_hardware_and_doctor_is_ready() {
         "owner/data/shellx-cut/tools/ffmpeg/bin"
     });
     let foreign = root.path().join("foreign");
+    // The real banners of the pinned 9.1 downloads (Riedl on Apple silicon,
+    // FFmpeg-Builds elsewhere): the doctor recognises its own download by them.
     let version = if cfg!(target_os = "macos") {
-        "9.0.2"
+        "9.1-https://www.martin-riedl.de"
     } else {
-        "n9.0.2-39-g7adfbe40dc-20261031"
+        "n9.1-7-gb19b76de55-20261130"
     };
     // Homebrew ffmpeg-full may be a third candidate on macOS. These fixtures
     // pass every hardware probe, and the own build has all ranked features.

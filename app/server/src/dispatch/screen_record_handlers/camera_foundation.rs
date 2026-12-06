@@ -118,7 +118,11 @@ pub(super) async fn prepare_camera_artifact(
                 &video_path,
                 &camera_asset_hash(artifact),
             ) {
-                tracing::warn!("Cut could not save the local camera source choice");
+                tracing::warn!(
+                    capture_id = %artifact.capture_id,
+                    kind = "remember_local_source",
+                    "Cut could not save the local camera source choice"
+                );
             }
             state.events.publish(crate::events::Event::OpApplied { op });
             crate::dispatch::media::spawn_import_chain_placing(
@@ -341,15 +345,18 @@ fn verify_camera_source(
         .with_suggested_action("Keep the recording folder and restore its matching camera information from backup, or make a new recording.")
     })?;
     let byte_length = std::fs::metadata(video_path)
-        .map_err(|_| {
+        .map_err(|error| {
             CutError::new(
                 error_codes::IO,
-                "The recorded camera video could not be inspected.",
-                "The recorded camera video could not be inspected.",
+                "Cut could not check the saved camera video.",
+                super::stop_files::io_cause(
+                    "saved camera video file information",
+                    error.kind(),
+                    error.raw_os_error(),
+                    "reading",
+                ),
             )
-            .with_suggested_action(
-                "Check access to the named camera video, then try the recording edit again.",
-            )
+            .with_suggested_action("Check access to the camera video and try again.")
         })?
         .len();
     let (canonical, _) = crate::dispatch::media::verify_attested_media_source(
@@ -1128,5 +1135,129 @@ mod tests {
             .assets
             .contains_key(placed.asset_id.as_deref().unwrap()));
         assert!(store.project.find_clip(&screen_clip).is_some());
+    }
+
+    #[test]
+    fn missing_camera_video_reports_distinct_cause_and_next_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("private-cam-root/missing.mp4");
+        let art = artifact("cap_missing_cam", "cam_01");
+        let err = verify_camera_source(&missing, &art).unwrap_err();
+        assert_eq!(err.code, error_codes::IO);
+        assert_eq!(err.message, "Cut could not check the saved camera video.");
+        assert_ne!(err.cause, err.message);
+        assert!(!serde_json::to_string(&err)
+            .unwrap()
+            .contains("private-cam-root"));
+        assert!(
+            err.suggested_action
+                .as_deref()
+                .is_some_and(|a| a.contains("camera video")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn remember_local_source_failure_logs_capture_id_and_kind() {
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::span::{Attributes, Id, Record};
+        use tracing::{Event, Metadata, Subscriber};
+
+        const CHILD: &str = "CUT_CAMERA_LOG_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            #[derive(Clone, Default)]
+            struct Capture(Arc<Mutex<Vec<Vec<String>>>>);
+
+            struct FieldCollector(Vec<String>);
+            impl Visit for FieldCollector {
+                fn record_debug(&mut self, field: &Field, _value: &dyn std::fmt::Debug) {
+                    self.0.push(field.name().to_string());
+                }
+            }
+
+            impl Subscriber for Capture {
+                fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+                    true
+                }
+                fn new_span(&self, _span: &Attributes<'_>) -> Id {
+                    Id::from_u64(1)
+                }
+                fn record(&self, _span: &Id, _values: &Record<'_>) {}
+                fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+                fn event(&self, event: &Event<'_>) {
+                    let mut collector = FieldCollector(Vec::new());
+                    event.record(&mut collector);
+                    self.0.lock().unwrap().push(collector.0);
+                }
+                fn enter(&self, _span: &Id) {}
+                fn exit(&self, _span: &Id) {}
+            }
+
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let capture = Capture::default();
+            let _guard = tracing::subscriber::set_default(capture.clone());
+            runtime.block_on(async {
+                let (_temp, state, artifact, camera, _screen_clip) = placement_fixture().await;
+                let prepared = prepare_camera_artifact(
+                    &state,
+                    &Actor::system(),
+                    Some((&camera, &artifact)),
+                    false,
+                )
+                .await
+                .unwrap();
+                assert!(prepared.is_some());
+            });
+            let events = capture.0.lock().unwrap().clone();
+            let matching: Vec<&Vec<String>> = events
+                .iter()
+                .filter(|fields| fields.iter().any(|f| f == "capture_id"))
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "expected 1 capture_id log event: {events:?}"
+            );
+            let non_id: Vec<&String> = matching[0]
+                .iter()
+                .filter(|f| *f != "capture_id" && *f != "message")
+                .collect();
+            assert_eq!(
+                non_id.len(),
+                1,
+                "expected 1 diagnostic field with capture_id: {:?}",
+                matching[0]
+            );
+            assert!(
+                non_id[0] == "kind" || non_id[0] == "code",
+                "unexpected diagnostic field: {:?}",
+                matching[0]
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let choices_file = dir.path().join("source-choices-v1");
+        std::fs::write(&choices_file, b"file").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "dispatch::screen_record_handlers::camera_foundation::tests::remember_local_source_failure_logs_capture_id_and_kind",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("SHELLX_CUT_HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

@@ -727,6 +727,8 @@ function handleVerb(name: string, args: Record<string, unknown>): unknown {
     }
     case 'jobs.list':
       return { ok: true, result: { jobs: [] } }
+    case 'jobs.interrupted_dismiss':
+      return { ok: true, result: { dismissed: true, key: typeof args.key === 'string' ? args.key : '' } }
     case 'jobs.status':
       if (MOCK_SPEECH_SERVICES && args.job_id === 'job_mock_diarize') {
         mockDiarized = true

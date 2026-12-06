@@ -14,6 +14,9 @@ pub(super) struct LateSoundState {
     microphone: Option<Arc<SwitchableMicrophoneCapture>>,
     microphone_bootstrap: Option<JoinHandle<()>>,
     microphone_requested: bool,
+    /// A device start at a paused cut runs outside this lock (CUT-203-FZ-06);
+    /// this marks it so only one runs and Stop's save knows to wait briefly.
+    starting: bool,
     #[cfg(any(windows, target_os = "linux"))]
     system: Option<LateSystemSound>,
     #[cfg(target_os = "macos")]
@@ -36,7 +39,63 @@ struct LateSystemSound {
     handle: Arc<super::super::system_audio_pause::SystemAudioPauseHandle>,
 }
 
+/// Longest time Stop's save waits for a sound device that is still starting at
+/// a paused cut. That device was never registered, so it recorded nothing.
+const LATE_START_WAIT: Duration = Duration::from_secs(2);
+const RECORDING_ENDING: &str = "This recording is ending. Pause and resume are unavailable.";
+
 impl CaptureSessionControl {
+    /// Start one sound device at a paused cut without holding the late-sound
+    /// lock, so a stalled device (or its clean-up) cannot hold up Stop. The
+    /// lock is taken again only to install the result. A device that finishes
+    /// starting after Stop is discarded outside the lock and never registered.
+    pub(super) fn start_late_device<T>(
+        &self,
+        start: impl FnOnce(PathBuf) -> Result<T, CutError>,
+        discard: impl FnOnce(T),
+    ) -> Result<(T, std::sync::MutexGuard<'_, LateSoundState>), CutError> {
+        let capture_dir = {
+            let mut late = self
+                .state
+                .late_sound
+                .lock()
+                .map_err(|_| refusal("Sound controls are unavailable."))?;
+            if late.starting {
+                return Err(refusal("Wait for the sound device to finish starting."));
+            }
+            let dir = late
+                .capture_dir
+                .clone()
+                .ok_or_else(|| refusal("The recording folder is unavailable."))?;
+            late.starting = true;
+            dir
+        };
+        let started = start(capture_dir);
+        let mut late = self
+            .state
+            .late_sound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        late.starting = false;
+        let device = started?;
+        if self.stop_requested() || self.state.late_sound_terminal_at.get().is_some() {
+            drop(late);
+            discard(device);
+            return Err(refusal(RECORDING_ENDING));
+        }
+        Ok((device, late))
+    }
+
+    /// Stop's save waits at most LATE_START_WAIT for a device start at a pause.
+    fn wait_for_late_start(&self) {
+        let deadline = Instant::now() + LATE_START_WAIT;
+        while self.state.late_sound.lock().is_ok_and(|late| late.starting)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub(crate) fn save_sound_notes(&self, out_dir: &Path, capture_id: &str) {
         let notes = self.pause_gate().audio_capture_time_notes();
         if let Err(error) =
@@ -165,39 +224,44 @@ impl CaptureSessionControl {
                 .ok_or_else(|| refusal("The recording clock is not ready for a microphone."))?;
             (origin, timeline.coordinator.pause_gate())
         };
-        let mut late = self
+        let existing = self
             .state
             .late_sound
             .lock()
-            .map_err(|_| refusal("Sound controls are unavailable."))?;
-        if let Some(owner) = late.microphone.clone() {
-            drop(late);
+            .map_err(|_| refusal("Sound controls are unavailable."))?
+            .microphone
+            .clone();
+        if let Some(owner) = existing {
             let meter = Arc::new(RollingAudioLevel::new());
             owner.replace(source, meter.clone())?;
             self.state.audio_meters.replace_microphone(meter);
             return Ok(());
         }
-        let capture_dir = late
-            .capture_dir
-            .as_ref()
-            .ok_or_else(|| refusal("The recording folder is unavailable."))?;
         let meter = Arc::new(RollingAudioLevel::new());
-        let worker = SwitchableMicrophoneCapture::start(
-            capture_dir.clone(),
-            origin,
-            source,
-            gate,
-            meter.clone(),
-        )?;
-        if !self.state.audio_meters.activate_microphone(meter.clone()) {
+        let discard = |worker: Arc<SwitchableMicrophoneCapture>| {
             worker.stop();
             let _ = worker.finish();
+        };
+        let (worker, mut late) = self.start_late_device(
+            |capture_dir| {
+                SwitchableMicrophoneCapture::start(capture_dir, origin, source, gate, meter.clone())
+            },
+            discard,
+        )?;
+        if late.microphone.is_some() {
+            drop(late);
+            discard(worker);
+            return Err(refusal("This recording already owns its microphone."));
+        }
+        if !self.state.audio_meters.activate_microphone(meter.clone()) {
+            drop(late);
+            discard(worker);
             return Err(refusal("The microphone meter could not join this take."));
         }
         if let Err(error) = self.register_paused_audio_handle(worker.clone()) {
+            drop(late);
             self.state.audio_meters.retract_microphone(&meter);
-            worker.stop();
-            let _ = worker.finish();
+            discard(worker);
             return Err(error);
         }
         late.microphone = Some(worker);
@@ -254,6 +318,7 @@ impl CaptureSessionControl {
     pub(crate) fn finish_late_microphone(
         &self,
     ) -> Result<Option<(Option<String>, MicrophoneCaptureOutcome)>, CutError> {
+        self.wait_for_late_start();
         let bootstrap = self
             .state
             .late_sound
@@ -317,73 +382,82 @@ impl CaptureSessionControl {
                 .ok_or_else(|| refusal("The recording clock is not ready for system sound."))?;
             (origin, timeline.coordinator.pause_gate())
         };
-        let mut late = self
+        let owned = self
             .state
             .late_sound
             .lock()
-            .map_err(|_| refusal("Sound controls are unavailable."))?;
-        if late.system.is_some() || self.state.audio_meters.system_audio_meter().is_some() {
+            .map_err(|_| refusal("Sound controls are unavailable."))?
+            .system
+            .is_some();
+        if owned || self.state.audio_meters.system_audio_meter().is_some() {
             return Err(refusal("This take already owns its system-sound stream."));
         }
-        let capture_dir = late
-            .capture_dir
-            .as_ref()
-            .ok_or_else(|| refusal("The recording folder is unavailable."))?
-            .clone();
-        let lease = super::super::system_audio_capture::reserve(true)?
-            .ok_or_else(|| refusal("System sound could not be reserved."))?;
         let meter = Arc::new(RollingAudioLevel::new());
-        let worker_stop = Arc::new(AtomicBool::new(false));
-        let handle = super::super::system_audio_pause::SystemAudioPauseHandle::new(
-            gate.clone(),
-            meter.clone(),
-            worker_stop.clone(),
-        );
-        let handle_for_worker = handle.clone();
-        let stop_for_worker = worker_stop.clone();
-        let meter_for_worker = meter.clone();
-        let worker_dir = capture_dir.clone();
-        let worker = std::thread::Builder::new()
-            .name("cut-late-system-audio".into())
-            .spawn(move || {
-                let _lease = lease;
-                let _guard = handle_for_worker.worker_guard();
-                if let Err(error) =
-                    super::super::system_audio::capture_system_audio_artifact_with_pause_gate(
-                        &worker_dir.join("system.wav"),
-                        None,
-                        stop_for_worker,
-                        origin,
-                        Some(meter_for_worker),
-                        Some(gate),
-                    )
-                {
-                    handle_for_worker.mark_failed(&error);
-                }
-            })
-            .map_err(|_| refusal("System sound could not start."))?;
+        // Clean-up joins the worker, which may itself be stalled in its
+        // device open: it always runs after the late-sound lock is released.
+        let discard = |(sound, log): (LateSystemSound, PathBuf)| {
+            sound.stop.store(true, Ordering::Release);
+            let _ = super::super::system_audio_capture::finalize_worker(Some(sound.worker), &log);
+        };
+        let ((sound, log), mut late) = self.start_late_device(
+            |capture_dir| {
+                let lease = super::super::system_audio_capture::reserve(true)?
+                    .ok_or_else(|| refusal("System sound could not be reserved."))?;
+                let worker_stop = Arc::new(AtomicBool::new(false));
+                let handle = super::super::system_audio_pause::SystemAudioPauseHandle::new(
+                    gate.clone(),
+                    meter.clone(),
+                    worker_stop.clone(),
+                );
+                let handle_for_worker = handle.clone();
+                let stop_for_worker = worker_stop.clone();
+                let meter_for_worker = meter.clone();
+                let worker_dir = capture_dir.clone();
+                let worker = std::thread::Builder::new()
+                    .name("cut-late-system-audio".into())
+                    .spawn(move || {
+                        let _lease = lease;
+                        let _guard = handle_for_worker.worker_guard();
+                        if let Err(error) =
+                            super::super::system_audio::capture_system_audio_artifact_with_pause_gate(
+                                &worker_dir.join("system.wav"),
+                                None,
+                                stop_for_worker,
+                                origin,
+                                Some(meter_for_worker),
+                                Some(gate),
+                            )
+                        {
+                            handle_for_worker.mark_failed(&error);
+                        }
+                    })
+                    .map_err(|_| refusal("System sound could not start."))?;
+                let sound = LateSystemSound {
+                    stop: worker_stop,
+                    worker,
+                    handle,
+                };
+                Ok((sound, capture_dir.join("capture.log")))
+            },
+            discard,
+        )?;
+        if late.system.is_some() {
+            drop(late);
+            discard((sound, log));
+            return Err(refusal("This take already owns its system-sound stream."));
+        }
         if !self.state.audio_meters.activate_system_audio(meter.clone()) {
-            worker_stop.store(true, Ordering::Release);
-            let _ = super::super::system_audio_capture::finalize_worker(
-                Some(worker),
-                &capture_dir.join("capture.log"),
-            );
+            drop(late);
+            discard((sound, log));
             return Err(refusal("The system-sound meter could not join this take."));
         }
-        if let Err(error) = self.register_paused_audio_handle(handle.clone()) {
+        if let Err(error) = self.register_paused_audio_handle(sound.handle.clone()) {
+            drop(late);
             self.state.audio_meters.retract_system_audio(&meter);
-            worker_stop.store(true, Ordering::Release);
-            let _ = super::super::system_audio_capture::finalize_worker(
-                Some(worker),
-                &capture_dir.join("capture.log"),
-            );
+            discard((sound, log));
             return Err(error);
         }
-        late.system = Some(LateSystemSound {
-            stop: worker_stop,
-            worker,
-            handle,
-        });
+        late.system = Some(sound);
         Ok(())
     }
 
@@ -392,6 +466,7 @@ impl CaptureSessionControl {
         &self,
         log_path: &Path,
     ) -> Result<(), record_core::RecordError> {
+        self.wait_for_late_start();
         let worker = self
             .state
             .late_sound
@@ -453,24 +528,35 @@ impl CaptureSessionControl {
                 .ok_or_else(|| refusal("The recording clock is not ready for system sound."))?;
             (origin, timeline.coordinator.pause_gate())
         };
-        let mut late = self
+        if self
             .state
             .late_sound
             .lock()
-            .map_err(|_| refusal("Sound controls are unavailable."))?;
-        if late.mac_system.is_some() {
+            .map_err(|_| refusal("Sound controls are unavailable."))?
+            .mac_system
+            .is_some()
+        {
             return Err(refusal("This take already owns system sound."));
         }
-        let capture_dir = late
-            .capture_dir
-            .as_ref()
-            .ok_or_else(|| refusal("The recording folder is unavailable."))?
-            .clone();
-        let worker = record_capture::LateMacSystemAudioCapture::start(capture_dir, origin, gate)
-            .map_err(super::super::record_err)?;
-        if let Err(error) = self.register_paused_audio_handle(worker.clone()) {
+        let discard = |worker: Arc<record_capture::LateMacSystemAudioCapture>| {
             worker.stop();
             let _ = worker.finish();
+        };
+        let (worker, mut late) = self.start_late_device(
+            |capture_dir| {
+                record_capture::LateMacSystemAudioCapture::start(capture_dir, origin, gate)
+                    .map_err(super::super::record_err)
+            },
+            discard,
+        )?;
+        if late.mac_system.is_some() {
+            drop(late);
+            discard(worker);
+            return Err(refusal("This take already owns system sound."));
+        }
+        if let Err(error) = self.register_paused_audio_handle(worker.clone()) {
+            drop(late);
+            discard(worker);
             return Err(error);
         }
         late.mac_system = Some(worker);
@@ -482,6 +568,7 @@ impl CaptureSessionControl {
         &self,
         log_path: &Path,
     ) -> Result<(), record_core::RecordError> {
+        self.wait_for_late_start();
         let worker = self
             .state
             .late_sound

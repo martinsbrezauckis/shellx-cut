@@ -521,3 +521,10 @@
 .gt-media__intro { flex-direction: column; gap: var(--space-1); }
 .gt-media .gen-embed { flex: 0 0 auto; overflow: visible; }
 .gt-media .gen-form { overflow: visible; flex: 0 0 auto; }
+
+.gt-storyboard__next-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}

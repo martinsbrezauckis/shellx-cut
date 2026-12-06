@@ -14,6 +14,10 @@ export interface PreviewViewState {
   hidden_elements: string[]
   /** File the live preview plays at the playhead; null: no live clip (gap, image). */
   media: 'proxy' | 'original' | null
+  /** The Audio switch: the preview plays the timeline mix. */
+  sound: boolean
+  /** The framing guides over the picture. */
+  guides: 'off' | 'thirds' | 'safe' | 'both'
   /** The exact frame over the paused live preview: off | waiting | pending | shown | failed. */
   composed_frame: {
     state: string
@@ -60,8 +64,11 @@ export function readPreviewView(documentRef: UiDomDocument = document): PreviewV
   if (!root || (mode !== 'composed' && mode !== 'live')) return null
   const hidden = root.dataset.cutPreviewHidden?.trim()
   const frame = documentRef.querySelector<HTMLElement>('[data-cut-composed-frame-state]')
+  const guides = root.dataset.cutPreviewGuides
   return {
     mode,
+    sound: root.dataset.cutPreviewSound !== 'off',
+    guides: guides === 'thirds' || guides === 'safe' || guides === 'both' ? guides : 'off',
     showing: root.dataset.cutPreviewShowing ?? 'none',
     hidden_elements: hidden ? hidden.split(/\s+/) : [],
     media: root.dataset.cutPreviewMedia === 'proxy' || root.dataset.cutPreviewMedia === 'original' ? root.dataset.cutPreviewMedia : null,
@@ -73,4 +80,19 @@ export function readPreviewView(documentRef: UiDomDocument = document): PreviewV
       requests: numberAttr(frame.dataset.cutComposedFrameRequests) ?? 0,
     } : null,
   }
+}
+
+/** The timeline's zoom and the range it accepts (1 = 50 pixels per second). */
+export interface TimelineViewState {
+  zoom: number
+  min_zoom: number
+  max_zoom: number
+}
+
+export function readTimelineView(documentRef: UiDomDocument = document): TimelineViewState | null {
+  const root = documentRef.querySelector<HTMLElement>('[data-cut-panel="timeline"][data-cut-timeline-zoom]')
+  const zoom = numberAttr(root?.dataset.cutTimelineZoom)
+  const min = numberAttr(root?.dataset.cutTimelineMinZoom)
+  const max = numberAttr(root?.dataset.cutTimelineMaxZoom)
+  return zoom === null || min === null || max === null ? null : { zoom, min_zoom: min, max_zoom: max }
 }

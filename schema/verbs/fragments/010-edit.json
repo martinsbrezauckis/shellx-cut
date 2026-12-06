@@ -169,7 +169,7 @@
     {
       "name": "edit.split_at_scenes",
       "domain": "edit",
-      "description": "Split the base clip at the asset's detected SCENE boundaries (turns a multi-shot screen-demo/montage into editable shots). Scene cuts come from the perception 'scenes' instrument (source time), mapped to timeline via the clip carrying each; boundary/out-of-clip positions and scene cuts less than one frame from an existing cut are skipped. min_shot_ms drops cuts that would make a shot shorter than that. One edit.split op per split.",
+      "description": "Split the base clip at detected scenes. Uses the asset's SCENE boundaries (turns a multi-shot screen-demo/montage into editable shots). Scene cuts come from the perception 'scenes' instrument (source time), mapped to timeline via the clip carrying each; boundary/out-of-clip positions and scene cuts less than one frame from an existing cut are skipped. min_shot_ms drops cuts that would make a shot shorter than that. One edit.split op per split.",
       "args": {
         "type": "object",
         "required": [

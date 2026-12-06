@@ -45,7 +45,12 @@ impl BridgeSession {
 impl ForegroundRegionBridge {
     pub(crate) fn for_spawned_child(addr: String) -> Result<Self, String> {
         let socket = addr.parse::<SocketAddr>().map_err(|_| unavailable())?;
-        if !socket.ip().is_loopback() || socket.port() == 0 {
+        // Port 0 is the placeholder for "let the engine pick": the desktop
+        // asks for it when the default port is busy (for example TIME_WAIT
+        // sockets of the previous engine right after a quick quit and reopen)
+        // and writes the engine's real port into `addr` once it reports it.
+        // `submit` refuses to connect while the port is still 0.
+        if !socket.ip().is_loopback() {
             return Err(unavailable());
         }
         Ok(Self {
@@ -92,6 +97,9 @@ impl ForegroundRegionBridge {
         }))
         .map_err(|_| unavailable())?;
         let socket = self.addr.parse::<SocketAddr>().map_err(|_| unavailable())?;
+        if !socket.ip().is_loopback() || socket.port() == 0 {
+            return Err(unavailable());
+        }
         let mut stream =
             TcpStream::connect_timeout(&socket, BRIDGE_TIMEOUT).map_err(|_| unavailable())?;
         stream

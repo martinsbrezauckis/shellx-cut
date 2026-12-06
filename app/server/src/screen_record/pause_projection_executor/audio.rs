@@ -7,16 +7,17 @@
 use crate::screen_record::windows_pause_input_sidecar::VerifiedInputAudio;
 use cut_core::{error_codes, CutError};
 use record_recovery::{
-    is_plain_regular_file, publish_new_synced, CaptureRoot, PrivateStaging,
-    RecordingSessionJournal, RecordingStream,
+    publish_new_synced, CaptureRoot, PrivateStaging, RecordingSessionJournal, RecordingStream,
 };
 use sha2::{Digest, Sha256};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 mod contract;
+mod files;
 pub(super) use contract::ProjectionAudioContract;
 use contract::ProjectionAudioLeaf;
+use files::{audio_error, contained_audio_leaf, open_local, read_nofollow};
 const MICROPHONE_FILE: &str = "mic.wav";
 const SYSTEM_FILE: &str = "system.wav";
 const RESTORE_AUDIO: &str = "Keep the recording folder and restore its original audio from a matching backup, or report this message to support.";
@@ -165,9 +166,11 @@ fn stage_track(
     let mut output_spec: Option<hound::WavSpec> = None;
     let mut written_samples = 0_u64;
     for source in &sources {
-        let mut reader =
-            hound::WavReader::new(open_local(&capture_dir.join(source.artifact()))?)
-                .map_err(|_| refusal("a recording audio file is damaged", RESTORE_AUDIO))?;
+        let mut reader = hound::WavReader::new(open_local(&contained_audio_leaf(
+            capture_dir,
+            source.artifact(),
+        )?)?)
+        .map_err(|_| refusal("a recording audio file is damaged", RESTORE_AUDIO))?;
         let spec = reader.spec();
         if spec.sample_format != hound::SampleFormat::Int
             || spec.bits_per_sample != 16
@@ -279,60 +282,10 @@ fn duration_ms<R: Read>(reader: &hound::WavReader<R>) -> Result<u64, CutError> {
         .ok_or_else(|| refusal("the recording audio has no usable duration", RESTORE_AUDIO))
 }
 
-fn open_local(path: &Path) -> Result<File, CutError> {
-    if !is_plain_regular_file(path).map_err(|error| refusal(error.to_string(), CHECK_ACCESS))? {
-        return Err(refusal(
-            "the recording audio file is missing, linked, or not a regular file",
-            RESTORE_AUDIO,
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).map_err(audio_error)?;
-    {
-        let metadata = file.metadata().map_err(audio_error)?;
-        metadata.is_file() && !is_reparse(&metadata)
-    }
-    .then_some(file)
-    .ok_or_else(|| {
-        refusal(
-            "the opened recording audio is not a regular file",
-            RESTORE_AUDIO,
-        )
-    })
-}
-
-/// Only a name-surrogate reparse point (symbolic link, junction) names another
-/// entry. Cloud placeholders, compressed and deduplicated files are the file
-/// itself, so they are not refused here (the shared project-file rule).
-fn is_reparse(metadata: &std::fs::Metadata) -> bool {
-    cut_core::reparse::names_another_entry(metadata)
-}
-
-fn read_nofollow(path: &Path) -> Result<Vec<u8>, CutError> {
-    let mut file = open_local(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(audio_error)?;
-    Ok(bytes)
-}
-
-fn audio_error(_error: std::io::Error) -> CutError {
-    refusal("The recording audio could not be accessed.", CHECK_ACCESS)
-}
-
 fn invalid(detail: impl Into<String>) -> CutError {
     refusal(detail, REPORT)
 }
+
 fn refusal(_detail: impl Into<String>, action: &str) -> CutError {
     CutError::new(
         error_codes::INVALID_ARGS,

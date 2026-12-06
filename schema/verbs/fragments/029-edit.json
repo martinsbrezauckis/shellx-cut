@@ -50,7 +50,7 @@
     {
       "name": "edit.seek_marker",
       "domain": "edit",
-      "description": "JUMP-TO navigation over markers/bookmarks: given a reference position `from_ms`, return the NEXT or PREV marker (or first/last, or one by id). A pure READ — no mutation; the caller (a UI key-binding or an agent) then moves the playhead to the returned `at_ms` (e.g. via ui.playhead). Markers are the named bookmarks set by edit.add_marker; BEAT markers (beat:N, surfaced by audio.add_music from the perception beat grid) are included, so this also steps through the beat grid. Returns marker:null when there is none in that direction (or no markers at all).",
+      "description": "Find the next or previous marker. JUMP-TO navigation over markers/bookmarks: given a reference position `from_ms`, return the NEXT or PREV marker (or first/last, or one by id). A pure READ — no mutation; the caller (a UI key-binding or an agent) then moves the playhead to the returned `at_ms` (e.g. via ui.playhead). Markers are the named bookmarks set by edit.add_marker; BEAT markers (beat:N, surfaced by audio.add_music from the perception beat grid) are included, so this also steps through the beat grid. Returns marker:null when there is none in that direction (or no markers at all).",
       "args": {
         "type": "object",
         "additionalProperties": false,

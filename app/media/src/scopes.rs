@@ -76,6 +76,7 @@ pub fn measure(path: &Path) -> Result<Scopes, CutError> {
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
         )
+        .with_outside_cause()
         .with_suggested_action("Choose a readable video frame and try the scopes again."));
     }
     let mut tags = serde_json::Map::new();

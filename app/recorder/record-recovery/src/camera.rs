@@ -63,8 +63,30 @@ pub struct CameraRecoveryCacheEntry {
     pub usable_bytes: u64,
 }
 
+/// True when a camera leaf name has no path separators, drive prefix, or control chars.
+pub fn is_safe_camera_leaf(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}
+
+/// Public label for a camera file: strip `.camera-staging/` and replace any
+/// non-leaf name with a neutral 1-based label such as `"camera file 2"`.
+pub fn public_camera_file_name(raw_name: &str, index: usize) -> String {
+    let leaf = raw_name
+        .strip_prefix(".camera-staging/")
+        .unwrap_or(raw_name);
+    if is_safe_camera_leaf(leaf) {
+        leaf.to_string()
+    } else {
+        format!("camera file {}", index + 1)
+    }
+}
+
 fn is_plain_leaf_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+    is_safe_camera_leaf(name)
 }
 
 fn inspect_entry(

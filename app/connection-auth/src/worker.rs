@@ -27,8 +27,14 @@ pub trait ProtectedStore {
     fn delete(&self, key: &StoreKey) -> StoreResult<()>;
 }
 
+/// How the host starts the worker process. The engine runs every start under
+/// its process start lock (`cut_media::process_start::exclusive`); this crate
+/// does not link the engine, so the host passes its start in.
+pub type StartProcess = fn(&mut Command) -> std::io::Result<Child>;
+
 pub struct NativeStore {
     executable: PathBuf,
+    start: StartProcess,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,9 +145,10 @@ fn prevent_pipe_inheritance() -> StoreResult<()> {
 
 impl NativeStore {
     /// The host passes its own executable; never accept an API caller's path.
-    pub fn current_executable() -> StoreResult<Self> {
+    pub fn current_executable(start: StartProcess) -> StoreResult<Self> {
         Ok(Self {
             executable: std::env::current_exe().map_err(|_| StoreError::Unavailable)?,
+            start,
         })
     }
 
@@ -163,7 +170,7 @@ impl NativeStore {
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
         let mut child = ReapedChild {
-            child: command.spawn().map_err(|_| StoreError::Unavailable)?,
+            child: (self.start)(&mut command).map_err(|_| StoreError::Unavailable)?,
             writer: None,
             reader: None,
         };

@@ -146,7 +146,7 @@
     {
       "name": "captions.set_text",
       "domain": "captions",
-      "description": "Replace an EXISTING caption clip's text (and optionally its style_ref) in place, by clip id — the edit companion to captions.set_range (retime). captions.add_text only ADDS a new caption; this EDITS one already on the timeline, so a placed caption is fully editable from the Inspector (select caption -> change words -> commit). The clip must be a caption clip; text must be non-empty.",
+      "description": "Change an existing caption's text by clip id. Replaces the text (and optionally its style_ref) in place — the edit companion to captions.set_range (retime). captions.add_text only ADDS a new caption; this EDITS one already on the timeline, so a placed caption is fully editable from the Inspector (select caption -> change words -> commit). The clip must be a caption clip; text must be non-empty.",
       "args": {
         "type": "object",
         "required": [

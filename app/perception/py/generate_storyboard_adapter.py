@@ -99,8 +99,8 @@ def read_request():
         if not isinstance(req, dict):
             raise ValueError("request is not an object")
         return req
-    except Exception as e:  # noqa: BLE001 - single honest error surface
-        emit("error", reason=f"adapter could not parse the request JSON: {e}")
+    except Exception:  # noqa: BLE001 - single honest error surface
+        emit("error", reason="adapter could not parse the request JSON")
 
 
 def pick_agents(req):
@@ -112,8 +112,8 @@ def pick_agents(req):
     if isinstance(agents, dict) and "schema" in agents:
         try:
             admitted = provider_child_launch.launches(agents, set(AUTO_ORDER))
-        except ValueError as error:
-            emit("error", reason=f"invalid admitted storyboard provider handoff: {error}")
+        except ValueError:
+            emit("error", reason="invalid admitted storyboard provider handoff")
         order = AUTO_ORDER if pref == "auto" else [pref]
         found = [(name, admitted[name]) for name in order if name in admitted]
         if found:
@@ -294,6 +294,16 @@ def extract_json(text):
     return None
 
 
+def sanitize_grok_reason(reason):
+    if not isinstance(reason, str):
+        return "grok capability admission failed"
+    if reason.startswith("could not verify Grok no-tool policy flags:"):
+        return "could not verify Grok no-tool policy flags"
+    if reason.startswith("grok CLI not found"):
+        return "grok CLI not found"
+    return reason
+
+
 def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
     """Run the CLI; return (answer_text, model_hint, error_reason)."""
     launch = path if isinstance(path, dict) else None
@@ -315,8 +325,7 @@ def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
             )
             raw = proc.stdout.decode("utf-8", "replace")
             if proc.returncode != 0:
-                tail = raw.strip()[-400:] or proc.stderr.decode("utf-8", "replace").strip()[-400:]
-                return None, None, f"claude exited {proc.returncode}: {tail}"
+                return None, None, f"claude exited {proc.returncode}"
             envelope = extract_json(raw)
             if isinstance(envelope, dict) and isinstance(envelope.get("result"), str):
                 return envelope["result"], envelope.get("model"), None
@@ -346,8 +355,7 @@ def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
                     env=child_env,
                 )
                 if proc.returncode != 0:
-                    tail = proc.stderr.decode("utf-8", "replace").strip()[-400:]
-                    return None, None, f"codex exited {proc.returncode}: {tail}"
+                    return None, None, f"codex exited {proc.returncode}"
                 with open(last_path, "r", encoding="utf-8", errors="replace") as f:
                     return f.read(), None, None
             finally:
@@ -360,7 +368,7 @@ def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
                     path if launch is None else launch["executable"], launch,
                     required_flags=grok_tool_policy.PLANNER_REQUIRED_FLAGS, timeout_s=timeout_s)
                 if grok_policy is None:
-                    return None, None, reason
+                    return None, None, sanitize_grok_reason(reason)
                 timeout_s = deadline - time.monotonic()
                 if timeout_s <= 0:
                     return None, None, "no time remains after Grok capability admission"
@@ -375,8 +383,7 @@ def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
             )
             raw = proc.stdout.decode("utf-8", "replace")
             if proc.returncode != 0:
-                tail = raw.strip()[-400:] or proc.stderr.decode("utf-8", "replace").strip()[-400:]
-                return None, None, f"grok exited {proc.returncode}: {tail}"
+                return None, None, f"grok exited {proc.returncode}"
             envelope = extract_json(raw)
             if isinstance(envelope, dict):
                 for key in ("response", "result", "text", "content"):
@@ -388,8 +395,8 @@ def spawn_cli(name, path, prompt, timeout_s, grok_policy=None):
         return None, None, f"unknown agent '{name}'"
     except subprocess.TimeoutExpired:
         return None, None, f"{name} timed out after {int(timeout_s)}s"
-    except OSError as e:
-        return None, None, f"{name} spawn failed: {e}"
+    except OSError:
+        return None, None, f"{name} spawn failed"
 
 
 def validate_storyboard(sb, req, questions):
@@ -496,8 +503,8 @@ def main():
                 required_flags=grok_tool_policy.PLANNER_REQUIRED_FLAGS,
                 timeout_s=provider_deadline - time.monotonic())
             if grok_policy is None:
-                unavailable.append(f"{name}: {reason}")
-                warnings.append(f"agent {name} unavailable, trying next: {reason}"[:200])
+                unavailable.append(f"{name}: {sanitize_grok_reason(reason)}")
+                warnings.append(f"agent {name} unavailable, trying next")
                 continue
         errors = None
         for attempt in (1, 2):
@@ -505,7 +512,7 @@ def main():
             if attempt_budget <= 0:
                 fail = f"{name} exceeded its storyboard time share"
                 fails.append(f"{name}: {fail}")
-                warnings.append(f"agent {name} failed, trying next: {fail}")
+                warnings.append(f"agent {name} failed, trying next")
                 break
             prompt = build_prompt(req, errors=errors)
             answer, model, fail = spawn_cli(name, path, prompt, attempt_budget, grok_policy)
@@ -513,7 +520,7 @@ def main():
                 # HARD failure (spawn/auth/exit/timeout): fall through to the
                 # next installed CLI instead of dying on the first.
                 fails.append(f"{name}: {fail}")
-                warnings.append(f"agent {name} failed, trying next: {fail}"[:200])
+                warnings.append(f"agent {name} failed, trying next")
                 break
             if model:
                 backend["model"] = model
@@ -550,8 +557,7 @@ def main():
             emit(
                 "error",
                 backend=backend,
-                reason="agent storyboard failed validation after retry: "
-                + "; ".join(errors or []),
+                reason="agent storyboard failed validation after retry",
             )
     emit(
         "error" if fails else "not_run",

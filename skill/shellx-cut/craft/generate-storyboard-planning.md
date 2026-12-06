@@ -1,8 +1,8 @@
 # Generate storyboard planning
 
-Craft skill for turning prompt, brief, script, or selected media context into a ShellX Cut Generate Storyboard IR.
+Guide for turning a prompt, brief, script, or selected media context into a ShellX Cut storyboard plan.
 
-Two ways to plan: call `generate.storyboard` and let the ENGINE plan (it ships a bundled adapter that routes to the user's local CLI agent — claude/codex/grok), or produce the IR yourself with the rules below when you ARE the planning agent. Either way the engine validates the IR before anything previews or inserts.
+Use `generate.storyboard` to draft several scenes, or submit a scene plan. Cut checks the plan before preview or insertion.
 
 ## Boundaries
 
@@ -25,5 +25,5 @@ Two ways to plan: call `generate.storyboard` and let the ENGINE plan (it ships a
 
 - Plan evidence: schema, scene count, duration, template ids, missing inputs.
 - Preview evidence: image/frame result or unsupported marker per scene.
-- Insert evidence: checkpoint, lowered verbs, op ids, clip ids, assets, restore hint.
+- Insert evidence: checkpoint, editing commands Cut ran, op ids, clip ids, assets, restore hint.
 - Review evidence: call `render.storyboard` only after insertion to inspect the actual timeline.

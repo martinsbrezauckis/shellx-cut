@@ -1,27 +1,28 @@
 //! Parsing and repair of the append-only JSONL journal.
 
-use std::fs::{self, OpenOptions};
-use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 mod pause_end;
+mod read_file;
+mod repair;
+
+pub(crate) use repair::repair_torn;
 
 use crate::contract::{
     valid_receipt, CaptureManifest, CaptureStart, Checkpoint, ManifestError, OpenCheckpoint,
     RecoveryReceipt, SCHEMA,
 };
 use crate::manifest::{
-    checkpoint_name, io, is_plain_dir, is_plain_regular_file, staging_name, valid_capture_id,
+    checkpoint_name, is_plain_dir, is_plain_regular_file, staging_name, valid_capture_id,
     MANIFEST_FILE,
 };
 use crate::pause::PauseSpans;
 use crate::stitch::plan::MAX_TAKE_MS;
-
-// A recording checkpoint is small and is appended every 15 seconds. Leave
-// room for long sessions while refusing planted project files before parsing.
-const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+use read_file::read_nofollow;
+#[cfg(test)]
+use read_file::MAX_MANIFEST_BYTES;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -54,7 +55,7 @@ pub(crate) fn read(root: &Path) -> Result<CaptureManifest, ManifestError> {
     let path = root.join(MANIFEST_FILE);
     if !is_plain_dir(root)? || !is_plain_regular_file(&path)? {
         return Err(ManifestError::Invalid(
-            "manifest root or file is not a local regular path".into(),
+            crate::journal_problem::MANIFEST_NOT_LOCAL.into(),
         ));
     }
     let bytes = read_nofollow(&path)?;
@@ -80,65 +81,6 @@ pub(crate) fn read(root: &Path) -> Result<CaptureManifest, ManifestError> {
         line_no += 1;
     }
     state.finish(bytes[..offset].to_vec())
-}
-
-fn read_nofollow(path: &Path) -> Result<Vec<u8>, ManifestError> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).map_err(|source| io(path, source))?;
-    if file.metadata().map_err(|source| io(path, source))?.len() > MAX_MANIFEST_BYTES {
-        return Err(ManifestError::Invalid(
-            "capture manifest exceeds its size limit".into(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| io(path, source))?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(ManifestError::Invalid(
-            "capture manifest exceeds its size limit".into(),
-        ));
-    }
-    Ok(bytes)
-}
-
-/// Quarantine exactly the unsynced final bytes then replace the journal with its
-/// synced prefix plus a single sealed receipt. The journal receipt is authoritative;
-/// no independent receipt file can disagree after a crash.
-pub(crate) fn repair_torn(
-    root: &Path,
-    manifest: &CaptureManifest,
-    receipt: &RecoveryReceipt,
-) -> Result<std::path::PathBuf, ManifestError> {
-    let manifest_path = root.join(MANIFEST_FILE);
-    if !is_plain_dir(root)? || !is_plain_regular_file(&manifest_path)? {
-        return Err(ManifestError::Invalid(
-            "manifest root or file is not a local regular path".into(),
-        ));
-    }
-    let tail = manifest
-        .torn_tail_bytes
-        .as_deref()
-        .ok_or_else(|| ManifestError::Invalid("manifest has no torn tail to repair".into()))?;
-    let quarantine = root.join("quarantine");
-    fs::create_dir_all(&quarantine).map_err(|source| io(&quarantine, source))?;
-    if !is_plain_dir(&quarantine)? {
-        return Err(ManifestError::Invalid("unsafe quarantine directory".into()));
-    }
-    let tail_path = quarantine.join("capture.manifest.torn-tail.jsonl");
-    crate::atomic::replace_synced(&tail_path, tail).map_err(|source| io(&tail_path, source))?;
-    let mut repaired = manifest.valid_prefix.clone();
-    repaired.extend(serde_json::to_vec(&Entry::Receipt(receipt.clone()))?);
-    repaired.push(b'\n');
-    crate::atomic::replace_synced(&manifest_path, &repaired)
-        .map_err(|source| io(&manifest_path, source))?;
-    Ok(tail_path)
 }
 
 #[derive(Default)]
@@ -193,6 +135,15 @@ impl ParseState {
                 self.openings.push(open);
             }
             Entry::Checkpoint(checkpoint) => {
+                // A part is always the fixed leaf of its own sequence inside the
+                // recording's checkpoints folder; any other name (another
+                // folder, `..`, an absolute path) is refused before anything
+                // can open it.
+                if checkpoint.file != checkpoint_name(checkpoint.sequence) {
+                    return Err(ManifestError::Corrupt(
+                        crate::journal_problem::OUTSIDE_PART_REFUSED.into(),
+                    ));
+                }
                 if self.start.is_none()
                     || self.receipt.is_some()
                     || (!self.pauses.is_empty()
@@ -221,9 +172,7 @@ impl ParseState {
                         .iter()
                         .any(|open| open.sequence == checkpoint.sequence)
                 {
-                    return Err(ManifestError::Corrupt(
-                        "invalid checkpoint sequence/path".into(),
-                    ));
+                    return Err(ManifestError::Corrupt("invalid checkpoint entry".into()));
                 }
                 self.openings
                     .retain(|open| open.sequence != checkpoint.sequence);

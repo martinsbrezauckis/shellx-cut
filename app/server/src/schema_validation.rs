@@ -12,6 +12,8 @@ use jsonschema::{PatternOptions, Validator};
 use serde_json::Value;
 use std::collections::HashMap;
 
+mod additional_properties;
+
 #[derive(Clone, Debug)]
 pub struct CompiledVerbSchemas {
     validators: HashMap<String, Validator>,
@@ -68,7 +70,7 @@ impl CompiledVerbSchemas {
         {
             return Err(crate::screen_record::invalid_public_region_args());
         }
-        let mut result = validation_error(&spec.name, &error);
+        let mut result = validation_error(spec, &error);
         if spec.name == "ui.theme"
             && !matches!(
                 args.get("theme").and_then(Value::as_str),
@@ -116,7 +118,8 @@ impl CompiledVerbSchemas {
     }
 }
 
-fn validation_error(verb: &str, error: &jsonschema::ValidationError<'_>) -> CutError {
+fn validation_error(spec: &VerbSpec, error: &jsonschema::ValidationError<'_>) -> CutError {
+    let verb = &spec.name;
     // Do not flatten mutually exclusive required alternatives to just the
     // first missing property: either alternative can repair this request.
     if let ValidationErrorKind::OneOfNotValid { context } = error.kind() {
@@ -145,7 +148,10 @@ fn validation_error(verb: &str, error: &jsonschema::ValidationError<'_>) -> CutE
         }
     }
     if let Some(detail) = composition_detail(error.kind()) {
-        return validation_error(verb, detail);
+        return validation_error(spec, detail);
+    }
+    if let ValidationErrorKind::AdditionalProperties { unexpected } = error.kind() {
+        return additional_properties::additional_properties_error(spec, error, unexpected);
     }
     let keyword = error.kind().keyword();
     let pointer = error_pointer(error);
@@ -189,9 +195,6 @@ fn composition_detail(kind: &ValidationErrorKind) -> Option<&jsonschema::Validat
 fn error_pointer(error: &jsonschema::ValidationError<'_>) -> String {
     let base = error.instance_path().to_string();
     let member = match error.kind() {
-        ValidationErrorKind::AdditionalProperties { unexpected } => {
-            unexpected.first().map(|value| bounded_text(value, 80))
-        }
         ValidationErrorKind::Required { property } => property.as_str().map(str::to_string),
         _ => None,
     };

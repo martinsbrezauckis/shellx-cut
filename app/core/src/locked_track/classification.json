@@ -322,6 +322,8 @@
   {"verb": "ui.open", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.playhead", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.preview", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
+  {"verb": "ui.view", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
+  {"verb": "ui.dismiss_note", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.screenshot", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.select", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},
   {"verb": "ui.state", "class": "NOT-A-TRACK-EDIT", "detail": "This command does not itself change a track or its clips."},

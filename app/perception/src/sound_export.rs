@@ -211,16 +211,24 @@ pub fn measure_sound_in_export(
         std::time::Duration::from_secs(30 * 60),
         || false,
     );
-    measure_sound_in_export_owned(path, project, edl, &control)
+    measure_sound_in_export_owned(path, project, edl, &control, "")
 }
 
 /// Use the render job's process owner, deadline and cancellation probe for
-/// both the stream probe and the FFmpeg level measurement.
+/// both the stream probe and the FFmpeg level measurement. The render ID
+/// identifies any native exit diagnostics in the engine log.
 pub fn measure_sound_in_export_owned(
     path: &Path,
     project: &Project,
     edl: &Edl,
     control: &cut_media::ffmpeg::OwnedProcessControl,
+    render_id: &str,
 ) -> Result<CheckResult, CutError> {
-    sound_level::measure(path, project, edl, control)
+    sound_level::measure(
+        path,
+        project,
+        edl,
+        control,
+        (!render_id.is_empty()).then_some(render_id),
+    )
 }

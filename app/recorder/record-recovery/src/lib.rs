@@ -8,6 +8,7 @@ mod atomic;
 pub mod camera;
 mod camera_runs;
 pub mod camera_timing;
+mod color;
 mod containment;
 mod contract;
 mod empty_stop;
@@ -15,6 +16,7 @@ mod frame_grid;
 mod gst_leftovers;
 mod integrity;
 mod journal;
+mod journal_problem;
 #[cfg(target_os = "macos")]
 mod macos_owner;
 mod manifest;
@@ -22,6 +24,9 @@ mod manifest_append;
 mod media;
 mod pause;
 mod recovery;
+mod resume_withdraw;
+#[cfg(test)]
+mod resume_withdraw_tests;
 mod run_stitch;
 mod segment;
 mod session_contract;
@@ -38,6 +43,9 @@ mod stitch;
 mod torn_repair;
 #[cfg(windows)]
 mod windows_owner;
+#[cfg(test)]
+mod write_lock_tests;
+mod writer_fence;
 
 #[cfg(test)]
 mod cadence_stitch_tests;
@@ -55,6 +63,10 @@ mod media_input_tests;
 mod pause_tests;
 #[cfg(test)]
 mod publication_tests;
+#[cfg(test)]
+mod stitch_color_bound_tests;
+#[cfg(test)]
+mod stitch_color_tests;
 /// Tests write this engine's origin records (`cut_media::cache_trust`) when
 /// they publish checkpoints. Point the engine's home at a per-process temp
 /// folder before any test runs, so a test never writes into the person's real
@@ -318,13 +330,15 @@ mod tests;
 
 pub use atomic::{publish_new_synced, replace_file_synced, replace_synced};
 pub use camera::{
-    list_unsealed_camera_files, CameraRecoveryCache, CameraRecoveryCacheEntry, UnsealedCameraFile,
-    UnsealedCameraKind, CAMERA_RECOVERY_CACHE_FILE, CAMERA_RECOVERY_CACHE_SCHEMA,
+    is_safe_camera_leaf, list_unsealed_camera_files, public_camera_file_name, CameraRecoveryCache,
+    CameraRecoveryCacheEntry, UnsealedCameraFile, UnsealedCameraKind, CAMERA_RECOVERY_CACHE_FILE,
+    CAMERA_RECOVERY_CACHE_SCHEMA,
 };
 pub use camera_runs::{
     camera_run_index, camera_run_leaf, MAX_CAMERA_RUNS, MAX_CAMERA_RUN_BYTES,
     MAX_CAMERA_TOTAL_BYTES,
 };
+pub use color::StreamColor;
 pub use containment::CaptureRoot;
 pub use contract::{
     CaptureManifest, CaptureStart, Checkpoint, CheckpointFacts, ManifestError, MediaFacts,
@@ -333,6 +347,9 @@ pub use contract::{
 pub use frame_grid::{
     quantize_run_aware_stitch, ExactFrameGridDuration, FrameGridError, FrameGridStitchPlan,
     FrameGridStitchSpan,
+};
+pub use journal_problem::{
+    journal_problem, verified_checkpoint_count, JournalProblem, JournalProblemKind,
 };
 pub use manifest::{
     is_plain_dir, is_plain_regular_file, read_manifest, ManifestOwner, MANIFEST_FILE,
@@ -368,9 +385,19 @@ pub use source_origin::{
 pub use staging::{
     create_staging_file, windows_wgc_path_budget, PrivateStaging, WindowsWgcPathBudget,
 };
-pub use status::{recovery_status, CaptureRecoveryState, CaptureRecoveryStatus, ReceiptStatus};
+pub use status::{
+    recovery_status, recovery_status_quick, CaptureRecoveryState, CaptureRecoveryStatus,
+    ReceiptStatus,
+};
 pub use stitch::{
     prepare_cfr_segment, stitch_complete, stitch_complete_with_media, stitch_progress,
     StitchedMedia,
 };
 pub use torn_repair::seal_torn_receipt;
+pub use writer_fence::take_back_writer_live;
+mod windows_device_name;
+pub use windows_device_name::is_windows_device_name;
+#[cfg(test)]
+mod journal_problem_tests;
+#[cfg(test)]
+mod journal_problem_verified_tests;

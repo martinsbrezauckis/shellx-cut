@@ -104,14 +104,58 @@ fn log_file_error(capture_id: &str, kind: io::ErrorKind) {
     tracing::warn!(capture_id = %capture_id, io_kind = ?kind, "could not access a recording file");
 }
 
+pub(super) fn io_cause(
+    subject: &str,
+    kind: io::ErrorKind,
+    raw_os_error: Option<i32>,
+    verb: &str,
+) -> String {
+    if kind == io::ErrorKind::ResourceBusy || matches!(raw_os_error, Some(32 | 33)) {
+        return format!("Another program is currently using {subject}.");
+    }
+    match kind {
+        io::ErrorKind::NotFound => format!("The {subject} could not be found."),
+        io::ErrorKind::PermissionDenied => {
+            format!("Cut does not have permission to access {subject}.")
+        }
+        io::ErrorKind::StorageFull => {
+            format!("Not enough free disk space is available while {verb} {subject}.")
+        }
+        io::ErrorKind::ReadOnlyFilesystem => {
+            format!("The folder holding {subject} is read-only.")
+        }
+        io::ErrorKind::TimedOut => format!("An operation on {subject} timed out while {verb}."),
+        io::ErrorKind::UnexpectedEof => {
+            format!("The {subject} ended before {verb} finished.")
+        }
+        io::ErrorKind::InvalidData => format!("The {subject} format could not be read."),
+        _ => format!("An input/output error occurred while {verb} {subject}."),
+    }
+}
+
 fn capture_file_error(capture_id: &str, kind: io::ErrorKind) -> CutError {
     log_file_error(capture_id, kind);
+    let cause = match kind {
+        io::ErrorKind::NotFound => "The recording file is missing or unavailable.",
+        io::ErrorKind::PermissionDenied => {
+            "Cut does not have permission to read the recording file."
+        }
+        io::ErrorKind::ResourceBusy => "Another program is currently using the recording file.",
+        io::ErrorKind::TimedOut => "Reading the recording file timed out.",
+        io::ErrorKind::StorageFull => {
+            "Not enough free disk space is available for the recording file."
+        }
+        io::ErrorKind::ReadOnlyFilesystem => "The recording folder is read-only.",
+        _ => "The recording file could not be read due to an input/output error.",
+    };
     CutError::new(
         error_codes::IO,
-        "The recording file could not be accessed.",
-        "The recording file could not be accessed.",
+        "Cut could not access a recording file.",
+        cause,
     )
-    .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, check access and call screen_record.pending to check for a recoverable take.")
+    .with_suggested_action(
+        "Check that the file is available, then try again or check Health & Recovery.",
+    )
 }
 
 #[cfg(test)]
@@ -169,6 +213,27 @@ mod tests {
         std::fs::write(&marker, &body).unwrap();
         let error = capture_marker_duration(&marker, "cap-test").unwrap_err();
         assert!(error.cause.contains("1 MiB"), "{error:?}");
+    }
+
+    #[test]
+    fn capture_file_error_maps_io_kind_to_distinct_fixed_cause() {
+        for (kind, fragment) in [
+            (io::ErrorKind::NotFound, "missing"),
+            (io::ErrorKind::PermissionDenied, "permission"),
+            (io::ErrorKind::Other, "input/output"),
+        ] {
+            let err = capture_file_error("cap-io", kind);
+            assert_eq!(err.code, error_codes::IO);
+            assert_eq!(err.message, "Cut could not access a recording file.");
+            assert_ne!(err.cause, err.message);
+            assert!(err.cause.to_lowercase().contains(fragment), "{err:?}");
+            assert!(
+                err.suggested_action
+                    .as_deref()
+                    .is_some_and(|a| a.contains("Health & Recovery")),
+                "{err:?}"
+            );
+        }
     }
 }
 

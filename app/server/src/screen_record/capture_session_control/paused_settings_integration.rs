@@ -406,8 +406,13 @@ fn unsupported() -> CutError {
     conflict("This recording route cannot change its settings while paused.")
 }
 
-fn conflict(message: &str) -> CutError {
-    CutError::new(error_codes::CONFLICT, message, message).with_suggested_action(
+fn conflict(reason: &str) -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cut could not use these paused recording settings.",
+        reason,
+    )
+    .with_suggested_action(
         "Read the current recording status. Stop and save if the recording cannot continue.",
     )
 }

@@ -4887,6 +4887,42 @@ export const VERB_BEHAVIOR: Record<string, VerbBehavior> = {
     "risk": "reversible",
     "facets": []
   },
+  "ui.view": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": false,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "ui_view",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "agent_only",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
+  "ui.dismiss_note": {
+    "mutation_class": "external_side_effect",
+    "side_effects": {
+      "filesystem": true,
+      "process": false,
+      "network": false,
+      "ui": true
+    },
+    "dispatch": "ui_dismiss_note",
+    "project_state": "none",
+    "idempotency": "request_key",
+    "replayability": "not_replayable",
+    "async_job": "none",
+    "ui_exposure": "agent_only",
+    "agent_chat": "deny",
+    "risk": "reversible",
+    "facets": []
+  },
   "ui.theme": {
     "mutation_class": "external_side_effect",
     "side_effects": {

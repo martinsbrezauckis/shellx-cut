@@ -27,6 +27,7 @@ enum Publication {
     Resume(u64, Option<record_recovery::SettingsCut>, PauseReply),
     CameraOnlyResume(u64, u64, Option<record_recovery::SettingsCut>, PauseReply),
     CameraOnlyPause(u64, PauseReply),
+    WithdrawResume(u64, PauseReply),
     PreparePrevious(u64),
     Finish,
 }
@@ -152,6 +153,20 @@ impl BackgroundWindowsPublisher {
             .ok_or_else(|| error("Windows checkpoint worker is closed"))?
             .try_send(Publication::Resume(at_ms, cut, reply))
             .map_err(|_| error("Windows resume could not queue its checkpoint"))?;
+        result
+            .recv()
+            .map_err(|_| error("Windows Resume checkpoint worker ended"))?
+    }
+
+    /// Stop won while the Resume append ran: pause the journal again and drop
+    /// the part reserved with it.
+    pub(crate) fn withdraw_resume(&self, at_ms: u64) -> Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.sender
+            .as_ref()
+            .ok_or_else(|| error("Windows checkpoint worker is closed"))?
+            .send(Publication::WithdrawResume(at_ms, reply))
+            .map_err(|_| error("Windows Resume checkpoint worker ended"))?;
         result
             .recv()
             .map_err(|_| error("Windows Resume checkpoint worker ended"))?

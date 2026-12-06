@@ -168,6 +168,7 @@ impl ManifestOwner {
     }
 
     pub fn open(root: &Path) -> Result<Self, ManifestError> {
+        crate::writer_fence::ensure_free(&root.join(MANIFEST_FILE))?;
         let manifest = read_manifest(root)?;
         if manifest.torn_tail {
             return Err(ManifestError::Corrupt(
@@ -181,6 +182,7 @@ impl ManifestOwner {
             ));
         }
         let file = open_append_nofollow(&path)?;
+        crate::writer_fence::ensure_free(&path)?;
         Ok(Self {
             root: root.to_path_buf(),
             file,
@@ -217,11 +219,9 @@ impl ManifestOwner {
     }
 
     pub(crate) fn ensure_writable(&self) -> Result<(), ManifestError> {
+        crate::writer_fence::ensure_free(&self.root.join(MANIFEST_FILE))?;
         if self.write_blocked {
-            return Err(ManifestError::Invalid(
-                "capture manifest could not be restored after a write failure; further writes are refused"
-                    .into(),
-            ));
+            return Err(write_blocked_error());
         }
         Ok(())
     }
@@ -233,11 +233,21 @@ impl ManifestOwner {
 
     pub(crate) fn append(&mut self, entry: &Entry) -> Result<(), ManifestError> {
         self.ensure_writable()?;
+        #[cfg(test)]
+        crate::writer_fence::hooks::after_check();
         let bytes = serde_json::to_vec(entry)?;
         let manifest_path = self.root.join(MANIFEST_FILE);
+        // The first check above is only a quick refusal. The one that counts
+        // runs inside the journal's write lock, and the lock is held until
+        // the write, its sync and any rollback are done.
+        let section = crate::writer_fence::WriteSection::enter(&self.root, &self.file)?;
+        if self.write_blocked {
+            return Err(write_blocked_error());
+        }
         #[cfg(test)]
         let fault = self.next_append_fault.take();
         append_bytes_checked(
+            section,
             &mut self.file,
             &manifest_path,
             &bytes,
@@ -251,6 +261,13 @@ impl ManifestOwner {
             err
         })
     }
+}
+
+fn write_blocked_error() -> ManifestError {
+    ManifestError::Invalid(
+        "capture manifest could not be restored after a write failure; further writes are refused"
+            .into(),
+    )
 }
 
 fn create_plain_dir(path: &Path) -> Result<(), ManifestError> {

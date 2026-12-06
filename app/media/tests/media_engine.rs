@@ -3197,6 +3197,86 @@ fn render_animate_ken_burns_pans() {
 #[test]
 fn render_keyframe_opacity_fades_overlay() {
     use cut_core::{Keyframe, KfInterp, KfParam, KfPoint};
+    let keyframes = vec![Keyframe {
+        lead_in: None,
+        param: KfParam::Opacity,
+        points: vec![
+            KfPoint {
+                t_ms: 0,
+                value: 1.0,
+            },
+            KfPoint {
+                t_ms: 2000,
+                value: 0.0,
+            },
+        ],
+        interp: KfInterp::Linear,
+    }];
+    let (early, late) = render_green_over_red(keyframes, None, "kfopacity.mp4");
+    let (re, ge, be) = px(&early, 320, 160, 120);
+    let (rl, gl, bl) = px(&late, 320, 160, 120);
+    assert!(
+        ge > 100 && re < 100,
+        "early (opacity~1) shows GREEN overlay ({re},{ge})"
+    );
+    assert!(
+        rl > 100 && gl < 100,
+        "late (opacity~0) shows RED base ({rl},{gl})"
+    );
+    // The colours themselves, not only which side wins. The source is lavfi
+    // `green` = RGB (0,128,0), read back as (0,127,0), over `red` (255,0,0).
+    // At 0.2 s the overlay is 0.9 opaque: R = 0.1*255, G = 0.9*127. At 1.8 s it
+    // is 0.1 opaque: R = 0.9*255, G = 0.1*127. FFmpeg 6.1.1 returned the overlay
+    // from RGB to YUV with BT.601 while the frame was tagged BT.709, which turned
+    // the early frame into (17,96,0).
+    assert_near(
+        "keyframed opacity, early frame",
+        (re, ge, be),
+        (25, 114, 0),
+        8,
+    );
+    assert_near(
+        "keyframed opacity, late frame",
+        (rl, gl, bl),
+        (229, 13, 0),
+        8,
+    );
+}
+
+/// Whole-colour comparison with a per-channel tolerance (encoder rounding).
+fn assert_near(what: &str, got: (u8, u8, u8), want: (u8, u8, u8), tol: u8) {
+    let near = |a: u8, b: u8| a.abs_diff(b) <= tol;
+    assert!(
+        near(got.0, want.0) && near(got.1, want.1) && near(got.2, want.2),
+        "{what}: got {got:?}, want {want:?} +-{tol}"
+    );
+}
+
+/// A static overlay opacity of 0.5 (no keyframes) mixes a full-frame green over
+/// red in equal parts: R = 0.5*255, G = 0.5*127. The alpha scale must not shift
+/// the overlay's colour on any FFmpeg version.
+#[test]
+fn render_static_overlay_opacity_keeps_the_overlay_colour() {
+    let half = cut_core::ClipTransform {
+        opacity: 0.5,
+        ..cut_core::ClipTransform::identity()
+    };
+    let (early, _late) = render_green_over_red(vec![], Some(half), "staticopacity.mp4");
+    assert_near(
+        "static opacity 0.5",
+        px(&early, 320, 160, 120),
+        (128, 64, 0),
+        8,
+    );
+}
+
+/// Renders a 2 s full-frame GREEN overlay (v2) over a RED base (v1), 320x240,
+/// and returns the RGB frames at 0.2 s and 1.8 s.
+fn render_green_over_red(
+    keyframes: Vec<cut_core::Keyframe>,
+    transform: Option<cut_core::ClipTransform>,
+    out_name: &str,
+) -> (Vec<u8>, Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
     let gen = |name: &str, color: &str| -> std::path::PathBuf {
         let out = dir.path().join(name);
@@ -3281,21 +3361,8 @@ fn render_keyframe_opacity_fades_overlay() {
     p.track_mut("v1").unwrap().clips = vec![Clip::Media(mk("c1", "a1"))];
     // overlay = green on v2, full-frame, opacity keyframed 1 → 0.
     let mut ov = mk("c2", "a2");
-    ov.keyframes = vec![Keyframe {
-        lead_in: None,
-        param: KfParam::Opacity,
-        points: vec![
-            KfPoint {
-                t_ms: 0,
-                value: 1.0,
-            },
-            KfPoint {
-                t_ms: 2000,
-                value: 0.0,
-            },
-        ],
-        interp: KfInterp::Linear,
-    }];
+    ov.keyframes = keyframes;
+    ov.transform = transform;
     p.tracks.push(Track {
         id: "v2".into(),
         kind: TrackKind::Video,
@@ -3316,25 +3383,17 @@ fn render_keyframe_opacity_fades_overlay() {
         &p,
         &edl,
         &fence,
-        Path::new("kfopacity.mp4"),
+        Path::new(out_name),
         &RenderPreset::default(),
         RenderOptions::default(),
         None,
     )
     .expect("keyframe-opacity render");
 
-    let early = frame_rgb(&out.path, 0.2, 320, 240);
-    let late = frame_rgb(&out.path, 1.8, 320, 240);
-    let (re, ge, _) = px(&early, 320, 160, 120);
-    let (rl, gl, _) = px(&late, 320, 160, 120);
-    assert!(
-        ge > 100 && re < 100,
-        "early (opacity~1) shows GREEN overlay ({re},{ge})"
-    );
-    assert!(
-        rl > 100 && gl < 100,
-        "late (opacity~0) shows RED base ({rl},{gl})"
-    );
+    (
+        frame_rgb(&out.path, 0.2, 320, 240),
+        frame_rgb(&out.path, 1.8, 320, 240),
+    )
 }
 
 /// edit.keyframe POSITION (pos_x) integration test: a small green PiP slides left→right

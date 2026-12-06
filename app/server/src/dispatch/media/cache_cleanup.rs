@@ -74,7 +74,7 @@ pub(super) fn remove_owned_cache_outputs_locked(
                     kind,
                     asset,
                     "removed the exact",
-                    error,
+                    *error,
                 ));
             }
             Err(error) => warnings.push(cache_cleanup_warning(kind, asset, "kept the", error)),

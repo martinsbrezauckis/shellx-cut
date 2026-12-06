@@ -5,9 +5,11 @@ use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use cut_media::ffmpeg::{run_owned_command, OwnedProcessControl};
+use cut_media::video_color::PROBE_FIELDS;
 use record_core::FrameRate;
 use serde::Deserialize;
 
+use crate::color::stream_color;
 use crate::{ManifestError, MediaFacts};
 
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(60);
@@ -56,14 +58,14 @@ pub(crate) fn verify_checkpoint_media(
     path: &Path,
 ) -> Result<Option<MediaFacts>, ManifestError> {
     let mut probe = Command::new(ffprobe);
-    probe.args([
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
-        "-of",
-        "json",
-    ]);
+    // The colour fields are part of this mandatory probe, so a later stitch
+    // needs no second one to know how to read the picture.
+    probe
+        .args(["-v", "error", "-show_entries"])
+        .arg(format!(
+            "format=duration:stream=codec_type,codec_name,avg_frame_rate,r_frame_rate,{PROBE_FIELDS}"
+        ))
+        .args(["-of", "json"]);
     cut_media::ffmpeg::push_ffprobe_literal_input(&mut probe, path);
     let probe = bounded_output(&mut probe, "probe checkpoint media")?;
     let status = probe.status;
@@ -92,9 +94,10 @@ pub(crate) fn verify_checkpoint_media(
     let Some(frames) = last_progress_frame(&decoded.stdout) else {
         return Ok(None);
     };
-    let Some(media) = facts_from_ffprobe(&bytes, Some(frames))? else {
+    let Some(mut media) = facts_from_ffprobe(&bytes, Some(frames))? else {
         return Ok(None);
     };
+    media.color = Some(Box::new(stream_color(&bytes)?));
     let has_audio = media.has_audio;
     if has_audio {
         let mut audio = Command::new(ffmpeg);
@@ -137,7 +140,7 @@ pub fn probe_own_output(ffprobe: &str, path: &Path) -> Result<MediaFacts, Manife
             "ffprobe could not read the stitched media it just wrote".into(),
         ));
     }
-    media_facts_from_ffprobe(&probe.stdout)?.ok_or_else(|| {
+    facts_from_ffprobe(&probe.stdout, None)?.ok_or_else(|| {
         ManifestError::Invalid("the stitched media has no playable video stream".into())
     })
 }
@@ -149,10 +152,6 @@ fn last_progress_frame(stdout: &[u8]) -> Option<u64> {
         .filter_map(|line| line.trim().strip_prefix("frame="))
         .filter_map(|count| count.trim().parse::<u64>().ok())
         .next_back()
-}
-
-fn media_facts_from_ffprobe(bytes: &[u8]) -> Result<Option<MediaFacts>, ManifestError> {
-    facts_from_ffprobe(bytes, None)
 }
 
 /// `decoded_frames` replaces the probe's own frame or packet count when the
@@ -215,6 +214,7 @@ fn facts_from_ffprobe(
             .r_frame_rate
             .as_deref()
             .and_then(FrameRate::from_ffprobe),
+        color: None,
     }))
 }
 
@@ -275,8 +275,9 @@ mod tests {
 
     #[test]
     fn verification_keeps_exact_rates_and_rejects_zero_over_zero() {
-        let media = media_facts_from_ffprobe(
+        let media = facts_from_ffprobe(
             br#"{"format":{"duration":"10.010"},"streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"nb_read_frames":"300","avg_frame_rate":"30000/1001","r_frame_rate":"30/1"}]}"#,
+            None,
         )
         .unwrap()
         .unwrap();
@@ -287,8 +288,9 @@ mod tests {
         assert_eq!(media.height, Some(1080));
         assert_eq!(media.codec_name.as_deref(), Some("h264"));
 
-        let invalid = media_facts_from_ffprobe(
+        let invalid = facts_from_ffprobe(
             br#"{"format":{"duration":"1"},"streams":[{"codec_type":"video","nb_read_frames":"1","avg_frame_rate":"0/0","r_frame_rate":"0/0"}]}"#,
+            None,
         )
         .unwrap()
         .unwrap();

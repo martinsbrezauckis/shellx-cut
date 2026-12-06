@@ -126,6 +126,9 @@ pub(crate) fn status_page(
                     &root,
                     Some(&status.camera_files),
                 );
+            for (index, file) in status.camera_files.iter_mut().enumerate() {
+                file.name = record_recovery::public_camera_file_name(&file.name, index);
+            }
             RecoveryStatusItem {
                 capture_id: capture_id.clone(),
                 status,
@@ -149,6 +152,10 @@ pub(crate) fn status_page(
 #[cfg(test)]
 #[path = "status_pause_tests.rs"]
 mod pause_tests;
+
+#[cfg(test)]
+#[path = "status_journal_tests.rs"]
+mod journal_tests;
 
 #[cfg(test)]
 mod paging_tests {

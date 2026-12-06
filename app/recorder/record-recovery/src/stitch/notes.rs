@@ -232,6 +232,7 @@ mod tests {
             codec_name: None,
             avg_frame_rate: record_core::FrameRate::new(rate.0, rate.1).ok(),
             r_frame_rate: record_core::FrameRate::new(30, 1).ok(),
+            color: None,
         }
     }
 

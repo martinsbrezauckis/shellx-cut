@@ -1,5 +1,52 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.204 - 2026-12-06
+
+**New**
+
+- On Linux, Cut ships as an AppImage that updates itself. The top bar and About show “Update to vX”; Cut downloads the update, verifies it, installs it in place and restarts on the new version. Your projects and settings stay. The AppImage also starts on Fedora. If an update is stopped half way, the working copy stays.
+- On Linux installs from a DEB or RPM package, Cut shows the same “vX is available” notice with a link. Your package manager does the update.
+- Agents can connect to Cut installed as a Linux AppImage: start the AppImage file with the single argument `mcp`.
+- Cut's FFmpeg and ffprobe downloads for Windows, Linux and Apple silicon are now version 9.1.
+- Connected agents can change the preview and timeline view settings (timeline zoom, preview sound, guides, and pinning or collapsing the Tools rail) and dismiss a status note you have acknowledged. Full screen stays a control for people only.
+
+**Easier**
+
+- Refusals say what went wrong. Cut tells you the cause in plain words, with its next step when there is one, instead of a general failure. This includes a paused area preview, a storyboard that cannot run and Copy recording.
+- A saved failed job of an unfamiliar kind shows the usual fallback notice, and your other notices still refresh.
+- Agent controls and MCP results match what Cut advertises. Agent Chat lists the resources an agent can read and explains an action that is not available. Tools meant for internal recording steps say that they refuse direct calls. The Debug API no longer states outdated verb counts.
+- The Manual, Start Here and the agent guides use plain words, a correct FFmpeg install example and the right release label. They explain when older recordings can become editable and how the bulk media relink receipt reads.
+- Opening Cut again right after quitting it now always starts its engine. Before, on macOS and Windows, a quick reopen could show a window without its engine.
+- On macOS, bold titles now apply the font's kerning, so the letters are spaced as the font intends. Cut uses new text shaping for titles.
+
+**Recording**
+
+- Recording colours stay correct from the screen to the saved file. Cut tags recordings as BT.709 and keeps that through every stage, so a recording looks the same in Cut, in other players and after export.
+- On Windows, recordings made with some video encoders no longer come out with red and blue swapped.
+- On Windows PCs that cannot encode HEVC, Cut records with H.264 instead.
+- Stop answers right away, also while Resume is still writing slowly. A Resume that finishes late no longer adds anything to a recording that has already been stopped, and no picture of the new section is saved before the Resume is complete.
+- When the log of a received or recovered recording is damaged or has been changed, Cut shows one clear notice and keeps only the parts that still match. Changes from the log stay inside that recording and never touch your other videos.
+- The microphone file of a recording with a set length now ends with the take, instead of running longer than the picture (on Linux by several seconds).
+
+**Export and media**
+
+- Saving a project package no longer stops with a time-out while the copy is still making progress. A copy that stops making progress still ends with a clear reason and a Retry button.
+- On macOS, FFmpeg work running in parallel, such as several exports, now finishes and cleans up normally.
+- Semi-transparent overlays keep their colours with every FFmpeg version, including FFmpeg 6.1 from Linux distributions, where an overlay with reduced opacity could show shifted colours.
+- A failed render, import or export job reports Cut's own plain sentence instead of text from FFmpeg or the system. Cut's own explanations, such as an empty export file, stay.
+- Replies of the Generate and Motion commands to connected agents carry only Cut's own sentences and checked values. Text from the service that made the result stays out.
+
+**Security**
+
+- On Windows, Cut checks each entry of a permission list before it reads it, in local connection storage and when it prepares private output.
+
+**Known limits**
+
+- On Windows PCs without a graphics-card encoder, a grey patch on screen can differ slightly from the original: about 3 on the dE colour scale, which is a small difference that is hard to see.
+- Older received recordings that have no colour tag and no recorded capture system keep the 0.6.203 colour reading.
+
+- Smaller fixes.
+
 ## 0.6.203 - 2026-12-05
 
 **New**

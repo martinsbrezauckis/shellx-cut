@@ -244,7 +244,7 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
                             error_codes::IO,
                             "Could not save speaker identification results",
                             e.to_string(),
-                        ).with_suggested_action(format!("Report the failure with job id {}.", job.job_id)),
+                        ).with_outside_cause().with_suggested_action(format!("Report the failure with job id {}.", job.job_id)),
                     );
                     return;
                 }
@@ -257,7 +257,7 @@ pub(crate) async fn media_diarize(state: &AppState, args: Value) -> Result<VerbR
                         error_codes::IO,
                         "Could not save speaker identification results",
                         format!("{}: {e}", receipt_path.display()),
-                    ).with_suggested_action("Check disk space and project folder write access, then identify speakers again."),
+                    ).with_outside_cause().with_suggested_action("Check disk space and project folder write access, then identify speakers again."),
                 );
                 return;
             }
@@ -437,7 +437,7 @@ pub async fn run_diarize(
                 error_codes::IO,
                 "Speaker identification failed",
                 format!("the speaker identification process stopped: {error}"),
-            ).with_suggested_action("Check the speaker identification service and try again."))
+            ).with_outside_cause().with_suggested_action("Check the speaker identification service and try again."))
             }
         }
     };
@@ -462,6 +462,7 @@ pub async fn run_diarize(
                 stdout.trim()
             ),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Try identifying speakers again; report the failure if it continues.",
         )
@@ -479,22 +480,25 @@ const RUNNER_EXIT_NO_USABLE_AUDIO: i32 = 4;
 ///
 /// The runner refuses some assets on its own, before it sends anything to the
 /// service, and says so with a dedicated exit status. Those refusals are about the
-/// asset, so the message is the runner's plain reason and the suggested action is
+/// asset, so the message is Cut's plain reason for that status (never the runner's
+/// own text, which can carry ffmpeg's words and a path) and the suggested action is
 /// the matching next step. Every other failure (service unreachable, model still
 /// loading, a bad answer) keeps the service advice. The status decides, never the
 /// wording of stderr.
 fn classify_runner_failure(status: Option<i32>, stderr: &str, endpoint: &str) -> CutError {
     let detail = stderr.trim();
     match status {
+        // Cut's own sentence per status. The runner's stderr is not copied: for
+        // exit 4 it ends with ffmpeg's words and the file's path.
         Some(RUNNER_EXIT_AUDIO_TOO_LONG) => CutError::new(
             error_codes::INVALID_ARGS,
-            detail,
+            "This asset's audio is too long to label speakers in one run",
             "the asset's audio is longer than one speaker-labeling run accepts",
         )
         .with_suggested_action("Trim or split the asset and run speaker labeling on the parts."),
         Some(RUNNER_EXIT_NO_USABLE_AUDIO) => CutError::new(
             error_codes::INVALID_ARGS,
-            detail,
+            "This asset has no audio that can be read; speaker labeling needs an asset with speech",
             "the asset has no audio that can be read",
         )
         .with_suggested_action(
@@ -502,9 +506,9 @@ fn classify_runner_failure(status: Option<i32>, stderr: &str, endpoint: &str) ->
         ),
         _ => CutError::new(
             error_codes::SIDECAR,
-            format!("speaker diarization failed: {detail}"),
-            format!("the diarization service ({endpoint}) could not diarize the asset"),
-        )
+            "speaker diarization failed",
+            format!("the diarization service ({endpoint}) could not diarize the asset: {detail}"),
+        ).with_outside_cause()
         .with_suggested_action(
             "verify the service is reachable at <CUT_DIARIZE_ENDPOINT>/health, or set \
              CUT_DIARIZE_ENDPOINT to the running diarization service URL",
@@ -595,6 +599,7 @@ fn require_live_receipts_dir(receipts: &Path) -> Result<(), CutError> {
             receipts.display()
         ),
     )
+    .with_path_in_text(receipts)
     .with_suggested_action(
         "Reopen the project and identify speakers again if the result is still needed.",
     ))
@@ -672,7 +677,10 @@ mod tests {
     fn a_too_long_asset_is_refused_with_the_plain_reason_and_a_trim_action() {
         let e = classify_runner_failure(Some(3), TOO_LONG_STDERR, "http://127.0.0.1:9002");
         assert_eq!(e.code, error_codes::INVALID_ARGS);
-        assert_eq!(e.message, TOO_LONG_STDERR.trim());
+        assert_eq!(
+            e.message,
+            "This asset's audio is too long to label speakers in one run"
+        );
         assert!(!e.message.starts_with("speaker diarization failed"));
         let action = e.suggested_action.expect("a next step");
         assert!(action.starts_with("Trim or split the asset"), "{action}");
@@ -685,10 +693,27 @@ mod tests {
         let msg = "this asset has no audio that can be read; speaker labeling needs an asset with speech.\n";
         let e = classify_runner_failure(Some(4), msg, "http://127.0.0.1:9002");
         assert_eq!(e.code, error_codes::INVALID_ARGS);
-        assert_eq!(e.message, msg.trim());
+        assert_eq!(
+            e.message,
+            "This asset has no audio that can be read; speaker labeling needs an asset with speech"
+        );
         let action = e.suggested_action.expect("a next step");
         assert!(action.contains("speech audio"), "{action}");
         assert!(!action.contains("CUT_DIARIZE_ENDPOINT"), "{action}");
+    }
+
+    #[test]
+    fn a_refusal_status_never_copies_the_runner_stderr() {
+        // Exit 4 ends the runner's text with ffmpeg's stderr and the file path.
+        let stderr = "this asset has no audio that can be read: FX204C_FFMPEG_STDERR /secret/dir/a.mp4: Invalid data\n";
+        for status in [3, 4] {
+            let e = classify_runner_failure(Some(status), stderr, "http://x");
+            assert_eq!(e.code, error_codes::INVALID_ARGS);
+            let text = format!("{} {} {:?}", e.message, e.cause, e.suggested_action);
+            assert!(!text.contains("FX204C"), "{text}");
+            assert!(!text.contains("/secret/dir"), "{text}");
+            assert!(e.suggested_action.is_some());
+        }
     }
 
     #[test]
@@ -698,11 +723,10 @@ mod tests {
         for status in [Some(1), Some(2), None] {
             let e = classify_runner_failure(status, stderr, "http://127.0.0.1:9002");
             assert_eq!(e.code, error_codes::SIDECAR);
-            assert_eq!(
-                e.message,
-                format!("speaker diarization failed: {}", stderr.trim())
-            );
+            assert_eq!(e.message, "speaker diarization failed");
+            assert_eq!(e.marker, Some(cut_core::ErrorMarker::OutsideCause));
             assert!(e.cause.contains("http://127.0.0.1:9002"), "{}", e.cause);
+            assert!(e.cause.contains(stderr.trim()), "{}", e.cause);
             let action = e.suggested_action.expect("a next step");
             assert!(action.contains("CUT_DIARIZE_ENDPOINT"), "{action}");
         }
@@ -826,5 +850,31 @@ mod tests {
 
         assert_eq!(error.code, error_codes::IO);
         assert!(!project.exists(), "the deleted project must stay deleted");
+    }
+
+    /// Route: the results folder is a link, so the receipt save fails. The
+    /// failed job names no path (the folder's name is the marker).
+    #[cfg(unix)]
+    #[test]
+    fn a_results_folder_that_is_a_link_fails_the_job_without_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("fx204b-results-secret-dir");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let error = require_live_receipts_dir(&link).expect_err("a link is not a plain folder");
+        assert!(
+            error.cause.contains("fx204b-results-secret-dir"),
+            "{error:?}"
+        );
+
+        let state = crate::state::AppState::new();
+        let jobs = state.jobs.clone();
+        let job = jobs.create("diarize");
+        jobs.fail(&job.job_id, error);
+        let failed = jobs.get(&job.job_id).unwrap();
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(!text.contains("fx204b-results-secret-dir"), "{text}");
+        assert!(failed.error.is_some_and(|e| e.code == error_codes::IO));
     }
 }

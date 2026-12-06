@@ -68,6 +68,7 @@ pub fn waveform(path: &Path, duration_ms: u64, buckets: usize) -> Result<Wavefor
             "waveform extraction failed",
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "the asset may have no audio stream (media.probe reports has_audio)",
         ));

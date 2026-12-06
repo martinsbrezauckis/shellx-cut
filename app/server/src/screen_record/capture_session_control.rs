@@ -68,6 +68,8 @@ struct CaptureSessionState {
     scene_append_hook: Mutex<Option<SceneAppendTestHook>>,
     #[cfg(test)]
     terminal_stop_hook: Mutex<Option<TerminalStopTestHook>>,
+    #[cfg(test)]
+    resume_wait_for_test: std::sync::OnceLock<Duration>,
 }
 
 /// One owner lock for logical timestamp issuance and its corresponding private
@@ -205,6 +207,8 @@ impl CaptureSessionControl {
                 scene_append_hook: Mutex::new(None),
                 #[cfg(test)]
                 terminal_stop_hook: Mutex::new(None),
+                #[cfg(test)]
+                resume_wait_for_test: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -319,7 +323,33 @@ impl CaptureSessionControl {
         media_duration_ms: u64,
     ) -> Result<(), PrivateSceneCoordinatorError> {
         self.state.source_lifecycle.expect_terminal_close();
-        self.terminalize_at(Instant::now(), Some(media_duration_ms))
+        self.terminalize_after_capture_at(Instant::now(), media_duration_ms)
+    }
+
+    fn terminalize_after_capture_at(
+        &self,
+        at: Instant,
+        media_duration_ms: u64,
+    ) -> Result<(), PrivateSceneCoordinatorError> {
+        // A user Stop has already fixed this instant (first writer wins). A
+        // take that ended by itself is observed only after the backend wrote
+        // its files; the late microphone and system sound must end where the
+        // media did, or the microphone file is padded with silence for the
+        // whole finalization time.
+        let (gate_closed_at, logical_elapsed_ms) = {
+            let timeline = self.timeline();
+            (
+                timeline.coordinator.pause_gate().closed_at(),
+                timeline.coordinator.status_at(at).logical_elapsed_ms,
+            )
+        };
+        self.stop_late_sound(natural_end_instant(
+            at,
+            gate_closed_at,
+            logical_elapsed_ms,
+            media_duration_ms,
+        ));
+        self.terminalize_at(at, Some(media_duration_ms))
     }
 
     fn terminalize_at(
@@ -480,7 +510,7 @@ impl CaptureSessionControl {
         at: Instant,
         media_duration_ms: u64,
     ) -> Result<(), PrivateSceneCoordinatorError> {
-        self.terminalize_at(at, Some(media_duration_ms))
+        self.terminalize_after_capture_at(at, media_duration_ms)
     }
 
     /// Claim the one native launch handoff for the normal capture worker.
@@ -992,6 +1022,31 @@ fn recording_scene_error(
     PrivateSceneCoordinatorError::from_recording_scene_error(error)
 }
 
+/// The wall-clock instant a take's media ended when the take ended by itself.
+///
+/// A natural deadline is only observed after the backend has finished writing
+/// its files, which can take several seconds. `at` is that late observation.
+/// Two facts tell how late it is:
+/// - the native backend seals the pause gate at its deadline, and the gate
+///   keeps that close edge (`gate_closed_at`): the answer, when it is there;
+/// - otherwise the pause-aware logical clock kept counting active time over
+///   the same stretch, so its surplus over the backend's own media duration
+///   is how late `at` is. Time spent paused is in neither figure.
+/// A media duration at or beyond the logical clock (encoder tolerance, or a
+/// clock that never started) leaves `at` alone.
+fn natural_end_instant(
+    at: Instant,
+    gate_closed_at: Option<Instant>,
+    logical_elapsed_ms: u64,
+    media_duration_ms: u64,
+) -> Instant {
+    if let Some(closed_at) = gate_closed_at.filter(|closed_at| *closed_at <= at) {
+        return closed_at;
+    }
+    let late = Duration::from_millis(logical_elapsed_ms.saturating_sub(media_duration_ms));
+    at.checked_sub(late).unwrap_or(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::CaptureSessionControl;
@@ -1365,6 +1420,107 @@ mod tests {
             reply.suggested_action.as_deref(),
             Some("Check Recover recordings for saved parts. Keep the recording folder if recovery is unavailable.")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_take_that_ends_by_itself_stops_late_sound_at_its_media_end_not_after_file_finalization() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("late-sound-natural-end").unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            &project,
+            "late-sound-natural-end",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        let clock = CaptureClock::new();
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock);
+        control.backend_started_at(origin);
+
+        // The backend reached its 5 s deadline, then spent 4 s finishing its
+        // files: the capture call returns 9 s after the first frame. The
+        // microphone must end where the media ended, not where the files did.
+        control
+            .terminalize_after_capture_at_for_test(origin + Duration::from_millis(9_000), 5_000)
+            .unwrap();
+        assert_eq!(
+            control.state.late_sound_terminal_at.get(),
+            Some(&(origin + Duration::from_millis(5_000))),
+        );
+    }
+
+    #[test]
+    fn the_media_end_instant_ignores_time_spent_paused_and_never_moves_later() {
+        use crate::screen_record::capture_session_control::natural_end_instant;
+        let at = Instant::now();
+        // 1 s recorded, 2 s paused, 3 s recorded = 4 s of media; finalization
+        // adds 3 s of wall time that the logical clock also counted.
+        let wall_since_origin_at_return = Duration::from_millis(9_000);
+        let logical_at_return = 7_000;
+        let end = natural_end_instant(at, None, logical_at_return, 4_000);
+        assert_eq!(at - end, Duration::from_millis(3_000));
+        assert!(wall_since_origin_at_return > Duration::from_millis(6_000));
+        // Media longer than the logical clock (encoder tolerance): unchanged.
+        assert_eq!(natural_end_instant(at, None, 4_000, 4_040), at);
+        assert_eq!(natural_end_instant(at, None, 0, 5_000), at);
+        // A gate close edge before `at` is the answer; one after it is not.
+        let closed = at - Duration::from_millis(4_000);
+        assert_eq!(natural_end_instant(at, Some(closed), 5_000, 5_000), closed);
+        assert_eq!(
+            natural_end_instant(at, Some(at + Duration::from_millis(1)), 5_000, 5_000),
+            at
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_deadline_that_closed_the_gate_stops_late_sound_at_that_close_not_at_file_finalization() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("late-sound-gate-close").unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            &project,
+            "late-sound-gate-close",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        control.enable_pause(false).unwrap();
+        let clock = CaptureClock::new().with_pause_gate(control.pause_gate());
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock.clone());
+        control.backend_started_at(origin);
+
+        // What the native backend does when its own deadline arrives: it seals
+        // the gate at that instant (this also freezes the logical clock). The
+        // capture call then returns 4 s later, after the files are written.
+        let deadline = origin + Duration::from_millis(5_000);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        clock.stop_capture_at(&stop, deadline);
+
+        control
+            .terminalize_after_capture_at_for_test(origin + Duration::from_millis(9_000), 5_000)
+            .unwrap();
+        assert_eq!(control.state.late_sound_terminal_at.get(), Some(&deadline),);
     }
 
     #[cfg(unix)]

@@ -95,8 +95,12 @@ impl ManagedChild {
         process_tree::configure(command)
             .map_err(|error| ff_err("configure ffmpeg owner", error))?;
         // A just-written program can be briefly busy (cut_media::process_start).
-        let mut direct = cut_media::process_start::retry_busy_start(|| command.spawn())
-            .map_err(|error| ff_err(context, error))?;
+        // The lock is taken per attempt, so a busy retry never sleeps with it.
+        #[allow(clippy::disallowed_methods)]
+        let started = cut_media::process_start::retry_busy_start(|| {
+            cut_media::process_start::exclusive(|| command.spawn())
+        });
+        let mut direct = started.map_err(|error| ff_err(context, error))?;
         let process_tree = match process_tree::ProcessTree::establish(&direct) {
             Ok(tree) => tree,
             Err(error) => {

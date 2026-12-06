@@ -32,18 +32,31 @@ pub(super) fn set_remove_hook_for_test(hook: Option<fn(&Path) -> std::io::Result
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
 }
+/// A take folder whose journal still has a live take-back writer (a helper
+/// thread that may be stuck inside a drive write) is never deleted: the
+/// discard fails like any other busy folder and is retried later.
+fn refuse_while_journal_is_written(path: &Path) -> std::io::Result<()> {
+    if record_recovery::take_back_writer_live(path) {
+        return Err(std::io::Error::other(
+            "the take's journal is still being written",
+        ));
+    }
+    Ok(())
+}
 fn remove_ready_take(take: ReadyTake) -> Result<(), (ReadyTake, CutError)> {
-    remove_owned_root(take.root.path()).map_err(|_| {
-        (
-            take,
-            CutError::new(
-                error_codes::IO,
-                "could not discard the rehearsal media",
-                "The rehearsal folder could not be accessed.",
+    refuse_while_journal_is_written(take.root.path())
+        .and_then(|()| remove_owned_root(take.root.path()))
+        .map_err(|_| {
+            (
+                take,
+                CutError::new(
+                    error_codes::IO,
+                    "could not discard the rehearsal media",
+                    "The rehearsal folder could not be accessed.",
+                )
+                .with_suggested_action("close playback and try discarding the rehearsal again"),
             )
-            .with_suggested_action("close playback and try discarding the rehearsal again"),
-        )
-    })
+        })
 }
 fn clear_running(owner: &mut RehearsalOwner, handle: &str) {
     if matches!(&owner.state, TakeState::Running { handle: current, .. } if current == handle) {
@@ -351,5 +364,43 @@ pub(crate) fn discard(
             Ok((Some(handle), true, "stopping"))
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::refuse_while_journal_is_written;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    #[test]
+    fn a_take_folder_with_a_live_take_back_writer_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = record_recovery::ManifestOwner::begin(
+            dir.path(),
+            record_recovery::CaptureStart::new("rehearsal", 15_000),
+        )
+        .unwrap();
+        owner.pause_start(2_000).unwrap();
+        owner.pause_end(12_000).unwrap();
+        assert!(refuse_while_journal_is_written(dir.path()).is_ok());
+        let (reached, reached_seen) = channel::<()>();
+        let (release, release_seen) = channel::<()>();
+        let withdrawn =
+            owner.withdraw_resume_within(12_000, Duration::from_millis(100), move || {
+                reached.send(()).unwrap();
+                let _ = release_seen.recv();
+            });
+        reached_seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(withdrawn.is_err());
+        assert!(refuse_while_journal_is_written(dir.path()).is_err());
+        release.send(()).unwrap();
+        for _ in 0..400 {
+            if refuse_while_journal_is_written(dir.path()).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the folder stayed fenced after the writer returned");
     }
 }

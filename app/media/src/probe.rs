@@ -11,6 +11,9 @@ use std::path::Path;
 pub mod rate;
 mod source;
 mod streams;
+pub(crate) use source::ffprobe_reason;
+#[cfg(test)]
+pub(crate) use source::INPUT_REFUSED_REASON;
 pub use source::{empty_media_error, probe_source, unreadable_media_error, UNREADABLE_ACTION};
 pub use streams::{stream_extents, stream_extents_from_raw, StreamExtent};
 
@@ -136,6 +139,7 @@ fn normalize_ffprobe(raw: serde_json::Value, path: &Path) -> Result<MediaProbe, 
                     format!("{} has no measurable duration", path.display()),
                     "neither format.duration nor any stream duration in ffprobe output",
                 )
+                .with_path_in_text(path)
                 .with_suggested_action("file may be corrupt — import real media")
             })?;
         Some((duration_s * 1000.0).round() as u64)
@@ -202,6 +206,7 @@ fn probe_dimension(
             format!("{} has unsupported video {field}", path.display()),
             format!("ffprobe reported {field}={value}, which exceeds u32::MAX"),
         )
+        .with_path_in_text(path)
         .with_suggested_action(
             "file metadata is invalid or unsupported; transcode or import a normal media file",
         )
@@ -212,6 +217,7 @@ fn probe_dimension(
             format!("{} has invalid video {field}", path.display()),
             format!("ffprobe reported {field}=0"),
         )
+        .with_path_in_text(path)
         .with_suggested_action(
             "file metadata is invalid or unsupported; transcode or import a normal media file",
         ));

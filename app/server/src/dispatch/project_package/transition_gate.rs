@@ -59,3 +59,109 @@ pub(super) async fn wait_for_package_project_transition_gate_after_admission(pac
     value.job_admitted.notify_one();
     value.continue_after_admission.notified().await;
 }
+
+#[derive(Clone)]
+pub(super) struct PackageWatchdogTestHook {
+    package_name: String,
+    pub(super) inactivity_timeout: std::time::Duration,
+    pub(super) max_timeout: std::time::Duration,
+    pub(super) step_delay: Option<std::time::Duration>,
+    stall: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    pub(super) stalled_started: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl PackageWatchdogTestHook {
+    pub(super) fn with_timeouts(
+        package_name: impl Into<String>,
+        inactivity_timeout: std::time::Duration,
+        max_timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            package_name: package_name.into(),
+            inactivity_timeout,
+            max_timeout,
+            step_delay: None,
+            stall: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            stalled_started: std::sync::Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub(super) fn with_step_delay(mut self, delay: std::time::Duration) -> Self {
+        self.step_delay = Some(delay);
+        self
+    }
+
+    pub(super) fn with_stall(self) -> (Self, std::sync::mpsc::Sender<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.stall.lock().unwrap() = Some(rx);
+        (self, tx)
+    }
+}
+
+static PACKAGE_WATCHDOG_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, PackageWatchdogTestHook>>,
+> = std::sync::OnceLock::new();
+
+fn watchdog_hooks(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, PackageWatchdogTestHook>> {
+    PACKAGE_WATCHDOG_HOOKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(super) struct PackageWatchdogTestGuard {
+    package_name: String,
+}
+
+impl Drop for PackageWatchdogTestGuard {
+    fn drop(&mut self) {
+        watchdog_hooks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.package_name);
+    }
+}
+
+pub(super) fn install_package_watchdog_hook(
+    hook: PackageWatchdogTestHook,
+) -> PackageWatchdogTestGuard {
+    let package_name = hook.package_name.clone();
+    watchdog_hooks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(package_name.clone(), hook);
+    PackageWatchdogTestGuard { package_name }
+}
+
+fn current_watchdog_hook(package_name: &str) -> Option<PackageWatchdogTestHook> {
+    watchdog_hooks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(package_name)
+        .cloned()
+}
+
+pub(super) fn package_watchdog_timeouts(
+    package_name: &str,
+) -> Option<(std::time::Duration, std::time::Duration)> {
+    current_watchdog_hook(package_name).map(|hook| (hook.inactivity_timeout, hook.max_timeout))
+}
+
+pub(super) fn wait_if_package_stalled(package_name: &str) {
+    let Some(hook) = current_watchdog_hook(package_name) else {
+        return;
+    };
+    let rx = hook
+        .stall
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(rx) = rx {
+        hook.stalled_started.notify_one();
+        let _ = rx.recv();
+    }
+}
+
+pub(super) fn before_package_progress_step(package_name: &str) {
+    if let Some(delay) = current_watchdog_hook(package_name).and_then(|hook| hook.step_delay) {
+        std::thread::sleep(delay);
+    }
+}

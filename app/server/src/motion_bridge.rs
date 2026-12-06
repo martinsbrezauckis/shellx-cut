@@ -16,6 +16,11 @@ pub(crate) use materialization::{
 use crate::dispatch::{
     dispatch_send, no_project, spawn_plain_import_chain, verify_attested_media_source,
 };
+use crate::generate_handlers::motion_sanitize::sanitize_direct_motion_reply;
+use crate::generate_handlers::{
+    invalid_choice_error, map_motion_cut_error, parse_motion_input,
+    sanitize_delegated_generate_error,
+};
 use crate::motion_artifact::verify_motion_artifact_reference;
 use crate::motion_editable_import::{
     apply_editable_motion_import, editable_planned_steps, parse_editable_motion_import_plan,
@@ -863,32 +868,32 @@ async fn materialize_motion_script(request: &MotionScriptRequest) -> Result<Path
     if !admit_project_out_dir(&request.out_dir, &request.caller_scope, true)? {
         tokio::fs::create_dir_all(&request.out_dir)
             .await
-            .map_err(|e| {
+            .map_err(|_| {
                 CutError::new(
                     error_codes::IO,
                     "Could not create the Motion output folder",
-                    e.to_string(),
+                    "The Motion output folder could not be created.",
                 )
                 .with_suggested_action(
                     "Check disk space and write access to the output folder, then try again.",
                 )
             })?;
     }
-    let bytes = serde_json::to_vec_pretty(script).map_err(|e| {
+    let bytes = serde_json::to_vec_pretty(script).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
             "Could not prepare the Motion script",
-            e.to_string(),
+            "The Motion script could not be serialized as JSON.",
         )
-        .with_suggested_action("Report the script and the error from motion.script_to_cut.")
+        .with_suggested_action("Check the Motion script payload and try again.")
     })?;
     // Replaces the name: never writes through a link or shared file.
     cut_core::store::replace_project_file(&script_path, &[bytes, b"\n".to_vec()].concat())
-        .map_err(|e| {
+        .map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "Could not save the Motion script",
-                e.to_string(),
+                "The Motion script file could not be written.",
             )
             .with_suggested_action(
                 "Check disk space and write access to the output folder, then try again.",
@@ -933,8 +938,10 @@ pub(crate) async fn run_motion_template_connector(
     request: &MotionTemplateRequest,
 ) -> Result<Value, CutError> {
     admit_project_out_dir(&request.out_dir, &request.caller_scope, false)?;
-    let spec = build_motion_template_command(request)?;
-    run_motion_command_spec(spec, "render a Motion template for Cut").await
+    let spec = build_motion_template_command(request).map_err(map_motion_cut_error)?;
+    run_motion_command_spec(spec, "render a Motion template for Cut")
+        .await
+        .map_err(map_motion_cut_error)
 }
 
 pub(crate) async fn run_motion_script_connector(
@@ -942,8 +949,10 @@ pub(crate) async fn run_motion_script_connector(
     script_path: &Path,
 ) -> Result<Value, CutError> {
     admit_project_out_dir(&request.out_dir, &request.caller_scope, false)?;
-    let spec = build_motion_script_command(request, script_path)?;
-    run_motion_command_spec(spec, "render a Motion script for Cut").await
+    let spec = build_motion_script_command(request, script_path).map_err(map_motion_cut_error)?;
+    run_motion_command_spec(spec, "render a Motion script for Cut")
+        .await
+        .map_err(map_motion_cut_error)
 }
 
 pub(crate) fn build_motion_template_command(
@@ -1139,7 +1148,7 @@ fn motion_preview_result(request: &MotionTemplateRequest, connector: Value) -> V
         .cloned()
         .or_else(|| request.motion_job_id.clone().map(Value::String))
         .unwrap_or(Value::Null);
-    json!({
+    let mut result = json!({
         "policy": "preview",
         "template": request.template,
         "params": request.params,
@@ -1150,7 +1159,9 @@ fn motion_preview_result(request: &MotionTemplateRequest, connector: Value) -> V
         "artifacts": connector.get("artifacts").cloned().unwrap_or_else(|| json!([])),
         "receiptPath": connector.get("receiptPath").cloned().unwrap_or(Value::Null),
         "warnings": motion_warnings(&connector),
-    })
+    });
+    sanitize_direct_motion_reply(&mut result, &request.caller_scope, &request.out_dir, true);
+    result
 }
 
 fn motion_script_preview_result(
@@ -1163,7 +1174,7 @@ fn motion_script_preview_result(
         .cloned()
         .or_else(|| request.motion_job_id.clone().map(Value::String))
         .unwrap_or(Value::Null);
-    json!({
+    let mut result = json!({
         "policy": "preview",
         "script": request.script.clone().unwrap_or(Value::Null),
         "scriptPath": script_path,
@@ -1174,7 +1185,19 @@ fn motion_script_preview_result(
         "artifacts": connector.get("artifacts").cloned().unwrap_or_else(|| json!([])),
         "receiptPath": connector.get("receiptPath").cloned().unwrap_or(Value::Null),
         "warnings": motion_warnings(&connector),
-    })
+    });
+    sanitize_direct_motion_reply(&mut result, &request.caller_scope, &request.out_dir, true);
+    result
+}
+
+pub(crate) fn sanitize_motion_insert_error(error: CutError) -> CutError {
+    if matches!(
+        error.code.as_str(),
+        error_codes::CONFLICT | error_codes::NO_PROJECT
+    ) {
+        return sanitize_delegated_generate_error(error);
+    }
+    map_motion_cut_error(error)
 }
 
 fn motion_apply_import_args(path: &str, package_dir: Option<&str>) -> Value {
@@ -1211,10 +1234,11 @@ async fn apply_motion_template_insert(
     }
     let render_output = connector_contract::render_output(&connector)?;
     if !Path::new(render_output).is_file() {
+        // Cut's own sentence and next step; only the path-bearing cause is fixed text.
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "ShellX Motion rendered media was not found",
-            format!("the rendered file is missing at {render_output}"),
+            "the rendered file is missing",
         )
         .with_suggested_action("Render the Motion template again and retry the insert."));
     }
@@ -1227,7 +1251,7 @@ async fn apply_motion_template_insert(
 
     let mut op_ids: Vec<String> = Vec::new();
     let checkpoint = if request.checkpoint {
-        let cp = dispatch_send(
+        let mut cp = dispatch_send(
             state,
             "project.checkpoint",
             json!({
@@ -1238,6 +1262,7 @@ async fn apply_motion_template_insert(
         )
         .await;
         if !cp.ok {
+            cp.error = cp.error.map(sanitize_delegated_generate_error);
             return Ok(cp);
         }
         op_ids.extend(cp.op_ids.clone().unwrap_or_default());
@@ -1259,6 +1284,7 @@ async fn apply_motion_template_insert(
     if !applied.ok {
         op_ids.extend(applied.op_ids.clone().unwrap_or_default());
         applied.op_ids = (!op_ids.is_empty()).then_some(op_ids);
+        applied.error = applied.error.map(sanitize_motion_insert_error);
         return Ok(applied);
     }
     op_ids.extend(applied.op_ids.clone().unwrap_or_default());
@@ -1291,30 +1317,29 @@ async fn apply_motion_template_insert(
         .cloned()
         .or_else(|| request.motion_job_id.clone().map(Value::String))
         .unwrap_or(Value::Null);
-    Ok(VerbResult::ok_with_ops(
-        json!({
-            "policy": "insert",
-            "status": atomic.get("status").cloned().unwrap_or_else(|| json!("passed")),
-            "template": request.template,
-            "params": request.params,
-            "motion_job_id": motion_job_id,
-            "connector": connector,
-            "checkpoint": effective_checkpoint,
-            "import": atomic.get("import").cloned().unwrap_or(Value::Null),
-            "insert": atomic.get("insert").cloned().unwrap_or(Value::Null),
-            "op_ids": op_ids.clone(),
-            "clips": atomic.get("clips").cloned().unwrap_or_else(|| json!([])),
-            "assets": atomic.get("assets").cloned().unwrap_or_else(|| json!([])),
-            "idempotencyKey": atomic.get("idempotencyKey").cloned().unwrap_or(Value::Null),
-            "alreadyApplied": atomic.get("alreadyApplied").cloned().unwrap_or(json!(false)),
-            "render": render,
-            "artifacts": artifacts,
-            "receiptPath": receipt_path,
-            "warnings": warnings,
-            "restore_hint": restore_hint,
-        }),
-        op_ids,
-    ))
+    let mut result = json!({
+        "policy": "insert",
+        "status": atomic.get("status").cloned().unwrap_or_else(|| json!("passed")),
+        "template": request.template,
+        "params": request.params,
+        "motion_job_id": motion_job_id,
+        "connector": connector,
+        "checkpoint": effective_checkpoint,
+        "import": atomic.get("import").cloned().unwrap_or(Value::Null),
+        "insert": atomic.get("insert").cloned().unwrap_or(Value::Null),
+        "op_ids": op_ids.clone(),
+        "clips": atomic.get("clips").cloned().unwrap_or_else(|| json!([])),
+        "assets": atomic.get("assets").cloned().unwrap_or_else(|| json!([])),
+        "idempotencyKey": atomic.get("idempotencyKey").cloned().unwrap_or(Value::Null),
+        "alreadyApplied": atomic.get("alreadyApplied").cloned().unwrap_or(json!(false)),
+        "render": render,
+        "artifacts": artifacts,
+        "receiptPath": receipt_path,
+        "warnings": warnings,
+        "restore_hint": restore_hint,
+    });
+    sanitize_direct_motion_reply(&mut result, &request.caller_scope, &request.out_dir, false);
+    Ok(VerbResult::ok_with_ops(result, op_ids))
 }
 
 async fn apply_motion_script_insert(
@@ -1341,10 +1366,11 @@ async fn apply_motion_script_insert(
     }
     let render_output = connector_contract::render_output(&connector)?;
     if !Path::new(render_output).is_file() {
+        // Cut's own sentence and next step; only the path-bearing cause is fixed text.
         return Err(CutError::new(
             error_codes::NOT_FOUND,
             "ShellX Motion rendered media was not found",
-            format!("the rendered file is missing at {render_output}"),
+            "the rendered file is missing",
         )
         .with_suggested_action("Render the Motion script again and retry the insert."));
     }
@@ -1363,7 +1389,7 @@ async fn apply_motion_script_insert(
 
     let mut op_ids: Vec<String> = Vec::new();
     let checkpoint = if request.checkpoint {
-        let cp = dispatch_send(
+        let mut cp = dispatch_send(
             state,
             "project.checkpoint",
             json!({
@@ -1374,6 +1400,7 @@ async fn apply_motion_script_insert(
         )
         .await;
         if !cp.ok {
+            cp.error = cp.error.map(sanitize_delegated_generate_error);
             return Ok(cp);
         }
         op_ids.extend(cp.op_ids.clone().unwrap_or_default());
@@ -1395,6 +1422,7 @@ async fn apply_motion_script_insert(
     if !applied.ok {
         op_ids.extend(applied.op_ids.clone().unwrap_or_default());
         applied.op_ids = (!op_ids.is_empty()).then_some(op_ids);
+        applied.error = applied.error.map(sanitize_motion_insert_error);
         return Ok(applied);
     }
     op_ids.extend(applied.op_ids.clone().unwrap_or_default());
@@ -1429,30 +1457,29 @@ async fn apply_motion_script_insert(
         .cloned()
         .or_else(|| request.motion_job_id.clone().map(Value::String))
         .unwrap_or(Value::Null);
-    Ok(VerbResult::ok_with_ops(
-        json!({
-            "policy": "insert",
-            "status": atomic.get("status").cloned().unwrap_or_else(|| json!("passed")),
-            "script": request.script.clone().unwrap_or(Value::Null),
-            "scriptPath": script_path,
-            "motion_job_id": motion_job_id,
-            "connector": connector,
-            "checkpoint": effective_checkpoint,
-            "import": atomic.get("import").cloned().unwrap_or(Value::Null),
-            "insert": atomic.get("insert").cloned().unwrap_or(Value::Null),
-            "op_ids": op_ids.clone(),
-            "clips": atomic.get("clips").cloned().unwrap_or_else(|| json!([])),
-            "assets": atomic.get("assets").cloned().unwrap_or_else(|| json!([])),
-            "idempotencyKey": atomic.get("idempotencyKey").cloned().unwrap_or(Value::Null),
-            "alreadyApplied": atomic.get("alreadyApplied").cloned().unwrap_or(json!(false)),
-            "render": render,
-            "artifacts": artifacts,
-            "receiptPath": receipt_path,
-            "warnings": warnings,
-            "restore_hint": restore_hint,
-        }),
-        op_ids,
-    ))
+    let mut result = json!({
+        "policy": "insert",
+        "status": atomic.get("status").cloned().unwrap_or_else(|| json!("passed")),
+        "script": request.script.clone().unwrap_or(Value::Null),
+        "scriptPath": script_path,
+        "motion_job_id": motion_job_id,
+        "connector": connector,
+        "checkpoint": effective_checkpoint,
+        "import": atomic.get("import").cloned().unwrap_or(Value::Null),
+        "insert": atomic.get("insert").cloned().unwrap_or(Value::Null),
+        "op_ids": op_ids.clone(),
+        "clips": atomic.get("clips").cloned().unwrap_or_else(|| json!([])),
+        "assets": atomic.get("assets").cloned().unwrap_or_else(|| json!([])),
+        "idempotencyKey": atomic.get("idempotencyKey").cloned().unwrap_or(Value::Null),
+        "alreadyApplied": atomic.get("alreadyApplied").cloned().unwrap_or(json!(false)),
+        "render": render,
+        "artifacts": artifacts,
+        "receiptPath": receipt_path,
+        "warnings": warnings,
+        "restore_hint": restore_hint,
+    });
+    sanitize_direct_motion_reply(&mut result, &request.caller_scope, &request.out_dir, false);
+    Ok(VerbResult::ok_with_ops(result, op_ids))
 }
 
 fn motion_apply_warnings(connector: &Value, applied: &Value) -> Vec<String> {
@@ -1506,6 +1533,8 @@ async fn read_rendered_media_import_plan(
         )
         .with_suggested_action("Export the Motion package again and select its import file."));
     }
+    #[cfg(test)]
+    tests::maybe_mutate_plan_during_read(&plan_path);
     let bytes = tokio::fs::read(&plan_path).await.map_err(|e| {
         CutError::new(
             error_codes::IO,
@@ -1529,7 +1558,7 @@ async fn read_rendered_media_import_plan(
         return Err(CutError::new(
             error_codes::CONFLICT,
             "Motion import file changed while it was read",
-            format!("{} changed during the read", plan_path.display()),
+            "the Motion import file changed while it was read",
         )
         .with_suggested_action("Wait for Motion to finish saving, then import again."));
     }
@@ -2363,7 +2392,7 @@ async fn apply_motion_import_plan(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "project changed while Motion import was queued",
-                format!("the active project is now '{}'", store.dir.display()),
+                "another project became active while the Motion import was queued",
             )
             .with_suggested_action("submit the import again for the currently open project"));
         }
@@ -2572,7 +2601,7 @@ async fn apply_motion_import_plan(
             return Err(CutError::new(
                 error_codes::CONFLICT,
                 "project changed before Motion import could commit",
-                format!("the active project is now '{}'", store.dir.display()),
+                "another project became active before the Motion import could commit",
             )
             .with_suggested_action("submit the import again for the currently open project"));
         }
@@ -2698,3 +2727,5 @@ pub(crate) fn safe_fragment(value: &str) -> String {
 mod tests;
 #[cfg(all(test, unix))]
 pub(crate) use tests::MOTION_ENV_LOCK;
+#[cfg(test)]
+pub(crate) use tests::{arm_next_plan_read_mutation, read_plan_for_conflict_test};

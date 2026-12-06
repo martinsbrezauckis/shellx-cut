@@ -28,7 +28,7 @@ pub(super) fn checked_retry(
         } else {
             error_codes::OUT_OF_MEMORY
         };
-        let error = CutError::new(
+        let mut error = CutError::new(
             code,
             format!(
                 "the hardware encoder ({}) failed, and the software encoder ({}) cannot \
@@ -43,6 +43,8 @@ pub(super) fn checked_retry(
         .with_suggested_action(refusal.suggested_action.clone().unwrap_or_else(|| {
             "Free disk space or close other applications, then try the export again.".to_string()
         }));
+        // The refusal's message is copied above: its path marker travels with it.
+        error.marker = refusal.marker.clone();
         return Err(error);
     }
     let mut preset = retry.preset.clone();

@@ -238,6 +238,17 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
         ]
     );
 
+    // The one intended difference from the pinned base plan: each part names the
+    // untagged capture's matrix and converts to SDR BT.709, and says so on output.
+    // These parts are 64x36: an unnamed capture that small holds BT.601 except on macOS.
+    let unnamed = if cfg!(target_os = "macos") {
+        "bt709"
+    } else {
+        "smpte170m"
+    };
+    let to709 = format!("setparams=colorspace={unnamed}:color_primaries=bt709:color_trc=bt709:range=tv,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,");
+    let tags = "-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709";
+
     let (ffmpeg, log) = logging_ffmpeg(dir.path(), None);
     prepare_cfr_segment(&own, &segments[..1], 0, Some(16_900), &ffmpeg, "ffprobe").unwrap();
     prepare_cfr_segment(&own, &segments[..2], 1, Some(31_759), &ffmpeg, "ffprobe").unwrap();
@@ -254,8 +265,8 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
     assert_eq!(
         prep_lines,
         vec![
-            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000000.mp4 -filter_complex [0:v]fps=30/1:eof_action=pass,tpad=start=4:start_mode=clone:stop=507:stop_mode=clone,split=2[a][b];[a]trim=end_frame=447,setpts=N/(30/1)/TB[pa];[b]trim=start_frame=447:end_frame=477,setpts=N/(30/1)/TB[pu] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p <OWN>/stitch-cache/.segment-000000.<PID>.main.part.mp4 -map [pu] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p <OWN>/stitch-cache/.segment-000000.<PID>.unit.part.mp4"),
-            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000001.mp4 -filter_complex [0:v]fps=30/1:eof_action=pass,tpad=start=0:start_mode=clone:stop=476:stop_mode=clone,trim=end_frame=446,setpts=N/(30/1)/TB[pa] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p <OWN>/stitch-cache/.segment-000001.<PID>.main.part.mp4"),
+            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000000.mp4 -filter_complex [0:v]{to709}fps=30/1:eof_action=pass,tpad=start=4:start_mode=clone:stop=507:stop_mode=clone,split=2[a][b];[a]trim=end_frame=447,setpts=N/(30/1)/TB[pa];[b]trim=start_frame=447:end_frame=477,setpts=N/(30/1)/TB[pu] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p {tags} <OWN>/stitch-cache/.segment-000000.<PID>.main.part.mp4 -map [pu] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p {tags} <OWN>/stitch-cache/.segment-000000.<PID>.unit.part.mp4"),
+            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000001.mp4 -filter_complex [0:v]{to709}fps=30/1:eof_action=pass,tpad=start=0:start_mode=clone:stop=476:stop_mode=clone,trim=end_frame=446,setpts=N/(30/1)/TB[pa] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p {tags} <OWN>/stitch-cache/.segment-000001.<PID>.main.part.mp4"),
         ]
     );
     std::fs::write(&log, "").unwrap();
@@ -270,7 +281,7 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
     assert_eq!(
         stop_lines,
         vec![
-            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000002.mp4 -filter_complex [0:v]fps=30/1:eof_action=pass,tpad=start=0:start_mode=clone:stop=40:stop_mode=clone,trim=end_frame=10,setpts=N/(30/1)/TB[pa] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p <OWN>/<WORK>/segment-000002-341.mp4"),
+            format!("ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist mov -f mov -i <OWN>/checkpoints/segment-000002.mp4 -filter_complex [0:v]{to709}fps=30/1:eof_action=pass,tpad=start=0:start_mode=clone:stop=40:stop_mode=clone,trim=end_frame=10,setpts=N/(30/1)/TB[pa] -map [pa] -an -c:v libx264 -bf 0{preset} -pix_fmt yuv420p {tags} <OWN>/<WORK>/segment-000002-341.mp4"),
             "ARGV:-v error -y -protocol_whitelist file,pipe,crypto,data -format_whitelist concat,mov -f concat -safe 0 -i <OWN>/<WORK>/concat.txt -c copy <OWN>/<WORK>/output.part.mp4".to_string(),
         ]
     );
@@ -308,6 +319,7 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();
@@ -419,6 +431,7 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap_err()
@@ -444,6 +457,7 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap_err()
@@ -468,6 +482,7 @@ fn guard_take_without_pause_matches_base_plan_args_manifest_and_media_exactly() 
             codec_name: None,
             avg_frame_rate: None,
             r_frame_rate: None,
+            color: None,
         },
     )
     .unwrap();

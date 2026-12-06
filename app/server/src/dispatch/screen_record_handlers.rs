@@ -146,41 +146,12 @@ async fn screen_record_stop_complete(
                 log_tail,
             ));
         }
-        return Err(CutError::new(
-            error_codes::SIDECAR,
-            "The recording did not finish saving in time.",
-            "The recording did not finish saving in time.",
-        )
-        .with_suggested_action(
-            "verify the capture actually started (screen_record.doctor) and the desktop granted ScreenCast consent — for unattended capture the recorder must persist a ScreenCast restore token (PersistMode::ExplicitlyRevoked)",
-        ));
+        return Err(stop_timeout_error());
     }
     paused_take_guard::check_stop_completion(&out_dir)?;
     // 4. Parse the RecordingProject; pull source_video, audio, and the events track.
-    let project_file = std::fs::File::open(&project_path).map_err(|_| {
-        CutError::new(
-            error_codes::IO,
-            "The recording information could not be read.",
-            "The recording information could not be read.",
-        )
-        .with_suggested_action(
-            "Check access to the named file, then call screen_record.stop again.",
-        )
-    })?;
-    let mut proj_bytes = Vec::new();
-    project_file
-        .take(MAX_RECORDING_PROJECT_JSON_BYTES + 1)
-        .read_to_end(&mut proj_bytes)
-        .map_err(|_| {
-            CutError::new(
-                error_codes::IO,
-                "The recording information could not be read.",
-                "The recording information could not be read.",
-            )
-            .with_suggested_action(
-                "Check access to the named file, then call screen_record.stop again.",
-            )
-        })?;
+    let project_file = open_recording_project(&project_path)?;
+    let proj_bytes = read_recording_project(project_file, MAX_RECORDING_PROJECT_JSON_BYTES)?;
     if proj_bytes.len() as u64 > MAX_RECORDING_PROJECT_JSON_BYTES {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
@@ -198,10 +169,12 @@ async fn screen_record_stop_complete(
     let proj: Value = serde_json::from_slice(&proj_bytes).map_err(|_| {
         CutError::new(
             error_codes::INVALID_ARGS,
-            "The recording information is damaged.",
-            "The recording information is damaged.",
+            "The saved recording information is damaged.",
+            "Cut could not read its format.",
         )
-        .with_suggested_action("Keep the recording folder and restore its information file from a matching backup, or make a new recording.")
+        .with_suggested_action(
+            "Keep the recording folder and restore the matching information from backup, or make a new recording.",
+        )
     })?;
     if !proj.is_object() {
         return Err(CutError::new(
@@ -321,18 +294,10 @@ async fn screen_record_stop_complete(
 
     // Write the events object to its own file so it feeds screen_record.autoedit.
     let events_path = crate::screen_record::capture_file(&dir, &a.capture_id, "events.json")?;
-    record_recovery::replace_synced(
+    write_events_file(
         &events_path,
         &serde_json::to_vec_pretty(&events).unwrap_or_default(),
-    )
-    .map_err(|_| {
-        CutError::new(
-            error_codes::IO,
-            "The recording events could not be saved.",
-            "The recording events could not be saved.",
-        )
-        .with_suggested_action("Check access and free space in the recording folder, then call screen_record.stop again.")
-    })?;
+    )?;
     let events_path_s = events_path.display().to_string();
 
     let mic_stream = artifacts
@@ -452,6 +417,84 @@ async fn screen_record_stop_complete(
     .with_warnings(stop_files::notes_as_warnings(&notes)))
 }
 
+pub(super) fn stop_timeout_error() -> CutError {
+    CutError::new(
+        error_codes::SIDECAR,
+        "The recording did not finish saving in time.",
+        "Cut stopped waiting before the recording information was ready.",
+    )
+    .with_suggested_action(
+        "Check Health & Recovery or call screen_record.pending for the unfinished take.",
+    )
+}
+
+pub(super) fn open_recording_project(
+    project_path: &std::path::Path,
+) -> Result<std::fs::File, CutError> {
+    std::fs::File::open(project_path).map_err(|error| {
+        CutError::new(
+            error_codes::IO,
+            "Cut could not open the saved recording information.",
+            stop_files::io_cause(
+                "saved recording information",
+                error.kind(),
+                error.raw_os_error(),
+                "opening",
+            ),
+        )
+        .with_suggested_action(
+            "Check access to the recording folder, then call screen_record.stop again.",
+        )
+    })
+}
+
+pub(super) fn read_recording_project(
+    project_file: std::fs::File,
+    max_bytes: u64,
+) -> Result<Vec<u8>, CutError> {
+    let mut proj_bytes = Vec::new();
+    project_file
+        .take(max_bytes + 1)
+        .read_to_end(&mut proj_bytes)
+        .map_err(|error| {
+            CutError::new(
+                error_codes::IO,
+                "Cut opened the recording information but could not read it completely.",
+                stop_files::io_cause(
+                    "saved recording information",
+                    error.kind(),
+                    error.raw_os_error(),
+                    "reading",
+                ),
+            )
+            .with_suggested_action(
+                "Check access to the recording folder, then call screen_record.stop again.",
+            )
+        })?;
+    Ok(proj_bytes)
+}
+
+pub(super) fn write_events_file(
+    events_path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), CutError> {
+    record_recovery::replace_synced(events_path, bytes).map_err(|error| {
+        CutError::new(
+            error_codes::IO,
+            "The recording events could not be saved.",
+            stop_files::io_cause(
+                "recording events",
+                error.kind(),
+                error.raw_os_error(),
+                "writing",
+            ),
+        )
+        .with_suggested_action(
+            "Check access and available space, then try screen_record.stop again.",
+        )
+    })
+}
+
 pub(super) fn screen_record_polish_subverb_error(step: &str, res: &VerbResult) -> Option<CutError> {
     if res.ok {
         return None;
@@ -459,22 +502,49 @@ pub(super) fn screen_record_polish_subverb_error(step: &str, res: &VerbResult) -
     let sentence = match step {
         "system audio track creation" => "system audio track creation failed",
         "system audio insert" => "system audio insert failed",
-        _ => "The recording edit could not be completed.",
+        _ => "Cut could not add this recording to the timeline.",
     };
-    let mut error = res
-        .error
-        .clone()
-        .unwrap_or_else(|| CutError::new(error_codes::JOB_FAILED, sentence, sentence));
-    let cause = match (error.message.as_str(), error.cause.as_str()) {
-        ("track kind mismatch", "audio cannot be inserted on a video track") => {
-            "track kind mismatch; audio cannot be inserted on a video track"
-        }
-        _ => sentence,
+    let mut error = res.error.clone().unwrap_or_else(|| {
+        CutError::new(
+            error_codes::JOB_FAILED,
+            sentence,
+            "Cut received no error details while adding the recording.",
+        )
+        .with_suggested_action(
+            "Retry the recording edit after checking the project and recording files.",
+        )
+    });
+    let (cause, action) = match (error.message.as_str(), error.cause.as_str()) {
+        ("track kind mismatch", "audio cannot be inserted on a video track") => (
+            "track kind mismatch; audio cannot be inserted on a video track. The destination track accepts video.",
+            "Choose an audio track and try again.",
+        ),
+        _ if res.error.is_none() => (
+            "Cut received no error details while adding the recording.",
+            "Retry the recording edit after checking the project and recording files.",
+        ),
+        _ => match error.code.as_str() {
+            error_codes::GUARDRAIL => (
+                "A timeline guardrail prevented adding the recording.",
+                "Unlock the destination track or check timeline limits, then retry the recording edit.",
+            ),
+            error_codes::NOT_FOUND => (
+                "A required project track or imported recording asset was not found.",
+                "Check the project tracks and recording files, then retry the recording edit.",
+            ),
+            error_codes::CONFLICT => (
+                "The current timeline state conflicted with adding this recording.",
+                "Check the project timeline and retry the recording edit.",
+            ),
+            _ => (
+                "The timeline step could not finish adding this recording.",
+                "Retry the recording edit after checking the project and recording files.",
+            ),
+        },
     };
     error.cause = cause.into();
     error.message = sentence.into();
-    error.suggested_action =
-        Some("Retry the recording edit after checking the project and recording files.".into());
+    error.suggested_action = Some(action.into());
     Some(error)
 }
 

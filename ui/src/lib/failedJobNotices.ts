@@ -81,7 +81,7 @@ export function problemsText(job: JobRecord): string {
   const action = typeof result.checks?.action === 'string' ? result.checks.action.trim() : ''
   const verdict = [summary, action].filter(Boolean).join(' ')
   if (verdict) return verdict
-  return PROBLEM_WORDS[job.kind]?.(job) ?? OTHER_PROBLEMS
+  return PROBLEM_WORDS.get(job.kind)?.(job) ?? OTHER_PROBLEMS
 }
 
 /** The job kinds that can end "done, but not as asked" (`checks_failed`), read from the engine: the render job (a file written whose receipt checks
@@ -96,10 +96,10 @@ function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
 }
 
-const PROBLEM_WORDS: Record<string, (job: JobRecord) => string> = {
+const PROBLEM_WORDS = new Map<string, (job: JobRecord) => string>([
   // A render whose receipt has no verdict: the file was written, its receipt holds the checks.
-  render: () => 'The file was written but did not pass its checks. Open the receipt for details.',
-  render_queue: (job) => {
+  ['render', () => 'The file was written but did not pass its checks. Open the receipt for details.'],
+  ['render_queue', (job) => {
     const result = (job.result ?? {}) as { count?: unknown; with_problems?: unknown }
     const problems = count(result.with_problems)
     const total = count(result.count)
@@ -107,9 +107,9 @@ const PROBLEM_WORDS: Record<string, (job: JobRecord) => string> = {
       ? `${problems} of ${total} deliveries ${problems === 1 ? 'was' : 'were'} written but did not pass their checks.`
       : 'Some deliveries were written but did not pass their checks.'
     return `${lead} Open each delivery's receipt to see which checks.`
-  },
-  autopilot: () => 'Some checks still do not pass after the automatic fixes. Open Inspect to see which.',
-  recording_recovery: (job) => {
+  }],
+  ['autopilot', () => 'Some checks still do not pass after the automatic fixes. Open Inspect to see which.'],
+  ['recording_recovery', (job) => {
     // `failed_closed`: one "<recording>: <reason>" entry per saved recording the scan could not finish safely; entries named capture-... are
     // problems of the scan itself (too many saved recordings, an unreadable entry), not of one recording.
     const closed = ((job.result ?? {}) as { failed_closed?: unknown }).failed_closed
@@ -123,8 +123,8 @@ const PROBLEM_WORDS: Record<string, (job: JobRecord) => string> = {
     if (scan > 0) parts.push('There are too many saved recordings to check them all, or one could not be read.')
     if (parts.length === 0) parts.push('Some earlier recordings could not be checked.')
     return `${parts.join(' ')} Open Details to see what can still be recovered.`
-  },
-}
+  }],
+])
 
 export function allFailedJobNotices(
   records: readonly JobRecord[],

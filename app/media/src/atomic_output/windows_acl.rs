@@ -6,6 +6,8 @@
 //! user SID, eliminating parent inheritance and avoiding path-based ACL races.
 
 use cut_core::{error_codes, CutError};
+use std::ffi::c_void;
+use std::mem::offset_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -14,14 +16,14 @@ use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
-    AclSizeInformation, AddAccessAllowedAceEx, EqualSid, GetAce, GetAclInformation,
-    GetKernelObjectSecurity, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    AddAccessAllowedAceEx, EqualSid, GetKernelObjectSecurity, GetLengthSid,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetSidLengthRequired, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
     IsValidSid, SetKernelObjectSecurity, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    SetSecurityDescriptorOwner, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION,
-    ACL_SIZE_INFORMATION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
+    SetSecurityDescriptorOwner, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_REVISION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_DESCRIPTOR,
-    SE_DACL_PROTECTED, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+    SE_DACL_PROTECTED, SID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -33,6 +35,78 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 // [MS-DTYP] constants not re-exported without Win32_System_SystemServices.
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+/// Every entry of a DACL, or `None` unless the ACL fits in the `room` bytes
+/// its holder has and each of its `AceCount` entries has a whole header and a
+/// declared size that stays inside the ACL.
+///
+/// Entries are found from the sizes checked here (not with `GetAce`, which
+/// follows them unchecked). Each returned pointer is DWORD-aligned: the ACL
+/// start is checked, the first entry follows the 8-byte ACL header, and every
+/// accepted size is a multiple of 4.
+///
+/// # Safety
+/// `acl` must be null or point to `room` readable bytes that stay live while
+/// the returned pointers are used.
+unsafe fn bounded_aces(acl: *const ACL, room: usize) -> Option<Vec<*mut c_void>> {
+    let align = size_of::<u32>();
+    if acl.is_null() || !(acl as usize).is_multiple_of(align) || room < size_of::<ACL>() {
+        return None;
+    }
+    let header = unsafe { acl.read() };
+    let acl_size = usize::from(header.AclSize);
+    // 2..=4 are the ACL revisions Windows defines.
+    if !(2..=4).contains(&header.AclRevision) || acl_size < size_of::<ACL>() || acl_size > room {
+        return None;
+    }
+    let mut aces = Vec::new();
+    let mut offset = size_of::<ACL>();
+    for _ in 0..header.AceCount {
+        let left = acl_size - offset;
+        if left < size_of::<ACE_HEADER>() {
+            return None;
+        }
+        let ace = unsafe { acl.cast::<u8>().add(offset) };
+        let size = usize::from(unsafe { ace.cast::<ACE_HEADER>().read() }.AceSize);
+        if size < size_of::<ACE_HEADER>() || !size.is_multiple_of(align) || size > left {
+            return None;
+        }
+        aces.push(ace.cast_mut().cast::<c_void>());
+        offset += size;
+    }
+    Some(aces)
+}
+
+/// # Safety
+/// `ace` must be an entry returned by `bounded_aces` (or point to a live,
+/// DWORD-aligned buffer holding at least a header and its declared size). The
+/// caller must keep it live while using the returned SID.
+unsafe fn read_allow_ace(ace: *mut c_void) -> Option<(ACCESS_ALLOWED_ACE, PSID)> {
+    let header = unsafe { ace.cast::<ACE_HEADER>().read() };
+    let ace_size = usize::from(header.AceSize);
+    if header.AceType != ACCESS_ALLOWED_ACE_TYPE || ace_size < size_of::<ACCESS_ALLOWED_ACE>() {
+        return None;
+    }
+
+    let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+    let sid_space = ace_size - sid_offset;
+    if sid_space < offset_of!(SID, SubAuthority) {
+        return None;
+    }
+    let sid = unsafe { ace.cast::<u8>().add(sid_offset) };
+    let count = unsafe { sid.add(offset_of!(SID, SubAuthorityCount)).read() };
+    // Bound the SID before passing its pointer to any Windows SID reader.
+    if unsafe { GetSidLengthRequired(count) } as usize > sid_space
+        || unsafe { IsValidSid(sid.cast()) } == 0
+        || unsafe { GetLengthSid(sid.cast()) } as usize > sid_space
+    {
+        return None;
+    }
+    Some((
+        unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().read() },
+        sid.cast(),
+    ))
+}
 
 struct TokenSid {
     buf: Vec<u64>,
@@ -384,6 +458,7 @@ fn verify_private_user_acl(
     descriptor: &mut [u64],
     user_sid: PSID,
 ) -> Result<(), CutError> {
+    let held = std::mem::size_of_val(descriptor);
     let sd_ptr = descriptor.as_mut_ptr().cast();
     let mut control = 0u16;
     let mut rev = 0u32;
@@ -417,39 +492,33 @@ fn verify_private_user_acl(
         return Err(acl_error(path, "private staging directory lacks a DACL"));
     }
 
-    let mut size_info = ACL_SIZE_INFORMATION::default();
-    if unsafe {
-        GetAclInformation(
-            dacl,
-            (&mut size_info as *mut ACL_SIZE_INFORMATION).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    if size_info.AceCount != 1 {
+    // The DACL pointer lies in `descriptor`; what is left of that buffer from
+    // there on bounds the ACL and every entry in it.
+    let room = (dacl as usize)
+        .checked_sub(sd_ptr as usize)
+        .and_then(|offset| held.checked_sub(offset))
+        .unwrap_or(0);
+    let Some(aces) = (unsafe { bounded_aces(dacl, room) }) else {
+        return Err(acl_error(
+            path,
+            "private staging ACL has a malformed list or entry",
+        ));
+    };
+    let &[ace_raw] = aces.as_slice() else {
         return Err(acl_error(
             path,
             &format!(
                 "expected exactly 1 current-user ACE in staging ACL, found {}",
-                size_info.AceCount
+                aces.len()
             ),
         ));
-    }
-
-    let mut ace_raw: *mut core::ffi::c_void = null_mut();
-    if unsafe { GetAce(dacl, 0, &mut ace_raw) } == 0 || ace_raw.is_null() {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let ace = unsafe { &*(ace_raw.cast::<ACCESS_ALLOWED_ACE>()) };
-    if ace.Header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+    };
+    let Some((ace, ace_sid)) = (unsafe { read_allow_ace(ace_raw) }) else {
         return Err(acl_error(
             path,
             "private staging ACL sole ACE is not an allow entry",
         ));
-    }
+    };
     if ace.Mask != FILE_ALL_ACCESS
         || u32::from(ace.Header.AceFlags) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
     {
@@ -458,7 +527,6 @@ fn verify_private_user_acl(
             "private staging ACL must grant the owner full access inherited by files and folders",
         ));
     }
-    let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
     if unsafe { EqualSid(ace_sid, user_sid) } == 0 {
         return Err(acl_error(
             path,
@@ -485,6 +553,174 @@ fn acl_error(path: &Path, cause: &str) -> CutError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Security::CopySid;
+
+    #[test]
+    fn allow_ace_requires_a_complete_allow_entry_and_sid() {
+        let user = TokenSid::user().unwrap();
+        let sid_size = unsafe { GetLengthSid(user.as_psid()) };
+        let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+        let ace_size = sid_offset + sid_size as usize;
+        assert!(ace_size > sid_offset + offset_of!(SID, SubAuthority));
+        let mut storage = vec![0u32; ace_size.div_ceil(size_of::<u32>())];
+        let ace = storage.as_mut_ptr().cast::<ACCESS_ALLOWED_ACE>();
+        let sid = unsafe { ace.cast::<u8>().add(sid_offset) };
+        unsafe {
+            (*ace).Header = ACE_HEADER {
+                AceType: ACCESS_ALLOWED_ACE_TYPE,
+                AceFlags: (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) as u8,
+                AceSize: ace_size.try_into().unwrap(),
+            };
+            (*ace).Mask = FILE_ALL_ACCESS;
+            assert_ne!(CopySid(sid_size, sid.cast(), user.as_psid()), 0);
+            let (allowed, parsed_sid) = read_allow_ace(ace.cast()).unwrap();
+            assert_eq!(allowed.Mask, FILE_ALL_ACCESS);
+            assert_ne!(EqualSid(parsed_sid, user.as_psid()), 0);
+
+            (*ace).Header.AceType = 1; // ACCESS_DENIED_ACE_TYPE
+            assert!(read_allow_ace(ace.cast()).is_none());
+            (*ace).Header.AceType = ACCESS_ALLOWED_ACE_TYPE;
+
+            (*ace).Header.AceSize = (size_of::<ACCESS_ALLOWED_ACE>() - 1) as u16;
+            assert!(read_allow_ace(ace.cast()).is_none());
+            (*ace).Header.AceSize = size_of::<ACCESS_ALLOWED_ACE>() as u16;
+            assert!(read_allow_ace(ace.cast()).is_none());
+            (*ace).Header.AceSize = (sid_offset + offset_of!(SID, SubAuthority)) as u16;
+            assert!(read_allow_ace(ace.cast()).is_none());
+            (*ace).Header.AceSize = (ace_size - 1) as u16;
+            assert!(read_allow_ace(ace.cast()).is_none());
+
+            (*ace).Header.AceSize = ace_size.try_into().unwrap();
+            sid.write(0); // Invalid SID revision
+            assert!(read_allow_ace(ace.cast()).is_none());
+        }
+    }
+
+    #[test]
+    fn allow_ace_refuses_a_header_without_reading_a_body() {
+        let mut storage = [0u32; 1];
+        let header = storage.as_mut_ptr().cast::<ACE_HEADER>();
+        unsafe {
+            header.write(ACE_HEADER {
+                AceType: ACCESS_ALLOWED_ACE_TYPE,
+                AceFlags: 0,
+                AceSize: size_of::<ACE_HEADER>() as u16,
+            });
+            assert!(read_allow_ace(header.cast()).is_none());
+        }
+    }
+
+    const INHERITED: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+
+    /// One access entry: header, mask and SID, with a truthful declared size.
+    fn ace(kind: u8, flags: u32, mask: u32, sid: &[u8]) -> Vec<u8> {
+        let mut entry = vec![kind, flags as u8];
+        entry.extend((8 + sid.len() as u16).to_le_bytes());
+        entry.extend(mask.to_le_bytes());
+        entry.extend(sid);
+        entry
+    }
+
+    fn declaring(mut entry: Vec<u8>, size: usize) -> Vec<u8> {
+        entry[2..4].copy_from_slice(&(size as u16).to_le_bytes());
+        entry
+    }
+
+    fn dacl(entries: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = entries.concat();
+        let mut bytes = vec![2, 0];
+        bytes.extend((8 + body.len() as u16).to_le_bytes());
+        bytes.extend((entries.len() as u16).to_le_bytes());
+        bytes.extend([0, 0]);
+        bytes.extend(body);
+        bytes
+    }
+
+    fn with_u16(mut acl: Vec<u8>, at: usize, value: usize) -> Vec<u8> {
+        acl[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        acl
+    }
+
+    /// A self-relative descriptor with a protected DACL, `user` as owner and
+    /// the DACL last, so that the buffer ends where the given ACL bytes end
+    /// (rounded up to the buffer's 8-byte words).
+    fn descriptor(user: &[u8], acl: &[u8]) -> Vec<u64> {
+        // SE_SELF_RELATIVE | SE_DACL_PROTECTED | SE_DACL_PRESENT
+        let mut bytes = vec![1, 0, 0x04, 0x90];
+        let owner_at = 20u32;
+        let acl_at = owner_at + user.len() as u32;
+        for offset in [owner_at, 0, 0, acl_at] {
+            bytes.extend(offset.to_le_bytes());
+        }
+        bytes.extend(user);
+        bytes.extend(acl);
+        bytes
+            .chunks(8)
+            .map(|chunk| {
+                let mut word = [0u8; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u64::from_le_bytes(word)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn staging_validator_accepts_only_this_users_whole_sole_entry() {
+        let token = TokenSid::user().unwrap();
+        let length = unsafe { GetLengthSid(token.as_psid()) } as usize;
+        let me = unsafe { std::slice::from_raw_parts(token.as_psid().cast::<u8>(), length) };
+        let mine = ace(0, INHERITED, FILE_ALL_ACCESS, me);
+        let size = mine.len();
+        let one = |entry: Vec<u8>| dacl(&[entry]);
+        let cases: Vec<(&str, bool, Vec<u8>)> = vec![
+            ("own full access", true, one(mine.clone())),
+            (
+                "another account",
+                false,
+                one(ace(0, INHERITED, FILE_ALL_ACCESS, &EVERYONE)),
+            ),
+            ("deny", false, one(ace(1, INHERITED, FILE_ALL_ACCESS, me))),
+            (
+                "unknown type",
+                false,
+                one(ace(0x42, INHERITED, FILE_ALL_ACCESS, me)),
+            ),
+            ("two entries", false, dacl(&[mine.clone(), mine.clone()])),
+            ("empty", false, dacl(&[])),
+            (
+                "entry past ACL end",
+                false,
+                one(declaring(mine.clone(), size + 4)),
+            ),
+            ("entry has no header", false, with_u16(dacl(&[]), 4, 1)),
+            // The declared ACL size runs 64 bytes past the buffer that holds it.
+            (
+                "ACL larger than its buffer",
+                false,
+                with_u16(one(mine.clone()), 2, 8 + size + 64),
+            ),
+            (
+                "ACL size below its header",
+                false,
+                with_u16(one(mine), 2, 4),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, accept, acl) in cases {
+            let mut buffer = descriptor(me, &acl);
+            // Slack past the descriptor keeps a reader without bounds inside
+            // this allocation.
+            let held = buffer.len();
+            buffer.resize(held + 32, 0);
+            let result =
+                verify_private_user_acl(Path::new("staging"), &mut buffer[..held], token.as_psid());
+            if result.is_ok() != accept {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "wrong decisions: {wrong:?}");
+    }
 
     #[test]
     fn private_staging_dir_receives_user_only_protected_dacl() {

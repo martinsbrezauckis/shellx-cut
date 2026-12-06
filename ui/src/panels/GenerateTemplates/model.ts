@@ -5,6 +5,8 @@ import type {
   GenerateTemplateManifest,
   GenerateTemplateSummary,
 } from '../../lib/client'
+import { firstPathStart } from '../../lib/safeSystemText'
+import { humanFailureMessage, humanFailureReason } from '../../lib/userActionFeedback'
 
 export type KindFilter = GenerateKind | 'all'
 export type ParamValues = Record<string, unknown>
@@ -186,15 +188,38 @@ export function formatDuration(ms: number | undefined) {
   return `${((ms ?? 0) / 1000).toFixed(1)}s`
 }
 
-/** What a person reads when a request fails: the message only. The engine's code stays
- *  available to the agent and the tests (`data-cut-error-code` on the notice). */
+/** What a person reads when a request fails: heading plus optional cause and next step.
+ *  The engine's code stays available (`data-cut-error-code` on the notice). */
 export interface Failure {
   message: string
   code?: string
+  detail?: string
 }
 
-export function failure(message: string, code?: string | null): Failure {
-  return code ? { message, code } : { message }
+export function failure(message: string, code?: string | null, detail?: string | null): Failure {
+  const trimmedDetail = detail?.trim()
+  return {
+    message,
+    ...(code ? { code } : {}),
+    ...(trimmedDetail ? { detail: trimmedDetail } : {}),
+  }
+}
+
+export function failureFromError(
+  error: {
+    code?: string | null
+    message?: string | null
+    cause?: string | null
+    suggested_action?: string | null
+    requirement?: { id?: string } | null
+  } | null | undefined,
+  fallback: string,
+): Failure {
+  const full = humanFailureMessage(error, fallback)
+  const heading = humanFailureReason(error?.message, fallback)
+  const headingSentence = /[.!?]$/.test(heading) ? heading : `${heading}.`
+  const detail = full.startsWith(headingSentence) ? full.slice(headingSentence.length).trim() : ''
+  return failure(detail ? headingSentence : full, error?.code, detail || undefined)
 }
 
 /** The status words of a Generate result, in plain language. */
@@ -207,6 +232,24 @@ export function statusLabel(status: string | undefined): string {
     case 'error': return 'Failed'
     default: return status.charAt(0).toUpperCase() + status.slice(1).replaceAll('_', ' ')
   }
+}
+
+const STORYBOARD_RAW_DETAIL = /^(?:generate storyboard adapter (?:io error|exit|emitted non-JSON)|(?:claude|codex|grok) (?:exited|spawn failed|timed out)|no CLI agent completed planning:)|\(os error \d+\)|[<>]|[\u0000-\u001f\u007f-\u009f\u2028\u2029]/i
+const STORYBOARD_LOCAL_TIMEOUT_OR_CANCEL = /^generate storyboard adapter (?:exceeded \d+ms timeout|canceled \((?:none|cancelled_by_user|project_switch|restart|superseded)\))$/
+
+/** Clamp any externally sourced or raw adapter diagnostic reason to fixed Cut status text. */
+export function safeStoryboardReason(status: string | undefined, reason: string | null | undefined): string {
+  const trimmed = reason?.trim() ?? ''
+  if (status === 'not_run') return 'No storyboard assistant is available.'
+  if (!trimmed) return statusLabel(status)
+  if (
+    firstPathStart(trimmed) >= 0 ||
+    STORYBOARD_RAW_DETAIL.test(trimmed) ||
+    (/^generate storyboard adapter (?:exceeded|canceled)/i.test(trimmed) && !STORYBOARD_LOCAL_TIMEOUT_OR_CANCEL.test(trimmed))
+  ) {
+    return 'The storyboard assistant could not finish.'
+  }
+  return trimmed
 }
 
 /** The words of an assistant choice: the automatic choice and the three tools' names. */

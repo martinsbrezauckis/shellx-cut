@@ -15,7 +15,7 @@ use windows_capture::{
     graphics_capture_api::InternalCaptureControl,
 };
 
-use crate::windows_writer_rotation::frame_clock::GateFrameClock;
+use crate::windows_writer_rotation::frame_clock::{admit_then, GateFrameClock};
 use crate::{
     region_geometry::NativePixelCrop, windows::cap_err, windows_wgc_run::WgcNativeControl,
     windows_wgc_timing::WgcTimingRecorder, CaptureReadiness, CaptureSourceLifecycle,
@@ -208,23 +208,19 @@ impl GraphicsCaptureApiHandler for Handler {
         if self.picture_suspended.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Let the first real screen frame establish the shared capture origin.
-        // Every later frame is admitted before copying pixels, including late
-        // callbacks stamped inside a pause but delivered after Resume.
-        if self.first_frame.is_none() {
-            if let Some(gate) = &self.pause_gate {
-                let accepted = self.gate_frame_clock.as_ref().is_some_and(|clock| {
-                    frame
-                        .timestamp()
-                        .ok()
-                        .is_some_and(|timestamp| clock.accepts(gate, timestamp.Duration))
-                });
-                if !accepted {
-                    return Ok(());
-                }
-            }
+        // Terminal Stop closes every picture path before anything is copied
+        // or offered; the check after the offer only guards the preview.
+        if self
+            .pause_gate
+            .as_ref()
+            .is_some_and(crate::PauseGate::is_terminal)
+        {
+            return Ok(());
         }
         if let Some(encoder) = self.encoder.as_mut() {
+            // FX-01: until the owner admits this Resume, the first picture is
+            // held in memory and the encoder receives nothing.
+            encoder.set_holding(self.resume_activation_pending.load(Ordering::Acquire));
             let sample = if self.timing.is_some() || self.first_frame.is_some() {
                 Some(
                     frame
@@ -239,16 +235,25 @@ impl GraphicsCaptureApiHandler for Handler {
                 .as_ref()
                 .and_then(|clicks| clicks.geometry());
             let mut window_fit = None;
-            let accepted = if self.window_capture || self.fit_to_recording {
-                if let Some(fit) = encoder.send_fitted_frame(frame, self.crop)? {
-                    window_fit = Some(fit);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                encoder.send_frame(frame, self.crop)?
-            };
+            // Gate and native frame time are checked before any pixel copy or
+            // queueing, also for a late callback stamped inside a pause but
+            // delivered after Resume. Reading the timestamp copies no pixels.
+            let native = frame.timestamp().ok().map(|timestamp| timestamp.Duration);
+            let sent = admit_then(
+                self.gate_frame_clock.as_ref(),
+                self.pause_gate.as_ref(),
+                self.first_frame.is_some(),
+                native,
+                || -> std::result::Result<bool, Self::Error> {
+                    if self.window_capture || self.fit_to_recording {
+                        window_fit = encoder.send_fitted_frame(frame, self.crop)?;
+                        Ok(window_fit.is_some())
+                    } else {
+                        encoder.send_frame(frame, self.crop)
+                    }
+                },
+            );
+            let accepted = sent.transpose()?.unwrap_or(false);
             if !accepted {
                 return Ok(());
             }

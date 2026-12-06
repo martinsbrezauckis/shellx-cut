@@ -391,7 +391,7 @@ fn ffmpeg_missing_hint() -> String {
     if cfg!(target_os = "macos") {
         "ffmpeg is not installed. Core editing + render needs it.\n\
          Settings > Video processing shows the ways:\n\
-         - Apple silicon: choose Download (FFmpeg 9.0.2 from its publisher,\n\
+         - Apple silicon: choose Download (FFmpeg 9.1 from its publisher,\n\
          \x20  GPL; cannot stabilize video)\n\
          - Install Homebrew (https://brew.sh; needs your Mac password), then\n\
          \x20  run in Terminal:  brew install ffmpeg-full\n\
@@ -405,7 +405,7 @@ fn ffmpeg_missing_hint() -> String {
             .to_string()
     } else if cfg!(windows) {
         "ffmpeg is not installed. Core editing + render needs it.\n\
-         Settings > Video processing: choose Download (FFmpeg 9.0.2 from its\n\
+         Settings > Video processing: choose Download (FFmpeg 9.1 from its\n\
          publisher FFmpeg-Builds, GPL; no admin; 64-bit x86 Windows). Or by hand:\n\
          1. Download a win64-gpl zip (winarm64-gpl on ARM) from\n\
          \x20  https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases\n\
@@ -418,7 +418,7 @@ fn ffmpeg_missing_hint() -> String {
             .to_string()
     } else {
         "ffmpeg is not installed. Core editing + render needs it.\n\
-         On x86_64: Settings > Video processing: choose Download (FFmpeg 9.0.2\n\
+         On x86_64: Settings > Video processing: choose Download (FFmpeg 9.1\n\
          from its publisher FFmpeg-Builds, GPL). Or install your distribution's\n\
          package so ffmpeg + ffprobe are on PATH (Debian/Ubuntu: `sudo apt install\n\
          ffmpeg`; Fedora: `sudo dnf install ffmpeg-free`), or put them in:\n\

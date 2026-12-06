@@ -9,7 +9,9 @@
 // detail lives in Settings > About. Never a modal: clicking asks the SHELL to
 // run its install flow (native confirm → signature-verified install →
 // restart); a decline resets quietly, a failure shows the shell's honest
-// error as the button title + About status.
+// error as the button title + About status. A Linux deb/rpm install
+// (`mode: 'link_only'`) shows "vX is available" and its click opens the
+// official release page through the shell; it never asks for an install.
 //
 // State arrives over the narrow bridge (lib/tauri.ts): an initial
 // get_update_state read plus the `cut:update-state` event stream. The DOM
@@ -26,8 +28,11 @@ import {
   installUpdateNow,
   isTauri,
   onShellUpdateState,
+  openAboutLink,
 } from '../lib/tauri'
 import {
+  isLinkOnly,
+  LINK_ONLY_UPDATE_SENTENCE,
   shouldShowUpdateButton,
   updateButtonLabel,
   type ShellUpdateState,
@@ -73,7 +78,15 @@ export default function UpdateButton() {
 
   if (!shouldShowUpdateButton(state) || !state) return null
 
+  const linkOnly = isLinkOnly(state)
   const busy = requesting || state.installing
+  // Link-only: the release page built by the shell from its own fixed address
+  // and the offered version (never a link from the feed).
+  const openReleasePage = async () => {
+    const result = await openAboutLink('release_notes', state.version ?? undefined)
+    if (!live.current || result.ok) return
+    toast.show({ tone: 'error', title: 'The release page did not open.', text: result.message, key: 'update-release-page-failed' })
+  }
   const install = async () => {
     if (busy) return
     setRequesting(true)
@@ -96,11 +109,14 @@ export default function UpdateButton() {
       className="tb-update"
       data-cut-update-btn
       data-cut-update-version={state.version ?? ''}
-      aria-label={`Update to version ${state.version}`}
-      busy={busy}
-      tooltip={`ShellX Cut ${state.version} is ready. It installs and restarts after you confirm.`}
+      data-cut-update-mode={linkOnly ? 'link_only' : 'in_app'}
+      aria-label={linkOnly ? `Version ${state.version} is available: open the release page` : `Update to version ${state.version}`}
+      busy={!linkOnly && busy}
+      tooltip={linkOnly
+        ? `ShellX Cut ${state.version} is available. Opens the release page. ${LINK_ONLY_UPDATE_SENTENCE}`
+        : `ShellX Cut ${state.version} is ready. It installs and restarts after you confirm.`}
       icon={<span className="tb-update-dot" aria-hidden="true" />}
-      onClick={(e) => { e.currentTarget.blur(); void install() }}
+      onClick={(e) => { e.currentTarget.blur(); void (linkOnly ? openReleasePage() : install()) }}
     >
       {updateButtonLabel(state)}
     </Button>

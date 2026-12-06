@@ -10,6 +10,8 @@ import { handleUpdateCommand } from './updateCommand'
 import { handleKeymapCommand } from './keymapCommand'
 import { handleThemeCommand } from './themeCommand'
 import { handlePreviewModeCommand } from './previewModeCommand'
+import { handleDismissNoteCommand, handleViewCommand } from './viewCommand'
+import { dismissStatusNote } from '../topbar/useTopbarJobs'
 import { handleFocusWindowCommand } from './focusWindowCommand'
 import { handleVoiceoverPlaybackCommand } from './voiceoverPlaybackCommand'
 import { alreadyApplied, pageRefusal, pageRefusals, uiCommandGateRefusal, type PageRefusal } from './uiCommandGate'
@@ -233,6 +235,14 @@ export function useUiCommandController({
         }
         case 'ui.preview': {
           await handlePreviewModeCommand({ command, before, stateRef, answer: (requested, state) => answer(command, true, requested, state), reject: (requested, error) => reject(command, requested, error) })
+          return
+        }
+        case 'ui.view': {
+          await handleViewCommand({ args: command.args, before, stateRef, answer: (requested, state) => answer(command, true, requested, state), reject: (requested, error) => reject(command, requested, error) })
+          return
+        }
+        case 'ui.dismiss_note': {
+          await handleDismissNoteCommand({ args: command.args, before, stateRef, dismiss: dismissStatusNote, answer: (requested, state) => answer(command, true, requested, state), reject: (requested, error) => reject(command, requested, error) })
           return
         }
         case 'ui.focus_window': {

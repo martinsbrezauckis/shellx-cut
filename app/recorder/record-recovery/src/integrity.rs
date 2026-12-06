@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::color::BoundColor;
 use crate::manifest::{
     checkpoint_name, checkpoint_path, io, is_local_checkpoint_file, is_plain_dir,
     is_plain_regular_file, sha256,
@@ -45,32 +46,56 @@ pub(crate) fn verified_prefix(
         }
         // A checkpoint this engine published here (its origin record, kept
         // outside the capture folder, holds these exact bytes) was verified
-        // before publication, and the journal holds the facts of that check:
-        // decoding it again cost Stop and recovery two full decodes of every
-        // segment. A journal and segment that merely agree prove nothing (a
-        // received folder carries both), so any other file is decoded below.
+        // before publication: decoding it again cost Stop and recovery two
+        // full decodes of every segment. A journal and segment that merely
+        // agree prove nothing (a received folder carries both), so any other
+        // file is decoded below. The colour facts come from the same outside
+        // record, never from the journal, which anyone with the project
+        // folder can edit; an origin record without them is decoded too.
         let hash = sha256(&path)?;
-        if segment.media.is_some()
-            && hash == segment.sha256
-            && cut_media::cache_trust::trusted_hash(&path, &hash)
-        {
-            usable.push(segment.clone());
-            continue;
+        if hash == segment.sha256 {
+            if let Some(bound) = cut_media::cache_trust::trusted_facts(&path, &hash)
+                .and_then(|text| serde_json::from_str::<BoundColor>(&text).ok())
+            {
+                let mut trusted = segment.clone();
+                if let Some(media) = trusted.media.as_mut() {
+                    bound.apply(media);
+                    usable.push(trusted);
+                    continue;
+                }
+            }
         }
         // Tool failures are deliberately propagated. No hash, rename, output, or
         // receipt mutation is safe until playback verification is available.
         let media = verify_checkpoint_media(ffmpeg, ffprobe, &path)?;
-        let media_matches = media.is_some_and(|actual| {
+        let media_matches = media.as_ref().is_some_and(|actual| {
             segment
                 .media
                 .as_ref()
-                .map(|expected| matches_expected(expected, &actual))
+                .map(|expected| matches_expected(expected, actual))
                 .unwrap_or(true)
         });
         if !media_matches || hash != segment.sha256 {
             return Ok((usable, Some(PrefixIssue::Corrupt(segment.sequence))));
         }
-        usable.push(segment.clone());
+        // How to read the picture comes from these bytes, not from what the
+        // journal claims about them.
+        let mut verified = segment.clone();
+        if let (Some(recorded), Some(actual)) = (verified.media.as_mut(), media) {
+            // The journal's claim about the capturing system is a hint for an
+            // untagged file only (a stitch ignores it for a named matrix).
+            let platform = recorded
+                .color
+                .as_ref()
+                .and_then(|color| color.platform.clone());
+            recorded.color = actual.color;
+            if let Some(color) = recorded.color.as_mut() {
+                color.platform = platform;
+            }
+            recorded.width = actual.width;
+            recorded.height = actual.height;
+        }
+        usable.push(verified);
     }
     Ok((usable, None))
 }

@@ -94,6 +94,29 @@ impl Handler {
         ))
     }
 
+    /// Apply the owner's verdict on the held first picture of a Resume. Runs
+    /// under the callback mutex, so no frame can interleave. A failed release
+    /// is latched in the encoder and fails the next frame like any write error.
+    pub(crate) fn settle_resume_picture(&mut self, admitted: bool) {
+        if let Some(encoder) = self.encoder.as_mut() {
+            if admitted {
+                if let Err(error) = encoder.release_held() {
+                    encoder.latch_failure(error);
+                }
+            } else {
+                encoder.discard_held();
+            }
+        }
+    }
+
+    /// Stop won the Resume: nothing more may be held or offered by this
+    /// writer, whatever the pending flag becomes. Callback mutex held.
+    pub(crate) fn refuse_resume_pictures(&mut self) {
+        if let Some(encoder) = self.encoder.as_mut() {
+            encoder.refuse_pictures();
+        }
+    }
+
     pub(crate) fn current_timing(&self) -> Option<WgcTimingRecorder> {
         self.timing.clone()
     }

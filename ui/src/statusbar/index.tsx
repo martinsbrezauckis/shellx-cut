@@ -22,7 +22,7 @@ import { useOutputFolderStatus, useOutputFolderSync } from '../lib/useOutputFold
 import { activeJobLabel, activeJobProgress } from '../lib/jobPresentation'
 import { useTimeDisplay } from '../lib/timedisplay'
 import { formatClock } from '../panels/Timeline/layout'
-import { useTopbarJobs } from '../topbar/useTopbarJobs'
+import { noteDismissFailureToast, useTopbarJobs } from '../topbar/useTopbarJobs'
 import { FailedJobRows } from './FailedJobRows'
 import { fitBar, type BarFit } from './barFit'
 import { receiptSummary } from './receiptSummary'
@@ -254,7 +254,11 @@ export default function StatusBar({ project, receipts, playheadMs, selectedClipI
       <FailedJobRows
         failed={failedJobs}
         maxRows={fit ? fit.rows : failedJobs.shown.length}
-        onDismiss={dismissFailedJob}
+        onDismiss={(jobId) => {
+          void Promise.resolve(dismissFailedJob(jobId)).then((result) => {
+            if (result && !result.ok) toast.show(noteDismissFailureToast(jobId, result.kind))
+          })
+        }}
         onOpenDetails={() => onOpenEnvironment('health-recovery')}
       />
 

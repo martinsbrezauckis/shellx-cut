@@ -197,11 +197,14 @@ fn colorspace_filter_two_hops() {
     );
 }
 
-/// Output tagging flags: rec709 output (default) emits NONE (byte-identical);
+/// Output tagging flags: rec709 output (default) names BT.709 limited range;
 /// rec2020 output emits the explicit -colorspace/-color_primaries/-color_trc set.
 #[test]
-fn output_color_args_default_empty_rec2020_tagged() {
-    assert!(output_color_args(&ColorConfig::default()).is_empty());
+fn output_color_args_default_bt709_rec2020_tagged() {
+    assert_eq!(
+        output_color_args(&ColorConfig::default()),
+        crate::video_color::SDR_BT709_ARGS
+    );
     let c = ColorConfig {
         working: ColorSpace::Rec709,
         output: ColorSpace::Rec2020,
@@ -2887,7 +2890,7 @@ fn mask_alpha_inputs_use_resolved_output_geometry() {
 }
 
 /// Overlay opacity (edit.transform.opacity): an overlay video track clip with
-/// opacity<1 emits a `colorchannelmixer=aa=<o>` alpha scale on its segment and
+/// opacity<1 emits an in-place `lut=a='val*<o>'` alpha scale on its segment and
 /// composites via `overlay=0:0`; an opaque (1.0) overlay emits NO alpha filter
 /// (no regression for the common fully-opaque PiP).
 #[test]
@@ -2992,8 +2995,14 @@ fn overlay_opacity_emits_alpha_filter() {
     )
     .unwrap();
     assert!(
-        g.filter.contains("colorchannelmixer=aa=0.5"),
-        "opacity 0.5 must scale the overlay alpha:\n{}",
+        g.filter.contains("format=yuva420p,lut=a='val*0.5'"),
+        "opacity 0.5 must scale the overlay alpha in place:\n{}",
+        g.filter
+    );
+    assert!(
+        !g.filter.contains("colorchannelmixer=aa=") && !g.filter.contains("format=gbrap"),
+        "the alpha scale must not round-trip the picture through RGB (FFmpeg before 7 \
+         returns it as BT.601 whatever its tag):\n{}",
         g.filter
     );
     assert!(
@@ -3016,7 +3025,7 @@ fn overlay_opacity_emits_alpha_filter() {
     )
     .unwrap();
     assert!(
-        !g2.filter.contains("colorchannelmixer=aa="),
+        !g2.filter.contains("lut=a="),
         "an opaque overlay emits no alpha filter:\n{}",
         g2.filter
     );

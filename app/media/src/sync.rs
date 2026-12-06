@@ -46,6 +46,7 @@ pub fn clip_envelope(path: &Path) -> Result<Vec<f32>, CutError> {
             "audio decode for sync failed",
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "the clip needs an audio stream to sync (media.probe → has_audio)",
         ));

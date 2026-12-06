@@ -96,9 +96,13 @@ pub fn check_interpreter(python: &Path) -> Result<(), CutError> {
     } else {
         format!("the Python expected at {} is missing", python.display())
     };
-    Err(captions_not_installed_error(
-        &InterpreterProblem::NotFound { what },
-    ))
+    let error = captions_not_installed_error(&InterpreterProblem::NotFound { what });
+    // A bare command name is not a path; a configured interpreter path is.
+    Err(if bare {
+        error
+    } else {
+        error.with_path_in_text(python)
+    })
 }
 
 fn on_path(name: &std::ffi::OsStr, path_var: Option<OsString>) -> bool {

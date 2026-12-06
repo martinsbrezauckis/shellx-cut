@@ -16,7 +16,7 @@ import type { AppDrawer } from './AppDrawerStack'
 import type { NativeDialogEntry } from '../lib/nativeDialogs'
 import type { UiNotice } from '../lib/uiNotices'
 import type { ControlEntry } from '../lib/availability/types'
-import { readPreviewMediaProblem, readPreviewView, type PreviewMediaProblemState, type PreviewViewState } from './uiPreviewState'
+import { readPreviewMediaProblem, readPreviewView, readTimelineView, type PreviewMediaProblemState, type PreviewViewState, type TimelineViewState } from './uiPreviewState'
 export { readPreviewMediaProblem, readPreviewView, type PreviewMediaProblemState, type PreviewViewState } from './uiPreviewState'
 import type { RecordHotkeyCapability } from '../lib/tauri'
 import {
@@ -44,6 +44,7 @@ export interface UiDomState {
   quitQuestion?: QuitQuestionState | null
   /** What the preview monitor shows, as rendered (null: no monitor). */
   previewView: PreviewViewState | null
+  timelineView?: TimelineViewState | null
   /** The Settings tool entries on screen (uiEnvironmentCards.ts). */
   environmentCards?: EnvironmentCardState[]
   highlightTargets?: UiHighlightTargets
@@ -73,7 +74,10 @@ export interface UiObservableState {
     active_tab: LayoutState['rightTab']
     body_status: UiDomState['rightBodyStatus']
     recovery_selector: string | null
+    review_collapsed: boolean
   }
+  /** Additive: the timeline's zoom (null: no timeline on screen). */
+  timeline: TimelineViewState | null
   review: { active_tab: UiDomState['activeReviewTab'] }
   /** Additive v2 field for the About version visibly committed by the UI. */
   about: { displayed_version: UiDomState['aboutVersion'] }
@@ -221,7 +225,9 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
       active_tab: source.layout.rightTab,
       body_status: source.dom.rightBodyTab === source.layout.rightTab ? source.dom.rightBodyStatus : null,
       recovery_selector: source.dom.rightBodyTab === source.layout.rightTab ? source.dom.rightRecoverySelector : null,
+      review_collapsed: source.layout.reviewCollapsed,
     },
+    timeline: source.dom.timelineView ?? null,
     review: { active_tab: source.dom.activeReviewTab },
     about: { displayed_version: source.dom.aboutVersion },
     runtime: { ui_source_content_manifest_sha256: source.dom.uiSourceContentManifestSha256 },
@@ -323,6 +329,7 @@ export function readUiDomState(documentRef: UiDomDocument = document): UiDomStat
     previewMediaProblem: readPreviewMediaProblem(documentRef),
     quitQuestion: readQuitQuestion(documentRef),
     previewView: readPreviewView(documentRef),
+    timelineView: readTimelineView(documentRef),
     recordRegion: readUiRecordingRegionState(documentRef),
     environmentCards: readEnvironmentCards(documentRef as Partial<Pick<Document, 'querySelectorAll'>>),
     highlightTargets: readUiHighlightTargets(documentRef as Document),

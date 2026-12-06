@@ -57,8 +57,13 @@ assert.deepEqual(
 )
 assert.equal(
   describeUpdateStatus(snapshot({ status: 'unsupported', supported: false }) as never).text,
-  'Linux builds update through deb/rpm package downloads — the in-app updater is not used.',
-  'Linux explains package delivery instead of a dead surface',
+  'This build has no updater. Get newer versions from the ShellX Cut release page.',
+  'a build without an updater points to the release page instead of a dead surface',
+)
+assert.equal(
+  describeUpdateStatus({ ...available, mode: 'link_only' } as never).text,
+  'ShellX Cut 0.7.0 is available. Install the new deb or rpm package with your package manager.',
+  'a deb/rpm install names the version and leaves installing to the package manager',
 )
 assert.equal(describeUpdateStatus(snapshot({ checking: true }) as never).text, 'Checking for updates…', 'in-flight check reads as checking')
 assert.equal(describeUpdateStatus(snapshot({ status: 'idle', checked_at: null }) as never).tone, 'muted', 'idle stays muted')

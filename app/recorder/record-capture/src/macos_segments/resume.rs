@@ -41,14 +41,7 @@ pub(super) fn wait(
         for crate::pause_gate::CameraOnlyEdge::Pause(at) in control.gate.take_camera_only_edges() {
             checkpoints.pause_start(elapsed_ms(start, at))?;
         }
-        control.gate.service_camera_only_resume(|generation, at| {
-            let cut = clock
-                .resume_selection(generation)
-                .and_then(|selection| selection.settings_cut.clone());
-            checkpoints
-                .resume_camera_segment(elapsed_ms(start, at), generation, cut)
-                .map_err(|error| error.cause)
-        });
+        camera_only_journal(&control.gate, checkpoints, start, &clock);
         if stop.load(Ordering::Acquire) {
             break;
         }
@@ -91,12 +84,21 @@ pub(super) fn wait(
                     let settings_cut = clock
                         .resume_selection(generation)
                         .and_then(|selection| selection.settings_cut.clone());
-                    match source.commit_resume(&clock, generation, first_at, || {
+                    let outcome = source.commit_resume(&clock, generation, first_at, || {
                         checkpoints
                             .resume_segment_with_settings(at_ms, false, settings_cut)
                             .map_err(|cause| cause.cause)
-                    }) {
-                        Ok(segment) => {
+                    });
+                    let settled =
+                        outcome.map(|outcome| checkpoints.settle_screen_resume(outcome, at_ms));
+                    // The held first picture enters the private file only after
+                    // a durable, admitted Resume edge.
+                    settle_held_picture(writer, &settled);
+                    match settled {
+                        // Stop won while the write ran: the Stop check above
+                        // discards the private writer; nothing is published.
+                        Ok(None) => continue,
+                        Ok(Some(segment)) => {
                             input_source_change
                                 .confirm_cut(checkpoints.pause_spans().compact(at_ms));
                             if let Some(previous) = retired.take() {
@@ -378,6 +380,29 @@ pub(super) fn wait(
         notes.push("The screen source closed. The recording before it closed was saved.".into());
     }
     Ok(None)
+}
+
+/// The owner's verdict on the held first picture: kept after an admitted Resume,
+/// dropped when Stop won or the append failed.
+pub(crate) fn settle_held_picture<T>(
+    writer: &ScreenWriter,
+    settled: &std::result::Result<Option<T>, String>,
+) {
+    match settled {
+        Ok(Some(_)) => writer.release_resume_picture(),
+        Ok(None) | Err(_) => writer.discard_resume_picture(),
+    }
+}
+
+/// Journal the shared gate's camera-only steps on the screen owner: a Resume
+/// reserves the cut, and one that Stop closed is taken back.
+pub(crate) fn camera_only_journal(
+    gate: &crate::PauseGate,
+    checkpoints: &mut Checkpoints,
+    start: Instant,
+    clock: &crate::CaptureClock,
+) -> bool {
+    gate.service_camera_only_resume(|step| checkpoints.camera_only_step(step, start, clock))
 }
 
 fn elapsed_ms(start: Instant, at: Instant) -> u64 {

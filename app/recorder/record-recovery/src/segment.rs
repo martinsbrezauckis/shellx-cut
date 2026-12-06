@@ -242,7 +242,7 @@ impl ManifestOwner {
         sequence: u64,
         staging: &Path,
         facts: CheckpointFacts,
-        media: MediaFacts,
+        mut media: MediaFacts,
         held_last_frame_ms: Option<u64>,
     ) -> Result<Checkpoint, ManifestError> {
         self.ensure_writable()?;
@@ -297,6 +297,19 @@ impl ManifestOwner {
         // The origin record (outside the capture folder) is what lets this
         // engine's own Stop and recovery skip decoding this checkpoint again.
         cut_media::cache_trust::remember_hash(&final_path, &sha256);
+        // What the verified bytes say about colour, and the system that made
+        // them, are kept with the origin record too: Stop and recovery read a
+        // trusted checkpoint by these, never by the journal's copy.
+        if let Some(color) = media.color.as_mut() {
+            color.platform = Some(cut_media::video_color::host_capture_platform().into());
+        }
+        cut_media::cache_trust::remember_facts(
+            &final_path,
+            &sha256,
+            crate::color::BoundColor::of(&media)
+                .and_then(|bound| serde_json::to_string(&bound).ok())
+                .as_deref(),
+        );
         let checkpoint = Checkpoint {
             sequence,
             file,

@@ -60,6 +60,27 @@ pub(crate) fn addr_is_busy_without_listening(addr: &str) -> bool {
         raw_addr.sin_port = parsed.port().to_be();
         raw_addr.sin_addr.s_addr = u32::from_ne_bytes(parsed.ip().octets());
         let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        // The engine binds with SO_REUSEADDR (tokio/mio set it on Unix), so this probe must
+        // use the same address-reuse rules. Without it, bind() fails while only TIME_WAIT
+        // sockets from a just-quit engine hold the port (macOS, also Linux). The probe would
+        // then call a bindable port busy and the desktop would pick a fallback port. The UI
+        // loads from the engine's own origin, and localStorage is per origin including the
+        // port, so settings and chat history would look empty. With reuse, a LISTEN socket or
+        // another process's bound socket (no reuse) still makes bind() fail, as intended.
+        let one: libc::c_int = 1;
+        // SAFETY: valid socket fd; `one` outlives the call and the length matches its type.
+        let reuse = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&one as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if reuse != 0 {
+            return true;
+        }
         // SAFETY: valid sockaddr_in and socket fd; bind without listen().
         unsafe {
             libc::bind(

@@ -3,7 +3,8 @@
 use super::*;
 
 type PromoteEffects = Box<dyn FnOnce(&mut dyn FnMut()) -> Result<()> + Send>;
-type FinishActivation = Box<dyn FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send>;
+/// `true` = the shared gate admitted the Resume; `false` = Stop closed it first.
+type FinishActivation = Box<dyn FnMut(&mut dyn FnMut() -> Result<bool>) -> Result<bool> + Send>;
 
 /// A provisional WGC session cannot change capture-wide state until the
 /// previous physical session has been retired successfully.
@@ -41,7 +42,7 @@ impl SessionEffects {
 
     pub(crate) fn with_activation(
         mut self,
-        finish: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()> + Send + 'static,
+        finish: impl FnMut(&mut dyn FnMut() -> Result<bool>) -> Result<bool> + Send + 'static,
     ) -> Self {
         self.finish_activation = Some(Box::new(finish));
         self
@@ -52,8 +53,8 @@ impl LiveWgcControl {
     /// Keep a native close callback out while publishing shared readiness.
     pub(crate) fn finish_resume_activation(
         &mut self,
-        report: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<()> {
+        report: &mut dyn FnMut() -> Result<bool>,
+    ) -> Result<bool> {
         if let Some(finish) = self
             .effects
             .as_mut()
@@ -69,10 +70,10 @@ impl LiveWgcControl {
                 "the screen source closed",
             ));
         }
-        report()?;
+        let admitted = report()?;
         self.resume_activation_pending
             .store(false, Ordering::Release);
-        Ok(())
+        Ok(admitted)
     }
 
     pub(crate) fn promote_with(&mut self, retire_old: &mut dyn FnMut()) -> Result<()> {

@@ -144,7 +144,8 @@ async fn drive(
     at: Instant,
 ) -> Result<VerbResult, CutError> {
     let kind = boundary.kind;
-    let mut deadline = at + ACK_TIMEOUT;
+    let ack_timeout = control.driver_wait(ACK_TIMEOUT);
+    let mut deadline = at + ack_timeout;
     let mut awaiting_timeout_pause = false;
     loop {
         let now = Instant::now();
@@ -199,26 +200,42 @@ async fn drive(
             return Err(conflict("This pause or resume did not complete. Read the recording status before trying again."));
         }
         if now >= deadline {
+            // A "pause ended" write still on its way to the drive decides this
+            // Resume itself. Answering "failed" now would let capture open
+            // afterwards. Stop ends this wait above.
+            if kind == StreamBoundaryKind::Resume && gate.resume_commit_in_flight() {
+                deadline = now + ack_timeout;
+                continue;
+            }
             if kind == StreamBoundaryKind::Resume {
                 if awaiting_timeout_pause {
-                    return Err(conflict("Capture is closed, but a recording stream has not confirmed the pause. Read the recording status or Stop to save what was recorded."));
+                    return Err(conflict(
+                        "Capture is closed, but a recording stream has not confirmed the pause.",
+                    ));
                 }
                 control.expire_resume_activation(boundary.generation, now)?;
-                deadline = now + ACK_TIMEOUT;
+                deadline = now + ack_timeout;
                 awaiting_timeout_pause = true;
                 continue;
             }
             // No successful answer without every selected stream. Stop is
             // independent of this wait and ends a take with an unsealed stream.
             let _ = control.terminalize();
-            return Err(conflict("A recording stream did not confirm pause in time. The recording is stopping to save what was recorded."));
+            return Err(conflict(
+                "A recording stream did not confirm pause in time. The recording is stopping to save what was recorded.",
+            ));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
-fn conflict(reason: &str) -> CutError {
-    CutError::new(error_codes::CONFLICT, reason, reason).with_suggested_action(
-        "Read screen_record.status, then call screen_record.stop to save the recorded part.",
+pub(super) fn conflict(reason: &str) -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cut could not change the pause state.",
+        reason,
+    )
+    .with_suggested_action(
+        "Check the recording status before trying again. Stop saves what was recorded.",
     )
 }

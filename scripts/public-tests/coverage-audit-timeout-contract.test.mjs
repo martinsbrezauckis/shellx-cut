@@ -25,7 +25,44 @@ test('Cargo artifact selection and MCP probe use the same freshly reported execu
   try {
     const executable = join(directory, 'different-target-cutd')
     const messages = join(directory, 'cargo.jsonl')
-    writeFileSync(executable, '#!/usr/bin/env node\nprocess.stdin.setEncoding("utf8");let data="";process.stdin.on("data",chunk=>{data+=chunk;if(data.split("\\n").length>=3)console.log(JSON.stringify({jsonrpc:"2.0",id:2,result:{tools:[{name:"fresh_binary"}]}}))})\n')
+    const mockMcpExe = (extraDesc = '') => `#!/usr/bin/env node
+const { readFileSync } = require('node:fs');
+const schema = JSON.parse(readFileSync(${JSON.stringify(schemaPath)}, 'utf8'));
+const verbs = schema.verbs.map((v) => ({
+  name: v.name,
+  mcp_tool_name: v.name.replaceAll('.', '_'),
+  description: v.description,
+  args: { ...v.args, properties: { ...(v.args?.properties || {}), ...(schema.mutation_controls || {}) } },
+  result: v.result,
+  behavior: v.behavior,
+}));
+const compactProps = (props) => Object.fromEntries(Object.entries(props || {}).map(([k, v]) => [k, v && typeof v === 'object' ? { ...v, description: undefined } : v]));
+const tools = verbs.map((v, i) => ({
+  name: v.mcp_tool_name,
+  description: (i === 0 ? ${JSON.stringify(extraDesc)} : '') + v.description.slice(0, 40),
+  inputSchema: { type: v.args?.type || 'object', ...(v.args?.required ? { required: v.args.required } : {}), properties: compactProps(v.args?.properties) },
+  ...(schema.verbs[i].result_schema && !JSON.stringify(schema.verbs[i].result_schema).includes('"$ref"') ? { outputSchema: schema.verbs[i].result_schema } : {}),
+}));
+process.stdin.setEncoding('utf8');
+let buf = '';
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  for (const line of buf.split('\\n').slice(0, -1)) {
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'shellx-cut', version: 'test' }, instructions: 'Read shellx-cut://verbs and shellx-cut://verb/{name}.' } }));
+    else if (msg.method === 'tools/list') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools } }));
+    else if (msg.method === 'resources/list') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resources: [{ uri: 'shellx-cut://verbs', name: 'Verbs', description: 'All verbs', mimeType: 'application/json' }] } }));
+    else if (msg.method === 'resources/templates/list') console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resourceTemplates: [{ uriTemplate: 'shellx-cut://verb/{name}', name: 'Verb', description: 'One verb', mimeType: 'application/json' }] } }));
+    else if (msg.method === 'resources/read') {
+      const uri = msg.params?.uri;
+      const text = uri === 'shellx-cut://verbs' ? JSON.stringify({ schema: schema.schema, verbs: schema.verbs }) : JSON.stringify(verbs.find((v) => v.name === 'edit.add_marker'));
+      console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { contents: [{ uri, mimeType: 'application/json', text }] } }));
+    }
+  }
+  buf = buf.slice(buf.lastIndexOf('\\n') + 1);
+});
+`
+    writeFileSync(executable, mockMcpExe())
     chmodSync(executable, 0o755)
     const artifact = { reason: 'compiler-artifact', target: { name: 'cutd', kind: ['bin'] }, executable }
     writeFileSync(messages, `${JSON.stringify({ reason: 'compiler-message' })}\n${JSON.stringify(artifact)}\n`)
@@ -37,7 +74,7 @@ test('Cargo artifact selection and MCP probe use the same freshly reported execu
     if (process.platform !== 'win32') {
       const probe = spawnSync(process.execPath, [resolve(root, 'scripts/mcp-probe.mjs'), '--cutd', selected.stdout.trim()], { encoding: 'utf8', timeout: 5000 })
       assert.equal(probe.status, 0, probe.stderr)
-      assert.deepEqual(JSON.parse(probe.stdout).tools, ['fresh_binary'])
+      assert.deepEqual(JSON.parse(probe.stdout).tools, schema.verbs.map((v) => v.name.replaceAll('.', '_')))
 
       const budgetPass = spawnSync(process.execPath, [resolve(root, 'scripts/mcp-probe.mjs'), '--cutd', selected.stdout.trim(), '--budget'], { encoding: 'utf8', timeout: 5000 })
       assert.equal(budgetPass.status, 0, budgetPass.stderr)
@@ -47,7 +84,7 @@ test('Cargo artifact selection and MCP probe use the same freshly reported execu
       assert.match(budgetPass.stderr, /tools\/list is \d+\/393216 bytes \(\d+\.\d{2}%/)
 
       const overBudgetExe = join(directory, 'over-budget-cutd')
-      writeFileSync(overBudgetExe, `#!/usr/bin/env node\nprocess.stdin.setEncoding("utf8");let data="";process.stdin.on("data",chunk=>{data+=chunk;if(data.split("\\n").length>=3)console.log(JSON.stringify({jsonrpc:"2.0",id:2,result:{tools:[{name:"big",description:"${'x'.repeat(320_000)}"}]}}))})\n`)
+      writeFileSync(overBudgetExe, mockMcpExe('x'.repeat(320_000)))
       chmodSync(overBudgetExe, 0o755)
       const budgetFail = spawnSync(process.execPath, [resolve(root, 'scripts/mcp-probe.mjs'), '--cutd', overBudgetExe, '--budget'], { encoding: 'utf8', timeout: 5000 })
       assert.notEqual(budgetFail.status, 0)

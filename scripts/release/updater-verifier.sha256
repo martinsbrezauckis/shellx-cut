@@ -1,0 +1,4 @@
+# SHA-256 of the prepared verify-updater-signature executable that decides which updater
+# signatures a release admits (windows-updater-finish-tools/v06204-9a8cff71-r1).
+# Changing it is a reviewed commit; no environment variable or file beside the executable replaces it.
+52f565326c387a3d62721cb3ff5eedee2229ca2cdf3f17258bfb9fb43c2f4342

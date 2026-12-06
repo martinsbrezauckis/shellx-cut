@@ -511,3 +511,7 @@ fn multi_threaded_job_spawns_never_call_fork() {
         "multi-threaded job spawns called fork() {forks} times"
     );
 }
+
+#[cfg(unix)]
+#[path = "process_media_pipe_tests.rs"]
+mod media_pipe;

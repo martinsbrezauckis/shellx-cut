@@ -268,9 +268,8 @@ pub(crate) async fn finalize(
 }
 
 fn receipt_warning(error: CutError) -> VerbWarning {
-    let mut detail = Map::new();
+    let mut detail = error.warning_detail();
     detail.insert("committed".into(), Value::Bool(true));
-    detail.insert("cause".into(), Value::String(error.to_string()));
     VerbWarning {
         code: "request_receipt_write_failed".into(),
         message: "The operation committed, but exact automatic retry replay is unavailable.".into(),

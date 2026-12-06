@@ -90,7 +90,7 @@ pub(super) fn spawn_verify_rerun_job(
                         error_codes::FFMPEG,
                         "rendered output has no measurable duration",
                         format!("{} has no readable video duration", output.display()),
-                    )
+                    ).with_path_in_text(&output)
                     .with_suggested_action("Render the project again with a readable video file, then repeat the output checks.")
                 })?;
 

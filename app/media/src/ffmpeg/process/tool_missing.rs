@@ -63,10 +63,12 @@ pub(super) fn spawn_error(command: &Command, error: &io::Error) -> Option<CutErr
         // A missing launcher has not reported a failure to start the tool.
         return None;
     }
-    let mut missing = (error.kind() == io::ErrorKind::NotFound)
+    let missing = (error.kind() == io::ErrorKind::NotFound)
         .then(|| absent_tool(command))
         .flatten()?;
-    missing.cause = format!("{} ({error})", missing.cause);
+    // The operating system's words go to the engine log only; the error keeps
+    // the cause `missing_tool_error` wrote and carries no outside text.
+    tracing::warn!(tool = %selected.display(), %error, "the selected media tool could not be started");
     Some(missing)
 }
 

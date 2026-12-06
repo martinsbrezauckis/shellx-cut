@@ -1,7 +1,8 @@
 //! Resolve the exact WGC source before input or encoder setup.
 
 use super::{cap_err, monitor_surface};
-use crate::{surface_coordinates, CaptureConfig};
+use crate::region_geometry::NativePixelCrop;
+use crate::{surface_coordinates, CaptureConfig, CaptureRegion};
 use record_core::Result;
 use windows_capture::{monitor::Monitor as WcMonitor, window::Window as WcWindow};
 
@@ -175,4 +176,60 @@ pub(super) fn configure_preview(cfg: &CaptureConfig, src: Src) {
         }
         preview.enable();
     }
+}
+
+/// Validate the selected Region against the exact monitor it was drawn on and
+/// return the capture size, the cropped surface and the native crop.
+pub(super) fn region_target(
+    cfg: &CaptureConfig,
+    region: CaptureRegion,
+    src: Src,
+    parent_w: u32,
+    parent_h: u32,
+    parent_surface: Option<surface_coordinates::CaptureSurface>,
+) -> Result<(
+    u32,
+    u32,
+    Option<surface_coordinates::CaptureSurface>,
+    Option<NativePixelCrop>,
+)> {
+    if !cfg
+        .monitor_id
+        .as_deref()
+        .is_some_and(|id| crate::region_display_source::region_guard_is_current(id, region))
+    {
+        return Err(cap_err(
+            "capture the selected Region",
+            "the selected display changed before WGC started; choose the region again",
+        ));
+    }
+    if matches!(src, Src::Window(_)) {
+        return Err(cap_err(
+            "capture the selected Region",
+            "a Region must be bound to one exact monitor, not a window",
+        ));
+    }
+    let crop = NativePixelCrop::from_capture_region(region)
+        .ok_or_else(|| cap_err("capture the selected Region", "the native crop is invalid"))?;
+    if crop.parent_size() != (parent_w, parent_h) {
+        return Err(cap_err(
+            "capture the selected Region",
+            "the selected display changed size before WGC started",
+        ));
+    }
+    let subsurface = parent_surface
+        .and_then(|surface| surface.subsurface_from_native_crop(crop, parent_w, parent_h))
+        .ok_or_else(|| {
+            cap_err(
+                "capture the selected Region",
+                "the selected display geometry no longer maps to the native crop",
+            )
+        })?;
+    let (width, height) = crop.output_size();
+    Ok((
+        width,
+        height,
+        Some(subsurface.capture_surface()),
+        Some(crop),
+    ))
 }

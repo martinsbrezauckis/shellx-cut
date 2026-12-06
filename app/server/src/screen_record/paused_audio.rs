@@ -335,11 +335,11 @@ fn publish_or_match(capture_dir: &Path, stage: &Path, final_path: &Path) -> Resu
     }
 }
 
-fn error(_detail: impl std::fmt::Display) -> CutError {
+pub(super) fn error(_detail: impl std::fmt::Display) -> CutError {
     CutError::new(
         error_codes::IO,
-        "The paused recording's sound could not be saved.",
-        "The paused recording's sound could not be saved.",
+        "Cut could not save the paused recording's sound.",
+        "A sound file could not be written.",
     )
-    .with_suggested_action(RETRY)
+    .with_suggested_action("Check access and free space, then try again.")
 }

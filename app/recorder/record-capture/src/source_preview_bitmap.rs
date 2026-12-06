@@ -25,10 +25,7 @@ pub(crate) enum SourcePreviewPixelFormat {
     Bgra,
     #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
     Rgbx,
-    #[cfg(any(
-        all(windows, feature = "capture-windows"),
-        all(target_os = "linux", feature = "capture-linux")
-    ))]
+    #[cfg(all(target_os = "linux", feature = "capture-linux"))]
     Rgba,
     #[cfg(all(target_os = "linux", feature = "capture-linux"))]
     Rgb,
@@ -205,10 +202,7 @@ impl SourcePreviewPixelFormat {
             Self::Bgra => 4,
             #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
             Self::Bgrx | Self::Rgbx => 4,
-            #[cfg(any(
-                all(windows, feature = "capture-windows"),
-                all(target_os = "linux", feature = "capture-linux")
-            ))]
+            #[cfg(all(target_os = "linux", feature = "capture-linux"))]
             Self::Rgba => 4,
         }
     }
@@ -220,10 +214,7 @@ impl SourcePreviewPixelFormat {
             Self::Bgra => [source[0], source[1], source[2], source[3]],
             #[cfg(any(test, all(target_os = "linux", feature = "capture-linux")))]
             Self::Rgbx => [source[2], source[1], source[0], 255],
-            #[cfg(any(
-                all(windows, feature = "capture-windows"),
-                all(target_os = "linux", feature = "capture-linux")
-            ))]
+            #[cfg(all(target_os = "linux", feature = "capture-linux"))]
             Self::Rgba => [source[2], source[1], source[0], source[3]],
             #[cfg(all(target_os = "linux", feature = "capture-linux"))]
             Self::Rgb => [source[2], source[1], source[0], 255],

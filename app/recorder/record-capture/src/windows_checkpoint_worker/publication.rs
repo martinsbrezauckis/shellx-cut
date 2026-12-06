@@ -41,6 +41,18 @@ pub(super) fn run_publication(
                 let _ = reply.send(result);
                 continue;
             }
+            Publication::WithdrawResume(at_ms, reply) => {
+                let result = if logical.is_some() && expected_start == at_ms {
+                    // The reserved part is never published, even if the
+                    // journal cannot take it back.
+                    logical = None;
+                    checkpoints.withdraw_resume(at_ms)
+                } else {
+                    Err(error("Windows has no resumed part to take back"))
+                };
+                let _ = reply.send(result);
+                continue;
+            }
             Publication::CameraOnlyResume(at_ms, generation, settings_cut, reply) => {
                 let result = if logical.is_some() {
                     Err(error("Windows camera-only cut has an open screen writer"))

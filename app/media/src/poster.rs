@@ -18,6 +18,7 @@
 //! Callers: server `serve_library_poster` (GET /api/library-poster). Deps: ffmpeg
 //! (via [`crate::ffmpeg::run_ffmpeg`] — the single ffmpeg spawn point).
 
+use crate::video_color::JPEG_MATRIX;
 use cut_core::CutError;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +71,7 @@ pub fn make_poster(
             "-i".into(),
             src_s,
             "-vf".into(),
-            format!("thumbnail,scale=-2:{h}"),
+            format!("thumbnail,scale=-2:{h}:{JPEG_MATRIX}"),
             "-frames:v".into(),
             "1".into(),
             "-q:v".into(),
@@ -83,7 +84,7 @@ pub fn make_poster(
             "-i".into(),
             src_s,
             "-vf".into(),
-            format!("scale=-2:{h}"),
+            format!("scale=-2:{h}:{JPEG_MATRIX}"),
             "-frames:v".into(),
             "1".into(),
             "-q:v".into(),

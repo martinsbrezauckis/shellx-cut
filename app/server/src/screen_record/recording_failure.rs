@@ -108,18 +108,73 @@ pub(crate) fn with_kept_take(error: RecordError, receipt: Option<&RecoveryReceip
     .with_action(RECOVER_KEPT_TAKE)
 }
 
-/// Child diagnostics can contain project-controlled text. Keep a bounded tail
-/// in one private Windows engine log entry with control characters escaped.
-/// The desktop can redirect stderr to a shared temporary folder on Unix.
+/// Log a recording video tool failure using only one capture/fragment id and one
+/// error kind/code; drop the line when no id is available.
 #[cfg(any(windows, test))]
-pub(super) fn log_recording_tool_failure(operation: &str, detail: &str) {
-    const LOG_BYTES: usize = 4096;
-    let start = detail.ceil_char_boundary(detail.len().saturating_sub(LOG_BYTES));
-    tracing::warn!(
-        operation = ?&operation[..operation.floor_char_boundary(LOG_BYTES)],
-        detail = ?&detail[start..],
-        "recording video tool failed"
-    );
+pub(super) fn log_recording_tool_failure(capture_id: Option<&str>, kind: &str) {
+    let Some(capture_id) = capture_id.filter(|id| !id.trim().is_empty()) else {
+        return;
+    };
+    let kind = if kind.trim().is_empty() {
+        "unknown"
+    } else {
+        kind
+    };
+    tracing::warn!(capture_id = %capture_id, kind = %kind, "recording video tool failed");
+}
+
+/// Map a native RecordError into fixed, path-free Cut sentences (heading, cause, next step).
+pub(super) fn public_error_parts(e: &RecordError) -> (&'static str, &'static str, &'static str) {
+    match e.code.as_str() {
+        record_core::error_codes::CAPTURE if nothing_recorded(e) => (
+            NOTHING_RECORDED,
+            NOTHING_RECORDED,
+            "Start the recording again and wait for the timer before you stop.",
+        ),
+        record_core::error_codes::CAPTURE if e.message == FINISH_FAILED => {
+            (FINISH_FAILED, FINISH_FAILED, CHECK_SAVED_PARTS)
+        }
+        _ if e.message == KEPT_TAKE => (
+            KEPT_TAKE,
+            "The recording ended early, leaving a saved partial take.",
+            RECOVER_KEPT_TAKE,
+        ),
+        "screen_share_cancelled" => (
+            "The screen sharing question was closed without a choice.",
+            "Screen sharing selection was canceled before a source was chosen.",
+            "Start again, choose a screen or window, and press Share.",
+        ),
+        "screen_share_denied" | "permission_denied" => (
+            "Screen recording permission was not granted.",
+            "The operating system denied screen recording permission for Cut.",
+            "Allow screen recording for Cut, then start again.",
+        ),
+        record_capture::VIDEO_ENCODER_UNAVAILABLE => (
+            "The video encoder is unavailable.",
+            "No compatible video encoder was available for this recording.",
+            "Choose an available video encoder and start again.",
+        ),
+        record_core::error_codes::FFMPEG => (
+            "The video tool could not finish the recording.",
+            "The video tool stopped with an error while processing the recording.",
+            "Check the video tool in Settings, then try the recording again.",
+        ),
+        record_core::error_codes::IO => (
+            "The recording folder could not be accessed.",
+            "An input/output failure prevented reading or writing the recording files.",
+            "Check access and free space in the recording folder, then try again.",
+        ),
+        record_core::error_codes::GUARDRAIL => (
+            "The recording could not be saved within its safety limit.",
+            "The recording exceeded a safety or size limit while saving.",
+            "Keep the recording folder and contact support for recovery.",
+        ),
+        _ => (
+            "The recording could not be completed.",
+            "Cut did not receive enough information to identify the cause.",
+            "Try the recording again; if it still fails, report the recording id to support.",
+        ),
+    }
 }
 
 #[cfg(test)]

@@ -73,7 +73,7 @@ pub fn make_gif(
             error_codes::FFMPEG,
             "The video for the GIF was not found",
             format!("the video file {} is missing", input.display()),
-        )
+        ).with_path_in_text(input)
         .with_suggested_action("Restore the video file at the reported path or export the clip again before making the GIF."));
     }
     let fps = fps.clamp(2, 50);

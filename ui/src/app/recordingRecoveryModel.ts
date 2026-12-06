@@ -29,12 +29,6 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-function plainPath(path: string): string {
-  if (path.startsWith('\\\\?\\UNC\\')) return '\\\\' + path.slice(8)
-  if (/^\\\\\?\\[a-z]:\\/i.test(path)) return path.slice(4)
-  return path
-}
-
 function stripVerbatimInText(value: string): string {
   return value.replace(/\\\\\?\\UNC\\/g, '\\\\').replace(/\\\\\?\\([a-z]:\\)/gi, '$1')
 }
@@ -44,34 +38,51 @@ interface RawCameraFile {
   kind: string
   readable: boolean
   recovered?: boolean
-  path: string | null
+}
+
+const CAMERA_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+
+function isSafeCameraLeaf(name: string): boolean {
+  return name.length > 0
+    && name !== '.'
+    && name !== '..'
+    && !/[\\/:]/.test(name)
+    && !CAMERA_CONTROL_CHARS.test(name)
+}
+
+function publicCameraFileName(rawName: string, index: number): string {
+  const leaf = rawName.replace(/^\.camera-staging\//, '')
+  return isSafeCameraLeaf(leaf) ? leaf : `camera file ${index + 1}`
 }
 
 function parseCameraFiles(value: unknown): RawCameraFile[] {
   if (!Array.isArray(value)) return []
-  return value.flatMap((item): RawCameraFile[] => {
-    if (!item || typeof item !== 'object') return []
+  const files: RawCameraFile[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
     const entry = item as Record<string, unknown>
-    const name = text(entry.name)
-    if (!name) return []
+    const rawName = text(entry.name)
+    if (!rawName) continue
+    const name = publicCameraFileName(rawName, files.length)
     const kind = text(entry.kind) ?? (entry.readable === true ? 'camera (not finalized)' : 'unreadable')
     const readable = typeof entry.readable === 'boolean' ? entry.readable : entry.recovered === true || kind === 'camera (not finalized)'
     const recovered = typeof entry.recovered === 'boolean' ? entry.recovered : undefined
-    const rawPath = text(entry.path)
-    return [{ name, kind, readable, ...(recovered === undefined ? {} : { recovered }), path: rawPath ? plainPath(rawPath) : null }]
-  })
+    files.push({ name, kind, readable, ...(recovered === undefined ? {} : { recovered }) })
+  }
+  return files
 }
 
 function cameraOfferSentence(files: readonly RawCameraFile[], existingMessage: string, filesFolder: string | null, canRecover: boolean): string {
   if (files.length === 0) return ''
   const parts: string[] = []
-  const readableMissing = files.filter((file) => file.readable && !existingMessage.includes(file.name)).map((file) => file.name)
-  if (readableMissing.length > 0) parts.push(`Includes camera (not finalized): ${readableMissing.join(', ')}.`)
-  const unreadableMissing = files.filter((file) => !file.readable && !existingMessage.includes(file.name)).map((file) => file.name)
-  if (unreadableMissing.length > 0) parts.push(`Unreadable camera file ${unreadableMissing.join(', ')} cannot be added to the timeline.`)
-  if (canRecover && filesFolder) {
-    const folder = plainPath(filesFolder)
-    if (!existingMessage.includes(folder)) parts.push(`Camera files are kept in ${folder}.`)
+  if (files.some((file) => file.readable) && !existingMessage.includes('camera (not finalized)')) {
+    parts.push('Includes camera (not finalized).')
+  }
+  if (files.some((file) => !file.readable) && !existingMessage.toLowerCase().includes('unreadable camera file')) {
+    parts.push('An unreadable camera file was kept and cannot be added to the timeline.')
+  }
+  if (canRecover && filesFolder && !existingMessage.includes('Camera files are kept')) {
+    parts.push('Camera files are kept with the take.')
   }
   return parts.join(' ')
 }
@@ -113,13 +124,19 @@ export function pendingNotices(result: unknown): RecoveryNotice[] {
 
 const PROJECT_CAPTURE_STATES = new Set(['owner_ambiguous', 'interrupted', 'recovered', 'quarantined'])
 
+/** The engine's fixed sentence for a log that failed a check; nothing else of the fact is shown. */
+function journalProblemSentence(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return text((value as { notice?: unknown }).notice)
+}
+
 /** Open-project captures, including refusals even if another project's note shares their id. */
 export function projectCaptureNotices(recoveryStatus: unknown, known: ReadonlySet<string>): RecoveryNotice[] {
   const rows = (recoveryStatus as { captures?: unknown } | null)?.captures
   if (!Array.isArray(rows)) return []
   return rows.flatMap((row): RecoveryNotice[] => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return []
-    const r = row as { capture_id?: unknown; state?: unknown; recoverable?: unknown; message?: unknown; camera_files?: unknown; camera_kept_after_recovery?: unknown; receipt?: { recovered_segments?: unknown } | null }
+    const r = row as { capture_id?: unknown; state?: unknown; recoverable?: unknown; message?: unknown; journal_problem?: unknown; camera_files?: unknown; camera_kept_after_recovery?: unknown; receipt?: { recovered_segments?: unknown } | null }
     const captureId = text(r.capture_id)
     if (!captureId) return []
     const refusal = r.recoverable === false ? text(r.message) : null
@@ -132,27 +149,42 @@ export function projectCaptureNotices(recoveryStatus: unknown, known: ReadonlySe
       captureId, projectPath: null, projectName: null, situation: 'project_capture', canRecover: false, filesFolder: null,
       message: `This take was already added to the timeline. Its camera files are in the Camera folder of take ${captureId} in the project's recording cache.`,
     }]
-    if (!PROJECT_CAPTURE_STATES.has(String(r.state))) return []
+    const journalSentence = journalProblemSentence(r.journal_problem)
+    if (!PROJECT_CAPTURE_STATES.has(String(r.state))) {
+      // A log that cannot be read or was cut off is a state of its own: say
+      // so instead of leaving the recording out of the list.
+      return journalSentence ? [{
+        captureId, projectPath: null, projectName: null, situation: 'project_capture',
+        canRecover: r.recoverable === true, message: journalSentence, filesFolder: null,
+      }] : []
+    }
     // An engine that reports `recoverable` is trusted; without it, an
     // interrupted capture whose receipt kept nothing has nothing to offer.
     const recoverable = typeof r.recoverable === 'boolean'
       ? r.recoverable
       : !(r.state === 'interrupted' && r.receipt?.recovered_segments === 0)
-    if (!recoverable) return []
+    if (!recoverable) {
+      return journalSentence ? [{
+        captureId, projectPath: null, projectName: null, situation: 'project_capture',
+        canRecover: false, message: journalSentence, filesFolder: null,
+      }] : []
+    }
     const base = 'A recording in this project was interrupted. What was saved can be added to the timeline.'
     const cameraFiles = parseCameraFiles(r.camera_files)
     const extraParts: string[] = []
-    const readable = cameraFiles.filter((file) => file.readable).map((file) => file.name)
-    if (readable.length > 0) extraParts.push(`Includes camera (not finalized): ${readable.join(', ')}.`)
-    const unreadable = cameraFiles.filter((file) => !file.readable).map((file) => file.name)
-    if (unreadable.length > 0) extraParts.push(`Unreadable camera file ${unreadable.join(', ')} was kept in the recording folder and cannot be added to the timeline.`)
+    if (cameraFiles.some((file) => file.readable)) {
+      extraParts.push('Includes camera (not finalized).')
+    }
+    if (cameraFiles.some((file) => !file.readable)) {
+      extraParts.push('An unreadable camera file was kept in the recording folder and cannot be added to the timeline.')
+    }
     return [{
       captureId,
       projectPath: null,
       projectName: null,
       situation: 'project_capture',
       canRecover: true,
-      message: extraParts.length > 0 ? `${base} ${extraParts.join(' ')}` : base,
+      message: [base, ...extraParts, ...(journalSentence ? [journalSentence] : [])].join(' '),
       filesFolder: null,
     }]
   })
@@ -174,20 +206,15 @@ export function recoverOutcome(reply: { ok: boolean; result?: unknown; error?: {
     const left = Array.isArray(skipped) && skipped.length > 0 ? ` Some files were not used: ${skipped.filter((item) => typeof item === 'string').join('; ')}.` : ''
     const cameraFiles = parseCameraFiles((reply.result as { camera_files?: unknown } | undefined)?.camera_files)
     const cameraNotes: string[] = []
-    for (const file of cameraFiles) {
-      const recovered = file.recovered ?? file.readable
-      if (file.path && !base.includes(file.path)) {
-        if (recovered) {
-          const prefix = base.includes(file.name) ? '' : `Includes ${file.kind}: ${file.name}. `
-          cameraNotes.push(`${prefix}Camera file kept at ${file.path}.`)
-        } else {
-          cameraNotes.push(`Unreadable camera file ${file.name} was kept at ${file.path} (not added to the timeline).`)
-        }
-      } else if (!file.path && !base.includes(file.name)) {
-        cameraNotes.push(recovered
-          ? `Includes ${file.kind}: ${file.name}.`
-          : `Unreadable camera file ${file.name} was kept (not added to the timeline).`)
-      }
+    if (cameraFiles.some((file) => file.recovered ?? file.readable) && !base.includes('camera (not finalized)')) {
+      cameraNotes.push('Includes camera (not finalized).')
+    }
+    if (
+      cameraFiles.some((file) => !(file.recovered ?? file.readable))
+      && !base.toLowerCase().includes('unreadable camera file')
+      && !base.includes('could not be read')
+    ) {
+      cameraNotes.push('An unreadable camera file was kept (not added to the timeline).')
     }
     const extra = cameraNotes.length > 0 ? ` ${cameraNotes.join(' ')}` : ''
     return base + left + extra

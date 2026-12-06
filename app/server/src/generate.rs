@@ -109,15 +109,31 @@ pub fn resolve_params(
 ) -> Result<BTreeMap<String, Value>, CutError> {
     for name in overrides.keys() {
         if !template.params.contains_key(name) {
+            let allowed: Vec<&str> = template.params.keys().map(String::as_str).collect();
+            let action = if allowed.is_empty() {
+                format!(
+                    "Remove unsupported keys from params; template {} takes no parameters.",
+                    template.id
+                )
+            } else {
+                format!(
+                    "Remove unsupported keys from params and choose only from: {} for template {}.",
+                    allowed.join(", "),
+                    template.id
+                )
+            };
             return Err(CutError::new(
                 error_codes::INVALID_ARGS,
-                format!("unknown generate parameter '{name}'"),
-                format!("template '{}' does not declare '{name}'", template.id),
+                format!(
+                    "unknown generate parameter in params for template '{}'",
+                    template.id
+                ),
+                format!(
+                    "template '{}' does not declare one of the supplied params keys",
+                    template.id
+                ),
             )
-            .with_suggested_action(format!(
-                "Remove {name} or choose a parameter listed for template {}.",
-                template.id
-            )));
+            .with_suggested_action(action));
         }
     }
 
@@ -144,6 +160,32 @@ pub fn resolve_params(
         resolved.insert(name.clone(), value);
     }
     Ok(resolved)
+}
+
+/// Resolve adapter-supplied parameters against a validated catalog template.
+/// Unknown parameter keys from an adapter never enter the error text.
+pub fn resolve_adapter_params(
+    template: &GenerateTemplate,
+    overrides: &Map<String, Value>,
+) -> Result<BTreeMap<String, Value>, CutError> {
+    if overrides
+        .keys()
+        .any(|name| !template.params.contains_key(name))
+    {
+        return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            format!("unknown generate parameter for template '{}'", template.id),
+            format!(
+                "template '{}' does not declare one of the supplied parameters",
+                template.id
+            ),
+        )
+        .with_suggested_action(format!(
+            "Remove unsupported parameters and choose only parameters listed for template {}.",
+            template.id
+        )));
+    }
+    resolve_params(template, overrides)
 }
 
 pub fn resolve_duration_ms(template: &GenerateTemplate, params: &BTreeMap<String, Value>) -> u64 {
@@ -545,7 +587,19 @@ mod tests {
                 .unwrap();
         let err = resolve_params(t, &unknown).unwrap_err();
         assert_eq!(err.code, error_codes::INVALID_ARGS);
-        assert!(err.message.contains("bogus"));
+        assert!(!err.message.contains("bogus"));
+        assert!(!err.cause.contains("bogus"));
+        assert!(!err
+            .suggested_action
+            .as_deref()
+            .unwrap_or("")
+            .contains("bogus"));
+        assert!(err.message.contains("params"));
+        assert!(err
+            .suggested_action
+            .as_deref()
+            .unwrap_or("")
+            .contains("name"));
 
         let bad_color =
             serde_json::from_value::<Map<String, Value>>(json!({"name":"Ada","accent":"gold"}))

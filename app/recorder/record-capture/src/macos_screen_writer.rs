@@ -13,6 +13,7 @@ use crate::macos_segment_frames::FrameWindow;
 use crate::PauseGate;
 
 mod pause;
+mod queries;
 mod rotation;
 mod startup;
 
@@ -113,6 +114,12 @@ struct State {
     pause_gate: Option<PauseGate>,
     pending_startup: Vec<CMSampleBuffer>,
     pending_startup_bytes: usize,
+    /// FX-01: between `install_after_pause` and the owner's verdict on the
+    /// Resume edge, the first picture is kept here and never reaches the file.
+    holding_resume_picture: bool,
+    held_resume_picture: Option<CMSampleBuffer>,
+    /// The held picture was refused: no later picture may take its place.
+    resume_discarded: bool,
     rotation_cut_ns: Option<i64>,
     rotation_handoff: Vec<CMSampleBuffer>,
     rotation_handoff_bytes: usize,
@@ -128,22 +135,6 @@ pub(crate) struct Boundary {
 }
 
 impl ScreenWriter {
-    /// Configure an active-time limit before the capture stream begins.
-    pub(crate) fn set_recording_limit_ms(&self, duration_ms: Option<u64>) {
-        self.lock().remaining_limit_ns =
-            duration_ms.map(|ms| i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX));
-    }
-
-    /// Deadline on the capture clock. A pending Resume has no active deadline
-    /// until the screen publishes its first new picture.
-    pub(crate) fn recording_deadline(&self) -> Option<Instant> {
-        let state = self.lock();
-        let ns = u64::try_from(state.remaining_limit_ns?).ok()?;
-        state
-            .limit_anchor()?
-            .checked_add(std::time::Duration::from_nanos(ns))
-    }
-
     pub(crate) fn new(segment: NativeSegment) -> Self {
         Self::with_pause_gate(segment, None)
     }
@@ -170,6 +161,9 @@ impl ScreenWriter {
                 pause_gate,
                 pending_startup: Vec::new(),
                 pending_startup_bytes: 0,
+                holding_resume_picture: false,
+                held_resume_picture: None,
+                resume_discarded: false,
                 rotation_cut_ns: None,
                 rotation_handoff: Vec::new(),
                 rotation_handoff_bytes: 0,
@@ -226,12 +220,17 @@ impl ScreenWriter {
             state.queue_rotation_handoff(sample);
             return false;
         }
+        if state.holding_resume_picture {
+            state.hold_resume_picture(sample);
+            return false;
+        }
         state.append_sample(sample)
     }
 
     pub(crate) fn request_stop(&self) {
         let mut state = self.lock();
         state.clear_startup();
+        state.held_resume_picture = None;
         let now = clock_now_ns();
         state.stop_pts_ns = Some(state.stop_pts_ns.map_or(now, |existing| existing.min(now)));
     }
@@ -243,18 +242,6 @@ impl ScreenWriter {
         state
             .latest_admitted_pts_ns
             .map(|pts| state.elapsed_ms(pts))
-    }
-
-    pub(crate) fn first_picture_at(&self) -> Option<Instant> {
-        let state = self.lock();
-        state.sample_instant(state.first_pts_ns?)
-    }
-
-    pub(crate) fn window(&self) -> Result<FrameWindow, String> {
-        let mut state = self.lock();
-        state.flush_startup();
-        state.check()?;
-        Ok(state.window())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {

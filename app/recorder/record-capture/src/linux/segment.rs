@@ -1,9 +1,26 @@
 //! Per-consumer admission, including a frame-free Resume readiness probe.
 
 use super::pause::WaylandPause;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// The first picture of a Resume stays in memory: no encoder write and no
+/// preview publication until the Resume append succeeded and the gate admitted it.
+const FIRST_PICTURE_HELD: u8 = 0;
+const FIRST_PICTURE_RELEASED: u8 = 1;
+const FIRST_PICTURE_DISCARDED: u8 = 2;
+
+/// What the consumer may do with its first picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FirstPicture {
+    /// Keep it in memory only.
+    Held,
+    /// The journal edge is durable and admitted: write it.
+    Released,
+    /// Stop won or the append failed: drop it from memory.
+    Discarded,
+}
 
 /// A prepared resumed consumer cannot write until its journal edge is durable.
 #[derive(Clone)]
@@ -17,6 +34,8 @@ pub(crate) struct SegmentGate {
     accepted_frames: Arc<AtomicU64>,
     resume_limit_span_ms: Option<u64>,
     first_frame_at: Arc<Mutex<Option<Instant>>>,
+    /// Where the first picture of a Resume stands (`FIRST_PICTURE_*`).
+    first_picture: Arc<AtomicU8>,
     pub(crate) prepared_encoder: Arc<Mutex<Option<crate::wayland_pw::PreparedEncoder>>>,
 }
 
@@ -32,6 +51,11 @@ impl SegmentGate {
             accepted_frames: Arc::new(AtomicU64::new(0)),
             resume_limit_span_ms: None,
             first_frame_at: Arc::new(Mutex::new(None)),
+            first_picture: Arc::new(AtomicU8::new(if resume_generation.is_some() {
+                FIRST_PICTURE_HELD
+            } else {
+                FIRST_PICTURE_RELEASED
+            })),
             prepared_encoder: Arc::new(Mutex::new(None)),
         }
     }
@@ -76,6 +100,38 @@ impl SegmentGate {
         }
     }
 
+    /// A probe never writes, so it never holds a picture.
+    pub(crate) fn first_picture(&self) -> FirstPicture {
+        if self.probe_only {
+            return FirstPicture::Released;
+        }
+        match self.first_picture.load(Ordering::Acquire) {
+            FIRST_PICTURE_HELD => FirstPicture::Held,
+            FIRST_PICTURE_RELEASED => FirstPicture::Released,
+            _ => FirstPicture::Discarded,
+        }
+    }
+
+    /// Called by the owner only after `ResumeCommit::Admitted`.
+    pub(crate) fn release_first_picture(&self) {
+        let _ = self.first_picture.compare_exchange(
+            FIRST_PICTURE_HELD,
+            FIRST_PICTURE_RELEASED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    /// Called by the owner on `ClosedByStop` or a failed append.
+    pub(crate) fn discard_first_picture(&self) {
+        let _ = self.first_picture.compare_exchange(
+            FIRST_PICTURE_HELD,
+            FIRST_PICTURE_DISCARDED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
     pub fn accepted_frames(&self) -> u64 {
         self.accepted_frames.load(Ordering::Acquire)
     }
@@ -105,7 +161,7 @@ impl SegmentGate {
             && self
                 .control
                 .gate
-                .screen_active_since()
+                .screen_picture_admitted_since()
                 .is_some_and(|opened| at >= opened)
     }
 

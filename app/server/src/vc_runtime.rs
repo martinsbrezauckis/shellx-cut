@@ -269,6 +269,8 @@ pub fn install_error_with_log(exit: InstallerExit, can_approve: bool, log: &str)
     let tail = log.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
     if exit != InstallerExit::Declined && !tail.is_empty() {
         error.cause = format!("{}; installer log: {tail}", error.cause);
+        // The log is the installer's own text.
+        error = error.with_outside_cause();
     }
     error
 }
@@ -279,6 +281,7 @@ pub fn download_error(cause: CutError) -> CutError {
         "The Microsoft Visual C++ runtime could not be downloaded from Microsoft",
         format!("{}: {}", cause.message, cause.cause),
     )
+    .with_outside_cause()
     .with_suggested_action(format!(
         "Check the internet connection and choose Install again, or get it from {OFFICIAL_PAGE} (also on \
          another PC) and run it here"
@@ -291,6 +294,7 @@ pub fn signature_error(reason: &str) -> CutError {
         "The downloaded Visual C++ Redistributable did not pass the Windows signature check, so it was not run",
         reason.to_string(),
     )
+    .with_outside_cause()
     .with_suggested_action(format!(
         "Choose Install again; if it keeps failing, install it from {OFFICIAL_PAGE}"
     ))
@@ -351,7 +355,7 @@ fn staging_dir() -> Result<tempfile::TempDir, CutError> {
         ).with_suggested_action("restore LOCALAPPDATA for this Windows account, then choose Install for the Visual C++ runtime again")
     })?;
     std::fs::create_dir_all(&tools)
-        .map_err(|e| CutError::new(error_codes::IO, "create tools dir failed", e.to_string())
+        .map_err(|e| CutError::new(error_codes::IO, "create tools dir failed", e.to_string()).with_outside_cause()
             .with_suggested_action("restore write access to this account's app-data tools folder, then choose Install again"))?;
     tempfile::Builder::new()
         .prefix(".vc-runtime-")
@@ -361,7 +365,7 @@ fn staging_dir() -> Result<tempfile::TempDir, CutError> {
                 error_codes::IO,
                 "create download folder failed",
                 e.to_string(),
-            ).with_suggested_action("free space and restore write access in this account's app-data tools folder, then choose Install again")
+            ).with_outside_cause().with_suggested_action("free space and restore write access in this account's app-data tools folder, then choose Install again")
         })
 }
 

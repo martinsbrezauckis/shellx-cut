@@ -16,6 +16,7 @@ import {
   optionValue,
   PROMPT_AGENTS,
   STORYBOARD_MODES,
+  safeStoryboardReason,
   statusLabel,
   storyboardModeLabel,
   type Failure,
@@ -199,8 +200,14 @@ export default function StoryboardPanel({
 
 
           {storyboardError && (
-            <Notice tone="error" live="assertive" data-cut-generate-storyboard-error data-cut-error-code={storyboardError.code}>
-              {storyboardError.message}
+            <Notice
+              tone="error"
+              live="assertive"
+              title={storyboardError.detail ? storyboardError.message : undefined}
+              data-cut-generate-storyboard-error
+              data-cut-error-code={storyboardError.code}
+            >
+              {storyboardError.detail ?? storyboardError.message}
             </Notice>
           )}
         </section>
@@ -213,12 +220,19 @@ export default function StoryboardPanel({
             <span>{storyboardResult ? (storyboardResult.evidence.mutated ? 'Changed the timeline' : 'Timeline unchanged') : storyboardModeLabel(storyboardMode)}</span>
           </div>
 
-          {storyboardResult?.reason && (
+          {(storyboardResult?.reason || (storyboardResult && storyboardResult.status !== 'completed' && storyboardResult.next_actions.length > 0)) && (
             <Notice
               tone={storyboardResult.status === 'completed' ? 'neutral' : storyboardResult.status === 'not_run' ? 'warning' : 'error'}
               live="polite"
+              title={safeStoryboardReason(storyboardResult.status, storyboardResult.reason)}
             >
-              {storyboardResult.reason}
+              {storyboardResult.status !== 'completed' && storyboardResult.next_actions.length > 0 && (
+                <span className="gt-storyboard__next-actions" role="list" data-cut-generate-storyboard-next-actions>
+                  {storyboardResult.next_actions.map((action, index) => (
+                    <span key={`${index}-${action}`} role="listitem">{action}</span>
+                  ))}
+                </span>
+              )}
             </Notice>
           )}
           {storyboardResult?.status === 'not_run' && <AssistantSetup id="generate-storyboard-assistant" />}

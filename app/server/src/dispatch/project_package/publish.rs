@@ -37,7 +37,16 @@ fn publish_package(
         require_space(&prepared.destination, archive_required_space(&prepared))?;
     }
     let stage = create_stage(&prepared.destination, &prepared.name)?;
+    #[cfg(test)]
+    let package_name = prepared.name.clone();
+    let mut report_progress = |fraction: f32, message: String| {
+        #[cfg(test)]
+        transition_gate::before_package_progress_step(&package_name);
+        progress(fraction, message);
+    };
     let result = (|| {
+        #[cfg(test)]
+        transition_gate::wait_if_package_stalled(&package_name);
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
@@ -46,6 +55,7 @@ fn publish_package(
             .map_err(package_write_failure)?;
         let media_dir = package_dir.join("media").join("sha256");
         fs::create_dir_all(&media_dir).map_err(package_write_io_error)?;
+        report_progress(0.04, "preparing project copy folder".into());
         let mut groups = BTreeMap::<String, Vec<&PackageSourceFile>>::new();
         for file in &prepared.files {
             groups
@@ -63,13 +73,28 @@ fn publish_package(
             fs::create_dir_all(final_path.parent().expect("package member parent"))
                 .map_err(package_write_io_error)?;
             let part = media_dir.join(format!(".package-{index:08}.part"));
-            copy_source(first, &part, cancel)?;
+            let group_start = 0.05 + (index as f32 / total) * 0.70;
+            let group_span = 0.70 / total;
+            let group_total_bytes: u64 = files.iter().map(|file| file.bytes).sum::<u64>().max(1);
+            let copy_message = format!("copying {}/{} media files", index + 1, groups.len());
+            copy_source(first, &part, cancel, |copied| {
+                let fraction = (copied as f32 / group_total_bytes as f32).clamp(0.0, 0.99);
+                report_progress(group_start + fraction * group_span, copy_message.clone());
+            })?;
+            let mut verified_so_far = first.bytes;
             for duplicate in files.iter().skip(1) {
-                verify_source(duplicate, Some(cancel))?;
+                let base = verified_so_far;
+                verify_source_with_progress(duplicate, Some(cancel), |hashed| {
+                    let fraction = ((base.saturating_add(hashed)) as f32
+                        / group_total_bytes as f32)
+                        .clamp(0.0, 0.99);
+                    report_progress(group_start + fraction * group_span, copy_message.clone());
+                })?;
+                verified_so_far = verified_so_far.saturating_add(duplicate.bytes);
             }
             record_recovery::publish_new_synced(&part, &final_path)
                 .map_err(package_write_io_error)?;
-            progress(
+            report_progress(
                 0.05 + ((index + 1) as f32 / total) * 0.70,
                 format!("copied {}/{} media files", index + 1, groups.len()),
             );
@@ -78,7 +103,7 @@ fn publish_package(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        progress(0.80, "writing portable project baseline".into());
+        report_progress(0.80, "writing portable project baseline".into());
         let mut projected = projected_project(
             &prepared.source.project,
             &prepared.source.project_dir,
@@ -102,16 +127,22 @@ fn publish_package(
             fs::remove_dir(package_dir.join(dir)).map_err(package_write_io_error)?;
         }
 
-        progress(0.88, "Checking files for the project copy".into());
+        report_progress(0.88, "Checking files for the project copy".into());
         let manifest = package_manifest(&prepared, &package_dir).map_err(package_write_failure)?;
-        progress(0.89, "Prepared project copy checks".into());
+        report_progress(0.89, "Prepared project copy checks".into());
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         let mut manifest_sha256 = format!("sha256:{:x}", Sha256::digest(&manifest_bytes));
         write_new_synced(&package_dir.join("package.manifest.json"), &manifest_bytes)
             .map_err(package_write_failure)?;
-        progress(0.90, "Saved project copy checks".into());
-        verify_manifest_members(&package_dir, &manifest, cancel).map_err(package_write_failure)?;
-        progress(0.92, "Checked project copy files".into());
+        report_progress(0.90, "Saved project copy checks".into());
+        verify_manifest_members(&package_dir, &manifest, cancel, |fraction| {
+            report_progress(
+                0.90 + fraction.clamp(0.0, 0.99) * 0.02,
+                "Checking files for the project copy".into(),
+            );
+        })
+        .map_err(package_write_failure)?;
+        report_progress(0.92, "Checked project copy files".into());
         sync_dir(&package_dir)?;
         sync_dir(&stage.path)?;
         let mut warnings = Vec::new();
@@ -125,7 +156,6 @@ fn publish_package(
                     log_package_io_error(&error);
                     archive::save_error()
                 })?;
-            let mut last_percent = 0;
             (manifest_sha256, file_count, bytes) = archive::write(
                 archive_file.as_file(),
                 &package_dir,
@@ -133,21 +163,17 @@ fn publish_package(
                 &manifest,
                 cancel,
                 |fraction| {
-                    let percent = (fraction * 100.0) as u32;
-                    if percent > last_percent {
-                        last_percent = percent;
-                        progress(
-                            0.92 + fraction * 0.04,
-                            "Writing and verifying the package file".into(),
-                        );
-                    }
+                    report_progress(
+                        0.92 + fraction.clamp(0.0, 1.0) * 0.04,
+                        "Writing and verifying the package file".into(),
+                    );
                 },
             )?;
             let archive_path = archive_file.into_temp_path();
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
-            progress(0.97, "Saving the project package".into());
+            report_progress(0.97, "Saving the project package".into());
             before_publish(&archive_path, &prepared.target).map_err(|error| {
                 if package_target_status(&prepared.target).is_ok_and(|status| status == "occupied")
                 {
@@ -162,7 +188,7 @@ fn publish_package(
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
-            progress(0.96, "Saving the project copy".into());
+            report_progress(0.96, "Saving the project copy".into());
             before_publish(&package_dir, &prepared.target).map_err(|error| {
                 if package_target_status(&prepared.target).is_ok_and(|status| status == "occupied")
                 {

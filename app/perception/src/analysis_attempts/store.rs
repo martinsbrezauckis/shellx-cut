@@ -36,9 +36,11 @@ fn encoded_size(record: &AnalysisAttempt) -> usize {
 }
 
 fn problem(message: &str, cause: impl ToString) -> CutError {
-    CutError::new(error_codes::IO, message, cause.to_string()).with_suggested_action(
-        "Check the project drive's free space and permissions, then check again.",
-    )
+    CutError::new(error_codes::IO, message, cause.to_string())
+        .with_outside_cause()
+        .with_suggested_action(
+            "Check the project drive's free space and permissions, then check again.",
+        )
 }
 
 fn path(dir: &Path, asset: &str) -> Result<PathBuf, CutError> {
@@ -83,7 +85,7 @@ fn disk(dir: &Path, asset: &str) -> Result<Vec<AnalysisAttempt>, CutError> {
             error_codes::IO,
             "Analysis attempt record could not be read",
             format!("{}: {error}", path.display()),
-        ).with_suggested_action("Another program may be using this file. Wait a moment and check again; check access if the problem continues.")),
+        ).with_outside_cause().with_suggested_action("Another program may be using this file. Wait a moment and check again; check access if the problem continues.")),
         _ => {
             return Err(problem(
                 "Analysis attempt record could not be read safely",

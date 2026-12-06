@@ -17,6 +17,11 @@ export const NO_REGION_SHELL: RecordingRegionCapability = {
   available: false, reason: 'Choose the area in the desktop app. Display recording is still available here.',
 }
 
+// The desktop shell and bridge use fixed Cut sentences when region selection is unavailable.
+const REGION_DESKTOP_UNAVAILABLE = 'Choose the area in the desktop app.'
+const REGION_BRIDGE_UNAVAILABLE = 'Choose the area in the desktop app connected to its own recording service. Reopen Cut if the connection stopped.'
+const REGION_SELECTION_UNAVAILABLE = 'Region selection is not available.'
+
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const even = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) % 2 === 0
 
@@ -24,8 +29,15 @@ const even = (value: unknown): value is number => Number.isSafeInteger(value) &&
 export function recordingRegionCapability(value: unknown): RecordingRegionCapability {
   if (!object(value) || typeof value.available !== 'boolean') return NO_REGION_SHELL
   if (value.available) return { available: true, reason: null }
-  return { available: false, reason: typeof value.reason === 'string' && value.reason.trim()
-    ? safeSystemText(value.reason) : NO_REGION_SHELL.reason }
+  const reason =
+    value.reason === REGION_BRIDGE_UNAVAILABLE
+      ? REGION_BRIDGE_UNAVAILABLE
+      : value.reason === REGION_DESKTOP_UNAVAILABLE
+        ? REGION_DESKTOP_UNAVAILABLE
+        : value.reason === NO_REGION_SHELL.reason
+          ? NO_REGION_SHELL.reason
+          : REGION_SELECTION_UNAVAILABLE
+  return { available: false, reason }
 }
 
 export function regionRectError(rect: RecordingRegionRect, pixelWidth: number, pixelHeight: number): string | null {

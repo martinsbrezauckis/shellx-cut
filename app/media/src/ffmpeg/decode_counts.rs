@@ -37,7 +37,7 @@ pub fn ffprobe_decode_counts(
                 path.display()
             ),
             String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
+        ).with_path_in_text_outside_cause(path)
         .with_suggested_action("check that this source still exists and plays; relink or replace it in Media, then retry the export"));
     }
     serde_json::from_slice(&out.stdout).map_err(|e| {
@@ -46,6 +46,7 @@ pub fn ffprobe_decode_counts(
             "ffprobe emitted unparseable decode counts",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "call media.relink for this source or replace it in Media, then retry the export",
         )

@@ -296,6 +296,7 @@ fn frame_grid_projection_records_probed_media_cadence_and_roundtrips_through_pri
             codec_name: None,
             avg_frame_rate: probed.avg_frame_rate,
             r_frame_rate: probed.r_frame_rate,
+            color: None,
         }),
     };
     let prepublished_check = capture_output

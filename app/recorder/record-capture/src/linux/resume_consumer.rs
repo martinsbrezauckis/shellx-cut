@@ -1,5 +1,6 @@
 //! Restart the selected Wayland source after the shared Resume edge.
 
+use super::activation::FirstFrame;
 use super::pause::SegmentGate;
 use super::wayland::Request;
 use crate::linux_portal_capture::CapturePortal;
@@ -24,7 +25,7 @@ pub(super) async fn capture(
     picture: ResumePicture<'_>,
     gate: &SegmentGate,
     clock: &CaptureClock,
-    commit_resume: &mut impl FnMut(std::time::Instant) -> std::result::Result<(), String>,
+    commit_resume: &mut impl FnMut(u64, std::time::Instant) -> std::result::Result<bool, String>,
 ) -> Result<Option<(std::result::Result<PipewireCaptureOutput, String>, bool)>> {
     let generation = gate.resume_generation.expect("resumed consumer generation");
     let fd = match super::consumer::reopen_if_running(request, portal).await {
@@ -57,19 +58,25 @@ pub(super) async fn capture(
     );
     let mut committed = false;
     let mut failed = false;
+    let mut closed_by_stop = false;
     let result = loop {
         tokio::select! {
             result = &mut worker => break result.map_err(|_| "the screen worker ended".to_owned()).and_then(std::convert::identity),
-            _ = tokio::time::sleep(std::time::Duration::from_millis(5)), if !committed && !failed => {
-                match super::activation::commit_first_frame(gate, clock, &mut *commit_resume) {
-                    Ok(true) => {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(5)), if !committed && !failed && !closed_by_stop => {
+                let verdict = super::activation::commit_first_frame(gate, clock, &mut *commit_resume);
+                // The held first picture reaches the encoder and the preview
+                // only after a durable, admitted Resume edge.
+                super::activation::settle_first_picture(gate, &verdict);
+                match verdict {
+                    Ok(FirstFrame::Admitted) => {
                         if let Some((epoch, lifecycle)) = picture.source_epoch.zip(request.cfg.source_lifecycle.as_ref()) {
                             lifecycle.confirm_replacement(epoch, false);
                         }
                         gate.control.resumed(generation);
                         committed = true;
                     }
-                    Ok(false) => {}
+                    Ok(FirstFrame::Waiting) => {}
+                    Ok(FirstFrame::ClosedByStop) => closed_by_stop = true,
                     Err(cause) => {
                         super::resume_failure::refuse(&gate.control, gate, clock, generation, &cause, &request.stop).await?;
                         failed = true;
@@ -78,7 +85,7 @@ pub(super) async fn capture(
             }
         }
     };
-    if !committed && !failed && !request.stop.load(Ordering::Acquire) {
+    if !committed && !failed && !closed_by_stop && !request.stop.load(Ordering::Acquire) {
         let cause = "the shared screen supplied no usable picture";
         super::resume_failure::refuse(&gate.control, gate, clock, generation, cause, &request.stop)
             .await?;

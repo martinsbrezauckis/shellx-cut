@@ -118,6 +118,7 @@ pub fn probe_selected_python(
                             stderr.trim()
                         ),
                     )
+                    .with_outside_cause()
                     .with_suggested_action(REPAIR),
                 );
             }
@@ -155,5 +156,6 @@ fn record_error(path: &Path, error: std::io::Error) -> CutError {
         "Caption tools installed, but their installation record could not be saved",
         format!("{}: {error}", path.display()),
     )
+    .with_outside_cause()
     .with_suggested_action("Check the captions tools folder permissions, then run setup again.")
 }

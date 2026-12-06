@@ -105,7 +105,7 @@
     {
       "name": "render.compare",
       "domain": "render",
-      "description": "Read-only Preview comparison: render the exact composed durable-head frame and the exact timeline state immediately before the latest timeline-mutating operation at one playhead position. Trailing metadata remains part of the current head but never becomes a deceptive identical Before frame. The caller supplies the observed current revision; stale heads, changed sequence/geometry/cadence, and missing prior visible composition refuse instead of guessing or moving the project's undo state. The two JPEGs are base64 in one bounded response; no project operation, undo, export, or persisted comparison file is created.",
+      "description": "Read-only before/after Preview comparison. It will render the exact composed durable-head frame and the exact timeline state immediately before the latest timeline-mutating operation at one playhead position. Trailing metadata remains part of the current head but never becomes a deceptive identical Before frame. The caller supplies the observed current revision; stale heads, changed sequence/geometry/cadence, and missing prior visible composition refuse instead of guessing or moving the project's undo state. The two JPEGs are base64 in one bounded response; no project operation, undo, export, or persisted comparison file is created.",
       "args": {
         "type": "object",
         "required": [
@@ -504,11 +504,29 @@
           },
           "render_id": {
             "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
           }
         },
-        "required": [
-          "job_id",
-          "render_id"
+        "anyOf": [
+          {
+            "required": [
+              "job_id",
+              "render_id"
+            ]
+          },
+          {
+            "required": [
+              "dry_run",
+              "render_id"
+            ],
+            "properties": {
+              "dry_run": {
+                "const": true
+              }
+            }
+          }
         ],
         "x-async-result": "shellx-cut://receipts.schema.json#/$defs/RenderReceipt (arrives via receipt_ready / verify.checks; carries checks[] + fix_actions[] for the autopilot self-fix loop)"
       },

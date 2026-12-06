@@ -137,3 +137,28 @@ fn timing_publication_never_follows_pending_or_legacy_part_links() {
             .is_symlink()
     );
 }
+
+#[test]
+fn unreadable_timing_file_explains_cause_and_next_step() {
+    for (kind, fragment) in [
+        (std::io::ErrorKind::NotFound, "missing"),
+        (std::io::ErrorKind::PermissionDenied, "permission"),
+        (std::io::ErrorKind::Other, "could not be read"),
+    ] {
+        let error = super::timing_read_error(kind);
+        assert_eq!(error.code, error_codes::IO);
+        assert_eq!(
+            error.message,
+            "Cut could not read when the system sound started."
+        );
+        assert_ne!(error.cause, error.message);
+        assert!(error.cause.contains(fragment), "{error:?}");
+        assert!(
+            error
+                .suggested_action
+                .as_deref()
+                .is_some_and(|a| a.contains("Make the timing file for this recording available")),
+            "{error:?}"
+        );
+    }
+}

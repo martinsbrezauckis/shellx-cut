@@ -138,7 +138,7 @@ impl UiBridge {
         let verb = message.get("verb").and_then(Value::as_str);
         let guarded = kind == Some("screenshot_request")
             || verb == Some("ui.highlight")
-            || verb == Some("ui.preview");
+            || matches!(verb, Some("ui.preview" | "ui.view"));
         if !guarded {
             return self.request_with_timeout(message, timeout).await;
         }
@@ -252,7 +252,7 @@ pub(super) fn visibility_refusal(
 ) -> Option<CutError> {
     let state = state?;
     if state.get("window_visible").and_then(Value::as_bool) == Some(false)
-        && !(verb == Some("ui.preview") && !desktop)
+        && !(matches!(verb, Some("ui.preview" | "ui.view")) && !desktop)
     {
         let how = if !desktop {
             ""

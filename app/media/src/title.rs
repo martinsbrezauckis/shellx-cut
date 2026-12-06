@@ -16,8 +16,8 @@
 //!   → un-premultiply tiny_skia's premultiplied BGRA-internal pixels into a
 //!     plain RGBA8 Vec<u8> of length width*height*4.
 //!
-//! Dependencies: resvg 0.47 (re-exports usvg + tiny_skia), usvg 0.47,
-//! tiny-skia 0.12, fontdb 0.23. NO ffmpeg and NO Node runtime.
+//! Dependencies: resvg 0.50 (re-exports usvg + tiny_skia), usvg 0.50,
+//! tiny-skia 0.12, fontdb 0.24. NO ffmpeg and NO Node runtime.
 //!
 //! Primary callers: the renderer (render.rs / the title-clip path) calls
 //! [`render_frame`] once per output frame and feeds the bytes into its frame
@@ -941,7 +941,10 @@ pub fn measure_text_width(text: &str, font_family: &str, font_px: f64, weight: u
     };
     *opt.fontdb_mut() = f.db.clone();
     match usvg::Tree::from_str(&svg, &opt) {
-        Ok(tree) => tree.root().abs_bounding_box().width() as f64,
+        Ok(tree) => tree
+            .root()
+            .abs_bounding_box()
+            .map_or(0.0, |r| r.width() as f64),
         // Defensive fallback (never expected): ~0.6em/char average advance.
         Err(_) => text.chars().count() as f64 * font_px * 0.6,
     }
@@ -2146,7 +2149,7 @@ fn build_svg(spec: &TitleSpec, tnorm: f64) -> Result<String, TitleError> {
             } => {
                 let (r, g, b) = parse_hex_color(color)?;
                 let fill = format!("#{r:02x}{g:02x}{b:02x}");
-                // Anchor + x within the box per alignment. usvg 0.47 supports
+                // Anchor + x within the box per alignment. usvg 0.50 supports
                 // dominant-baseline=central, so y can be the true box center
                 // instead of a fixed font-size approximation.
                 let (anchor, tx) = match align {

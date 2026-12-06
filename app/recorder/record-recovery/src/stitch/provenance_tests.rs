@@ -211,6 +211,7 @@ fn a_journal_span_longer_than_any_recording_is_refused_before_the_part_list() {
         codec_name: None,
         avg_frame_rate: None,
         r_frame_rate: None,
+        color: None,
     };
     assert!(plan::plan_segment(0, &segment, &media, None).is_err());
     // Many parts that are each short enough cannot add up to more either.

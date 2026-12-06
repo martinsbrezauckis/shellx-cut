@@ -634,7 +634,7 @@ pub(super) async fn verify_scopes(state: &AppState, args: Value) -> Result<VerbR
                     cut_core::error_codes::FFMPEG,
                     "failed to write the scope frame",
                     format!("{}: {e}", frame_path.display()),
-                )
+                ).with_outside_cause()
                 .with_suggested_action("Check free space and write access in this project's exports folder, then check the picture again.")
             })?;
         }

@@ -281,6 +281,11 @@ mod full_size_tests;
 #[path = "macos_screen_writer_av_tests.rs"]
 mod av_tests;
 
+// FX-01: the first picture of a Resume stays in memory until the owner's
+// "pause ended" append has succeeded and the gate admitted it.
+#[path = "macos_screen_writer_resume_tests.rs"]
+mod resume_first_picture;
+
 #[test]
 fn macos_screen_writer_drains_pre_stop_pictures_and_excludes_later_pictures() {
     let dir = tempfile::tempdir().unwrap();

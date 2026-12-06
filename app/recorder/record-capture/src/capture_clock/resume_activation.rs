@@ -6,6 +6,17 @@ use std::time::Instant;
 pub const RESUME_SAVE_REFUSAL: &str =
     "Can't resume: The resumed recording could not be saved. Check the recording folder and try again. The recording is still paused.";
 
+/// What the shared gate did with a Resume whose durable append succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum ResumeCommit<T> {
+    /// The Resume opened: the reserved part belongs to the take.
+    Admitted(T),
+    /// Stop won while the append ran. Nothing opened: the owner takes the
+    /// append back and publishes nothing for it.
+    ClosedByStop(T),
+}
+
 /// Wake/enqueue only: never wait for the timeline, storage or a native worker.
 /// State is already retained on the shared gate when this callback runs.
 pub type ResumeActivationCallback = dyn Fn() + Send + Sync;
@@ -67,14 +78,16 @@ impl CaptureClock {
     }
 
     /// Commit the screen reservation at the first new frame's capture time.
-    /// The commit closure runs with shared admission closed, serialized with
-    /// Stop, and must not acquire the gate, timeline or capture callback locks.
+    /// The commit closure runs with shared admission closed and outside the
+    /// gate lock: terminal Stop may win meanwhile, and then nothing is opened
+    /// and the result is `ResumeCommit::ClosedByStop`.
+    /// It must not acquire the gate, timeline or capture callback locks.
     pub fn commit_screen_resume_at<T>(
         &self,
         generation: u64,
         first_frame_at: Instant,
         commit: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<ResumeCommit<T>, String> {
         let (gate, stream) = self.activation_reporter()?;
         if stream != RecordingStream::ScreenVideo {
             return Err("Only the screen owner can commit its Resume checkpoint.".into());

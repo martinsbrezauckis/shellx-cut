@@ -108,6 +108,8 @@ struct CallbackContext {
     first_buffer_ms: Arc<AtomicU64>,
     first_buffer_seen: Arc<AtomicBool>,
     region_validity: Option<LinuxRegionValidity>,
+    stop: Arc<AtomicBool>,
+    gate: Option<crate::PauseGate>,
 }
 
 struct PollContext<'a> {
@@ -176,6 +178,18 @@ unsafe extern "C" fn region_live_trampoline(user_data: *mut libc::c_void) -> lib
             .as_ref()
             .is_some_and(LinuxRegionValidity::is_live),
     )
+}
+
+/// This route has no Pause. A picture is refused once the take is stopping:
+/// the gate closes on the press, ahead of the stop flag.
+unsafe extern "C" fn admit_trampoline(user_data: *mut libc::c_void) -> libc::c_int {
+    if user_data.is_null() {
+        return 0;
+    }
+    let ctx = &*(user_data as *const CallbackContext);
+    let stopping = ctx.stop.load(Ordering::Acquire)
+        || ctx.gate.as_ref().is_some_and(crate::PauseGate::is_terminal);
+    libc::c_int::from(!stopping)
 }
 
 unsafe extern "C" fn first_buffer_trampoline(user_data: *mut libc::c_void) {
@@ -462,6 +476,8 @@ pub(crate) fn capture_continuous(capture: GstContinuousCapture<'_>) -> Result<Ca
         first_buffer_ms: first_buffer_ms.clone(),
         first_buffer_seen: first_buffer_seen.clone(),
         region_validity,
+        stop: stop.clone(),
+        gate: clock.pause_gate().cloned(),
     });
     let mut reason_buf = [0 as libc::c_char; 512];
     let mut left_alive: libc::c_int = 0;
@@ -483,6 +499,7 @@ pub(crate) fn capture_continuous(capture: GstContinuousCapture<'_>) -> Result<Ca
             format_location_trampoline,
             preview_trampoline,
             first_buffer_trampoline,
+            admit_trampoline,
             reason_buf.as_mut_ptr(),
             reason_buf.len() as u32,
             &mut left_alive,

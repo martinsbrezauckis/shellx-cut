@@ -9,6 +9,7 @@ use cut_core::CutError;
 use serde::{Deserialize, Serialize};
 
 mod captions_cancel;
+mod failure_text;
 mod terminal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

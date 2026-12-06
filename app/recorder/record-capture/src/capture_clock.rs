@@ -13,6 +13,7 @@ mod resume_activation;
 mod resume_selection;
 pub use resume_activation::ResumeActivationCallback;
 use resume_activation::ResumeActivationReporter;
+pub use resume_activation::ResumeCommit;
 pub use resume_activation::RESUME_SAVE_REFUSAL;
 use resume_selection::SelectionRead;
 pub use resume_selection::{
@@ -187,7 +188,10 @@ mod tests {
     fn elapsed_at_refuses_instants_before_the_backend_owned_origin() {
         let clock = CaptureClock::new();
         let before = Instant::now();
-        let origin = clock.start();
+        // Anchor the origin strictly after `before`: two reads of the Windows
+        // performance counter can return the same tick, which made an origin
+        // taken by `start()` equal to `before` and the refusal flaky there.
+        let origin = clock.start_at(before + Duration::from_millis(1));
         assert_eq!(clock.elapsed_at(before), None);
         assert_eq!(clock.elapsed_at(origin), Some(Duration::ZERO));
         assert_eq!(

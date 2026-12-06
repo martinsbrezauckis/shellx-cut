@@ -48,10 +48,10 @@ pub(super) fn capability() -> Value {
 pub(super) fn no_recording() -> CutError {
     CutError::new(
         error_codes::NOT_FOUND,
-        NO_RECORDING_REASON,
-        NO_RECORDING_REASON,
+        "There is no active recording.",
+        "The requested recording is no longer active.",
     )
-    .with_suggested_action("Call screen_record.start, then pause.")
+    .with_suggested_action("Start a new recording before using Pause.")
 }
 
 pub(super) fn idle_status() -> Value {

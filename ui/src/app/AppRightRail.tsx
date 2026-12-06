@@ -3,6 +3,7 @@ import type { OpRecord, Project, RenderReceipt } from '../lib/client'
 import type { DoctorReport } from '../lib/doctor'
 import type { AgentChatPrefill } from '../lib/evidenceAttachments'
 import { isEditableTarget } from '../lib/dom'
+import { useToolLayoutCommand } from './useToolLayoutCommand'
 import { Icon } from '../icons'
 import { Resizer } from '../ds/containers'
 import { Button, IconButton, Tabs, tabPanelProps } from '../ds/controls'
@@ -169,6 +170,8 @@ export default function AppRightRail({
   // arm→confirm window would blocklist an innocent tab at the next boot
   // during a normal reload. Once per boot.
   useEffect(() => disarmPanelAttemptOnOrderlyUnload(), [])
+
+  useToolLayoutCommand(setLayout)
 
   useEffect(() => {
     const requestTab = (tab: ReviewTab, diff?: { from: string; to: string }) => {

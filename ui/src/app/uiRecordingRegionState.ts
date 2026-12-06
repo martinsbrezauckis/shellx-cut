@@ -16,6 +16,8 @@ export function readUiRecordingRegionState(documentRef: Pick<Document, 'querySel
   const control = documentRef.querySelector<HTMLElement>('[data-cut-rec-region-control]')
   const summary = documentRef.querySelector<HTMLElement>('[data-cut-rec-region-summary]')
     ?? documentRef.querySelector<HTMLElement>('[data-cut-rec-region-selection-summary]')
+  const refusal = documentRef.querySelector<HTMLElement>('[data-cut-rec-region-refusal]')
+    ?? documentRef.querySelector<HTMLElement>('[data-cut-rec-region-unavailable]')
   const state = control?.dataset.cutRecRegionState
   const positive = (text: string | undefined) => text && /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0 ? Number(text) : null
   return {
@@ -24,6 +26,6 @@ export function readUiRecordingRegionState(documentRef: Pick<Document, 'querySel
       : state === 'choosing' || state === 'review' || state === 'selected' ? state : 'none',
     display_label: safeSystemTextOrNull(summary?.dataset.cutRecRegionLabel, 80),
     width: positive(summary?.dataset.cutRecRegionWidth), height: positive(summary?.dataset.cutRecRegionHeight),
-    refusal: safeSystemTextOrNull(documentRef.querySelector<HTMLElement>('[data-cut-rec-region-refusal]')?.textContent),
+    refusal: safeSystemTextOrNull(refusal?.textContent),
   }
 }

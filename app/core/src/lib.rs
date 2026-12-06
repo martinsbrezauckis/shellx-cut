@@ -66,7 +66,9 @@ pub use detach::{find_safe_detach_audio_track, plan_detach_audio, DetachPlan, De
 pub use diff::{diff, DiffSummary, TrackTouch};
 pub use edit::{FadeTarget, GainTarget};
 pub use edl::{edl_from_project, Edl, EdlAdjustment, EdlSegment, WindowPlace};
-pub use error::{codes as error_codes, CutError, MissingRequirement, VerbResult, VerbWarning};
+pub use error::{
+    codes as error_codes, CutError, ErrorMarker, MissingRequirement, VerbResult, VerbWarning,
+};
 pub use mutation_request::MutationRequest;
 pub use ops::{Actor, ActorKind, InverseOp, JournalRecovery, OpEffect, OpLog, OpRecord, OpStatus};
 pub use rebase::{

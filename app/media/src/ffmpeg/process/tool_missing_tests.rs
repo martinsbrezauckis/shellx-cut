@@ -203,3 +203,22 @@ fn configured_media_tool_keeps_its_identity_after_removal() {
         &stem,
     );
 }
+
+/// The OS spawn error goes to the engine log only: Cut's missing-tool cause,
+/// message, code and setup action stay as `missing_tool_error` wrote them, and
+/// nothing outside is in the error, so neither boundary has anything to drop.
+#[test]
+fn a_spawn_error_for_an_absent_selected_tool_keeps_cuts_own_cause_without_os_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("fx204-secret-dir").join("ffprobe");
+    let command = Command::new(&absent);
+    let os = std::io::Error::from_raw_os_error(2);
+    let error = super::super::tool_missing::spawn_error(&command, &os).expect("a missing tool");
+    assert_eq!(
+        error.cause,
+        crate::tool_setup::missing_tool_error("ffprobe").cause
+    );
+    assert!(!error.cause.contains("os error"), "{error:?}");
+    assert!(!error.outside_detail && error.marker.is_none(), "{error:?}");
+    assert_missing(error, "ffprobe");
+}

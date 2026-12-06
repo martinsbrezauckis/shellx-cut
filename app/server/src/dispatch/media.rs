@@ -1894,13 +1894,15 @@ pub(super) fn spawn_import_chain_placing(
     #[cfg(test)]
     run_after_initial_import_job_admission(&src);
     let job_id = job.job_id.clone();
-    if let Some(error) = job.persistence_error {
+    if job.persistence_error.is_some() {
         state.jobs.fail(
             &job_id,
             CutError::new(
                 error_codes::IO,
                 "Media analysis did not start",
-                format!("The analysis job could not be saved: {error}"),
+                // The record's own `persistence_error` is not copied here: a
+                // fixed sentence keeps the failed job free of outside text.
+                "The analysis job could not be saved to the project folder.",
             )
             .with_suggested_action(
                 "Free space or restore write access to the project folder, then reopen the project to retry analysis.",

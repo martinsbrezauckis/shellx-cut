@@ -28,12 +28,12 @@ getrandom = { workspace = true }
 # Native motion-graphics title rendering (title.rs): emit one static SVG per
 # frame, rasterize with resvg/tiny-skia. resvg re-exports usvg + tiny_skia, but
 # we pin them explicitly so the API surface we call is unambiguous. They version
-# in lockstep — keep this set mutually compatible (resvg 0.47 ⇒ usvg 0.47,
-# tiny-skia 0.12, fontdb 0.23). NO browser / Node runtime — pure Rust.
-resvg = "0.47"
-usvg = "0.47"
+# in lockstep — keep this set mutually compatible (resvg 0.50 ⇒ usvg 0.50,
+# tiny-skia 0.12, fontdb 0.24). NO browser / Node runtime — pure Rust.
+resvg = "0.50"
+usvg = "0.50"
 tiny-skia = "0.12"
-fontdb = "0.23"
+fontdb = "0.24"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

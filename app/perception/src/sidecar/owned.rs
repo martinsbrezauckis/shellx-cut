@@ -156,7 +156,7 @@ pub(super) fn run_subject_with_owner(
             error_codes::SIDECAR,
             "The analysis result is from an unsupported version",
             format!("the result version is '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
-        )
+        ).with_outside_cause()
         .with_suggested_action("Run the analysis again; if the problem persists, repair captions with system.setup_perception.") );
     }
     report.subject_track.ok_or_else(|| {
@@ -329,6 +329,7 @@ fn invalid_json(message: &str, stdout: &str, error: serde_json::Error) -> CutErr
             stdout.chars().take(200).collect::<String>()
         ),
     )
+    .with_outside_cause()
     .with_suggested_action(
         "Run the analysis again; if the result still cannot be read, report this message.",
     )

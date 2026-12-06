@@ -38,7 +38,7 @@ fn old_ffmpeg_stays_usable_and_reports_the_tested_versions() {
     assert_eq!(card.details["version_advice"]["in_use"], "6.1.1-3ubuntu5");
     assert_eq!(
         card.details["version_advice"]["tested_versions"],
-        serde_json::json!(["8.0.1", "9.0.2"])
+        serde_json::json!(["8.0.1", "9.1"])
     );
     assert!(card.hint.is_none(), "version advice is not an error hint");
     let probe = super::Card {
@@ -70,8 +70,15 @@ fn old_ffmpeg_stays_usable_and_reports_the_tested_versions() {
         "advice and media share the version cache"
     );
 
-    for version in ["n9.0.2-39-g7adfbe40dc", "8.0.1", "unreadable"] {
-        let alternate = dir.path().join(version);
+    for version in [
+        "n9.1-7-gb19b76de55-20261130",
+        "9.1-https://www.martin-riedl.de",
+        "n9.0.2-39-g7adfbe40dc",
+        "8.0.1",
+        "unreadable",
+    ] {
+        // The Riedl banner holds "/" and ":", so the fake program gets a plain name.
+        let alternate = dir.path().join(version.replace(['/', ':'], "_"));
         let script = std::fs::read_to_string(&fake)
             .unwrap()
             .replace("6.1.1-3ubuntu5", version);
@@ -89,8 +96,9 @@ fn version_advice_only_names_readable_versions_older_than_seven() {
     use super::ffmpeg_version_advice::for_version;
     let old = for_version(Some("6.1.1-3ubuntu5"), "linux", "x86_64").unwrap();
     assert_eq!(old["in_use"], "6.1.1-3ubuntu5");
-    assert!(old["message"].as_str().unwrap().contains("8.0.1 and 9.0.2"));
+    assert!(old["message"].as_str().unwrap().contains("8.0.1 and 9.1."));
     for version in [
+        Some("n9.1-7-gb19b76de55"),
         Some("n9.0.2-39-g7adfbe40dc"),
         Some("8.0.1"),
         Some("7.0"),

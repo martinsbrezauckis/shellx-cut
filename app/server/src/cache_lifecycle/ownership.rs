@@ -71,7 +71,7 @@ impl LedgerEntry {
 pub(crate) enum OwnedRemoval {
     Retired,
     LedgerRetiredMissing,
-    UnlinkedLedgerPending(CutError),
+    UnlinkedLedgerPending(Box<CutError>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -822,7 +822,7 @@ pub(crate) fn remove_owned_output(
     match write_ledger(project_dir, &ledger) {
         Ok(()) if exists => Ok(OwnedRemoval::Retired),
         Ok(()) => Ok(OwnedRemoval::LedgerRetiredMissing),
-        Err(error) => Ok(OwnedRemoval::UnlinkedLedgerPending(error)),
+        Err(error) => Ok(OwnedRemoval::UnlinkedLedgerPending(Box::new(error))),
     }
 }
 

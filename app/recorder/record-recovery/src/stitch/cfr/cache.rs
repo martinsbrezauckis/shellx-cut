@@ -15,7 +15,7 @@ use crate::manifest::{is_plain_dir, is_plain_regular_file, sha256};
 use crate::{Checkpoint, ManifestError, MediaFacts};
 
 const CACHE_DIR: &str = "stitch-cache";
-pub(super) const CACHE_SCHEMA: &str = "shellx-cut/stitch-cfr-part/2";
+pub(super) const CACHE_SCHEMA: &str = "shellx-cut/stitch-cfr-part/3";
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]

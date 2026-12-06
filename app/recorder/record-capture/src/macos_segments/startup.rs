@@ -38,7 +38,7 @@ impl SourceStatus {
         }
     }
 
-    pub(super) fn begin_resume(&self, replacement: bool) -> bool {
+    pub(crate) fn begin_resume(&self, replacement: bool) -> bool {
         // Serialize preparation, source loss and actual activation. A callback
         // cannot miss the attempt between publishing Ready and gate opening.
         let mut state = self
@@ -115,13 +115,15 @@ impl SourceStatus {
         .then_some(status.generation)
     }
 
-    pub(super) fn commit_resume<T>(
+    /// The selected replacement source is confirmed only if the gate admitted
+    /// the Resume; after Stop it is not.
+    pub(crate) fn commit_resume<T>(
         &self,
         clock: &crate::CaptureClock,
         generation: u64,
         first_picture_at: Instant,
         commit: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<crate::ResumeCommit<T>, String> {
         let mut state = self
             .state
             .lock()
@@ -133,7 +135,9 @@ impl SourceStatus {
                 .unwrap_or_else(|| "The selected screen source closed.".into()));
         }
         let result = clock.commit_screen_resume_at(generation, first_picture_at, commit)?;
-        state.commit_replacement();
+        if matches!(result, crate::ResumeCommit::Admitted(_)) {
+            state.commit_replacement();
+        }
         Ok(result)
     }
 

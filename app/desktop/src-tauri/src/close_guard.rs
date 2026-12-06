@@ -424,8 +424,6 @@ pub(crate) fn on_close_request(app: &AppHandle, exit_after: bool) -> Decision {
 
 /// What runs in this shell's engine, for the update hand-off, which stops
 /// the engine without passing through the window's close.
-// Linux has no in-app update install.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Debug, PartialEq)]
 pub(crate) enum Work {
     Nothing,
@@ -435,8 +433,6 @@ pub(crate) enum Work {
     Unknown,
 }
 
-// Linux has no in-app update install.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn work_at(addr: &impl EngineEndpoint, read_timeout: Duration) -> Work {
     match activity(addr, read_timeout) {
         Activity::Recording(_) => Work::Recording,
@@ -453,8 +449,6 @@ fn work_at(addr: &impl EngineEndpoint, read_timeout: Duration) -> Work {
 /// runs; a running recording is never stopped this way (it is saved by Stop
 /// or by quitting); work that runs, or an engine that does not answer, is
 /// stopped only when the person says so.
-// Linux has no in-app update install.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UpdateAsk {
     StopRecordingFirst,
@@ -462,8 +456,6 @@ pub(crate) enum UpdateAsk {
     NotKnown,
 }
 
-// Linux has no in-app update install.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn update_ask(work: &Work) -> Option<UpdateAsk> {
     match work {
         Work::Nothing => None,
@@ -486,8 +478,6 @@ pub(crate) fn update_ask(work: &Work) -> Option<UpdateAsk> {
 
 /// Before an update stops this shell's engine: true when nothing runs or the
 /// person chose to stop it. Later is the safe side of every question.
-// Linux has no in-app update install.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn update_may_stop_engine(app: &AppHandle) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let Some(addr) = owned_engine_addr(app) else {

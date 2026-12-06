@@ -10,14 +10,8 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use windows::core::HSTRING;
-use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
-use windows::Media::Core::{
-    MediaStreamSample, MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs,
-    MediaStreamSourceStartingEventArgs,
-};
 use windows::Storage::{FileAccessMode, StorageFile};
-use windows::System::Threading::{ThreadPool, WorkItemHandler, WorkItemOptions, WorkItemPriority};
 use windows_capture::{d3d11::SendDirectX, frame::Frame};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -26,9 +20,7 @@ type Sample = (SendDirectX<IDirect3DSurface>, i64, Option<i64>);
 pub(crate) struct WgcVideoEncoder {
     sender: Option<mpsc::SyncSender<Sample>>,
     worker: Option<JoinHandle<windows::core::Result<()>>>,
-    source: MediaStreamSource,
-    starting: i64,
-    requested: i64,
+    source: crate::windows_wgc_encoder_setup::SampleSource,
     scheduling_failure: Arc<Mutex<Option<windows::core::Error>>>,
     clock: crate::windows_wgc_sample_clock::WgcSampleClock,
     timed_origin: Option<(Instant, crate::windows_wgc_clock_origin::QpcCaptureOrigin)>,
@@ -40,6 +32,23 @@ pub(crate) struct WgcVideoEncoder {
     /// Samples that entered the queue. Only a segment that never received
     /// one may treat Media Foundation's empty-sink result as empty.
     offered_samples: u64,
+    #[cfg(test)]
+    pub(crate) codec: crate::video_encoder::WriterCodec,
+    /// FX-01: while a Resume is unadmitted the first picture is kept in memory
+    /// and never offered to the encoder.
+    holding: bool,
+    held: Option<HeldSample>,
+    /// The owner refused this Resume (Stop won or the append failed). Latched
+    /// under the callback mutex: no later callback may hold or offer a picture,
+    /// whatever the pending flag says by then.
+    refused: bool,
+}
+
+/// The first picture of a Resume, between its capture and the journal edge.
+struct HeldSample {
+    surface: SendDirectX<IDirect3DSurface>,
+    timestamp: i64,
+    accepted_at: Instant,
 }
 
 impl WgcVideoEncoder {
@@ -62,84 +71,28 @@ impl WgcVideoEncoder {
         if fps == 0 {
             return Err("WGC video frame rate must be positive".into());
         }
-        let (descriptor, profile) =
-            crate::windows_wgc_encoder_profile::encoding_properties(width, height, fps)?;
-        let source = MediaStreamSource::CreateFromDescriptor(&descriptor)?;
-        source.SetBufferTime(TimeSpan { Duration: 300_000 })?;
-        let starting = source.Starting(&TypedEventHandler::<
-            MediaStreamSource,
-            MediaStreamSourceStartingEventArgs,
-        >::new(|_, args| {
-            let args = args.as_ref().ok_or_else(windows::core::Error::empty)?;
-            args.Request()?
-                .SetActualStartPosition(TimeSpan { Duration: 0 })
-        }))?;
         let (sender, receiver) =
             crate::windows_wgc_sample_queue::sample_queue::<Sample>(width, height)?;
         let receiver = Arc::new(Mutex::new(receiver));
         let scheduling_failure = Arc::new(Mutex::new(None));
-        let callback_failure = scheduling_failure.clone();
-        let requested = source.SampleRequested(&TypedEventHandler::<
-            MediaStreamSource,
-            MediaStreamSourceSampleRequestedEventArgs,
-        >::new(move |_, args| {
-            let args = args.as_ref().ok_or_else(windows::core::Error::empty)?;
-            let request = args.Request()?;
-            let deferral = request.GetDeferral()?;
-            let receiver = receiver.clone();
-            let sample_request = request.clone();
-            let sample_deferral = deferral.clone();
-            let scheduled = ThreadPool::RunWithPriorityAndOptionsAsync(
-                &WorkItemHandler::new(move |_| {
-                    let sample = receiver
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .recv();
-                    let delivered = match sample {
-                        Ok((surface, timestamp, duration)) => {
-                            MediaStreamSample::CreateFromDirect3D11Surface(
-                                &surface.0,
-                                TimeSpan {
-                                    Duration: timestamp,
-                                },
-                            )
-                            .and_then(|sample| {
-                                if let Some(duration) = duration {
-                                    sample.SetDuration(TimeSpan { Duration: duration })?;
-                                }
-                                sample_request.SetSample(&sample)
-                            })
-                        }
-                        Err(_) => sample_request.SetSample(None),
-                    };
-                    // Always release the async request, including API errors.
-                    let completed = sample_deferral.Complete();
-                    delivered.and(completed)
-                }),
-                WorkItemPriority::Normal,
-                WorkItemOptions::None,
-            );
-            if let Err(error) = scheduled {
-                // No closure owns this request when scheduling fails. Supply
-                // EOS and release its deferral before reporting the failure,
-                // so terminal flush never waits on an abandoned request.
-                let _ = request.SetSample(None);
-                let _ = deferral.Complete();
-                *callback_failure
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
-                return Err(error);
-            }
-            Ok(())
-        }))?;
         std::fs::File::create(path)?;
         let path = std::fs::canonicalize(path)?;
         let path = path.to_string_lossy();
         let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
         let stream = file.OpenAsync(FileAccessMode::ReadWrite)?.join()?;
-        let (transcoder, prepared) =
-            crate::windows_wgc_encoder_setup::prepare(&source, &stream, &profile, None)?;
+        let crate::windows_wgc_encoder_setup::Prepared {
+            transcoder,
+            prepared,
+            source: sample_source,
+            #[cfg(test)]
+            codec,
+            ..
+        } = crate::windows_wgc_encoder_setup::prepare(&stream, (width, height, fps), || {
+            sample_source::new(width, height, fps, &receiver, &scheduling_failure)
+        })?;
+        // Only now may this source's requests take pictures from the queue.
+        sample_source.feed.arm();
         let worker = std::thread::spawn(move || {
             let result = prepared.TranscodeAsync()?.join();
             drop(transcoder);
@@ -148,9 +101,7 @@ impl WgcVideoEncoder {
         Ok(Self {
             sender: Some(sender),
             worker: Some(worker),
-            source,
-            starting,
-            requested,
+            source: sample_source,
             scheduling_failure,
             clock: timed_clock.map_or_else(Default::default, |(_, _, boundary)| {
                 crate::windows_wgc_sample_clock::WgcSampleClock::for_continuous_writer(boundary)
@@ -162,7 +113,55 @@ impl WgcVideoEncoder {
             height,
             window_fitter: None,
             offered_samples: 0,
+            #[cfg(test)]
+            codec,
+            holding: false,
+            held: None,
+            refused: false,
         })
+    }
+
+    /// Set before every frame: true while the owner has not yet admitted the
+    /// Resume that this writer belongs to.
+    pub(crate) fn set_holding(&mut self, holding: bool) {
+        self.holding = holding;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_held_picture(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The Resume edge is durable and admitted: the held picture enters the
+    /// encoder exactly as if it had just arrived.
+    pub(crate) fn release_held(&mut self) -> Result<(), Error> {
+        self.holding = false;
+        if let Some(held) = self.held.take() {
+            self.offer_snapshot(held.surface.0, held.timestamp, held.accepted_at)?;
+        }
+        Ok(())
+    }
+
+    /// Make the next frame fail with this error, as a scheduling failure does.
+    pub(crate) fn latch_failure(&mut self, error: Error) {
+        *self
+            .scheduling_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(windows::core::Error::new(
+            windows::core::HRESULT(-2147467259),
+            error.to_string(),
+        ));
+    }
+
+    /// Stop won or the append failed: the held picture is dropped unwritten.
+    pub(crate) fn discard_held(&mut self) {
+        self.held = None;
+    }
+
+    /// The Resume was refused: drop the held picture and take no more.
+    pub(crate) fn refuse_pictures(&mut self) {
+        self.held = None;
+        self.refused = true;
     }
 
     pub(crate) fn set_timed_origin(
@@ -201,9 +200,37 @@ impl WgcVideoEncoder {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err("WGC video encoder terminated before capture close".into());
         }
+        if self.refused {
+            return Ok(false);
+        }
         let Some(timestamp) = self.clock.admit_timestamp(native)? else {
             return Ok(false);
         };
+        if self.holding {
+            // Only the first picture is kept; later ones wait for the verdict
+            // no longer than the append and are not queued behind it.
+            if self.held.is_none() && self.offered_samples == 0 {
+                self.held = Some(HeldSample {
+                    surface: SendDirectX::new(surface),
+                    timestamp,
+                    accepted_at,
+                });
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        // A picture held for a Resume that was never admitted is stale.
+        self.held = None;
+        self.offer_snapshot(surface, timestamp, accepted_at)?;
+        Ok(true)
+    }
+
+    fn offer_snapshot(
+        &mut self,
+        surface: IDirect3DSurface,
+        timestamp: i64,
+        accepted_at: Instant,
+    ) -> Result<(), Error> {
         let retained = crate::windows_wgc_surface::retained_copy(&surface)?;
         // Keep the native elapsed clock. No frame-count-derived timestamps or
         // forced durations may compress sparse callbacks or capture stalls.
@@ -217,7 +244,7 @@ impl WgcVideoEncoder {
         // Only the latest accepted independent copy remains owned. The queued
         // resource can be consumed without changing the eventual held pixels.
         self.last_accepted = Some((SendDirectX::new(retained), timestamp, accepted_at));
-        Ok(true)
+        Ok(())
     }
 
     /// Close after native Stop or after this writer left the serialized frame
@@ -288,8 +315,7 @@ impl WgcVideoEncoder {
             .or_else(|error| {
                 crate::windows_wgc_empty_segment::close_result(self.offered_samples > 0, error)
             });
-        let starting = self.source.RemoveStarting(self.starting);
-        let requested = self.source.RemoveSampleRequested(self.requested);
+        let retired = self.source.retire();
         result?;
         if let Some(error) = self
             .scheduling_failure
@@ -299,8 +325,7 @@ impl WgcVideoEncoder {
         {
             return Err(error.into());
         }
-        starting?;
-        requested?;
+        retired?;
         Ok(())
     }
 }
@@ -314,6 +339,7 @@ impl Drop for WgcVideoEncoder {
 }
 
 mod fit;
+mod sample_source;
 #[cfg(test)]
 #[path = "windows_wgc_encoder_tests.rs"]
 mod tests;

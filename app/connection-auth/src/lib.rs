@@ -15,4 +15,6 @@ pub use manager::{ConnectionManager, ConnectionStatus, ManagementAction};
 pub use namespace::{SecretKind, StoreKey, StoreNamespace};
 pub use policy::{ConnectionPolicy, Profile};
 pub use secret::{RandomSource, SecretRecord, SystemRandom};
-pub use worker::{run_worker_if_requested, NativeStore, ProtectedStore, WORKER_ARGUMENT};
+pub use worker::{
+    run_worker_if_requested, NativeStore, ProtectedStore, StartProcess, WORKER_ARGUMENT,
+};

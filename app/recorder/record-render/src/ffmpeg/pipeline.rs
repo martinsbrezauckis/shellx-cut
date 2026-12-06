@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use cut_media::video_color::{SDR_BT709_ARGS, TO_SDR_BT709};
 use record_core::Result;
 
 use super::process::{finish_reader, read_stderr_tail};
@@ -126,7 +127,7 @@ where
     // the planned output rate before that information is discarded: otherwise
     // ffmpeg's implicit CFR output follows a sparse/VFR input's high nominal
     // `r_frame_rate` and the encoder writes those duplicated frames at `fps`.
-    let decode_filter = format!("fps={}", fps_str(fps));
+    let decode_filter = format!("fps={},{}", fps_str(fps), super::rgba_conversion(&probe));
     let mut decode = Command::new(ffmpeg_bin());
     decode.args(["-v", "error"]);
     super::push_literal_input(&mut decode, std::path::Path::new(src), control)?;
@@ -167,10 +168,24 @@ where
         "-",
     ];
     args.extend(audio_input_args.iter().map(String::as_str));
+    let encode_filter = format!("{TO_SDR_BT709},format=yuv420p");
     args.extend([
-        "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
-        "-preset", preset,
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0?",
+        "-vf",
+        &encode_filter,
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "20",
+        "-preset",
+        preset,
     ]);
+    args.extend(SDR_BT709_ARGS);
     args.extend(audio_filter_args.iter().map(String::as_str));
     args.extend(["-c:a", "aac", out]);
     let mut encode = Command::new(ffmpeg_bin());

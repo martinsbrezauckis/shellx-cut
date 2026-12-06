@@ -81,7 +81,7 @@
     {
       "name": "motion.script_to_cut",
       "domain": "motion",
-      "description": "Compile a shellx-motion/scripted-video@1 JSON object or file through the local ShellX Motion CLI, then optionally import the rendered MP4 into the open Cut project and insert it on the timeline. Used by Generate scripted-video templates and exposed directly for agent/debug workflows. Preview policy is non-mutating and returns PNG/receipt/artifact evidence. Insert policy requires an open project, real render output, and lowers to normal project.checkpoint/media.import/edit.insert ops so replay and undo stay owned by Cut.",
+      "description": "Compile a scripted video with Motion. Takes a shellx-motion/scripted-video@1 JSON object or file through the local ShellX Motion CLI, then optionally import the rendered MP4 into the open Cut project and insert it on the timeline. Used by Generate scripted-video templates and exposed directly for agent/debug workflows. Preview policy is non-mutating and returns PNG/receipt/artifact evidence. Insert policy requires an open project, real render output, and lowers to normal project.checkpoint/media.import/edit.insert ops so replay and undo stay owned by Cut.",
       "args": {
         "type": "object",
         "additionalProperties": false,

@@ -148,6 +148,8 @@ fn exhaustion_error(kind: Exhaustion, status: ExitStatus, stderr: &str) -> CutEr
         message,
         format!("ffmpeg exited with {status}; {tail}"),
     )
+    .with_outside_detail()
+    .with_outside_cause()
     .with_suggested_action(action)
 }
 
@@ -290,5 +292,42 @@ mod tests {
             "{action}"
         );
         assert!(err.cause.contains("signal: 9"), "{}", err.cause);
+    }
+
+    /// The last stderr lines are the tool's words: the cause is marked so a
+    /// failed job replaces it, while Cut's resource message, code and action
+    /// stay.
+    #[test]
+    fn the_stderr_tail_in_the_cause_is_marked_as_outside_text() {
+        for kind in [
+            Exhaustion::KilledOutOfMemory,
+            Exhaustion::AllocationFailed,
+            Exhaustion::DiskFull,
+        ] {
+            let err = exhaustion_error(
+                kind,
+                success_like_status(),
+                "Impossible /secret/dir/clip.mp4",
+            );
+            assert!(err.cause.contains("/secret/dir/clip.mp4"));
+            assert_eq!(
+                err.marker,
+                Some(cut_core::ErrorMarker::OutsideCause),
+                "{kind:?}"
+            );
+            assert!(err.suggested_action.is_some());
+        }
+    }
+
+    #[cfg(unix)]
+    fn success_like_status() -> ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        ExitStatus::from_raw(9)
+    }
+
+    #[cfg(windows)]
+    fn success_like_status() -> ExitStatus {
+        use std::os::windows::process::ExitStatusExt;
+        ExitStatus::from_raw(1)
     }
 }

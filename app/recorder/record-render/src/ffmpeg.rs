@@ -11,6 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 pub(crate) use cut_media::ffmpeg::push_ffprobe_literal_input;
+use cut_media::video_color::{ColorFacts, PROBE_FIELDS};
 use record_core::{error_codes, RecordError, Result};
 
 mod camera;
@@ -156,6 +157,18 @@ pub struct Probe {
     pub w: u32,
     pub h: u32,
     pub fps: f64,
+    /// What the stream names about its colours.
+    pub color: ColorFacts,
+}
+
+/// FFmpeg filter that reads this source into RGBA with its matrix and range
+/// stated. A capture file that names no matrix is read as the capture wrote it.
+pub fn rgba_conversion(probe: &Probe) -> String {
+    let unnamed = probe.color.capture_matrix();
+    match probe.color.rgb_input_options(unnamed).as_str() {
+        "" => "format=rgba".to_string(),
+        options => format!("scale={options},format=rgba"),
+    }
 }
 
 /// Probe a media file's first video stream for width/height/fps.
@@ -165,16 +178,10 @@ pub fn probe(path: &str) -> Result<Probe> {
 
 pub fn probe_with_control(path: &str, control: &ProcessControl) -> Result<Probe> {
     let mut command = Command::new(ffprobe_bin());
-    command.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "stream=width,height,r_frame_rate",
-        "-of",
-        "csv=p=0:s=,",
-    ]);
+    command
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .arg(format!("stream=r_frame_rate,{PROBE_FIELDS}"))
+        .args(["-of", "json"]);
     push_ffprobe_literal_input(&mut command, std::path::Path::new(path));
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = read_child_output(ManagedChild::spawn(
@@ -188,19 +195,18 @@ pub fn probe_with_control(path: &str, control: &ProcessControl) -> Result<Probe>
             String::from_utf8_lossy(&out.stderr),
         ));
     }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let line = s.lines().next().unwrap_or("").trim();
-    let parts: Vec<&str> = line.split(',').collect();
-    let w: u32 = parts
-        .first()
-        .and_then(|x| x.trim().parse().ok())
-        .unwrap_or(0);
-    let h: u32 = parts
-        .get(1)
-        .and_then(|x| x.trim().parse().ok())
-        .unwrap_or(0);
-    let fps = parts
-        .get(2)
+    let stream = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        .map(|probe| probe["streams"][0].clone())
+        .unwrap_or_default();
+    let side = |key: &str| {
+        stream[key]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0)
+    };
+    let (w, h) = (side("width"), side("height"));
+    let fps = stream["r_frame_rate"]
+        .as_str()
         .map(|r| {
             let mut it = r.trim().split('/');
             let n: f64 = it.next().unwrap_or("30").parse().unwrap_or(30.0);
@@ -215,10 +221,15 @@ pub fn probe_with_control(path: &str, control: &ProcessControl) -> Result<Probe>
     if w == 0 || h == 0 {
         return Err(ff_err(
             "bad probe dims",
-            format!("ffprobe returned '{line}'"),
+            format!("ffprobe returned {w}x{h}"),
         ));
     }
-    Ok(Probe { w, h, fps })
+    Ok(Probe {
+        w,
+        h,
+        fps,
+        color: ColorFacts::from_stream(&stream),
+    })
 }
 
 /// Grab a single RGBA frame near `t_ms` (for fast PNG previews / golden checks).
@@ -237,7 +248,8 @@ pub fn grab_frame_with_control(
     command.args(["-v", "error", "-ss", &t]);
     push_literal_input(&mut command, Path::new(src), control)?;
     command
-        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-vf", &rgba_conversion(&p), "-frames:v", "1"])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stderr(Stdio::piped())
         .stdout(Stdio::piped());
     let want = rgba_frame_bytes(p.w, p.h, "grab frame")?;

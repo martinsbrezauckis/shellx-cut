@@ -1,6 +1,13 @@
 import { UI_RELAY_ARGUMENT_KEYS } from '../lib/events'
 import { checkForAgentUpdates, getLaunchUpdatePreference, getShellUpdateState, type LaunchUpdatePreference } from '../lib/tauri'
-import { describeUpdateStatus, type ShellUpdateState } from '../lib/updateState'
+import { describeUpdateStatus, isLinkOnly, type ShellUpdateState } from '../lib/updateState'
+
+/** What `install` tells an assistant: a Linux deb/rpm install updates through the package manager. */
+export function installInstruction(state: ShellUpdateState): string {
+  return isLinkOnly(state)
+    ? 'Ask the person to open the release page from About and install the new deb or rpm package with their package manager.'
+    : 'Ask the person to press Install & restart in About.'
+}
 
 type UpdateApi = {
   read: () => Promise<ShellUpdateState | null>
@@ -43,5 +50,5 @@ export async function handleUpdateCommand(args: Record<string, unknown>, api: Up
       changed = result.agent_check_performed ?? !result.checking
     } finally { checkInFlight = false }
   }
-  return { ok: true as const, changed, data: { current: state.current, checked: state.checked_at != null, checked_at: state.checked_at ?? null, next_check_after: state.next_check_after ?? null, checking: state.checking, offered_version: state.status === 'available' ? state.version ?? null : null, check_on_launch: preference.check_on_launch, sentence: describeUpdateStatus(state).text, install: 'Ask the person to press Install & restart in About.' } }
+  return { ok: true as const, changed, data: { current: state.current, checked: state.checked_at != null, checked_at: state.checked_at ?? null, next_check_after: state.next_check_after ?? null, checking: state.checking, offered_version: state.status === 'available' ? state.version ?? null : null, check_on_launch: preference.check_on_launch, sentence: describeUpdateStatus(state).text, install: installInstruction(state) } }
 }

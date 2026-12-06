@@ -31,14 +31,7 @@ struct TemplateInput {
 
 impl TemplateInput {
     fn parse(args: Value) -> Result<Self, CutError> {
-        let input: Self = serde_json::from_value(args).map_err(|e| {
-            CutError::new(
-                error_codes::INVALID_ARGS,
-                "motion.template_to_cut arguments are invalid",
-                e.to_string(),
-            )
-            .with_suggested_action("Check the motion.template_to_cut argument types and try again.")
-        })?;
+        let input: Self = parse_motion_input("motion.template_to_cut", args)?;
         input.policy()?;
         Ok(input)
     }
@@ -47,12 +40,11 @@ impl TemplateInput {
         match self.policy.as_deref().unwrap_or("insert") {
             "preview" => Ok(MotionTemplatePolicy::Preview),
             "insert" => Ok(MotionTemplatePolicy::Insert),
-            other => Err(CutError::new(
-                error_codes::INVALID_ARGS,
-                format!("invalid motion.template_to_cut policy '{other}'"),
-                format!("{other} is not a supported policy"),
-            )
-            .with_suggested_action("Pass policy preview or insert to motion.template_to_cut.")),
+            _ => Err(invalid_choice_error(
+                "motion.template_to_cut",
+                "policy",
+                &["preview", "insert"],
+            )),
         }
     }
 
@@ -116,14 +108,7 @@ struct ScriptInput {
 
 impl ScriptInput {
     fn parse(args: Value) -> Result<Self, CutError> {
-        let input: Self = serde_json::from_value(args).map_err(|e| {
-            CutError::new(
-                error_codes::INVALID_ARGS,
-                "motion.script_to_cut arguments are invalid",
-                e.to_string(),
-            )
-            .with_suggested_action("Check the motion.script_to_cut argument types and try again.")
-        })?;
+        let input: Self = parse_motion_input("motion.script_to_cut", args)?;
         let script_path = input
             .script_path
             .as_deref()
@@ -146,12 +131,11 @@ impl ScriptInput {
         match self.policy.as_deref().unwrap_or("insert") {
             "preview" => Ok(MotionScriptPolicy::Preview),
             "insert" => Ok(MotionScriptPolicy::Insert),
-            other => Err(CutError::new(
-                error_codes::INVALID_ARGS,
-                format!("invalid motion.script_to_cut policy '{other}'"),
-                format!("{other} is not a supported policy"),
-            )
-            .with_suggested_action("Pass policy preview or insert to motion.script_to_cut.")),
+            _ => Err(invalid_choice_error(
+                "motion.script_to_cut",
+                "policy",
+                &["preview", "insert"],
+            )),
         }
     }
 

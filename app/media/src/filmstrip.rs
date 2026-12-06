@@ -11,6 +11,7 @@
 //!
 //! Callers: the server import chain + the `media.filmstrip` verb. Deps: ffmpeg.
 
+use crate::video_color::JPEG_MATRIX;
 use cut_core::CutError;
 use std::path::{Path, PathBuf};
 
@@ -78,7 +79,7 @@ fn make_filmstrip_for(
     // (n + 0.5) guarantees the tile fills even when fps rounding would otherwise
     // yield N-1 frames; the extra frame spills into a second (discarded) tile.
     let fps = (n as f64 + 0.5) / dur_s;
-    let vf = format!("fps={fps:.6},scale=-2:{THUMB_H},tile={n}x1");
+    let vf = format!("fps={fps:.6},scale=-2:{THUMB_H}:{JPEG_MATRIX},tile={n}x1");
     let args: Vec<String> = vec![
         "-i".into(),
         proxy.display().to_string(),
@@ -191,7 +192,7 @@ fn make_window_thumbs_for(
     // `count` exceeds the real frames in the window (deep surgical zoom), the fps
     // filter duplicates frames to fill — i.e. you see genuine per-frame detail.
     let fps = (count as f64 + 0.5) / win_s;
-    let vf = format!("fps={fps:.6},scale=-2:{h},tile={count}x1");
+    let vf = format!("fps={fps:.6},scale=-2:{h}:{JPEG_MATRIX},tile={count}x1");
     let args: Vec<String> = vec![
         "-ss".into(),
         format!("{start_s:.3}"),
@@ -254,7 +255,7 @@ fn make_image_thumb_for(
         "-i".into(),
         src.display().to_string(),
         "-vf".into(),
-        format!("scale=-2:{THUMB_H}"),
+        format!("scale=-2:{THUMB_H}:{JPEG_MATRIX}"),
         "-frames:v".into(),
         "1".into(),
         "-q:v".into(),

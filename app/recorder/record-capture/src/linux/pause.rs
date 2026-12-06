@@ -1,6 +1,6 @@
 //! Commands belong to the take coordinator; only the native worker sends replies.
 
-pub(crate) use super::segment::SegmentGate;
+pub(crate) use super::segment::{FirstPicture, SegmentGate};
 use crate::{
     PauseGate, PauseHandle, RecordingStream, StreamAcknowledgement, StreamBoundary,
     StreamBoundaryKind,

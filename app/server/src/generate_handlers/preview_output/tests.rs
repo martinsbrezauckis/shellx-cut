@@ -119,6 +119,25 @@ fn motion_preview_copy_failure_keeps_existing_png_and_refuses_directory_leaf() {
     assert!(project_preview_path(&project, FILE_NAME).is_err());
 }
 
+#[test]
+fn motion_preview_copy_failure_uses_fixed_cause_without_os_error() {
+    let (temp, project, _source) = fixture();
+    let error = copy_motion_preview(
+        &project,
+        &temp.path().join("missing-MARKER_PREVIEW_COPY.png"),
+        FILE_NAME,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, cut_core::error_codes::IO);
+    for forbidden in ["os error", "No such file", "missing-MARKER_PREVIEW_COPY"] {
+        assert!(
+            !error.cause.contains(forbidden),
+            "copy_motion_preview leaked {forbidden}: {}",
+            error.cause
+        );
+    }
+}
+
 async fn native_fixture() -> (
     tempfile::TempDir,
     AppState,

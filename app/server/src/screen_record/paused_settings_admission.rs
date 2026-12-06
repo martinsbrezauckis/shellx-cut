@@ -323,7 +323,11 @@ async fn admit_region(
     }
 }
 
-pub(super) fn unavailable(message: &str) -> CutError {
-    CutError::new(error_codes::CONFLICT, message, message)
-        .with_suggested_action("Choose another recording source while paused, or Stop and save.")
+pub(super) fn unavailable(reason: &str) -> CutError {
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cut could not use these paused recording settings.",
+        reason,
+    )
+    .with_suggested_action("Choose another recording source while paused, or Stop and save.")
 }

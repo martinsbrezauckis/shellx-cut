@@ -78,7 +78,7 @@ pub mod codes {
 /// `error{code,message,clip_id?,at_ms?,cause,suggested_action?}`).
 /// `cause` is required by the contract: the underlying reason in plain words
 /// (e.g. the ffmpeg stderr tail, the missing path) so the agent can act.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
 #[error("{code}: {message} (cause: {cause})")]
 pub struct CutError {
     pub code: String,
@@ -103,6 +103,61 @@ pub struct CutError {
     /// Numeric I/O diagnostics for callers that replace the wire text.
     #[serde(skip)]
     pub io_diagnostic: Option<IoDiagnostic>,
+    /// True when `cause` (or `message`) carries raw outside text (such as
+    /// subprocess stderr or OS/join text) that fixed-text boundaries must
+    /// replace by provenance regardless of wording.
+    #[serde(skip)]
+    pub outside_detail: bool,
+    /// What this error is, for callers that act on it. Callers match this,
+    /// never the wording of `message` or `cause`. It never leaves the process.
+    #[serde(skip)]
+    pub marker: Option<ErrorMarker>,
+}
+
+/// Equality is about what the error says, as serialized: the in-process
+/// [`ErrorMarker`] is provenance and is not compared, so an error equals its
+/// copy that went through a file or the wire and lost the marker.
+impl PartialEq for CutError {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code
+            && self.message == other.message
+            && self.clip_id == other.clip_id
+            && self.at_ms == other.at_ms
+            && self.cause == other.cause
+            && self.suggested_action == other.suggested_action
+            && self.requirement == other.requirement
+            && self.io_diagnostic == other.io_diagnostic
+    }
+}
+
+/// A typed marker on a [`CutError`] that code can rely on while the wording
+/// stays free to change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorMarker {
+    /// The media inspector ran and rejected the file. `message` and `cause`
+    /// are fixed Cut sentences (no path, no tool output).
+    ProbeRejected,
+    /// An `unreadable_media` error whose `cause` names this full file path (the
+    /// import verbs show it; a failed-job notice replaces it, keeping the rest).
+    FilePathInCause(Box<str>),
+    /// `message` and/or `cause` of this error embed words that did NOT come
+    /// from Cut: a tool's stderr, an operating-system error, helper or sidecar
+    /// output, a parser's text. The failed-job boundary replaces them with a
+    /// fixed Cut sentence. An error without this marker is Cut's own text and
+    /// passes that boundary unchanged. Set it where the outside text is put in.
+    OutsideText,
+    /// Only `cause` embeds outside words; `message` is Cut's own sentence and
+    /// stays. The failed-job boundary replaces the cause with a fixed sentence.
+    OutsideCause,
+    /// `message` and/or `cause` are Cut's own sentences but name this full
+    /// file path. The failed-job boundary replaces only the path (by "the
+    /// file") in both fields and keeps Cut's words around it.
+    PathInText(Box<str>),
+    /// Cut's `message` names this full file path and the `cause` is outside
+    /// words (an operating-system error, tool stderr). The failed-job boundary
+    /// keeps Cut's message with the path replaced by "the file" and replaces
+    /// the cause with a fixed sentence.
+    PathInTextOutsideCause(Box<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +205,42 @@ impl CutError {
             suggested_action: None,
             requirement: None,
             io_diagnostic: None,
+            outside_detail: false,
+            marker: None,
         }
+    }
+
+    /// Mark what this error is (builder-style).
+    pub fn with_marker(mut self, marker: ErrorMarker) -> Self {
+        self.marker = Some(marker);
+        self
+    }
+
+    /// Mark that this error's text embeds words from outside Cut
+    /// ([`ErrorMarker::OutsideText`]).
+    pub fn with_outside_text(self) -> Self {
+        self.with_marker(ErrorMarker::OutsideText)
+    }
+
+    /// Mark that only this error's `cause` embeds words from outside Cut
+    /// ([`ErrorMarker::OutsideCause`]).
+    pub fn with_outside_cause(self) -> Self {
+        self.with_marker(ErrorMarker::OutsideCause)
+    }
+
+    /// Mark that this error's text names `path` ([`ErrorMarker::PathInText`]).
+    pub fn with_path_in_text(self, path: &std::path::Path) -> Self {
+        self.with_marker(ErrorMarker::PathInText(
+            path.display().to_string().into_boxed_str(),
+        ))
+    }
+
+    /// Mark that this error's message names `path` and its cause is outside
+    /// words ([`ErrorMarker::PathInTextOutsideCause`]).
+    pub fn with_path_in_text_outside_cause(self, path: &std::path::Path) -> Self {
+        self.with_marker(ErrorMarker::PathInTextOutsideCause(
+            path.display().to_string().into_boxed_str(),
+        ))
     }
 
     /// Name the missing tool or condition (a schema/requirements.json id).
@@ -181,6 +271,14 @@ impl CutError {
         self
     }
 
+    /// Mark that this error's text carries raw outside detail (such as
+    /// subprocess stderr or OS/join text) so fixed-text boundaries replace it
+    /// by provenance.
+    pub fn with_outside_detail(mut self) -> Self {
+        self.outside_detail = true;
+        self
+    }
+
     /// Shorthand for a capability declared by a compatibility surface but absent
     /// from this build.
     pub fn unimplemented(what: &str) -> Self {
@@ -200,15 +298,54 @@ impl CutError {
         self
     }
 
-    /// Describe a failed file operation, keeping the operating-system detail.
+    /// Describe a failed file operation. The message is Cut's own sentence
+    /// (`operation` is Cut's fixed wording, for example "save the project
+    /// file") followed by the quoted path, so a direct reply names the file;
+    /// the operating system's words go into the cause only. The marker lets
+    /// the failed-job boundary drop the quoted path and replace the cause.
     pub fn file_operation(operation: &str, path: &std::path::Path, error: std::io::Error) -> Self {
         let mut result = Self::from(error);
-        result.message = format!(
-            "Could not {operation} '{}': {}",
-            path.display(),
-            result.cause
-        );
-        result
+        result.message = format!("Could not {operation} '{}'", path.display());
+        result.with_path_in_text_outside_cause(path)
+    }
+}
+
+/// Fixed Cut phrase for a file-system failure kind. Warnings that travel in a
+/// successful reply use it instead of the operating system's own text.
+pub fn io_kind_phrase(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::NotFound => "the file or folder was not found",
+        ErrorKind::PermissionDenied => "access was denied",
+        ErrorKind::StorageFull => "the disk is full",
+        _ => "an unexpected file error occurred",
+    }
+}
+
+impl CutError {
+    /// Warning detail for an in-band warning about this failure: a fixed Cut
+    /// sentence (`cause`) and the error code (`error_code`). It
+    /// never carries the error's own message or cause (operating-system,
+    /// parser or journal text, or a path); only the failure kind or code,
+    /// which Cut chose, selects the sentence.
+    pub fn warning_detail(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut detail = serde_json::Map::new();
+        detail.insert("cause".into(), self.warning_cause().into());
+        detail.insert("error_code".into(), self.code.clone().into());
+        detail
+    }
+
+    fn warning_cause(&self) -> String {
+        match &self.io_diagnostic {
+            Some(io) => format!(
+                "Cut could not finish a project file write: {}.",
+                io_kind_phrase(io.kind)
+            ),
+            None if self.code == codes::CONFLICT => {
+                "Cut found the saved request record did not match the project history.".into()
+            }
+            None => "Cut could not finish a project file write.".into(),
+        }
     }
 }
 
@@ -239,12 +376,14 @@ impl From<std::io::Error> for CutError {
                     CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
                         .with_suggested_action("Try again; report the failure if it continues.");
                 error.io_diagnostic = Some(diagnostic);
+                error.outside_detail = true;
                 return error;
             }
         };
         let mut error = CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
             .with_suggested_action(action);
         error.io_diagnostic = Some(diagnostic);
+        error.outside_detail = true;
         error
     }
 }
@@ -258,6 +397,8 @@ impl From<serde_json::Error> for CutError {
             "The project data or request could not be read",
             e.to_string(),
         )
+        .with_outside_detail()
+        .with_outside_cause()
         .with_suggested_action("Check the request data, or restore an earlier project copy if the project file is damaged.")
     }
 }
@@ -411,5 +552,33 @@ mod refusal_kind_tests {
             e.suggested_action.as_deref(),
             Some("Try again; report the failure if it continues.")
         );
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_is_provenance_and_is_not_part_of_equality() {
+        let plain = CutError::new("ffmpeg", "m", "c");
+        let marked = plain.clone().with_outside_text();
+        assert_eq!(marked.marker, Some(ErrorMarker::OutsideText));
+        assert_eq!(plain, marked);
+        assert_ne!(plain, CutError::new("ffmpeg", "m", "other cause"));
+    }
+
+    #[test]
+    fn the_marker_never_reaches_the_wire() {
+        let marked = CutError::new("io", "m", "c")
+            .with_outside_text()
+            .with_path_in_text(std::path::Path::new("/secret/dir"));
+        let json = serde_json::to_string(&marked).unwrap();
+        assert!(
+            !json.contains("secret") && !json.contains("marker"),
+            "{json}"
+        );
+        let back: CutError = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.marker, None);
     }
 }

@@ -157,7 +157,7 @@ fn native_runtime_error(reason: String) -> CutError {
         error_codes::SIDECAR,
         "The prepared native runtime rejected by Cut cannot run. Cut did not change it.",
         reason,
-    ).with_suggested_action("Reinstall ShellX Cut, or ask the provider of the prepared tools for a working copy, then try again.")
+    ).with_outside_cause().with_suggested_action("Reinstall ShellX Cut, or ask the provider of the prepared tools for a working copy, then try again.")
 }
 
 fn native_bundled_sidecar_script() -> Result<PathBuf, CutError> {

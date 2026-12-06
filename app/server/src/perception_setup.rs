@@ -282,6 +282,7 @@ fn setup_perception_inner(
                 "perception requirements.txt not found beside instruments.py",
                 format!("looked next to {}", script.display()),
             )
+            .with_outside_cause()
             .with_suggested_action("reinstall the app — the perception payload is missing")
         })?;
     // The FULL perception policy (whisperX fallback, auto-reframe detector, face
@@ -1201,7 +1202,7 @@ pub fn setup_matanyone(
             error_codes::SIDECAR,
             "Premium background removal could not verify its tools.",
             format!("{}: {}", error.message, error.cause),
-        ).with_suggested_action("Use Standard background removal and report this failed premium installation; do not override the wheel source")
+        ).with_outside_cause().with_suggested_action("Use Standard background removal and report this failed premium installation; do not override the wheel source")
     })?;
     let cuda_available = parse_matanyone_probe(&probe)?;
     check_cancelled()?;
@@ -1248,7 +1249,7 @@ fn parse_matanyone_probe(probe: &str) -> Result<bool, CutError> {
                 error_codes::SIDECAR,
                 "premium background-removal runtime failed verification",
                 format!("expected `ok True` or `ok False` from the runtime probe; got {probe:?}"),
-            )
+            ).with_outside_cause()
             .with_suggested_action(
                 "retry the premium installation; if it persists, use the standard Background Removal tool",
             ),
@@ -1384,6 +1385,7 @@ fn find_managed_python(uv: &Path) -> Result<Option<ManagedPython>, CutError> {
             "could not locate the managed Python runtime",
             format!("{}: {e}", uv.display()),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Choose Install captions again; if it persists, reinstall the captions runtime",
         )
@@ -1407,6 +1409,7 @@ fn find_managed_python(uv: &Path) -> Result<Option<ManagedPython>, CutError> {
             "managed Python lookup returned an unusable executable",
             format!("{} is not a file", path.display()),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Choose Install captions again; if it persists, reinstall the captions runtime",
         ));
@@ -1420,6 +1423,7 @@ fn find_managed_python(uv: &Path) -> Result<Option<ManagedPython>, CutError> {
                 "managed Python is not a compatible CPython 3.12 runtime",
                 cause,
             )
+            .with_outside_cause()
             .with_suggested_action(
                 "Choose Install captions again; if it persists, reinstall the captions runtime",
             )
@@ -1450,6 +1454,7 @@ fn managed_python_arg(managed: &ManagedPython) -> Result<&str, CutError> {
             "managed Python path is not valid text",
             managed.path.display().to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Choose Install captions again; if it persists, reinstall the captions runtime",
         )
@@ -1464,6 +1469,7 @@ fn confirmed_python_version(python: &Path) -> Result<String, CutError> {
             "the new perception environment did not use CPython 3.12",
             format!("{} reported {output:?}", python.display()),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Choose Install captions again; if it persists, reinstall the captions runtime",
         )
@@ -1531,6 +1537,7 @@ fn requirements_arg(requirements: &Path) -> Result<&str, CutError> {
             "Could not read the captions installation path",
             format!("the path {} is not valid text", requirements.display()),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Reinstall Cut in a folder with a valid text path, then retry installation.",
         )
@@ -1603,7 +1610,7 @@ fn verify_onnx_asr_import(python: &Path, stage: &str, repair_target: &str) -> Re
         .map_err(|reason| transcription_import_failure(python, stage, repair_target, &reason))
 }
 
-fn transcription_import_failure(
+pub(crate) fn transcription_import_failure(
     python: &Path,
     stage: &str,
     repair_target: &str,
@@ -1611,11 +1618,10 @@ fn transcription_import_failure(
 ) -> CutError {
     CutError::new(
         error_codes::SIDECAR,
-        format!(
-            "the {stage} perception environment cannot import the transcription engine: {reason}"
-        ),
+        format!("the {stage} perception environment cannot import the transcription engine"),
         format!("{}: {reason}", python.display()),
     )
+    .with_outside_cause()
     .with_suggested_action(format!(
         "Choose Install captions again to rebuild {repair_target}"
     ))
@@ -1633,7 +1639,7 @@ fn verify_full_perception_imports(python: &Path) -> Result<(), CutError> {
         error_codes::SIDECAR,
         "the installed perception tools did not pass their module-import check",
         format!("{} returned {output:?}", python.display()),
-    )
+    ).with_outside_cause()
     .with_suggested_action(
         "Transcription remains available. Choose Install captions again to retry the optional tools",
     ))
@@ -1682,6 +1688,7 @@ fn run_streaming(
             format!("could not run {label}"),
             format!("{}: {e}", prog.display()),
         )
+        .with_outside_cause()
         .with_suggested_action("retry; if it persists, check disk space and network")
     })?;
 
@@ -1711,9 +1718,9 @@ fn run_streaming(
         let (message, action) = classify_install_failure(&tail_txt, output.status.code());
         // Keep the raw stderr tail as the technical `cause` (audit/log), but lead
         // with a message + next step a non-developer can actually act on.
-        return Err(
-            CutError::new(error_codes::JOB_FAILED, message, tail_txt).with_suggested_action(action)
-        );
+        return Err(CutError::new(error_codes::JOB_FAILED, message, tail_txt)
+            .with_outside_cause()
+            .with_suggested_action(action));
     }
     progress(band_hi, label);
     Ok(())
@@ -1829,7 +1836,7 @@ fn run_capture(prog: &Path, args: &[&str]) -> Result<String, CutError> {
             error_codes::JOB_FAILED,
             "command failed to run",
             e.to_string(),
-        ).with_suggested_action("check that the selected setup tool still exists, then run system.setup_perception or system.setup_matte again")
+        ).with_outside_cause().with_suggested_action("check that the selected setup tool still exists, then run system.setup_perception or system.setup_matte again")
     })?;
     if !out.status.success() {
         return Err(CutError::new(
@@ -1837,6 +1844,7 @@ fn run_capture(prog: &Path, args: &[&str]) -> Result<String, CutError> {
             "Captions setup check failed",
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action("Check the setup details and run the installation again."));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1844,12 +1852,31 @@ fn run_capture(prog: &Path, args: &[&str]) -> Result<String, CutError> {
 
 fn io_err(op: &'static str) -> impl Fn(std::io::Error) -> CutError {
     move |e| {
-        CutError::new(error_codes::IO, format!("{op} failed"), e.to_string()).with_suggested_action("Check disk space and write access to the account app-data folder, then retry installation.")
+        CutError::new(error_codes::IO, format!("{op} failed"), e.to_string()).with_outside_cause().with_suggested_action("Check disk space and write access to the account app-data folder, then retry installation.")
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// Setup failures put the operating system's and the installer's words in
+    /// their cause; the failed-job boundary replaces that cause.
+    #[cfg(unix)]
+    #[test]
+    fn setup_failures_with_outside_words_are_marked_as_outside_cause() {
+        use cut_core::ErrorMarker;
+        let io = super::io_err("write the setup file")(std::io::Error::from_raw_os_error(13));
+        assert_eq!(io.marker, Some(ErrorMarker::OutsideCause));
+        assert_eq!(io.message, "write the setup file failed");
+        let failed = super::run_capture(
+            std::path::Path::new("/bin/sh"),
+            &["-c", "echo FX204_SETUP_STDERR >&2; exit 3"],
+        )
+        .unwrap_err();
+        assert!(failed.cause.contains("FX204_SETUP_STDERR"), "{failed:?}");
+        assert_eq!(failed.marker, Some(ErrorMarker::OutsideCause));
+        assert_eq!(failed.message, "Captions setup check failed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn whisper_voice_detector_hash_verification_only_removes_bad_venv_assets() {
@@ -2089,10 +2116,9 @@ mod tests {
         );
         assert_eq!(
             base.message,
-            format!(
-                "the base perception environment cannot import the transcription engine: {reason}"
-            )
+            "the base perception environment cannot import the transcription engine"
         );
+        assert_eq!(base.marker, Some(cut_core::ErrorMarker::OutsideCause));
         assert_eq!(base.cause, format!("/venv/python: {reason}"));
         assert_eq!(
             base.suggested_action.as_deref(),
@@ -2105,9 +2131,10 @@ mod tests {
             "the perception environment",
             "ModuleNotFoundError: No module named 'onnx_asr'",
         );
-        assert!(final_environment.message.starts_with(
-            "the final perception environment cannot import the transcription engine: "
-        ));
+        assert_eq!(
+            final_environment.message,
+            "the final perception environment cannot import the transcription engine"
+        );
     }
 
     #[test]

@@ -87,7 +87,7 @@ pub(crate) async fn screen_record_autoedit(
         &dir,
         &a.track,
         "recording events file",
-        "run screen_record.stop first and pass the returned events path",
+        "Run screen_record.stop first and pass the returned events path as track to screen_record.autoedit. If Stop is still saving, wait for the job to finish.",
     )?;
     if let Some(capture_dir) = track_path.parent() {
         if super::paused_take_guard::verified_live_pauses(
@@ -100,8 +100,11 @@ pub(crate) async fn screen_record_autoedit(
         {
             return Err(CutError::new(
                 error_codes::CONFLICT,
-                "The paused recording's events could not be verified.",
-                "Autoedit needs the events.json returned by Stop for this take.",
+                "This events file does not match the paused recording.",
+                "Autoedit needs the `events` file returned by `screen_record.stop` for this paused recording.",
+            )
+            .with_suggested_action(
+                "Pass the `events` path returned by Stop as `track` to `screen_record.autoedit`. If Stop is still saving, wait for the job to finish.",
             ));
         }
     }
@@ -593,10 +596,7 @@ pub fn mux_raw_with_control(
     .map_err(raw_mux_control_error)?;
     if !output.status.success() {
         #[cfg(windows)]
-        super::log_recording_tool_failure(
-            "raw mux ffmpeg",
-            &String::from_utf8_lossy(&output.stderr),
-        );
+        super::log_recording_tool_failure(None, error_codes::FFMPEG);
         return Err(CutError::new(
             error_codes::FFMPEG,
             "could not prepare the original recording",

@@ -2,7 +2,9 @@
 
 use super::windows_pause_adapter::WindowsPauseAdapterError;
 use record_capture::windows_pause_pilot::WindowsSealedAudioRun;
-use record_recovery::{is_plain_dir, is_plain_regular_file, Checkpoint, RecordingStream};
+use record_recovery::{
+    is_plain_dir, is_plain_regular_file, is_windows_device_name, Checkpoint, RecordingStream,
+};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -159,9 +161,10 @@ fn contained_file(capture_dir: &Path, artifact: &str) -> Result<PathBuf, Windows
     }
     let components = Path::new(artifact).components().collect::<Vec<_>>();
     if components.is_empty()
-        || components
-            .iter()
-            .any(|part| !matches!(part, Component::Normal(_)))
+        || components.iter().any(|part| match part {
+            Component::Normal(name) => name.to_str().is_some_and(is_windows_device_name),
+            _ => true,
+        })
     {
         return Err(WindowsPauseAdapterError::EvidenceRejected);
     }

@@ -193,7 +193,7 @@
     {
       "name": "motion.template_to_cut",
       "domain": "motion",
-      "description": "Render a ShellX Motion template package through the local ShellX Motion CLI, then optionally import the rendered MP4 into the open Cut project and insert it on the timeline. Used by Generate motion templates and exposed directly for agent/debug workflows. Preview policy is non-mutating and returns PNG/receipt/artifact evidence. Insert policy requires an open project, real render output, and lowers to normal project.checkpoint/media.import/edit.insert ops so replay and undo stay owned by Cut.",
+      "description": "Render a Motion template package to MP4. Uses the local ShellX Motion CLI, then optionally import the rendered MP4 into the open Cut project and insert it on the timeline. Used by Generate motion templates and exposed directly for agent/debug workflows. Preview policy is non-mutating and returns PNG/receipt/artifact evidence. Insert policy requires an open project, real render output, and lowers to normal project.checkpoint/media.import/edit.insert ops so replay and undo stay owned by Cut.",
       "args": {
         "type": "object",
         "additionalProperties": false,

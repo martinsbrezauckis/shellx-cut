@@ -61,6 +61,9 @@ pub(crate) struct RecoveryScan {
     /// a pause-session capture as an ordinary interrupted capture.
     pub pause_session_deferred: Vec<String>,
     pub failed_closed: Vec<String>,
+    /// Captures whose journal failed a check, with what was kept: the typed
+    /// fact behind a `manifest_invalid` or a recovery that dropped parts.
+    pub journal_problems: Vec<(String, record_recovery::JournalProblem)>,
 }
 
 pub(crate) fn begin(
@@ -177,6 +180,10 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
         let manifest = match read_manifest(&root) {
             Ok(manifest) => manifest,
             Err(_) => {
+                // Read before the unreadable journal is set aside.
+                if let Some(problem) = record_recovery::journal_problem(&root) {
+                    scan.journal_problems.push((id.clone(), problem));
+                }
                 let _ = quarantine_invalid_manifest(&root);
                 tracing::warn!(
                     capture_id = %id,
@@ -201,7 +208,12 @@ pub(crate) fn scan(cache: &Path, ffmpeg: &str, ffprobe: &str) -> RecoveryScan {
             continue;
         }
         match recover_interrupted(&root, ffmpeg, ffprobe, owner_state(&manifest.start)) {
-            Ok(Some(_)) => scan.recovered.push(id),
+            Ok(Some(result)) => {
+                if let Some(problem) = result.journal_problem {
+                    scan.journal_problems.push((id.clone(), problem));
+                }
+                scan.recovered.push(id)
+            }
             Ok(None) if manifest.receipt.is_none() => scan.deferred.push(id),
             Ok(None) => {}
             Err(error) => recovery_failed(&mut scan, &id, &error),
@@ -297,9 +309,11 @@ fn recovery_failed(scan: &mut RecoveryScan, id: &str, error: &record_recovery::M
 
 mod status;
 #[cfg(test)]
-use status::status_page;
+pub(crate) use status::status_page;
 #[cfg(test)]
 mod camera_tests;
+#[cfg(test)]
+mod manifest_safety_tests;
 #[cfg(test)]
 mod render_status_tests;
 #[cfg(test)]

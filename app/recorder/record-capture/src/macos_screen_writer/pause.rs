@@ -66,10 +66,37 @@ impl ScreenWriter {
             && !state.seed_floor_ns.is_some_and(|floor| pts < floor)
             && state.accepts_sample(pts)
         {
+            if state.holding_resume_picture {
+                // Only the first picture is held; a second seed is refused.
+                if state.held_resume_picture.is_some() || state.resume_discarded {
+                    return false;
+                }
+                state.hold_resume_picture(sample);
+                return true;
+            }
             state.append_sample(sample)
         } else {
             false
         }
+    }
+
+    /// The owner's Resume edge is durable and admitted: write the held first
+    /// picture. Later pictures are written as they arrive. A native write
+    /// failure is latched like any other and surfaces at the next check.
+    pub(crate) fn release_resume_picture(&self) {
+        let mut state = self.lock();
+        state.holding_resume_picture = false;
+        if let Some(sample) = state.held_resume_picture.take() {
+            state.append_sample(&sample);
+        }
+    }
+
+    /// Stop won or the append failed: the held picture never reaches the file.
+    /// The writer keeps refusing pictures until it is replaced.
+    pub(crate) fn discard_resume_picture(&self) {
+        let mut state = self.lock();
+        state.held_resume_picture = None;
+        state.resume_discarded = true;
     }
 
     /// Seal the current writer at the caller's original press instant. This
@@ -77,6 +104,7 @@ impl ScreenWriter {
     pub(crate) fn request_stop_at(&self, pressed_at: Instant) {
         let mut state = self.lock();
         state.clear_startup();
+        state.held_resume_picture = None;
         let stop = state.pts_at(pressed_at);
         state.stop_pts_ns = Some(
             state
@@ -124,6 +152,9 @@ impl ScreenWriter {
             state.remaining_limit_ns = Some(old_deadline.saturating_sub(sealed).max(0));
         }
         state.current = Some(next);
+        state.holding_resume_picture = true;
+        state.held_resume_picture = None;
+        state.resume_discarded = false;
         state.stop_pts_ns = None;
         state.resume_floor_ns = Some(floor);
         state.seed_floor_ns = Some(floor);
@@ -138,6 +169,13 @@ impl ScreenWriter {
 }
 
 impl State {
+    /// Keep only the first picture; later ones during the append are dropped.
+    pub(super) fn hold_resume_picture(&mut self, sample: &CMSampleBuffer) {
+        if self.held_resume_picture.is_none() && self.frames == 0 && !self.resume_discarded {
+            self.held_resume_picture = Some(sample.clone());
+        }
+    }
+
     pub(super) fn limit_anchor(&self) -> Option<Instant> {
         match (self.resume_floor_ns, self.pause_gate.as_ref()) {
             (Some(floor), Some(gate)) => gate
@@ -229,7 +267,7 @@ impl State {
         }
         self.pause_gate.as_ref().is_none_or(|gate| {
             self.sample_instant(pts_ns).is_some_and(|at| {
-                gate.screen_active_since()
+                gate.screen_picture_admitted_since()
                     .is_some_and(|opened| at >= opened)
             }) || self.initial_open_start_sample(pts_ns, gate)
         })

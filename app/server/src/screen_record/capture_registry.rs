@@ -173,7 +173,7 @@ pub(super) fn canonical_project_dir(path: &Path) -> PathBuf {
     }
 }
 
-fn reserve_capture_for_project(
+pub(super) fn reserve_capture_for_project(
     capture_id: String,
     control: CaptureSessionControl,
     project_dir: Option<PathBuf>,

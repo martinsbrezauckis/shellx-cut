@@ -64,13 +64,15 @@ pub fn runs_as_python(candidate: &Path) -> bool {
 /// exits non-zero (the Store shortcut exits 9009), answers anything else, or
 /// does not answer within the timeout; else its (major, minor) version.
 fn python_version(candidate: &Path) -> Option<(u32, u32)> {
-    let Ok(mut child) = Command::new(candidate)
+    let mut command = Command::new(candidate);
+    command
         .args(["-c", "import sys; print(sys.version_info[:2])"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+        .stderr(Stdio::null());
+    #[allow(clippy::disallowed_methods)]
+    let started = cut_media::process_start::exclusive(|| command.spawn());
+    let Ok(mut child) = started else {
         return None;
     };
     let started = Instant::now();

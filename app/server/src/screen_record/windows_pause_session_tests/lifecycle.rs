@@ -461,6 +461,7 @@ fn calibrated_resume_then_pause_and_stop_preserve_boundary_generations() {
             codec_name: None,
             avg_frame_rate: None,
             r_frame_rate: None,
+            color: None,
         });
         run
     }
@@ -725,6 +726,7 @@ fn active_duration_limit_saves_paused_take_after_stop_overshoot() {
         codec_name: None,
         avg_frame_rate: None,
         r_frame_rate: None,
+        color: None,
     });
     events
         .send(WindowsPausePilotEvent::StopSealed {
@@ -773,6 +775,7 @@ fn paused_take_reaching_active_duration_limit_refuses_resume_and_saves_cleanly()
         codec_name: None,
         avg_frame_rate: None,
         r_frame_rate: None,
+        color: None,
     });
     events
         .send(WindowsPausePilotEvent::PauseSealed {

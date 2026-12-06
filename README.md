@@ -10,9 +10,9 @@ checks, sampled-frame review, transcript timing, loudness, silence, and delivery
 facts. ShellX Cut makes the edit itself a verifiable object instead of treating
 AI output as an opaque final file.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
-> **STATUS — v0.6.203 candidate; v0.6.202 is the latest published release.**
-> The public contract is 339 verbs across 34
+<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
+> **STATUS — v0.6.204 candidate.** Prepublication source (release status is recorded in the marker above).
+> The public contract is 341 verbs across 34
 > domains. The schema-generated REST and MCP surfaces share one registry,
 > typed UI bindings are checked by `scripts/verbargs-sync.sh`, and the full
 > agent reference is in `skill/shellx-cut/reference.md`. Current major surfaces
@@ -61,7 +61,7 @@ PNG, JPEG, WebP, and TIFF, subject to your installed FFmpeg's codec support.
 Imported HLS and concat playlists are rejected because they can reference
 other files. Cut's internally generated render segment lists remain supported.
 
-> **Installing:** v0.6.202 is the current published installer/package from the
+> **Installing:** v0.6.203 is the current published installer/package from the
 > GitHub release. Users already on 0.6.107 can use the
 > in-app update when it is offered. Versions older than 0.6.107 must install
 > 0.6.107 manually before using the in-app update.
@@ -87,7 +87,8 @@ other files. Cut's internally generated render segment lists remain supported.
 >   system-audio capture and the engine itself rely on system features that
 >   older macOS versions do not have.
 > - **Linux:** x86_64 with glibc 2.39 or newer: Ubuntu 24.04 or newer, Debian 13
->   or newer, Fedora 43 or newer (`.deb` and `.rpm`). The `.rpm` names Fedora
+>   or newer, Fedora 43 or newer (`.AppImage`, `.deb` and `.rpm`; the AppImage
+>   updates itself in the app). The `.rpm` names Fedora
 >   packages; other RPM-based distributions such as openSUSE are not supported.
 >   On a heavily loaded machine the picture can hold briefly at a cut while
 >   playing; the paused frame and exports are exact.
@@ -105,7 +106,7 @@ other files. Cut's internally generated render segment lists remain supported.
 > with the graphics hardware, whether the app or an agent started the engine;
 > `system.doctor` says which build is in use and why. Until FFmpeg is installed, every verb that needs it refuses up front
 > with `tool_missing` and the way to get it.
-> FFmpeg 8.0.1 and 9.0.2 are tested; versions older than 7 keep working, with optional upgrade advice in setup that preserves your chosen FFmpeg.
+> FFmpeg 8.0.1 and 9.1 are tested; versions older than 7 keep working, with optional upgrade advice in setup that preserves your chosen FFmpeg.
 
 ### Check a download
 
@@ -170,6 +171,7 @@ scripts/make-test-assets.sh     # espeak-ng+ffmpeg → testdata/ with known grou
 cutd serve --project x.cutproj --headless   # REST+WS server, UI optional
 cutd serve --addr 127.0.0.1:6169 …          # non-default port (loopback only); all 6161 URLs below shift accordingly
 cutd mcp                        # MCP over stdio; PROXIES a running serve (the single-state-holder contract)
+# Linux .deb/.rpm: /usr/bin/cutd mcp; Linux AppImage: "<path to ShellX-Cut.AppImage>" mcp
 cutd verb project.state '{}'    # one-shot CLI escape hatch
 ```
 
@@ -229,7 +231,7 @@ Cut. See
 [`docs/public/shellx-cut-threat-model.md`](docs/public/shellx-cut-threat-model.md)
 for the supported deployment and residual risk.
 
-## Verb API (339 verbs, 34 domains — `schema/verbs.json` is the contract)
+## Verb API (341 verbs, 34 domains — `schema/verbs.json` is the contract)
 
 Envelope: `{ok, result?, op_ids?, project_revision?, warnings?[], error?{code,message,clip_id?,at_ms?,cause,suggested_action?}}`.
 Every mutating verb takes optional `rationale`. Long tasks return `{job_id}`.
@@ -238,7 +240,7 @@ Every verb also advertises shared optional `request_id` and
 reject stale revisions atomically, and return the original durable response for
 an identical lost-response retry; changed payloads conflict.
 Representative verbs per domain below — `skill/shellx-cut/reference.md` is the
-full 339-verb table.
+full 341-verb table.
 
 Color management uses `project.color` and `edit.color_space` for the explicit
 Rec.709, Rec.2020, sRGB, and scene-linear spaces. It is a lightweight
@@ -280,7 +282,7 @@ available.
 | **inspect** | media · range | path-light, cited inspection over the current project and its exact MediaEvidenceIndex; resolves opaque evidence hits to current source ranges and timeline occurrences, and refuses stale, foreign-project, or changed evidence instead of summarizing old prompt context |
 | **comment** | add · list · draft · apply · resolve | editor **Make changes** routes a timecoded note and immutable target through Agent Chat; `draft`/`apply` remain compatibility/debug APIs, never an editor approval flow |
 | **agent** | chat · **chat_list · chat_get · chat_migrate · chat_patch** | launch the user's configured subscription CLI against the same MCP-backed live project, stored in one engine-kept conversation record (`<project>.cutproj/chat/<id>.json`) shared with the Chat tab (with `"Started by an agent"` attribution, live running updates, secret redaction, and guarded **Step back** / **Ask replacement**) |
-| **ui** | state · screenshot · open · playhead · select · highlight · **preview** · **focus_window** | ui.screenshot is a verification PRIMITIVE — agent sees the app from anywhere; open/playhead/select/highlight return `ok:true` only after the exact UI client commits observable state; `ui.focus_window` asks the desktop window to come to the front and reports honest readback (`in_front`, `attention_requested`, `reason`); no-op/unavailable/disconnected requests fail explicitly; one shared registry covers human and agent surface routes |
+| **ui** | state · screenshot · open · playhead · select · highlight · **preview** · view · dismiss_note · **focus_window** | ui.screenshot is a verification PRIMITIVE — agent sees the app from anywhere; open/playhead/select/highlight return `ok:true` only after the exact UI client commits observable state; `ui.focus_window` asks the desktop window to come to the front and reports honest readback (`in_front`, `attention_requested`, `reason`); no-op/unavailable/disconnected requests fail explicitly; one shared registry covers human and agent surface routes |
 | **debug** | screenshot | compatibility screenshot primitive for external harnesses; normal agents should prefer `ui.screenshot` |
 | **plugins** | list · enable · call | agent-only scoped-dispatch fence over the same registry; `plugins.list`, `plugins.enable`, and `plugins.call` expose built-in Openverse-assets and matte-runtime capabilities without creating a parallel API |
 | **system** | **system.mcp_test · system.doctor · system.motion_status · system.fetch_tool · system.setup_perception · system.setup_matte · system.set_ffmpeg · system.set_stt_model** | Agent control plus environment/setup cards: Settings > Agent control discovers the exact installed executable, copies a ready MCP client config, and runs a read-only initialize/ping/tools/list/same-engine proxy check; capability cards cover ffmpeg, the Microsoft Visual C++ runtime (Windows), perception/STT, matte, dubbing, diarization, judge CLIs, and disk health; `system.doctor` also lists what each verb needs (`requirements`, or `{feature}` for one verb or feature), and a refusal for a missing tool carries `error.requirement`. `system.motion_status` is a separate fixed read-only runtime/catalog/descriptor check: a discovered checkout, PATH binary, or npm package remains unmanaged and connector execution-unqualified. Install, Repair, Update, and Remove remain unavailable until `MOTION-DIST-01` supplies a verified immutable platform manifest and matching artifact; setup remains consented and local-first |
@@ -313,7 +315,7 @@ publisher, the captions environment and its speech model, and on Windows
 Microsoft's Visual C++ installer from Microsoft, which runs only after Windows
 confirms Microsoft's signature.
 
-The installed desktop app on Windows and macOS also contacts GitHub by default
+The installed desktop app on Windows, macOS and Linux also contacts GitHub by default
 to read the signed release feed: once at launch, then once every 6 hours while
 the app stays open. GitHub receives normal request metadata such as the IP
 address; Cut adds no project, media, edit-history, or analytics payload.
@@ -323,12 +325,12 @@ update still requires confirmation. Automatic checks can be turned off under
 **Settings > Storage & privacy > Network activity**; the choice is stored by
 the native shell, applies immediately to both the launch and periodic checks,
 and the manual "Check for updates" button in Settings > About keeps working.
-Linux packages (deb/rpm) skip the launch and periodic update checks entirely —
-updates arrive as new package downloads — so a Linux launch makes no GitHub
-request at all.
-Windows and Apple-silicon macOS updates are signature-verified before install;
-the release feed is generated only from both verified platform artifacts and
-version-bound GitHub release URLs. Source-build and packaging steps are documented
+On Linux the AppImage updates itself like Windows; a deb or rpm install, which
+belongs to the package manager, only shows the new version with a link to its
+release page and never downloads or installs anything itself.
+Windows, Apple-silicon macOS and Linux AppImage updates are signature-verified
+before install; the release feed is generated only from the verified platform
+artifacts and version-bound GitHub release URLs. Source-build and packaging steps are documented
 in [`docs/public/BUILDING.md`](docs/public/BUILDING.md#official-release-packages).
 
 ## Security

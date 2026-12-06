@@ -165,7 +165,7 @@ fn project_name(dir: &Path) -> String {
     dir.file_name()
         .and_then(|name| name.to_str())
         .map(|name| name.trim_end_matches(".cutproj").to_string())
-        .unwrap_or_else(|| dir.display().to_string())
+        .unwrap_or_default()
 }
 
 fn audio_part_bytes(capture_dir: &Path) -> u64 {
@@ -213,6 +213,15 @@ pub(crate) fn has_recoverable_media(capture_dir: &Path) -> bool {
 }
 
 fn has_saved_files(capture_dir: &Path) -> bool {
+    saved_files(capture_dir, &record_recovery::recovery_status(capture_dir))
+}
+
+/// Whether the capture folder holds a finished or recoverable video: the
+/// receipt's result file must be an ordinary file inside the folder (the same
+/// admission `screen_record.recover` applies) and the checked journal must not
+/// leave nothing of it. Without a receipt, finished parts count only as far as
+/// they verify. `checked` is `recovery_status`, never the quick read.
+fn saved_files(capture_dir: &Path, checked: &record_recovery::CaptureRecoveryStatus) -> bool {
     let marked = |name: &str| {
         cut_core::store::plain_file_state(&capture_dir.join(name))
             == cut_core::store::PlainFileState::Plain
@@ -221,12 +230,12 @@ fn has_saved_files(capture_dir: &Path) -> bool {
         // Already recovered to the timeline, or never a take.
         return false;
     }
-    let status = record_recovery::recovery_status(capture_dir);
-    let video = status
-        .receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.source.is_some())
-        || (status.receipt.is_none() && status.checkpoints > 0);
+    // Recover stops before any sound or camera file when its journal cannot be
+    // read or the receipt's result is a link: the same decision, said here.
+    if super::recover_take::finished_video(capture_dir).recover_refuses() {
+        return false;
+    }
+    let video = saved_video(capture_dir, checked);
     let plain = |name: &str| {
         cut_core::store::plain_file_state(&capture_dir.join(name))
             == cut_core::store::PlainFileState::Plain
@@ -241,6 +250,35 @@ fn has_saved_files(capture_dir: &Path) -> bool {
         || audio_part_bytes(capture_dir) > MIN_AUDIO_BYTES
 }
 
+/// The video of a capture, as `screen_record.recover` admits it: the SAME
+/// predicate (`recover_take::finished_video`), so the notice, the status and
+/// the recover verb agree in every case, including a changed first part (a
+/// finished file is added as it is whatever the log checks leave). Without a
+/// receipt the verified parts are what recover stitches; the count is the
+/// checked one, never the quick read.
+fn saved_video(capture_dir: &Path, checked: &record_recovery::CaptureRecoveryStatus) -> bool {
+    match super::recover_take::finished_video(capture_dir) {
+        super::recover_take::FinishedVideo::Plain(..) => true,
+        super::recover_take::FinishedVideo::Unreadable
+        | super::recover_take::FinishedVideo::NoFile
+        | super::recover_take::FinishedVideo::NotPlain => false,
+        super::recover_take::FinishedVideo::NoReceipt => checked.checkpoints > 0,
+    }
+}
+
+/// A finished video that recover adds as the file it is, although the log
+/// failed a check (its receipt says Complete). Recover imports the whole file
+/// and reports its own probed length whatever number of parts verify, so the
+/// notice never states the checked parts' length as what can be recovered; the
+/// file's length is only known by probing, which a notice does not do.
+fn finished_as_saved(capture_dir: &Path, checked: &record_recovery::CaptureRecoveryStatus) -> bool {
+    checked.journal_problem.is_some()
+        && matches!(
+            super::recover_take::finished_video(capture_dir),
+            super::recover_take::FinishedVideo::Plain(_, record_recovery::RecoveryState::Complete)
+        )
+}
+
 fn capture_dir_for(note: &Note) -> PathBuf {
     note.project_dir
         .join("cache")
@@ -251,18 +289,20 @@ fn capture_dir_for(note: &Note) -> PathBuf {
 /// What recovery would keep against what was recorded, from the files alone
 /// (nothing is probed or changed). The same measure `screen_record.recover`
 /// reports afterwards, so the notice and the reply say the same thing.
-fn extent_before_recover(folder: &Path) -> Option<super::recovered_extent::Extent> {
-    let status = record_recovery::recovery_status(folder);
+fn extent_before_recover(
+    folder: &Path,
+    checked: &record_recovery::CaptureRecoveryStatus,
+) -> Option<super::recovered_extent::Extent> {
     // Finished checkpoints are candidates, not measured recovery. Without a
     // receipt, measure() would mistake the absent kept-segment count for zero.
-    if status.receipt.is_none() && status.checkpoints > 0 {
+    if matches!(
+        super::recover_take::finished_video(folder),
+        super::recover_take::FinishedVideo::NoReceipt
+    ) && checked.checkpoints > 0
+    {
         return None;
     }
-    let video = status
-        .receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.source.is_some())
-        || (status.receipt.is_none() && status.checkpoints > 0);
+    let video = saved_video(folder, checked);
     let plain = |name: &str| {
         let path = folder.join(name);
         (cut_core::store::plain_file_state(&path) == cut_core::store::PlainFileState::Plain)
@@ -302,45 +342,111 @@ fn describe(note: &Note) -> Option<Value> {
     }
     let files_exist = folder.is_dir();
     let status = files_exist.then(|| record_recovery::recovery_status(&folder));
-    let can_recover = files_exist && has_saved_files(&folder);
-    let finished = status
+    let can_recover = status
         .as_ref()
-        .and_then(|status| status.receipt.as_ref())
-        .is_some_and(|receipt| receipt.state == record_recovery::RecoveryState::Complete);
+        .is_some_and(|status| saved_files(&folder, status));
+    let finished = status.as_ref().is_some_and(|status| {
+        status
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.state == record_recovery::RecoveryState::Complete)
+            && saved_video(&folder, status)
+    });
+    let log_failed_check = status
+        .as_ref()
+        .is_some_and(|status| status.journal_problem.is_some());
+    // What was actually checked: parts that verified, and whether recover
+    // refuses the receipt's named result (the one admission, never a copy).
+    let parts_verified = status
+        .as_ref()
+        .and_then(|status| status.journal_problem.as_ref())
+        .is_some_and(|problem| problem.parts_kept > 0);
+    let result_refused =
+        files_exist && super::recover_take::finished_video(&folder).recover_refuses();
+    let parts_without_video =
+        files_exist && super::recover_take::verified_parts_without_video(&folder);
     let (situation, message, action) = match (&note.outcome, files_exist) {
         (_, false) => (
             "files_missing",
-            format!("A recording in “{project}” was interrupted, but its files are no longer there."),
+            "A recording was interrupted, but its files are no longer there.".to_string(),
             "dismiss this notice with screen_record.pending_dismiss",
         ),
         (Outcome::SavedOnClose, true) if note.added_to_timeline => (
             "saved_on_close",
-            format!("ShellX Cut was closed during a recording in “{project}”. The recording was saved and added to the timeline."),
+            "ShellX Cut was closed during a recording. The recording was saved and added to the timeline.".to_string(),
             "nothing to do; dismiss this notice with screen_record.pending_dismiss",
         ),
-        (Outcome::SavedOnClose, true) => (
+        (Outcome::SavedOnClose, true) if can_recover && !log_failed_check => (
             "saved_on_close",
-            format!("ShellX Cut was closed during a recording in “{project}”. The recording was saved but is not on the timeline yet."),
+            "ShellX Cut was closed during a recording. The recording was saved but is not on the timeline yet.".to_string(),
             "open the project with project.open, then add the take with screen_record.recover",
+        ),
+        // The log failed its check: no claim that the recording "was saved";
+        // the damaged-log sentence below says what Cut could check.
+        (Outcome::SavedOnClose, true) if can_recover => (
+            "saved_on_close",
+            "ShellX Cut was closed during a recording.".to_string(),
+            "open the project with project.open, then add what Cut could check with screen_record.recover",
         ),
         (Outcome::Recording, true) if finished => (
             "saved_not_added",
-            format!("A recording in “{project}” finished, but it was not added to the timeline."),
+            "A recording finished, but it was not added to the timeline.".to_string(),
             "open the project with project.open, then add the take with screen_record.recover",
+        ),
+        // The log failed its check: only what Cut checked is offered, never
+        // "what was saved" (a saved part may be the one that failed).
+        (Outcome::Failed, true) if can_recover && log_failed_check => (
+            "failed",
+            "A recording stopped with an error.".to_string(),
+            "open the project with project.open, then add what Cut could check with screen_record.recover",
         ),
         (Outcome::Failed, true) if can_recover => (
             "failed",
-            format!("A recording in “{project}” stopped with an error. The part recorded before the error was saved."),
+            "A recording stopped with an error. The part recorded before the error was saved.".to_string(),
             "open the project with project.open, then add what was saved with screen_record.recover",
+        ),
+        (Outcome::Recording, true) if can_recover && log_failed_check => (
+            "interrupted",
+            "ShellX Cut closed while recording.".to_string(),
+            "open the project with project.open, then add what Cut could check with screen_record.recover",
         ),
         (Outcome::Recording, true) if can_recover => (
             "interrupted",
-            format!("ShellX Cut closed while recording in “{project}”. What was saved can be added to the timeline."),
+            "ShellX Cut closed while recording. What was saved can be added to the timeline.".to_string(),
             "open the project with project.open, then add what was saved with screen_record.recover",
+        ),
+        // Parts of the picture verified, but recover refuses the finished
+        // file the receipt names: say that, not "nothing could be checked".
+        (_, true) if parts_verified && result_refused => (
+            "nothing_saved",
+            "A recording was interrupted. Its finished video is not an ordinary file, so Cut will not add it. Nothing can be recovered.".to_string(),
+            "dismiss this notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
+        ),
+        // Parts verified, the receipt leaves no finished file to add. NoFile has
+        // three reasons (no result for the state, no named source, an absent
+        // one), so the sentence says only that there is none to add.
+        (_, true) if parts_without_video => (
+            "nothing_saved",
+            "A recording was interrupted. Its parts were checked and kept, but there is no finished video file Cut can add.".to_string(),
+            "dismiss this notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
+        ),
+        // Parts verified and the row offers no recovery for another reason (an
+        // added marker, which recover does not refuse): say only what was
+        // checked, never "no part could be checked" and never that nothing more
+        // can be added.
+        (_, true) if parts_verified => (
+            "nothing_saved",
+            "A recording was interrupted. Its parts were checked and kept.".to_string(),
+            "dismiss this notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
+        ),
+        (_, true) if log_failed_check => (
+            "nothing_saved",
+            "A recording was interrupted and no part of its picture could be checked. Nothing can be recovered.".to_string(),
+            "dismiss this notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
         ),
         (_, true) => (
             "nothing_saved",
-            format!("A recording in “{project}” was interrupted before any part of it was saved. Nothing can be recovered."),
+            "A recording was interrupted before any part of it was saved. Nothing can be recovered.".to_string(),
             "dismiss this notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
         ),
     };
@@ -350,13 +456,36 @@ fn describe(note: &Note) -> Option<Value> {
     // The raw sound may still include time from the open pause. Recovery
     // measures the kept sound after removing it.
     let open_pause = paused.is_some_and(|manifest| manifest.open_pause_start_ms().is_some());
-    let extent = (can_recover_now && !open_pause)
-        .then(|| extent_before_recover(&folder))
+    // A finished file under a failed log check is added as it is; its length
+    // is only known by probing it, which a notice never does.
+    let finished_unchecked = can_recover_now
+        && status
+            .as_ref()
+            .is_some_and(|status| finished_as_saved(&folder, status));
+    let extent = (can_recover_now && !open_pause && !finished_unchecked)
+        .then(|| {
+            status
+                .as_ref()
+                .and_then(|status| extent_before_recover(&folder, status))
+        })
         .flatten();
+    let parts_dropped = status
+        .as_ref()
+        .and_then(|status| status.journal_problem.as_ref())
+        .is_some_and(|problem| problem.parts_dropped > 0);
     let extent_sentence = extent
-        .map(|extent| extent.notice_sentence())
+        .map(|extent| {
+            if parts_dropped {
+                // Dropped parts were saved but failed their check: never "not saved".
+                extent.checked_notice_sentence()
+            } else {
+                extent.notice_sentence()
+            }
+        })
         .unwrap_or_else(|| {
-            if can_recover_now {
+            if finished_unchecked {
+                "The finished recording can be added as the file it is.".into()
+            } else if can_recover_now {
                 "How much of it was saved has not been measured yet.".into()
             } else {
                 String::new()
@@ -376,11 +505,22 @@ fn describe(note: &Note) -> Option<Value> {
     } else {
         Vec::new()
     };
-    let camera_notice = super::recover_camera::pending_camera_notice(&camera_files);
+    // The recovery promise is made only where the row offers recovery.
+    let camera_notice = super::recover_camera::pending_camera_notice(&camera_files, can_recover);
     let message = if camera_notice.is_empty() {
         message
     } else {
         format!("{message} {camera_notice}")
+    };
+    // A journal that failed a check is said in the notice itself, so the
+    // person is not left to read "nothing can be recovered" for a folder that
+    // holds a recording whose log was damaged or changed.
+    let journal_problem = status
+        .as_ref()
+        .and_then(|status| status.journal_problem.clone());
+    let message = match journal_problem.as_ref() {
+        Some(problem) => format!("{message} {}", problem.notice),
+        None => message,
     };
     let mut row = json!({
         "capture_id": note.capture_id,
@@ -396,6 +536,9 @@ fn describe(note: &Note) -> Option<Value> {
         "message": message,
         "suggested_action": action,
     });
+    if let Some(problem) = journal_problem {
+        row["journal_problem"] = json!(problem);
+    }
     if can_recover_now {
         row["recovered_extent_state"] = json!(if extent.is_some() {
             "measured"
@@ -409,7 +552,15 @@ fn describe(note: &Note) -> Option<Value> {
         row["recorded_longer_unknown"] = json!(extent.longer_unknown);
     }
     if !camera_files.is_empty() {
-        row["camera_files"] = json!(camera_files);
+        let public_files: Vec<_> = camera_files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| record_recovery::UnsealedCameraFile {
+                name: record_recovery::public_camera_file_name(&file.name, index),
+                ..file.clone()
+            })
+            .collect();
+        row["camera_files"] = json!(public_files);
     }
     Some(row)
 }
@@ -489,3 +640,7 @@ pub(crate) async fn dismiss_handler(args: Value) -> Result<VerbResult, CutError>
 #[cfg(test)]
 #[path = "pending_recordings_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pending_recordings_journal_tests.rs"]
+pub(crate) mod journal_tests;

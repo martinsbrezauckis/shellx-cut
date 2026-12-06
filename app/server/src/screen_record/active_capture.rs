@@ -61,9 +61,13 @@ pub(crate) async fn finish_for_shutdown(limit: std::time::Duration) {
         .join("cache")
         .join("screen_record")
         .join(&capture_id);
-    let saved = record_recovery::recovery_status(&capture_dir)
-        .receipt
-        .is_some_and(|receipt| receipt.state == record_recovery::RecoveryState::Complete);
+    // "Saved" is claimed to the person, so the parts are checked on disk (the
+    // quick status only repeats the journal's own receipt).
+    let status = record_recovery::recovery_status(&capture_dir);
+    let saved = status.journal_problem.is_none()
+        && status
+            .receipt
+            .is_some_and(|receipt| receipt.state == record_recovery::RecoveryState::Complete);
     if saved {
         super::pending_recordings::after_stop_saved(&capture_id, true);
     }
@@ -140,6 +144,88 @@ mod tests {
             .expect("the close-saved recording is reported at the next start");
         assert_eq!(item["situation"], json!("saved_on_close"));
         super::super::pending_recordings::remove(&id);
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_claim_saved_when_a_part_no_longer_matches_its_record() {
+        let _lock = capture_registry::capture_test_lock().lock().await;
+        let project = tempfile::tempdir().unwrap();
+        let id = format!("cap_{}_{}_8", std::process::id(), unix_ms_now());
+        let reservation =
+            capture_registry::reserve_project_transition_test_capture(project.path(), id.clone());
+        let project_dir = capture_registry::active_capture_snapshot()
+            .unwrap()
+            .1
+            .unwrap();
+        let capture = project_dir.join("cache").join("screen_record").join(&id);
+        std::fs::create_dir_all(&capture).unwrap();
+        let mut owner = record_recovery::ManifestOwner::begin(
+            &capture,
+            record_recovery::CaptureStart::new(&id, 15_000),
+        )
+        .unwrap();
+        let staging = owner.begin_segment(0, 0).unwrap();
+        std::fs::write(&staging, b"part").unwrap();
+        owner
+            .publish(
+                0,
+                &staging,
+                record_recovery::CheckpointFacts {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    event_offset_ms: 0,
+                    audio_offset_ms: None,
+                },
+                record_recovery::MediaFacts {
+                    duration_ms: 1_000,
+                    decoded_video_frames: 1,
+                    has_audio: false,
+                    width: Some(64),
+                    height: Some(64),
+                    codec_name: Some("h264".into()),
+                    avg_frame_rate: None,
+                    r_frame_rate: None,
+                    color: None,
+                },
+            )
+            .unwrap();
+        // A receipt that says "saved whole" over a part that was then changed.
+        owner
+            .publish_receipt(record_recovery::RecoveryReceipt {
+                state: record_recovery::RecoveryState::Complete,
+                recovered_segments: 1,
+                lost_tail_ms: Some(0),
+                lost_tail_lower_bound_ms: 0,
+                lost_tail_upper_bound_ms: Some(0),
+                audio_first_packet_offset_ms: None,
+                source: Some("source.mp4".into()),
+                note: "test".into(),
+            })
+            .unwrap();
+        drop(owner);
+        std::fs::write(capture.join("source.mp4"), b"saved").unwrap();
+        std::fs::write(capture.join("checkpoints/segment-000000.mp4"), b"changed").unwrap();
+        super::super::pending_recordings::note_started(&id, project.path());
+        let finishing = tokio::spawn(finish_for_shutdown(std::time::Duration::from_secs(30)));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(reservation);
+        tokio::time::timeout(std::time::Duration::from_secs(5), finishing)
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = super::super::pending_recordings::pending_handler(json!({}))
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let situation = listed["recordings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["capture_id"] == json!(id))
+            .map(|item| item["situation"].clone());
+        super::super::pending_recordings::remove(&id);
+        assert_ne!(situation, Some(json!("saved_on_close")));
     }
 
     #[tokio::test]

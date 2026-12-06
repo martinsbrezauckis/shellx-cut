@@ -162,7 +162,7 @@ echo "REST coverage: $rest_pass/$TOTAL"
 # ------------------------------------------------------------- MCP coverage --
 # tools/list via the stdio probe; tool name = verb with dots → underscores.
 [[ "$(cutd_sha256)" == "$CUTD_SHA256" ]] || die "Cargo-reported cutd changed after REST launch"
-if ! tools_json=$(CUTD_PROXY_ADDR="$ADDR" CUTD_PROXY_ACTOR="" SHELLX_CUT_AGENT_CONTAINED="" node "$ROOT/scripts/mcp-probe.mjs" --cutd "$CUTD_BIN"); then
+if ! tools_json=$(env -u SHELLX_CUT_AGENT_CONTAINED -u SHELLX_CUT_CHAT_GRANT_CHANNEL -u CUTD_PROXY_ACTOR CUTD_PROXY_ADDR="$ADDR" node "$ROOT/scripts/mcp-probe.mjs" --cutd "$CUTD_BIN"); then
   die "mcp-probe.mjs failed — MCP side unreachable (see stderr above)"
 fi
 [[ "$(cutd_sha256)" == "$CUTD_SHA256" ]] || die "Cargo-reported cutd changed during MCP probe"

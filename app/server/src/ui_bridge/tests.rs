@@ -21,6 +21,8 @@ async fn registry_relay_verbs_choose_desktop_and_stamp_its_reply() {
             "ui.playhead",
             "ui.select",
             "ui.preview",
+            "ui.view",
+            "ui.dismiss_note",
             "ui.theme",
             "ui.keymap",
             "ui.update",

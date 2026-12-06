@@ -81,13 +81,15 @@ fn plain_pause_candidate(capture_dir: &Path, manifest: &record_recovery::Capture
 /// Project notices can offer the plain-pause case without routing other
 /// paused recordings through the existing background scanner.
 pub(super) fn project_recovery_refusal(capture_dir: &Path) -> Option<&'static str> {
+    // The same decision `screen_record.recover` takes first
+    // (`recoverable_pause_manifest`), and the same sound admission its
+    // `collect` applies to every admitted paused manifest, settings cuts
+    // included: whatever recover goes on with is not refused here.
     match recoverable_pause_manifest(capture_dir) {
         Ok(None) => None,
-        Ok(Some(manifest)) if manifest.settings_cuts().is_empty() => {
-            super::paused_audio::InterruptedSound::admit(capture_dir, &manifest)
-                .err()
-                .map(|_| super::paused_audio::RECOVERY_MESSAGE)
-        }
+        Ok(Some(manifest)) => super::paused_audio::InterruptedSound::admit(capture_dir, &manifest)
+            .err()
+            .map(|_| super::paused_audio::RECOVERY_MESSAGE),
         _ => Some(MESSAGE),
     }
 }

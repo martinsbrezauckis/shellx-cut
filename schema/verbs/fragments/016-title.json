@@ -262,7 +262,7 @@
     {
       "name": "title.templates",
       "domain": "title",
-      "description": "List the animated-text TEMPLATE catalog that `title.add {template}` accepts — each entry is {name, description, params}. A pure READ (no project needed) so a UI or agent can discover the looks (typewriter, word_pop, slide_stack, kinetic_emphasis, lower_third_reveal, caption_karaoke) and their parameters before placing a title. Generated from the in-house catalog, so it never drifts from what title.add accepts.",
+      "description": "List the animated-text templates title.add accepts. Pass one as `title.add {template}`; each entry is {name, description, params}. A pure READ (no project needed) so a UI or agent can discover the looks (typewriter, word_pop, slide_stack, kinetic_emphasis, lower_third_reveal, caption_karaoke) and their parameters before placing a title. Generated from the in-house catalog, so it never drifts from what title.add accepts.",
       "args": {
         "type": "object",
         "additionalProperties": false,

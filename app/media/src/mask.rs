@@ -107,6 +107,7 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
             "The mask could not be prepared",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Try applying the mask again; if it still fails, report this message.",
         )
@@ -132,6 +133,7 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
             "The mask image could not be saved",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Try applying the mask again; if it still fails, report this message.",
         )
@@ -143,6 +145,7 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
                 format!("The mask folder {} could not be created", parent.display()),
                 e.to_string(),
             )
+            .with_path_in_text_outside_cause(parent)
             .with_suggested_action(
                 "Check access and free space in the reported folder, then apply the mask again.",
             )
@@ -154,6 +157,7 @@ pub fn bake_mask_png(mask: &ClipMask, w: u32, h: u32, out_path: &Path) -> Result
             format!("The mask image {} could not be saved", out_path.display()),
             e.to_string(),
         )
+        .with_path_in_text_outside_cause(out_path)
         .with_suggested_action(
             "Check access and free space at the reported path, then apply the mask again.",
         )
@@ -173,6 +177,7 @@ pub fn render_svg_png(svg: &str, w: u32, h: u32, out_path: &Path) -> Result<(), 
             "The image could not be read",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action("Choose a valid SVG image and try again.")
     })?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(|| {
@@ -194,6 +199,7 @@ pub fn render_svg_png(svg: &str, w: u32, h: u32, out_path: &Path) -> Result<(), 
             "The image could not be saved",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Try creating the image again; if it still fails, report this message.",
         )
@@ -205,6 +211,7 @@ pub fn render_svg_png(svg: &str, w: u32, h: u32, out_path: &Path) -> Result<(), 
                 format!("The image folder {} could not be created", parent.display()),
                 e.to_string(),
             )
+            .with_path_in_text_outside_cause(parent)
             .with_suggested_action(
                 "Check access and free space in the reported folder, then try again.",
             )
@@ -216,6 +223,7 @@ pub fn render_svg_png(svg: &str, w: u32, h: u32, out_path: &Path) -> Result<(), 
             format!("The image {} could not be saved", out_path.display()),
             e.to_string(),
         )
+        .with_path_in_text_outside_cause(out_path)
         .with_suggested_action("Check access and free space at the reported path, then try again.")
     })?;
     Ok(())

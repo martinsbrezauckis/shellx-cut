@@ -16,8 +16,10 @@
 // restart" action while an update is offered (the shell still runs the native
 // confirm + signature-verified install), and a release-notes link. In a
 // browser/remote build none of the controls render (isTauri() false) — only
-// the disclosure prose and links remain. On Linux the same surface explains
-// the deb/rpm flow instead of showing dead buttons.
+// the disclosure prose and links remain. A Linux AppImage gets the same
+// controls as Windows; a Linux deb/rpm install (`mode: 'link_only'`) gets
+// the release link beside "Check for updates", labelled "Open release page", in
+// place of "Install & restart", and never installs.
 //
 // Callers: SettingsCategoryContent (Settings > About). Deps: lib/doctor,
 // lib/tauri (bridge), lib/updateState (pure model).
@@ -40,6 +42,7 @@ import ThirdPartyNotices from './ThirdPartyNotices'
 import {
   describeUpdateStatus,
   formatCheckedAgo,
+  isLinkOnly,
   releaseNotesUrl,
   safeUpdateError,
   shouldShowUpdateButton,
@@ -130,7 +133,8 @@ export default function About({ report }: { report: DoctorReport | null }) {
   // Linux (deb/rpm) makes no update request: no "automatic checks are on" line and its own paragraph below.
   const checksView = updateChecksView(snapshot, automaticChecks)
   const checkedAgo = snapshot ? formatCheckedAgo(snapshot.checked_at, nowMs) : null
-  const installable = shouldShowUpdateButton(snapshot)
+  const installable = shouldShowUpdateButton(snapshot) && !isLinkOnly(snapshot)
+  const releasePageOffer = shouldShowUpdateButton(snapshot) && isLinkOnly(snapshot)
   const checking = requestingCheck || !!snapshot?.checking
   const installing = requestingInstall || !!snapshot?.installing
   // Own work is shown busy by the button itself; the other button waits (one update job at a time).
@@ -142,6 +146,22 @@ export default function About({ report }: { report: DoctorReport | null }) {
       if (live.current) setLinkError(message)
     })
   }
+
+  // One link to the release page of the offered (else latest) version. A deb/rpm
+  // offer shows it beside "Check for updates" as the way to get the new version;
+  // otherwise it sits with the other links.
+  const releasePageLink = (label: string) => (
+    <a
+      href={releaseNotesUrl(snapshot)}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-cut-about-release-notes
+      data-cut-about-link="release_notes"
+      onClick={openLink('release_notes', snapshot?.status === 'available' ? snapshot.version ?? undefined : undefined)}
+    >
+      {label}
+    </a>
+  )
 
   return (
     <section className="env-about" data-cut-about data-cut-app-version={version}>
@@ -204,6 +224,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
                   {installing ? 'Installing…' : 'Install & restart'}
                 </Button>
               )}
+              {releasePageOffer && releasePageLink('Open release page')}
             </div>
           )}
         </div>
@@ -213,7 +234,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
         <p className="env-about-update" data-cut-about-update>{checksView.aboutNote}</p>
       ) : (
         <p className="env-about-update" data-cut-about-update>
-          The installed app checks GitHub for signed releases at launch and every 6 hours while it stays open. You can turn automatic checks off under Storage &amp; privacy; the manual check here still works, and installing always asks before restart. Linux builds update through your package manager (deb or rpm) and make no update request.
+          The installed app checks GitHub for signed releases at launch and every 6 hours while it stays open. You can turn automatic checks off under Storage &amp; privacy; the manual check here still works, and installing always asks before restart. A Linux AppImage updates itself the same way; a Linux deb or rpm install shows the new version with its release page, and your package manager installs it.
         </p>
       )}
       <div className="env-about-links">
@@ -232,17 +253,12 @@ export default function About({ report }: { report: DoctorReport | null }) {
           GitHub
         </a>
         <span className="env-about-dot">·</span>
-        <a
-          href={releaseNotesUrl(snapshot)}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-cut-about-release-notes
-          data-cut-about-link="release_notes"
-          onClick={openLink('release_notes', snapshot?.status === 'available' ? snapshot.version ?? undefined : undefined)}
-        >
-          Release notes
-        </a>
-        <span className="env-about-dot">·</span>
+        {!releasePageOffer && (
+          <>
+            {releasePageLink('Release notes')}
+            <span className="env-about-dot">·</span>
+          </>
+        )}
         <span className="env-about-license">MIT</span>
       </div>
       <ThirdPartyNotices />

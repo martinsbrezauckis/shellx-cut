@@ -26,6 +26,7 @@ typedef int (*SxcGstFormatLocationFn)(void *user_data, guint fragment_id,
                                       char *out_path, gsize out_cap);
 typedef void (*SxcGstPreviewFn)(void *user_data, const guint8 *bytes, gsize len);
 typedef void (*SxcGstFirstBufferFn)(void *user_data);
+typedef int (*SxcGstAdmitFn)(void *user_data);
 typedef void (*SxcGstFragmentClosedFn)(void *user_data, guint fragment_id,
                                        const char *location, guint64 offset_ns,
                                        guint64 duration_ns);
@@ -41,6 +42,8 @@ typedef struct SxcGstRunStruct {
     gboolean region_enabled;
     GstPad *preview_src_pad;
     gulong first_probe_id;
+    gulong admit_probe_id;
+    SxcGstAdmitFn on_admit;
     gulong preview_probe_id;
     gulong format_location_id;
     gulong size_probe_id;
@@ -255,6 +258,18 @@ static GstPadProbeReturn on_first_buffer(GstPad *pad, GstPadProbeInfo *info,
     return GST_PAD_PROBE_REMOVE;
 }
 
+/* The Stop press closes the take before the poll loop sends end-of-stream. A
+ * picture arriving in between is dropped here, ahead of the encoder, the
+ * preview and the first-picture signal. */
+static GstPadProbeReturn on_admit_buffer(GstPad *pad, GstPadProbeInfo *info,
+                                         gpointer user_data) {
+    (void)pad;
+    (void)info;
+    SxcGstRun *run = (SxcGstRun *)user_data;
+    return run->on_admit(run->user_data) ? GST_PAD_PROBE_OK
+                                         : GST_PAD_PROBE_DROP;
+}
+
 static GstPadProbeReturn on_preview_buffer(GstPad *pad, GstPadProbeInfo *info,
                                            gpointer user_data) {
     (void)pad;
@@ -320,6 +335,8 @@ static void detach_probes_and_signals(SxcGstRun *run) {
     gulong preview_id = run->preview_probe_id;
     gulong loc_id = run->format_location_id;
     gulong size_id = run->size_probe_id;
+    gulong admit_id = run->admit_probe_id;
+    run->admit_probe_id = 0;
     run->size_probe_id = 0;
     run->first_probe_id = 0;
     run->preview_probe_id = 0;
@@ -327,6 +344,9 @@ static void detach_probes_and_signals(SxcGstRun *run) {
     g_mutex_unlock(&run->mutex);
     if (run->tee_sink_pad && first_id) {
         gst_pad_remove_probe(run->tee_sink_pad, first_id);
+    }
+    if (run->tee_sink_pad && admit_id) {
+        gst_pad_remove_probe(run->tee_sink_pad, admit_id);
     }
     if (run->preview_src_pad && preview_id) {
         gst_pad_remove_probe(run->preview_src_pad, preview_id);
@@ -708,7 +728,8 @@ SxcGstRun *sxc_linux_gst_start(
     const SxcGstRegion *region, guint64 source_serial,
     SxcGstRegionIsLive is_live, void *live_context, void *user_data,
     SxcGstFormatLocationFn on_loc, SxcGstPreviewFn on_prev,
-    SxcGstFirstBufferFn on_first, char *reason, guint reason_size,
+    SxcGstFirstBufferFn on_first, SxcGstAdmitFn on_admit, char *reason,
+    guint reason_size,
     int *left_alive) {
     if (left_alive) *left_alive = 0;
     if (reason && reason_size) reason[0] = '\0';
@@ -932,6 +953,11 @@ SxcGstRun *sxc_linux_gst_start(
         record_diagnosis(run, "failed to inspect GStreamer capture pads");
         goto fail_start;
     }
+    /* Probes run in the order they were added: admission comes first. */
+    run->on_admit = on_admit;
+    run->admit_probe_id = gst_pad_add_probe(
+        run->tee_sink_pad, GST_PAD_PROBE_TYPE_BUFFER, on_admit_buffer, run,
+        NULL);
     run->first_probe_id = gst_pad_add_probe(
         run->tee_sink_pad, GST_PAD_PROBE_TYPE_BUFFER, on_first_buffer, run,
         NULL);
@@ -943,7 +969,8 @@ SxcGstRun *sxc_linux_gst_start(
         (GstPadProbeType)(GST_PAD_PROBE_TYPE_BUFFER |
                           GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
         on_size_probe, run, NULL);
-    if (!run->first_probe_id || !run->preview_probe_id || !run->size_probe_id) {
+    if (!run->admit_probe_id || !run->first_probe_id ||
+        !run->preview_probe_id || !run->size_probe_id) {
         record_diagnosis(run, "failed to attach GStreamer capture probes");
         goto fail_start;
     }

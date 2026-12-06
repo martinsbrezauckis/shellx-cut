@@ -107,6 +107,7 @@ import { useTimelineClipActions } from './useTimelineClipActions'
 import { useWindowedThumbnails } from './useWindowedThumbnails'
 import { useTimelineRangeSaves } from './useTimelineRangeSaves'
 import { useTimelineAssetDrop } from './useTimelineAssetDrop'
+import { useTimelineZoomCommand } from './useTimelineZoomCommand'
 import { resolveClipPointerDownIntent } from './TimelineSurfaceMenuModel'
 import { sourceTrimAtTimelinePosition } from './rippleTrim'
 import { mediaBasename } from '../../lib/mediaPath'
@@ -470,6 +471,8 @@ export default function Timeline(props: TimelineProps) {
     setZoom(Math.min(MAX_ZOOM, Math.max(c.minZoom, fit)))
     if (el) el.scrollLeft = 0
   }, [])
+
+  useTimelineZoomCommand(applyZoom, cfg)
 
   // --- imperative playhead (timeline behavior contract — style writes, no clip renders) --
   const gestureRef = useRef<Gesture | null>(null)
@@ -1537,6 +1540,7 @@ export default function Timeline(props: TimelineProps) {
       className="panel tl-root"
       data-panel="timeline"
       data-cut-panel="timeline"
+      data-cut-timeline-zoom={zoom} data-cut-timeline-min-zoom={minZoom} data-cut-timeline-max-zoom={MAX_ZOOM}
       style={{ '--tl-track-rail-width': `${RAIL_W}px` } as CSSProperties}
       tabIndex={-1}
     >

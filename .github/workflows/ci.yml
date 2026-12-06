@@ -418,6 +418,21 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: app
 
+      # macOS cannot create a pipe close-on-exec in one step, so a program start
+      # outside the process start lock can hand a copy of a media pipe to the
+      # child. The disallowed-method list in scripts/public/spawn-guard names
+      # every direct start; allowed sites carry an explicit allow attribute.
+      # The start lock and its start sites compile only on macOS. Library and
+      # binary targets only: test code may start programs directly.
+      - name: Process start lock check (macOS)
+        id: spawn_guard
+        continue-on-error: true
+        if: matrix.platform == 'macos-26'
+        env:
+          CLIPPY_CONF_DIR: ${{ github.workspace }}/scripts/public/spawn-guard
+        run: cargo clippy --locked --workspace -- -A clippy::all -D clippy::disallowed_methods
+        working-directory: app
+
       # The Tauri shell is intentionally outside app/Cargo.toml's workspace.
       # Compile it explicitly on every shipped OS so cfg-gated updater,
       # recorder, and native-window code cannot bypass ordinary CI. `externalBin`
@@ -476,6 +491,7 @@ jobs:
               {"name":"ffmpeg filter contract","outcome":"${{ steps.ffmpeg_filters.outcome }}"},
               {"name":"rustfmt","outcome":"${{ steps.rustfmt.outcome }}","allowSkipped":true},
               {"name":"clippy","outcome":"${{ steps.clippy.outcome }}"},
+              {"name":"process start lock check","outcome":"${{ steps.spawn_guard.outcome }}","allowSkipped":true},
               {"name":"Tauri clean-source resources","outcome":"${{ steps.tauri_resources.outcome }}"},
               {"name":"desktop shell cargo check","outcome":"${{ steps.desktop_check.outcome }}"},
               {"name":"cargo test workspace","outcome":"${{ steps.cargo_test.outcome }}"}

@@ -54,6 +54,7 @@ pub(super) fn report(
     outcome: RefreshOutcome,
     first_frame_at: Option<Instant>,
     commit: impl FnOnce() -> Result<()>,
+    withdraw: impl FnOnce() -> Result<()>,
 ) -> Result<Option<super::refresh::RefreshCleanup>> {
     let clock = cfg
         .clock
@@ -78,7 +79,7 @@ pub(super) fn report(
             // source-close cannot slip between this check and leaving the
             // activation guard and turn a refused Resume into terminal Stop.
             let mut commit = Some(commit);
-            match control.finish_resume_activation(&mut || {
+            let finished = control.finish_resume_activation(&mut || {
                 let at = first_frame_at
                     .ok_or_else(|| error("The resumed screen did not deliver a new picture."))?;
                 clock
@@ -86,9 +87,19 @@ pub(super) fn report(
                         commit.take().expect("activation commits once")()
                             .map_err(|cause| cause.cause)
                     })
+                    .map(|outcome| matches!(outcome, crate::ResumeCommit::Admitted(())))
                     .map_err(|cause| error(&cause))
-            }) {
-                Ok(()) => return Ok(cleanup),
+            });
+            match finished {
+                Ok(true) => return Ok(cleanup),
+                Ok(false) => {
+                    // Stop won. The encoder already dropped the held picture
+                    // under the callback lock; take the journal edge back
+                    // outside it. A journal that cannot take the part back
+                    // refuses all further writes.
+                    let _ = withdraw();
+                    return Ok(cleanup);
+                }
                 Err(cause) => cause.cause,
             }
         }

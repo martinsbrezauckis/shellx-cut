@@ -55,6 +55,32 @@ pub fn is_program_busy(error: &io::Error) -> bool {
     }
 }
 
+/// Run `start` while no other start and no media pipe creation is in
+/// progress in this process (macOS; elsewhere it only calls `start`).
+///
+/// macOS has no `pipe2(O_CLOEXEC)`: a pipe is inheritable between `pipe()` and
+/// the call that marks it, and `std` and `tokio` starts copy every inheritable
+/// descriptor into the child. A child that took the write end of an owned media
+/// pipe that way keeps the media reader waiting for end-of-file. So media pipe
+/// creation (`ffmpeg::process::macos_spawn`) and every `Command` start in the
+/// engine run inside this lock; Linux and Windows create their pipes
+/// non-inheritable in one step and need none.
+///
+/// Hold it only around the start call (`spawn`), never around waiting for the
+/// child, a retry sleep, or an `.await`. It is not reentrant. Every new
+/// start in shipped code goes through it.
+pub fn exclusive<T>(start: impl FnOnce() -> T) -> T {
+    #[cfg(target_os = "macos")]
+    let _held = {
+        static START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // The lock guards no data, so a panic while it was held spoils nothing.
+        START_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    start()
+}
+
 /// Run `start` (a `Command::spawn`, `output` or `status` call), retrying it
 /// after [`BUSY_RETRY_DELAYS`] while it fails with a busy program file. A
 /// failed exec runs nothing, so repeating the start is safe.

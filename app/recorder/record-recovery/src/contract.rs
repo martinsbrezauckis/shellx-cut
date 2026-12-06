@@ -137,6 +137,11 @@ pub struct MediaFacts {
     pub avg_frame_rate: Option<record_core::FrameRate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r_frame_rate: Option<record_core::FrameRate>,
+    /// What the video stream named about its colours, read by the same
+    /// verification probe. `None` means never read (an older journal), which is
+    /// not the same as a stream that names nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Box<crate::StreamColor>>,
 }
 
 impl MediaFacts {

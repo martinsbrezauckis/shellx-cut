@@ -123,7 +123,7 @@ fn local_media_rejects_local_playlists_before_opening_segments() {
             .contains(&format!("Opening '{}'", segment.display())));
         let error = ffprobe_json(&playlist).expect_err("probe must reject the demuxer");
         if name.ends_with("m3u8") {
-            assert!(error.cause.contains("not on whitelist"), "{}", error.cause);
+            assert_eq!(error.cause, crate::probe::INPUT_REFUSED_REASON);
         }
         let error = run_ffmpeg(&[
             "-i".into(),
@@ -165,10 +165,10 @@ fn local_media_rejects_local_playlists_before_opening_segments() {
         ),
     )
     .unwrap();
-    assert!(ffprobe_json(&concat)
-        .unwrap_err()
-        .cause
-        .contains("not on whitelist"));
+    assert_eq!(
+        ffprobe_json(&concat).unwrap_err().cause,
+        crate::probe::INPUT_REFUSED_REASON
+    );
     assert!(run_ffmpeg(&[
         "-i".into(),
         concat.display().to_string(),
@@ -224,5 +224,73 @@ fn local_media_common_containers_and_audio_remain_admitted() {
             "-".into(),
         ])
         .unwrap();
+    }
+}
+
+/// FFmpeg 9.1 removed the alternative `asf_o` demuxer. Windows Media files
+/// are read by `asf`, which the local format list names, so they stay
+/// admitted for probing and decoding.
+#[test]
+fn local_media_windows_media_remains_admitted() {
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/assets/first-edit-sample.mp4");
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("local.wmv");
+    run_ffmpeg(&[
+        "-i".into(),
+        sample.display().to_string(),
+        "-t".into(),
+        "1".into(),
+        "-c:v".into(),
+        "wmv2".into(),
+        "-c:a".into(),
+        "wmav2".into(),
+        out.display().to_string(),
+    ])
+    .unwrap();
+    let probed = ffprobe_json(&out).expect("WMV probe");
+    assert_eq!(probed["format"]["format_name"], "asf");
+    run_ffmpeg(&[
+        "-i".into(),
+        out.display().to_string(),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ])
+    .unwrap();
+}
+
+/// Web addresses and the input protocols FFmpeg 9.1 added (`libcurl`, and
+/// `handle` and `shared` on Windows) stay outside the local protocol list,
+/// also when nested inside an admitted protocol. A build without one of
+/// them refuses the name as an unknown protocol; nothing is opened either way.
+#[test]
+fn local_media_refuses_web_and_new_ffmpeg_protocols() {
+    let sample =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/assets/first-edit-sample.mp4");
+    let refused =
+        |cause: &str| cause.contains("not on whitelist") || cause.contains("Protocol not found");
+    for name in [
+        "http://127.0.0.1:9/clip.mp4".to_string(),
+        "https://127.0.0.1:9/clip.mp4".into(),
+        "libcurl:http://127.0.0.1:9/clip.mp4".into(),
+        "handle:".into(),
+        format!("shared:{}", sample.display()),
+    ] {
+        let error = ffprobe_json(Path::new(&name)).expect_err(&name);
+        assert_eq!(
+            error.cause,
+            crate::probe::INPUT_REFUSED_REASON,
+            "probe {name}"
+        );
+        let error = run_ffmpeg(&[
+            "-i".into(),
+            name.clone(),
+            "-f".into(),
+            "null".into(),
+            "-".into(),
+        ])
+        .expect_err(&name);
+        assert!(refused(&error.cause), "decode {name}: {}", error.cause);
     }
 }

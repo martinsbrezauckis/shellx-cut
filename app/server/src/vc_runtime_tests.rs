@@ -191,3 +191,19 @@ fn declined_installation_keeps_the_reason_without_installer_output() {
     let failed = install_error_with_log(InstallerExit::Failed(5100), true, "diagnostic detail");
     assert!(failed.cause.contains("diagnostic detail"));
 }
+
+#[test]
+fn installer_log_download_and_signature_text_is_marked_as_outside_text() {
+    use cut_core::ErrorMarker;
+    let logged = install_error_with_log(
+        InstallerExit::Failed(5100),
+        true,
+        "log line C:\\Users\\x\\a.log",
+    );
+    assert!(logged.cause.contains("installer log"));
+    assert_eq!(logged.marker, Some(ErrorMarker::OutsideCause));
+    let download = download_error(CutError::new("io", "offline", "no route"));
+    assert_eq!(download.marker, Some(ErrorMarker::OutsideCause));
+    let signature = signature_error("the signer is 'Someone'");
+    assert_eq!(signature.marker, Some(ErrorMarker::OutsideCause));
+}

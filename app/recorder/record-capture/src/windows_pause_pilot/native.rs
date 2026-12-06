@@ -14,7 +14,7 @@ use windows_capture::{
     capture::GraphicsCaptureApiHandler,
     monitor::Monitor as WcMonitor,
     settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as WcSettings,
     },
 };
@@ -110,7 +110,7 @@ impl WgcControlFactory<WcMonitor> for WindowsPausePilotWgcFactory {
             SecondaryWindowSettings::Default,
             MinimumUpdateIntervalSettings::Default,
             DirtyRegionSettings::Default,
-            ColorFormat::Rgba8,
+            crate::windows_wgc_encoder_profile::CAPTURE_COLOR_FORMAT,
             flags,
         ))
         .map_err(|error| cap_err("start pause pilot", error))?;

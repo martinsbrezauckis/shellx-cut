@@ -16,8 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use cut_media::video_color::ColorFacts;
+
 use super::frames::{frames_ms, part_frames_with_unit, part_graph, PartFrames};
 use super::plan::{plan_segment_with_pauses, SegmentPlan};
+use crate::color::source_color;
 use crate::manifest::{
     checkpoint_path, is_local_checkpoint_file, is_plain_regular_file, read_manifest, sha256,
 };
@@ -68,6 +71,7 @@ pub fn prepare_cfr_segment(
         .media
         .as_ref()
         .ok_or_else(|| ManifestError::Invalid("checkpoint has no verified media facts".into()))?;
+    let color = source_color(media)?;
     let manifest = read_manifest(root)?;
     let grid = super::grid(manifest.start.output_cadence, std::slice::from_ref(media));
     let plan =
@@ -87,7 +91,7 @@ pub fn prepare_cfr_segment(
     let _ = std::fs::remove_file(&main_part);
     let _ = std::fs::remove_file(&unit_part);
     let made = transcode(
-        ffmpeg, ffprobe, root, segment, media, &plan, &grid, &main_part, &unit_part, 1,
+        ffmpeg, ffprobe, root, segment, media, &color, &plan, &grid, &main_part, &unit_part, 1,
     );
     let made = match made {
         Ok(made) => made,
@@ -159,6 +163,7 @@ pub(crate) fn transcode(
     root: &Path,
     segment: &Checkpoint,
     media: &MediaFacts,
+    source_color: &ColorFacts,
     plan: &SegmentPlan,
     grid: &Grid,
     output: &Path,
@@ -174,6 +179,14 @@ pub(crate) fn transcode(
         format!("fps={}:eof_action=pass", grid.rate)
     } else {
         format!("fps={}", grid.rate)
+    };
+    // The parts are SDR BT.709 limited range and say so. The native checkpoint
+    // is read by what its verification found it names, else by the capture
+    // policy for its size (the Windows capture's older files name no matrix).
+    let color = source_color.capture_to_sdr_bt709();
+    let fps = match color {
+        Some(color) => format!("{color},{fps}"),
+        None => fps,
     };
     let graph = part_graph(plan, &frames, &fps, grid.num, grid.den);
     // Generous: about five times the encoded time plus the fixed bound.

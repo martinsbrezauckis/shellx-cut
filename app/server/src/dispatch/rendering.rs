@@ -2770,7 +2770,9 @@ pub(super) async fn render_final(
         .await
         {
             Ok(streams) => facts.streams = streams,
-            Err(e) => tracing::warn!(error = %e, "could not measure the output streams"),
+            Err(e) => {
+                tracing::warn!(render_id = %render_id, code = %e.code, "could not measure the output streams")
+            }
         }
         // Source transcripts (real reads; missing files just skip). These and
         // the EDL still prove structural checks when output perception is not
@@ -2823,6 +2825,7 @@ pub(super) async fn render_final(
         let asked_loudness = render_opts.loudness_target.map(f64::from);
         let source_dir = dir.clone();
         let sound_output = output.path.clone();
+        let sound_render_id = render_id.clone();
         let sound_cancellation = cancellation.clone();
         let checks = run_blocking("verify.checks", move || {
             let refs: Vec<&cut_perception::Transcript> = owned.iter().collect();
@@ -2841,7 +2844,15 @@ pub(super) async fn render_final(
                 asked_loudness,
                 &measured,
             );
-            let sound_error = export_sound::record(&mut checks, &sound_output, &p2, &e2, sound_cancellation, profile);
+            let sound_error = export_sound::record(
+                &mut checks,
+                &sound_output,
+                &p2,
+                &e2,
+                sound_cancellation,
+                profile,
+                &sound_render_id,
+            );
             Ok((checks, source_errors, sound_error))
         })
         .await;
@@ -2894,7 +2905,9 @@ pub(super) async fn render_final(
                     .await
                     {
                         Ok(list) => receipt.export_checks = Some(list),
-                        Err(e) => tracing::warn!(error = %e, "could not build the export check list"),
+                        Err(e) => {
+                            tracing::warn!(render_id = %render_id, code = %e.code, "could not build the export check list")
+                        }
                     }
                 }
                 let rpath = receipts.join(format!("{render_id}.json"));

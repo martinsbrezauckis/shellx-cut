@@ -509,7 +509,7 @@ mod tests {
     /// `-version`. Run by hand on Apple silicon, Windows x64 or Linux x86_64:
     /// `cargo test -p server real_pinned_download -- --ignored --nocapture`.
     #[test]
-    #[ignore = "downloads 57-195 MB from the publisher"]
+    #[ignore = "downloads 57-205 MB from the publisher"]
     fn real_pinned_download_installs_a_verified_build() {
         let release = cut_media::tool_setup::pinned_release(
             "ffmpeg",
@@ -531,7 +531,12 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "{} runs", member.install_as);
             let banner = String::from_utf8_lossy(&out.stdout);
-            assert!(banner.contains("9.0.2"), "{}: {banner}", member.install_as);
+            // The banner names the pinned build (FFmpeg-Builds: n9.1-7-g...; Riedl: 9.1).
+            assert!(
+                banner.contains(release.build),
+                "{}: {banner}",
+                member.install_as
+            );
         }
         let left: Vec<_> = left_in(tools.path())
             .into_iter()

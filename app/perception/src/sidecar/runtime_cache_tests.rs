@@ -159,6 +159,8 @@ fn prepared_words_reject_weak_default_language_and_incomplete_model_group() {
     )
     .expect_err("weak default language must not claim a prepared Parakeet group");
     assert!(error.message.contains("Canary/MMS_FA"));
+    // Cut's own fixed reason: no marker, so a failed job keeps it word for word.
+    assert_eq!(error.marker, None);
 
     let (_temp, mut runtime) = prepared_runtime();
     runtime
@@ -174,4 +176,33 @@ fn prepared_words_reject_weak_default_language_and_incomplete_model_group() {
     )
     .expect_err("prepared words must require the selected model group");
     assert!(error.message.contains("incomplete"));
+    assert_eq!(error.marker, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_prepared_directory_reason_carries_no_operating_system_text() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, runtime) = prepared_runtime();
+    let model_dir = runtime.native_context.as_ref().unwrap().models[0]
+        .path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::set_permissions(&model_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = runtime_context_provenance(
+        &runtime,
+        InstrumentSet::WordsOnly,
+        &EffectiveSttSelection::default(),
+    );
+    std::fs::set_permissions(&model_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(temp);
+    // Running as root can still read the folder: then there is nothing to check.
+    if let Err(error) = result {
+        let text = format!("{} {}", error.message, error.cause);
+        assert!(
+            !text.contains("os error") && !text.contains("Permission denied"),
+            "{text}"
+        );
+    }
 }

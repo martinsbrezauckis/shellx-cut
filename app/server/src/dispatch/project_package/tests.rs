@@ -429,8 +429,11 @@ mod tests {
 
     fn spawn_bounded_package_worker(
         state: &AppState,
-        timeout: Duration,
-        work: impl FnOnce(crate::jobs::JobCancellation) -> Result<(), CutError> + Send + 'static,
+        inactivity_timeout: Duration,
+        max_timeout: Duration,
+        work: impl FnOnce(crate::jobs::JobCancellation, PackageActivity) -> Result<(), CutError>
+            + Send
+            + 'static,
     ) -> String {
         let job = state.jobs.create(PACKAGE_JOB_KIND);
         let job_id = job.job_id.clone();
@@ -444,11 +447,14 @@ mod tests {
                     0.02,
                     Some("validating portable package destination".into()),
                 );
+                let (activity, activity_rx) = PackageActivity::channel();
                 let bounded = await_bounded_package_work(
-                    timeout,
+                    inactivity_timeout,
+                    max_timeout,
+                    activity_rx,
                     crate::dispatch::run_blocking_cancellable(
                         "project.package_create.timeout-test",
-                        work,
+                        move |cancel| work(cancel, activity),
                     ),
                 )
                 .await;
@@ -460,18 +466,556 @@ mod tests {
         job_id
     }
 
-    #[test]
-    fn package_timeout_gives_zero_media_packages_a_prompt_deadline_and_scales_for_media() {
-        assert_eq!(package_timeout(0), Duration::from_secs(15));
+    async fn create_project_with_media_bytes(
+        root: &Path,
+        payload: &[u8],
+    ) -> (AppState, PathBuf, PathBuf) {
+        let state = AppState::new();
+        let created = dispatch(
+            &state,
+            "project.create",
+            json!({"name": "source", "dir": root.join("source.cutproj")}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let source = root.join("clip.bin");
+        fs::write(&source, payload).unwrap();
+        let hash = format!("sha256:{:x}", Sha256::digest(payload));
+        assert!(crate::project_copy_source::remember_local_source(
+            &source, &hash
+        ));
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    Asset {
+                        full_file_digest: None,
+                        path: source.to_string_lossy().into_owned(),
+                        hash,
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    actor(),
+                    None,
+                )
+                .unwrap();
+            store
+                .apply(
+                    "edit.insert",
+                    json!({"asset": "a1", "track": "v1", "at_ms": 0, "src_range_ms": [0, 100], "ripple": false}),
+                    actor(),
+                    None,
+                )
+                .unwrap();
+        }
+        let destination = root.join("packages");
+        fs::create_dir(&destination).unwrap();
+        (state, source, destination)
+    }
+
+    async fn wait_for_empty_dir(dir: &Path) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if fs::read_dir(dir).unwrap().next().is_none() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "temporary stage directory in {} was not cleaned up within 10 seconds",
+                dir.display()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_advancing_package_copy_completes_beyond_inactivity_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = vec![0x3c; 3 * 1024 * 1024];
+        let (state, _source, destination) =
+            create_project_with_media_bytes(root.path(), &payload).await;
+        let _hook = transition_gate::install_package_watchdog_hook(
+            transition_gate::PackageWatchdogTestHook::with_timeouts(
+                "slow-folder",
+                Duration::from_millis(1500),
+                Duration::from_secs(30),
+            )
+            .with_step_delay(Duration::from_millis(120)),
+        );
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "slow-folder"}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination": destination, "name": "slow-folder", "plan_hash": plan_hash}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let job = wait_for_job(&state, created.result.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+        let copied_dir = destination.join("slow-folder.cutproj");
+        let reopened = ProjectStore::open(&copied_dir).unwrap();
+        let copied_media = copied_dir.join(&reopened.project.assets["a1"].path);
+        assert_eq!(fs::read(copied_media).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn slow_advancing_sendable_file_package_completes_beyond_inactivity_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = vec![0x4d; 3 * 1024 * 1024];
+        let (state, _source, destination) =
+            create_project_with_media_bytes(root.path(), &payload).await;
+        let _hook = transition_gate::install_package_watchdog_hook(
+            transition_gate::PackageWatchdogTestHook::with_timeouts(
+                "slow-archive",
+                Duration::from_millis(1500),
+                Duration::from_secs(30),
+            )
+            .with_step_delay(Duration::from_millis(100)),
+        );
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"format": "file", "destination": destination, "name": "slow-archive"}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"format": "file", "destination": destination, "name": "slow-archive", "plan_hash": plan_hash}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let job = wait_for_job(&state, created.result.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(job.state, crate::jobs::JobState::Done, "{:?}", job.error);
+        assert!(destination.join("slow-archive.cutpackage").is_file());
+    }
+
+    #[tokio::test]
+    async fn stalled_package_copy_stops_within_inactivity_limit_and_allows_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = b"stalled copy payload".to_vec();
+        let (state, _source, destination) =
+            create_project_with_media_bytes(root.path(), &payload).await;
+        let (hook, release_stall) = transition_gate::PackageWatchdogTestHook::with_timeouts(
+            "stalled-copy",
+            Duration::from_millis(250),
+            Duration::from_secs(30),
+        )
+        .with_stall();
+        let stalled_started = hook.stalled_started.clone();
+        let hook_guard = transition_gate::install_package_watchdog_hook(hook);
+
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "stalled-copy"}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination": destination, "name": "stalled-copy", "plan_hash": plan_hash}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let job_id = created.result.unwrap()["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        tokio::time::timeout(Duration::from_secs(5), stalled_started.notified())
+            .await
+            .expect("stalled worker did not enter stage");
+
+        let started_wait = std::time::Instant::now();
+        let terminal = wait_for_job(&state, &job_id).await;
+        assert!(
+            started_wait.elapsed() < Duration::from_secs(10),
+            "stalled package copy should fail at inactivity limit, not overall max"
+        );
+        assert_eq!(terminal.state, crate::jobs::JobState::Failed);
+        let error = terminal.error.as_ref().expect("timed-out job has error");
+        assert_eq!(error.code, error_codes::JOB_FAILED);
+        assert_eq!(error.message, "portable package timed out");
+        assert_eq!(error.cause, "The package stopped making progress.");
         assert_eq!(
-            package_timeout(PACKAGE_BYTES_PER_SECOND + 1),
-            Duration::from_secs(17),
+            error.suggested_action.as_deref(),
+            Some("retry the package; if it persists, check the destination volume and available disk space")
+        );
+        assert!(!destination.join("stalled-copy.cutproj").exists());
+
+        // Drop hook so retry runs at normal speed even before the old stalled worker unblocks.
+        drop(hook_guard);
+        let retry_plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "stalled-copy"}),
+            actor(),
+        )
+        .await;
+        assert!(retry_plan.ok, "{:?}", retry_plan.error);
+        let retry_created = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "destination": destination,
+                "name": "stalled-copy",
+                "plan_hash": retry_plan.result.unwrap()["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(retry_created.ok, "{:?}", retry_created.error);
+        let retry_job = wait_for_job(
+            &state,
+            retry_created.result.unwrap()["job_id"].as_str().unwrap(),
+        )
+        .await;
+        assert_eq!(
+            retry_job.state,
+            crate::jobs::JobState::Done,
+            "{:?}",
+            retry_job.error
+        );
+        let _ = release_stall.send(());
+        let copied_dir = destination.join("stalled-copy.cutproj");
+        let reopened = ProjectStore::open(&copied_dir).unwrap();
+        assert_eq!(
+            fs::read(copied_dir.join(&reopened.project.assets["a1"].path)).unwrap(),
+            payload
+        );
+    }
+
+    #[tokio::test]
+    async fn trickling_package_copy_stops_at_overall_maximum() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = vec![0x5e; 10 * 1024 * 1024];
+        let (state, _source, destination) =
+            create_project_with_media_bytes(root.path(), &payload).await;
+        let _hook = transition_gate::install_package_watchdog_hook(
+            transition_gate::PackageWatchdogTestHook::with_timeouts(
+                "trickle-max",
+                Duration::from_millis(1200),
+                Duration::from_millis(1500),
+            )
+            .with_step_delay(Duration::from_millis(110)),
+        );
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "trickle-max"}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination": destination, "name": "trickle-max", "plan_hash": plan_hash}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let terminal =
+            wait_for_job(&state, created.result.unwrap()["job_id"].as_str().unwrap()).await;
+        assert_eq!(terminal.state, crate::jobs::JobState::Failed);
+        let error = terminal.error.as_ref().expect("max-timeout job has error");
+        assert_eq!(error.code, error_codes::JOB_FAILED);
+        assert_eq!(error.message, "portable package timed out");
+        assert_eq!(
+            error.cause,
+            "The package took longer than the maximum allowed time."
         );
         assert_eq!(
-            package_timeout(u64::MAX),
-            PACKAGE_MAX_TIMEOUT,
-            "large packages must remain bounded",
+            error.suggested_action.as_deref(),
+            Some("retry the package; if it persists, check the destination volume and available disk space")
         );
+        assert!(!destination.join("trickle-max.cutproj").exists());
+        wait_for_empty_dir(&destination).await;
+    }
+
+    #[tokio::test]
+    async fn slow_advancing_package_copy_can_cancel_and_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let payload = vec![0x7a; 4 * 1024 * 1024];
+        let (state, _source, destination) =
+            create_project_with_media_bytes(root.path(), &payload).await;
+        let hook_guard = transition_gate::install_package_watchdog_hook(
+            transition_gate::PackageWatchdogTestHook::with_timeouts(
+                "cancel-retry",
+                Duration::from_millis(2000),
+                Duration::from_secs(30),
+            )
+            .with_step_delay(Duration::from_millis(80)),
+        );
+        let plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "cancel-retry"}),
+            actor(),
+        )
+        .await;
+        assert!(plan.ok, "{:?}", plan.error);
+        let plan_hash = plan.result.unwrap()["plan_hash"].clone();
+
+        let created = dispatch(
+            &state,
+            "project.package_create",
+            json!({"destination": destination, "name": "cancel-retry", "plan_hash": plan_hash}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        let job_id = created.result.unwrap()["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let progress_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let record = state.jobs.get(&job_id).expect("package job exists");
+            if record.progress > 0.05 {
+                break;
+            }
+            assert!(
+                matches!(
+                    record.state,
+                    crate::jobs::JobState::Queued | crate::jobs::JobState::Running
+                ),
+                "unexpected terminal state {:?}: {:?}",
+                record.state,
+                record.error
+            );
+            assert!(
+                std::time::Instant::now() < progress_deadline,
+                "slow package copy did not report copy progress"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let cancelled = dispatch(&state, "jobs.cancel", json!({"job_id": job_id}), actor()).await;
+        assert!(cancelled.ok, "{:?}", cancelled.error);
+        assert_eq!(cancelled.result.unwrap()["cancelled"], json!(true));
+        let status = dispatch(&state, "jobs.status", json!({"job_id": job_id}), actor()).await;
+        assert!(status.ok, "{:?}", status.error);
+        let record = status.result.unwrap();
+        assert_eq!(record["state"], json!("failed"));
+        assert_eq!(record["outcome"], json!("cancelled"));
+        assert_eq!(record["outcome_reason"], json!("user_cancelled"));
+        assert_eq!(record["error"]["code"], json!("job_cancelled"));
+        wait_for_empty_dir(&destination).await;
+
+        drop(hook_guard);
+        let retry_plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "cancel-retry"}),
+            actor(),
+        )
+        .await;
+        assert!(retry_plan.ok, "{:?}", retry_plan.error);
+        let retry_created = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "destination": destination,
+                "name": "cancel-retry",
+                "plan_hash": retry_plan.result.unwrap()["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(retry_created.ok, "{:?}", retry_created.error);
+        let retry_job = wait_for_job(
+            &state,
+            retry_created.result.unwrap()["job_id"].as_str().unwrap(),
+        )
+        .await;
+        assert_eq!(
+            retry_job.state,
+            crate::jobs::JobState::Done,
+            "{:?}",
+            retry_job.error
+        );
+        let copied_dir = destination.join("cancel-retry.cutproj");
+        let reopened = ProjectStore::open(&copied_dir).unwrap();
+        assert_eq!(
+            fs::read(copied_dir.join(&reopened.project.assets["a1"].path)).unwrap(),
+            payload
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_project_packages_and_project_switch_cancels_slow_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        let empty_dir = root.path().join("empty.cutproj");
+        let other_dir = root.path().join("other.cutproj");
+        for (name, dir) in [("other", &other_dir), ("empty", &empty_dir)] {
+            let created = dispatch(
+                &state,
+                "project.create",
+                json!({"name": name, "dir": dir}),
+                actor(),
+            )
+            .await;
+            assert!(created.ok, "{:?}", created.error);
+        }
+        let destination = root.path().join("packages");
+        fs::create_dir(&destination).unwrap();
+        let empty_plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": destination, "name": "empty-copy"}),
+            actor(),
+        )
+        .await;
+        assert!(empty_plan.ok, "{:?}", empty_plan.error);
+        let empty_create = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "destination": destination,
+                "name": "empty-copy",
+                "plan_hash": empty_plan.result.unwrap()["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(empty_create.ok, "{:?}", empty_create.error);
+        let empty_job = wait_for_job(
+            &state,
+            empty_create.result.unwrap()["job_id"].as_str().unwrap(),
+        )
+        .await;
+        assert_eq!(
+            empty_job.state,
+            crate::jobs::JobState::Done,
+            "{:?}",
+            empty_job.error
+        );
+
+        let payload = vec![0x6b; 4 * 1024 * 1024];
+        let media = root.path().join("slow.bin");
+        fs::write(&media, &payload).unwrap();
+        let hash = format!("sha256:{:x}", Sha256::digest(&payload));
+        assert!(crate::project_copy_source::remember_local_source(
+            &media, &hash
+        ));
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    Asset {
+                        full_file_digest: None,
+                        path: media.to_string_lossy().into_owned(),
+                        hash,
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    actor(),
+                    None,
+                )
+                .unwrap();
+            store
+                .apply(
+                    "edit.insert",
+                    json!({"asset": "a1", "track": "v1", "at_ms": 0, "src_range_ms": [0, 100], "ripple": false}),
+                    actor(),
+                    None,
+                )
+                .unwrap();
+        }
+        let _hook = transition_gate::install_package_watchdog_hook(
+            transition_gate::PackageWatchdogTestHook::with_timeouts(
+                "switch-cancel",
+                Duration::from_millis(2000),
+                Duration::from_secs(30),
+            )
+            .with_step_delay(Duration::from_millis(80)),
+        );
+        let switch_destination = root.path().join("switch-packages");
+        fs::create_dir(&switch_destination).unwrap();
+        let slow_plan = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": switch_destination, "name": "switch-cancel"}),
+            actor(),
+        )
+        .await;
+        assert!(slow_plan.ok, "{:?}", slow_plan.error);
+        let slow_create = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "destination": switch_destination,
+                "name": "switch-cancel",
+                "plan_hash": slow_plan.result.unwrap()["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(slow_create.ok, "{:?}", slow_create.error);
+        let slow_job_id = slow_create.result.unwrap()["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let progress_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if state
+                .jobs
+                .get(&slow_job_id)
+                .is_some_and(|r| r.progress > 0.05)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < progress_deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused = dispatch(&state, "project.open", json!({"path": other_dir}), actor()).await;
+        assert!(!refused.ok);
+        assert_eq!(refused.error.unwrap().code, "jobs_running");
+
+        let switched = dispatch(
+            &state,
+            "project.open",
+            json!({"path": other_dir, "cancel_running_jobs": true}),
+            actor(),
+        )
+        .await;
+        assert!(switched.ok, "{:?}", switched.error);
+        assert!(state.jobs.list().is_empty());
+        wait_for_empty_dir(&switch_destination).await;
     }
 
     #[test]
@@ -515,12 +1059,16 @@ mod tests {
         let worker_stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped_for_job = worker_stopped.clone();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let job_id =
-            spawn_bounded_package_worker(&state, Duration::from_millis(20), move |_cancel| {
+        let job_id = spawn_bounded_package_worker(
+            &state,
+            Duration::from_millis(20),
+            Duration::from_secs(5),
+            move |_cancel, _activity| {
                 release_rx.recv().unwrap();
                 worker_stopped_for_job.store(true, Ordering::SeqCst);
                 Ok(())
-            });
+            },
+        );
 
         // The bounded Tokio-time poll proves prompt terminalization without a
         // host wall-clock assertion that becomes scheduler-sensitive when the

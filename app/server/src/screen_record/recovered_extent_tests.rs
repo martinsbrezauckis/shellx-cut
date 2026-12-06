@@ -154,6 +154,7 @@ fn paused_capture(spans: &[(u64, u64)], open_at: Option<u64>) -> tempfile::TempD
                     codec_name: Some("h264".into()),
                     avg_frame_rate: None,
                     r_frame_rate: None,
+                    color: None,
                 },
             )
             .unwrap();
@@ -258,6 +259,7 @@ fn a_take_without_pause_keeps_its_capture_clock() {
                 codec_name: Some("h264".into()),
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();
@@ -267,4 +269,86 @@ fn a_take_without_pause_keeps_its_capture_clock() {
         extent.recorded_ms_at_least, 20_000,
         "an ordinary take counts from the start of its capture clock, as before"
     );
+}
+
+/// Two 10 s parts under a coherent Complete receipt (what a finished take
+/// carries), the second part's file then changed on disk.
+fn finished_two_parts_second_changed() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = record_recovery::ManifestOwner::begin(
+        dir.path(),
+        record_recovery::CaptureStart::new("cap_forged", 1_000),
+    )
+    .unwrap();
+    for sequence in 0..2u64 {
+        let (start_ms, end_ms) = (sequence * 10_000, (sequence + 1) * 10_000);
+        let staging = owner.begin_segment(sequence, start_ms).unwrap();
+        std::fs::write(&staging, format!("part-{sequence}")).unwrap();
+        owner
+            .publish(
+                sequence,
+                &staging,
+                record_recovery::CheckpointFacts {
+                    start_ms,
+                    end_ms,
+                    event_offset_ms: start_ms,
+                    audio_offset_ms: None,
+                },
+                record_recovery::MediaFacts {
+                    duration_ms: 10_000,
+                    decoded_video_frames: 1,
+                    has_audio: false,
+                    width: Some(64),
+                    height: Some(64),
+                    codec_name: Some("h264".into()),
+                    avg_frame_rate: None,
+                    r_frame_rate: None,
+                    color: None,
+                },
+            )
+            .unwrap();
+    }
+    owner
+        .publish_receipt(record_recovery::RecoveryReceipt {
+            state: record_recovery::RecoveryState::Complete,
+            recovered_segments: 2,
+            lost_tail_ms: Some(0),
+            lost_tail_lower_bound_ms: 0,
+            lost_tail_upper_bound_ms: Some(0),
+            audio_first_packet_offset_ms: None,
+            source: Some("source.mp4".into()),
+            note: "test".into(),
+        })
+        .unwrap();
+    drop(owner);
+    std::fs::write(
+        dir.path().join("checkpoints/segment-000001.mp4"),
+        b"changed",
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn a_forged_complete_receipt_does_not_extend_the_measured_length_past_the_verified_parts() {
+    let capture = finished_two_parts_second_changed();
+    let extent = measure(capture.path(), true, &[]);
+    assert_eq!(
+        extent.recovered_ms, 10_000,
+        "only the part that verifies is recoverable"
+    );
+}
+
+#[test]
+fn a_failed_checkpoint_does_not_stand_as_evidence_of_recorded_time() {
+    // Valid first 10 s part, changed second part: the 20 s the journal claims
+    // is not proven, so the recorded-time evidence stops at what verified.
+    let capture = finished_two_parts_second_changed();
+    let extent = measure(capture.path(), true, &[]);
+    assert_eq!(extent.recovered_ms, 10_000);
+    assert_eq!(
+        extent.recorded_ms_at_least, 10_000,
+        "a changed checkpoint's claimed end is not evidence"
+    );
+    assert_eq!(extent.lost_tail_lower_bound_ms, 0);
 }

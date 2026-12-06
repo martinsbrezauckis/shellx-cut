@@ -83,100 +83,100 @@ impl PinnedRelease {
     }
 }
 
-/// Martin Riedl's notarized FFmpeg 9.0.2 static build for Apple silicon
-/// (https://ffmpeg.martin-riedl.de). ffmpeg and ffprobe are separate zips,
+/// Martin Riedl's notarized FFmpeg 9.1 static build for Apple silicon
+/// (https://ffmpeg.martin-riedl.de; built 2026-11-20). ffmpeg and ffprobe are separate zips,
 /// each holding one executable.
 pub const MACOS_ARM64_FFMPEG: PinnedRelease = PinnedRelease {
-    version: "9.0.2",
-    build: "9.0.2",
-    base: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2",
+    version: "9.1",
+    build: "9.1",
+    base: "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1",
     assets: &[
         PinnedAsset {
             file: "ffmpeg.zip",
             kind: ArchiveKind::Zip,
-            size: 28_395_699,
-            sha256: "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
+            size: 28_623_086,
+            sha256: "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
             members: &[PinnedMember {
                 path: "ffmpeg",
                 install_as: "ffmpeg",
-                size: 66_332_880,
-                sha256: "2e11c6f90993cdb79fff84d3f90044d28316b310e75b3e030cfc9a54f2c9d384",
+                size: 66_848_272,
+                sha256: "bc18dd239c4e699e080f0d92d3707004a160da54e12f8d4946e4145080143d40",
             }],
         },
         PinnedAsset {
             file: "ffprobe.zip",
             kind: ArchiveKind::Zip,
-            size: 28_317_701,
-            sha256: "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6",
+            size: 28_541_295,
+            sha256: "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd",
             members: &[PinnedMember {
                 path: "ffprobe",
                 install_as: "ffprobe",
-                size: 66_158_064,
-                sha256: "2738aa46a7f9acbc8ab09a6715554c90f7de603171ac403726765685df6a0059",
+                size: 66_656_944,
+                sha256: "9f0f5582b5d59c26279309b71fa8d7e2cec23910a2dfb0212e6724f2e18a521d",
             }],
         },
     ],
     check: ProgramCheck::MacArm64DeveloperId { team: "KU3N25YGLU" },
 };
 
-/// The FFmpeg-Builds monthly build of the FFmpeg 9.0 release branch from
-/// 2026-10-31 (FFmpeg 9.0.2 plus 39 branch fixes). The publisher keeps "the
-/// last build of each month … for two years"
+/// The FFmpeg-Builds monthly build of the FFmpeg 9.1 release branch from
+/// 2026-11-30 (FFmpeg 9.1 plus 7 branch fixes, n9.1-7-gb19b76de55). The
+/// publisher keeps "the last build of each month … for two years"
 /// (https://github.com/FFmpeg-Builds/FFmpeg-Builds#release-retention-policy),
-/// so this URL is expected to stay until about the end of October 2028.
+/// so this URL is expected to stay until about the end of November 2028.
 const FFMPEG_BUILDS_BASE: &str =
-    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59";
+    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45";
 
-/// Windows x64: FFmpeg-Builds `win64-gpl-9.0` (one zip with ffmpeg + ffprobe).
+/// Windows x64: FFmpeg-Builds `win64-gpl-9.1` (one zip with ffmpeg + ffprobe).
 pub const WINDOWS_X64_FFMPEG: PinnedRelease = PinnedRelease {
-    version: "9.0.2",
-    build: "n9.0.2-39-g7adfbe40dc",
+    version: "9.1",
+    build: "n9.1-7-gb19b76de55",
     base: FFMPEG_BUILDS_BASE,
     assets: &[PinnedAsset {
-        file: "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-9.0.zip",
+        file: "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip",
         kind: ArchiveKind::Zip,
-        size: 195_110_184,
-        sha256: "693f3e224bc184b40524a62ca47526cfebaf2504414021b92fe75f677ad868b9",
+        size: 204_967_991,
+        sha256: "9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14",
         members: &[
             PinnedMember {
-                path: "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-9.0/bin/ffmpeg.exe",
+                path: "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1/bin/ffmpeg.exe",
                 install_as: "ffmpeg.exe",
-                size: 165_984_256,
-                sha256: "c930b63cb1ee8b7e2eaf9c15161160edd5c9acad34f0303b5855c8eb142a7e8d",
+                size: 172_224_512,
+                sha256: "943fb4f3be0e00b59b266dcc29c9936334d8e562215a55019525e5ce42f1ae99",
             },
             PinnedMember {
-                path: "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-9.0/bin/ffprobe.exe",
+                path: "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1/bin/ffprobe.exe",
                 install_as: "ffprobe.exe",
-                size: 165_783_040,
-                sha256: "075848c1bbb8b4e2e0b0ecba06e8ad06c889a8902ed219d6a9f5758c417ca108",
+                size: 172_009_472,
+                sha256: "fc3d15f6b984f3e7a1a4bc3cfc32cde6181b11307d4204dc750dba58dcee6463",
             },
         ],
     }],
     check: ProgramCheck::WindowsX64,
 };
 
-/// Linux x86_64: FFmpeg-Builds `linux64-gpl-9.0` (one tar.xz).
+/// Linux x86_64: FFmpeg-Builds `linux64-gpl-9.1` (one tar.xz).
 pub const LINUX_X64_FFMPEG: PinnedRelease = PinnedRelease {
-    version: "9.0.2",
-    build: "n9.0.2-39-g7adfbe40dc",
+    version: "9.1",
+    build: "n9.1-7-gb19b76de55",
     base: FFMPEG_BUILDS_BASE,
     assets: &[PinnedAsset {
-        file: "ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0.tar.xz",
+        file: "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz",
         kind: ArchiveKind::TarXz,
-        size: 153_175_100,
-        sha256: "73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3",
+        size: 64_532_092,
+        sha256: "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173",
         members: &[
             PinnedMember {
-                path: "ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0/bin/ffmpeg",
+                path: "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1/bin/ffmpeg",
                 install_as: "ffmpeg",
-                size: 173_534_088,
-                sha256: "384742b75419584d065bbf372613f9f7e8ccf22525b421c16a2ee679a78ee748",
+                size: 179_052_144,
+                sha256: "91e5b1045b9cd1f7d5449307f5b10d4a1a149ddd750af1ce1402127463c1c3e2",
             },
             PinnedMember {
-                path: "ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0/bin/ffprobe",
+                path: "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1/bin/ffprobe",
                 install_as: "ffprobe",
-                size: 173_300_552,
-                sha256: "ae9051af68f52e7ad5706b442577689c74c02da618ca1590caf1ac7199f2931c",
+                size: 178_802_224,
+                sha256: "0a494e9faf6ece4df666acf9668c162748b2e7383f9bad3aabcdea539d51046d",
             },
         ],
     }],
@@ -311,7 +311,7 @@ mod tests {
             let release = pinned_release("ffmpeg", os, arch).expect("a download");
             assert!(release.base.starts_with("https://"), "{os}");
             assert_eq!(
-                release.version, "9.0.2",
+                release.version, "9.1",
                 "one FFmpeg version on all three systems"
             );
             assert_ne!(
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(LINUX_X64_FFMPEG.check, ProgramCheck::LinuxX64);
         // The monthly build the publisher keeps for two years, not a floating alias.
         for release in [&WINDOWS_X64_FFMPEG, &LINUX_X64_FFMPEG] {
-            assert!(release.base.ends_with("/autobuild-2026-10-31-12-59"));
+            assert!(release.base.ends_with("/autobuild-2026-11-30-12-45"));
             assert!(!release.base.contains("latest"));
         }
         for (os, arch) in [
@@ -363,10 +363,10 @@ mod tests {
         for needle in [
             "Martin Riedl",
             "ffmpeg.martin-riedl.de",
-            "9.0.2",
+            "9.1 ",
             "57 MB",
             "GNU GPL version 3",
-            "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+            "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
         ] {
             assert!(
                 offer.consent.contains(needle),
@@ -379,15 +379,15 @@ mod tests {
 
     #[test]
     fn windows_and_linux_consent_names_the_exact_build() {
-        for (os, size) in [("windows", "195 MB"), ("linux", "153 MB")] {
+        for (os, size) in [("windows", "205 MB"), ("linux", "65 MB")] {
             let offer = download_offer_for(os, "x86_64").unwrap();
             for needle in [
-                "FFmpeg 9.0.2",
-                "build n9.0.2-39-g7adfbe40dc",
+                "FFmpeg 9.1 ",
+                "build n9.1-7-gb19b76de55",
                 size,
                 "FFmpeg-Builds",
                 "GNU GPL version 3",
-                "https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc",
+                "https://github.com/FFmpeg/FFmpeg/commit/b19b76de55",
             ] {
                 assert!(
                     offer.consent.contains(needle),

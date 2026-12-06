@@ -41,7 +41,7 @@
     {
       "name": "transcript.timeline",
       "domain": "transcript",
-      "description": "EDL-AWARE transcript: every asset word mapped to its position ON THE TIMELINE through the current edit, so what you read matches what is actually on the timeline (not raw per-asset words, some already cut). Each entry = {clip_id, track, track_kind, asset, word_index, word, src_start_ms, src_end_ms, timeline_start_ms, timeline_end_ms}; a word reused across clips appears once PER clip. `clip` narrows to ONE clip (the SELECTED-CLIP view → feed word_index back into transcript.cut_words{clip} to trim just that clip); `track` narrows to one track; both omitted = the Program transcript (words in the edited video, in timeline order, linked video/audio de-duplicated to one entry per spoken word). The ONE shared word→timeline mapping the panel, cut_words, captions, and search all read. Read-only.",
+      "description": "Transcript as it plays on the timeline. EDL-aware: every asset word mapped to its position ON THE TIMELINE through the current edit, so what you read matches what is actually on the timeline (not raw per-asset words, some already cut). Each entry = {clip_id, track, track_kind, asset, word_index, word, src_start_ms, src_end_ms, timeline_start_ms, timeline_end_ms}; a word reused across clips appears once PER clip. `clip` narrows to ONE clip (the SELECTED-CLIP view → feed word_index back into transcript.cut_words{clip} to trim just that clip); `track` narrows to one track; both omitted = the Program transcript (words in the edited video, in timeline order, linked video/audio de-duplicated to one entry per spoken word). The ONE shared word→timeline mapping the panel, cut_words, captions, and search all read. Read-only.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -142,7 +142,7 @@
     {
       "name": "transcript.mute_words",
       "domain": "transcript",
-      "description": "NON-DESTRUCTIVE word mute — silence the padded source span of words [start_idx..=end_idx] wherever it is audible on the timeline WITHOUT cutting or rippling anything: the keep-the-timing sibling of transcript.cut_words (profanity/filler/name bleeps that must not change duration or AV sync). The span (±40ms word-edge padding, the cut_words tolerance) resolves to SOURCE time and lands as one edit.mute_range op per matching AUDIO-track clip (same asset, visible window intersects; clip scopes to one clip) — so the mute stays glued to those words through later trims/slips/splits. PLAN-THEN-APPLY: all targets validated before the first op commits (a bad target never leaves a partial mute); speed-ramped clips are reported in skipped[], never silently ignored. Each applied op is individually undoable (project.undo); unmute everything on a clip via edit.mute_range {clip, clear:true}. Word indices come from transcript.get / transcript.search / transcript.timeline.",
+      "description": "NON-DESTRUCTIVE mute of transcript words. Silence the padded source span of words [start_idx..=end_idx] wherever it is audible on the timeline WITHOUT cutting or rippling anything: the keep-the-timing sibling of transcript.cut_words (profanity/filler/name bleeps that must not change duration or AV sync). The span (±40ms word-edge padding, the cut_words tolerance) resolves to SOURCE time and lands as one edit.mute_range op per matching AUDIO-track clip (same asset, visible window intersects; clip scopes to one clip) — so the mute stays glued to those words through later trims/slips/splits. PLAN-THEN-APPLY: all targets validated before the first op commits (a bad target never leaves a partial mute); speed-ramped clips are reported in skipped[], never silently ignored. Each applied op is individually undoable (project.undo); unmute everything on a clip via edit.mute_range {clip, clear:true}. Word indices come from transcript.get / transcript.search / transcript.timeline.",
       "args": {
         "type": "object",
         "required": [
@@ -197,7 +197,7 @@
     {
       "name": "transcript.ignore_words",
       "domain": "transcript",
-      "description": "NON-DESTRUCTIVE transcript ignore — mark source words [start_idx..=end_idx] as ignored for transcript-derived outputs WITHOUT cutting the timeline or muting audio. Captions and transcript.assemble skip ignored words by default; the source transcript remains intact so the UI can show ignored words quietly and project.undo can restore the ignore list. Use remove:true to unignore a selected word/range.",
+      "description": "NON-DESTRUCTIVE transcript ignore of words. Mark source words [start_idx..=end_idx] as ignored for transcript-derived outputs WITHOUT cutting the timeline or muting audio. Captions and transcript.assemble skip ignored words by default; the source transcript remains intact so the UI can show ignored words quietly and project.undo can restore the ignore list. Use remove:true to unignore a selected word/range.",
       "args": {
         "type": "object",
         "required": [
@@ -348,7 +348,7 @@
     {
       "name": "transcript.chapters",
       "domain": "transcript",
-      "description": "Auto-segment a transcribed video into TOPIC CHAPTERS (YouTube/podcast chapters) by deterministic TextTiling lexical cohesion — NO model. NON-MUTATING: returns the chapter list; feed each start_ms into edit.add_marker (one marker per chapter) or write them with export.chapters. Always returns ≥1 chapter for a non-empty transcript (the whole thing when no strong boundary is found); an un-transcribed/empty asset is the same INVALID_ARGS as assemble.repurpose.",
+      "description": "Split a transcribed video into topic chapters. For YouTube/podcast chapters, by deterministic TextTiling lexical cohesion — NO model. NON-MUTATING: returns the chapter list; feed each start_ms into edit.add_marker (one marker per chapter) or write them with export.chapters. Always returns ≥1 chapter for a non-empty transcript (the whole thing when no strong boundary is found); an un-transcribed/empty asset is the same INVALID_ARGS as assemble.repurpose.",
       "args": {
         "type": "object",
         "required": [

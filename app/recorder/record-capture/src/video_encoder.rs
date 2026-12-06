@@ -9,6 +9,89 @@ pub const VIDEO_ENCODER_MESSAGE: &str =
 pub const VIDEO_ENCODER_ACTION: &str =
     "Try a smaller display or lower frame rate, or update the graphics driver before recording again.";
 
+/// The video codecs the Windows screen writer can produce.
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriterCodec {
+    Hevc,
+    H264,
+}
+
+/// Prepare with HEVC; a PC that cannot is offered H.264. The readiness check
+/// and the writer both choose through this, so they cannot disagree. When
+/// neither prepares, the H.264 failure is the one returned.
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+pub(crate) fn first_prepared_codec<T, E>(
+    mut prepare: impl FnMut(WriterCodec) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    prepare(WriterCodec::Hevc).or_else(|_| prepare(WriterCodec::H264))
+}
+
+/// Whether a writer's sample source may take pictures from the writer's queue.
+/// Only the source of the codec attempt that prepared is ever armed; a request
+/// that a failed attempt left pending is answered without a picture.
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+#[derive(Default)]
+pub(crate) struct SourceFeed {
+    state: std::sync::Mutex<FeedState>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FeedState {
+    #[default]
+    Waiting,
+    Armed,
+    Retired,
+}
+
+#[cfg(any(test, all(windows, feature = "capture-windows")))]
+impl SourceFeed {
+    /// Retirement is final: a retired source cannot be armed again.
+    pub(crate) fn arm(&self) {
+        self.set(FeedState::Armed);
+    }
+
+    pub(crate) fn retire(&self) {
+        self.set(FeedState::Retired);
+    }
+
+    #[cfg(all(test, windows, feature = "capture-windows"))]
+    pub(crate) fn is_retired(&self) -> bool {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            == FeedState::Retired
+    }
+
+    /// A sample request waits here until its attempt is settled. `true` allows
+    /// it to take the next picture.
+    pub(crate) fn admits_request(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .changed
+            .wait_while(state, |state| *state == FeedState::Waiting)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state == FeedState::Armed
+    }
+
+    fn set(&self, next: FeedState) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state != FeedState::Retired {
+            *state = next;
+        }
+        self.changed.notify_all();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoEncoderPurpose {
     Doctor,
@@ -188,6 +271,65 @@ mod tests {
             assert_eq!(error.message, unavailable.message);
             assert_eq!(error.cause, VIDEO_ENCODER_MESSAGE);
         }
+    }
+
+    #[test]
+    fn hevc_is_chosen_when_it_prepares_and_h264_is_not_tried() {
+        let mut tried = Vec::new();
+        let chosen = first_prepared_codec(|codec| {
+            tried.push(codec);
+            Ok::<_, ()>(codec)
+        });
+        assert_eq!(chosen, Ok(WriterCodec::Hevc));
+        assert_eq!(tried, [WriterCodec::Hevc]);
+    }
+
+    #[test]
+    fn h264_is_chosen_only_after_hevc_cannot_prepare() {
+        let mut tried = Vec::new();
+        let chosen = first_prepared_codec(|codec| {
+            tried.push(codec);
+            match codec {
+                WriterCodec::Hevc => Err("no HEVC"),
+                WriterCodec::H264 => Ok(codec),
+            }
+        });
+        assert_eq!(chosen, Ok(WriterCodec::H264));
+        assert_eq!(tried, [WriterCodec::Hevc, WriterCodec::H264]);
+    }
+
+    #[test]
+    fn neither_codec_preparing_stays_a_refusal() {
+        let chosen = first_prepared_codec(Err::<(), _>);
+        assert_eq!(chosen, Err(WriterCodec::H264));
+    }
+
+    #[test]
+    fn a_request_left_by_a_failed_attempt_gets_no_picture() {
+        let feed = std::sync::Arc::new(SourceFeed::default());
+        let waiting = feed.clone();
+        let request = std::thread::spawn(move || waiting.admits_request());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(
+            !request.is_finished(),
+            "an unsettled attempt serves nothing"
+        );
+        feed.retire();
+        assert!(!request.join().unwrap());
+        feed.arm();
+        assert!(!feed.admits_request(), "retirement is final");
+    }
+
+    #[test]
+    fn the_prepared_attempt_serves_requests_made_before_and_after_it_is_armed() {
+        let feed = std::sync::Arc::new(SourceFeed::default());
+        let waiting = feed.clone();
+        let request = std::thread::spawn(move || waiting.admits_request());
+        feed.arm();
+        assert!(request.join().unwrap());
+        assert!(feed.admits_request());
+        feed.retire();
+        assert!(!feed.admits_request());
     }
 
     #[test]

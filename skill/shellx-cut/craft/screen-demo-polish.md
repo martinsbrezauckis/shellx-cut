@@ -4,9 +4,7 @@ Craft skill for screen recordings with narration (product demos, tutorials, bug
 repros). The defining hazard: **in a demo, silence is often the action** —
 typing, a page loading, a build running. Naive silence removal destroys demos.
 Verb syntax: `reference.md`.
-The zoom and camera edits of a recording made in Cut (`screen_record.zoom_*`,
-`take_refresh`, `camera_reset`) are not craft judgement but tool steps: see
-"2b. Editing a recording in Edit" in `../SKILL.md`.
+To change a Cut recording's zooms or camera, see "2b. Editing a recording in Edit" in `../SKILL.md`.
 
 ## Quick reference
 

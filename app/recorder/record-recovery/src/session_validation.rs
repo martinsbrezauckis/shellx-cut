@@ -227,8 +227,14 @@ fn validate_fragment_shape(
     fragment: &StreamFragment,
 ) -> Result<(), SessionJournalError> {
     let facts = &fragment.facts;
+    // A part is a plain relative name inside the recording's own folder: no
+    // `..`, no absolute or drive-lettered path, no separator tricks. A journal
+    // that names anything else is refused here, before any file is opened;
+    // the readers re-check the same name on disk (no link on the way).
+    if !safe_relative_artifact(&fragment.artifact) {
+        return Err(invalid(crate::journal_problem::ARTIFACT_OUTSIDE_FOLDER));
+    }
     if !intent.requested_streams.contains(&fragment.stream)
-        || !safe_relative_artifact(&fragment.artifact)
         || fragment.bytes == 0
         || !valid_sha256(&fragment.sha256)
         || facts.end_offset_ms <= facts.start_offset_ms
@@ -360,6 +366,7 @@ fn safe_relative_artifact(value: &str) -> bool {
                 && segment != ".."
                 && !segment.as_bytes().contains(&0)
                 && !segment.bytes().any(|byte| byte.is_ascii_control())
+                && !crate::is_windows_device_name(segment)
         })
 }
 

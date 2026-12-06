@@ -62,8 +62,12 @@ pub fn run(command: NativeConnectionCommand) -> anyhow::Result<()> {
     let result = (|| {
         let home = Profile::state_home()?;
         let profile = Profile::open(&home, StoreNamespace::from_environment()?)?;
-        ConnectionManager::new(profile, NativeStore::current_executable()?, SystemRandom)
-            .manage(action)
+        ConnectionManager::new(
+            profile,
+            NativeStore::current_executable(start_worker)?,
+            SystemRandom,
+        )
+        .manage(action)
     })();
     match result {
         Ok(status) => println!("{}", serde_json::to_string(&status)?),
@@ -73,6 +77,12 @@ pub fn run(command: NativeConnectionCommand) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Start the credential worker under the engine's start lock.
+#[allow(clippy::disallowed_methods)]
+fn start_worker(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    cut_media::process_start::exclusive(|| command.spawn())
 }
 
 fn print_error(error: StoreError, action: Option<&str>) {

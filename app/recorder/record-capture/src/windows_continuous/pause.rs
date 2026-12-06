@@ -23,6 +23,30 @@ pub(super) struct PauseRoute {
     camera_only_committed: bool,
 }
 
+/// One camera-only journal step on the publisher: a Resume reserves the cut,
+/// and a Resume that Stop closed is taken back by pausing again at its instant.
+pub(super) fn camera_only_journal(
+    publisher: &BackgroundWindowsPublisher,
+    cfg: &CaptureConfig,
+    start: Instant,
+    step: crate::pause_gate::CameraOnlyJournal,
+) -> std::result::Result<(), String> {
+    match step {
+        crate::pause_gate::CameraOnlyJournal::Commit { generation, at } => {
+            let cut = cfg
+                .clock
+                .as_ref()
+                .and_then(|clock| clock.resume_selection(generation))
+                .and_then(|selection| selection.settings_cut.clone());
+            publisher.camera_only_resume_with_settings(elapsed_at(start, at), generation, cut)
+        }
+        crate::pause_gate::CameraOnlyJournal::Withdraw { at } => {
+            publisher.camera_only_pause(elapsed_at(start, at))
+        }
+    }
+    .map_err(|cause| cause.cause)
+}
+
 impl PauseRoute {
     pub(super) fn new(cfg: &CaptureConfig, stop: &Arc<AtomicBool>) -> Result<Option<Self>> {
         let Some(clock) = cfg.clock.as_ref() else {
@@ -98,16 +122,9 @@ impl PauseRoute {
         for crate::pause_gate::CameraOnlyEdge::Pause(at) in self.gate.take_camera_only_edges() {
             publisher.camera_only_pause(elapsed_at(start, at))?;
         }
-        let camera_only_committed = self.gate.service_camera_only_resume(|generation, at| {
-            let cut = cfg
-                .clock
-                .as_ref()
-                .and_then(|clock| clock.resume_selection(generation))
-                .and_then(|selection| selection.settings_cut.clone());
-            publisher
-                .camera_only_resume_with_settings(elapsed_at(start, at), generation, cut)
-                .map_err(|cause| cause.cause)
-        });
+        let camera_only_committed = self
+            .gate
+            .service_camera_only_resume(|step| camera_only_journal(publisher, cfg, start, step));
         self.camera_only_committed |= camera_only_committed;
         if let Some(generation) = self.resume_waiting {
             let since_pause = |at: &Instant| self.paused_at.is_some_and(|(paused, _)| *at > paused);
@@ -148,6 +165,7 @@ impl PauseRoute {
                         generation,
                         outcome,
                         None,
+                        || Ok(()),
                         || Ok(()),
                     )?,
                 };
@@ -197,6 +215,7 @@ impl PauseRoute {
                                         self.pending_settings_cut.clone(),
                                     )
                                 },
+                                || publisher.withdraw_resume(resume_ms),
                             )?;
                         }
                         Ok(false) => {}

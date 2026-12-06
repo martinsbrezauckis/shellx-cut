@@ -139,6 +139,7 @@ async fn render_title_asset(
     let titles_dir = dir.join("titles");
     std::fs::create_dir_all(&titles_dir).map_err(|e| {
         CutError::new(error_codes::IO, "could not prepare title files", e.to_string())
+            .with_outside_detail()
             .with_suggested_action("Restore write access to this project's titles folder, then retry the title, shape, or kinetic caption request.")
     })?;
     // A process-unique pending name (the final file is content-addressed by hash,
@@ -157,6 +158,8 @@ async fn render_title_asset(
         .await
         .map_err(|e| {
             CutError::new(error_codes::FFMPEG, "could not render the title or shape", e.to_string())
+                .with_outside_detail()
+                .with_outside_cause()
                 .with_suggested_action("Keep the project open and retry the same title, shape, or kinetic caption request once; contact support with this project if it fails again.")
         })??;
     }
@@ -170,6 +173,7 @@ async fn render_title_asset(
     if mov_path != tmp_mov {
         std::fs::rename(&tmp_mov, &mov_path).map_err(|e| {
             CutError::new(error_codes::IO, "could not save the finished title or shape", e.to_string())
+                .with_outside_detail()
                 .with_suggested_action("Restore write access and free space in this project's titles folder, then retry the title, shape, or kinetic caption request.")
         })?;
     }

@@ -186,7 +186,7 @@
     {
       "name": "comment.resolve",
       "domain": "comment",
-      "description": "Set a comment's lifecycle status: 'addressed' (its linked Agent Chat change was handled), 'dismissed' (won't act on it), or back to 'open'. A review-metadata op.",
+      "description": "Set a review comment's status. Values: 'addressed' (its linked Agent Chat change was handled), 'dismissed' (won't act on it), or back to 'open'. A review-metadata op.",
       "args": {
         "type": "object",
         "required": [

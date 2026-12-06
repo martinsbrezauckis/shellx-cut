@@ -1,9 +1,11 @@
 //! Direct-child lifetime and cleanup diagnostics.
 
+use super::spawned::{spawn_platform_child, SpawnedChild, StdioSpec};
 use super::{tree, RenderProcessControl, PROCESS_POLL, STOP_GRACE};
 use cut_core::{error_codes, CutError};
 use std::io;
-use std::process::{Child, ChildStdin, Command, ExitStatus};
+use std::process::{ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +18,7 @@ mod tests;
 
 pub(super) struct ManagedChild {
     // None means ownership was transferred to the detached reaper, not reaped.
-    child: Option<Child>,
+    child: Option<SpawnedChild>,
     #[cfg(test)]
     skip_stop: bool,
     pub(super) tree: tree::ProcessTree,
@@ -26,20 +28,24 @@ pub(super) struct ManagedChild {
 }
 
 impl ManagedChild {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn spawn(
         command: &mut Command,
         control: RenderProcessControl,
         context: &str,
     ) -> Result<Self, CutError> {
+        Self::spawn_io(command, StdioSpec::INHERIT, control, context)
+    }
+
+    pub(super) fn spawn_io(
+        command: &mut Command,
+        stdio: StdioSpec,
+        control: RenderProcessControl,
+        context: &str,
+    ) -> Result<Self, CutError> {
         control.check(context)?;
-        tree::configure(command).map_err(|error| spawn_error(context, error))?;
-        // A just-written program can be briefly busy (see process_start).
-        let mut child =
-            crate::process_start::retry_busy_start(|| command.spawn()).map_err(|error| {
-                super::tool_missing::spawn_error(command, &error)
-                    .unwrap_or_else(|| spawn_error(context, error))
-            })?;
-        let tree = match tree::ProcessTree::establish(&child) {
+        let mut child = spawn_platform_child(command, stdio, &control, context)?;
+        let tree = match tree::ProcessTree::establish(child.id()) {
             Ok(tree) => tree,
             Err(error) => {
                 let _ = child.kill();
@@ -50,7 +56,7 @@ impl ManagedChild {
         Ok(Self {
             child: Some(child),
             #[cfg(test)]
-            skip_stop: false,
+            skip_stop: SKIP_STOP_FOR_TEST.with(|skip| skip.get()),
             tree,
             control,
             reaped: false,
@@ -58,30 +64,24 @@ impl ManagedChild {
         })
     }
 
-    pub(super) fn take_stdout(
-        &mut self,
-        context: &str,
-    ) -> Result<std::process::ChildStdout, CutError> {
+    pub(super) fn take_stdout(&mut self, context: &str) -> Result<ChildStdout, CutError> {
         self.child
             .as_mut()
-            .and_then(|child| child.stdout.take())
+            .and_then(SpawnedChild::take_stdout)
             .ok_or_else(|| CutError::new(error_codes::FFMPEG, "ffmpeg stdout unavailable", context))
     }
 
     pub(super) fn take_stdin(&mut self, context: &str) -> Result<ChildStdin, CutError> {
         self.child
             .as_mut()
-            .and_then(|child| child.stdin.take())
+            .and_then(SpawnedChild::take_stdin)
             .ok_or_else(|| CutError::new(error_codes::FFMPEG, "ffmpeg stdin unavailable", context))
     }
 
-    pub(super) fn take_stderr(
-        &mut self,
-        context: &str,
-    ) -> Result<std::process::ChildStderr, CutError> {
+    pub(super) fn take_stderr(&mut self, context: &str) -> Result<ChildStderr, CutError> {
         self.child
             .as_mut()
-            .and_then(|child| child.stderr.take())
+            .and_then(SpawnedChild::take_stderr)
             .ok_or_else(|| CutError::new(error_codes::FFMPEG, "ffmpeg stderr unavailable", context))
     }
 
@@ -90,11 +90,17 @@ impl ManagedChild {
             .child
             .as_mut()
             .ok_or_else(|| spawn_error(context, handed_off_error()))?;
-        if !self
+        #[cfg(unix)]
+        let ready = self
             .tree
-            .exit_ready(child)
-            .map_err(|error| spawn_error(context, error))?
-        {
+            .exit_ready(child.id())
+            .map_err(|error| spawn_error(context, error))?;
+        #[cfg(windows)]
+        let ready = self
+            .tree
+            .exit_ready(&mut child.0)
+            .map_err(|error| spawn_error(context, error))?;
+        if !ready {
             return Ok(None);
         }
         self.tree
@@ -117,9 +123,8 @@ impl ManagedChild {
     pub(super) fn wait(&mut self, context: &str) -> Result<ExitStatus, CutError> {
         loop {
             if let Err(error) = self.control.check(context) {
-                let mut error = error;
                 if let Err(cleanup) = self.stop_and_reap(context) {
-                    error.cause = format!("{}; cleanup failed: {cleanup}", error.cause);
+                    attach_cleanup_failure(&error, &cleanup);
                 }
                 return Err(error);
             }
@@ -132,7 +137,7 @@ impl ManagedChild {
 
     pub(super) fn stop_and_reap(&mut self, context: &str) -> io::Result<()> {
         let child = self.child.as_mut().ok_or_else(handed_off_error)?;
-        let _ = child.stdin.take();
+        let _ = child.take_stdin();
         #[cfg(not(test))]
         let skip_stop = false;
         #[cfg(test)]
@@ -172,7 +177,11 @@ impl ManagedChild {
         let until = Instant::now() + STOP_GRACE;
         while Instant::now() < until {
             let child = self.child.as_mut().ok_or_else(handed_off_error)?;
-            if self.tree.exit_ready(child)? {
+            #[cfg(unix)]
+            let ready = self.tree.exit_ready(child.id())?;
+            #[cfg(windows)]
+            let ready = self.tree.exit_ready(&mut child.0)?;
+            if ready {
                 return Ok(true);
             }
             thread::sleep(PROCESS_POLL);
@@ -189,12 +198,35 @@ impl Drop for ManagedChild {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the next reaper start on this thread fails as if the system
+    /// could not create another thread.
+    pub(super) static REAPER_START_FAILS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Test seam: newly spawned `ManagedChild` instances skip process/signal
+    /// stop so cleanup reaches `reap_stopped_child` deterministically.
+    pub(super) static SKIP_STOP_FOR_TEST: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+fn start_reaper(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    #[cfg(test)]
+    if REAPER_START_FAILS.with(|fails| fails.get()) {
+        return Err(io::Error::other("forced reaper start failure"));
+    }
+    thread::Builder::new()
+        .name("ffmpeg-child-reaper".into())
+        .spawn(work)
+        .map(drop)
+}
+
 fn handed_off_error() -> io::Error {
     io::Error::other("ffmpeg child is owned by the background reaper")
 }
 
 /// Never block the owner on a child stuck in exit, even during failed spawn cleanup.
-fn reap_stopped_child(slot: &mut Option<Child>) -> io::Result<()> {
+fn reap_stopped_child(slot: &mut Option<SpawnedChild>) -> io::Result<()> {
     let child = slot.as_mut().ok_or_else(handed_off_error)?;
     let until = Instant::now() + REAP_GRACE;
     let error = loop {
@@ -210,17 +242,38 @@ fn reap_stopped_child(slot: &mut Option<Child>) -> io::Result<()> {
             Err(error) => break error,
         }
     };
-    if let Some(mut child) = slot.take() {
-        // Only this detached thread may wait without a deadline. Drop and later
-        // calls see an empty slot and cannot double-wait or retry tree signals.
-        thread::Builder::new()
-            .name("ffmpeg-child-reaper".into())
-            .spawn(move || {
-                let _ = child.wait();
-            })
-            .map_err(|spawn| io::Error::other(format!("{error}; start child reaper: {spawn}")))?;
+    // Only the detached thread may wait without a deadline. The child moves to
+    // it only after the thread has started: if it cannot start, the child stays
+    // in the slot, so this owner (a later cleanup or Drop) still holds it and
+    // can try again instead of losing an unreaped process. Once handed off,
+    // Drop and later calls see an empty slot and cannot double-wait or retry
+    // tree signals.
+    let (handoff, receive) = mpsc::sync_channel::<SpawnedChild>(1);
+    start_reaper(move || {
+        if let Ok(mut child) = receive.recv() {
+            let _ = child.wait();
+        }
+    })
+    .map_err(|spawn| io::Error::other(format!("{error}; start child reaper: {spawn}")))?;
+    if let Some(child) = slot.take() {
+        if let Err(mpsc::SendError(child)) = handoff.send(child) {
+            *slot = Some(child);
+        }
     }
     Err(error)
+}
+
+/// Record that stopping the child failed while `error` (a timeout, a stall or
+/// a cancel) was being returned. The operating system's words go to the engine
+/// log only: `error` keeps Cut's own cause, code and action word for word, and
+/// holds no outside text, so no provenance flag is set on it.
+pub fn attach_cleanup_failure(error: &CutError, cleanup: &io::Error) {
+    tracing::warn!(
+        code = error.code.as_str(),
+        cause = error.cause.as_str(),
+        %cleanup,
+        "stopping the media process failed after the operation was stopped"
+    );
 }
 
 pub(super) fn spawn_error(context: &str, error: impl std::fmt::Display) -> CutError {
@@ -229,6 +282,8 @@ pub(super) fn spawn_error(context: &str, error: impl std::fmt::Display) -> CutEr
         format!("{context} failed"),
         error.to_string(),
     )
+    .with_outside_detail()
+    .with_outside_cause()
     .with_suggested_action("Check the reported error and try the task again.")
 }
 
@@ -240,9 +295,11 @@ pub(super) fn exit_error(status: ExitStatus, stderr: &[u8]) -> CutError {
         .collect();
     CutError::new(
         error_codes::FFMPEG,
-        format!("ffmpeg exited with {status}"),
+        "ffmpeg exited with an error",
         format!("The media task ended with {status}: {tail}"),
     )
+    .with_outside_detail()
+    .with_outside_cause()
     .with_suggested_action("Check the source media and try the task again; if it still fails, report the details shown.")
 }
 
@@ -269,5 +326,23 @@ fn combine_cleanup(
             "{context}: {}",
             errors.join("; ")
         )))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn attach_cleanup_failure_leaves_the_error_as_cut_wrote_it() {
+        let error = CutError::new(
+            error_codes::FFMPEG,
+            "operation timed out",
+            "ffmpeg render: the operation-wide deadline elapsed",
+        );
+        let before = error.clone();
+        attach_cleanup_failure(&error, &io::Error::other("forced reaper start failure"));
+        assert_eq!(error, before);
+        assert!(!error.outside_detail && error.marker.is_none());
     }
 }

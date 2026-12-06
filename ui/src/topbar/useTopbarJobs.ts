@@ -283,17 +283,52 @@ function removeRetryJob(jobId: string): void {
   })
 }
 
-function dismissFailedJob(jobId: string): void {
+export type DismissStatusNoteResult =
+  | { ok: true }
+  | { ok: false; kind: 'engine_refused' | 'transport_error' }
+
+const inFlightInterruptedDismissals = new Map<string, Promise<DismissStatusNoteResult>>()
+
+export function noteDismissFailureToast(jobId: string, kind: 'engine_refused' | 'transport_error') {
+  return {
+    tone: 'error' as const,
+    title: 'This notice could not be dismissed.',
+    text: kind === 'transport_error'
+      ? 'The program could not be reached, so the notice stays shown. Try again.'
+      : 'The program could not record the dismissal, so the notice stays shown. Try again.',
+    key: `note-dismiss-${jobId}`,
+  }
+}
+
+async function dismissFailedJob(jobId: string): Promise<DismissStatusNoteResult> {
   const key = interruptedKey(jobId)
   if (key !== null) {
-    interruptedState = interruptedState.filter((job) => job.key !== key)
-    refreshFailed()
-    void callVerb('jobs.interrupted_dismiss', { key }).catch(() => {})
-    return
+    const existing = inFlightInterruptedDismissals.get(key)
+    if (existing) return existing
+    const pending = (async (): Promise<DismissStatusNoteResult> => {
+      try {
+        const r = await callVerb('jobs.interrupted_dismiss', { key })
+        const dismissedOk = r.ok && (r.result as { dismissed?: unknown } | undefined)?.dismissed === true
+        if (!dismissedOk) return { ok: false, kind: 'engine_refused' }
+        interruptedState = interruptedState.filter((job) => job.key !== key)
+        refreshFailed()
+        return { ok: true }
+      } catch {
+        return { ok: false, kind: 'transport_error' }
+      } finally {
+        inFlightInterruptedDismissals.delete(key)
+      }
+    })()
+    inFlightInterruptedDismissals.set(key, pending)
+    return pending
   }
   dismissed.current.add(jobId)
   refreshFailed()
+  return { ok: true }
 }
+
+/** The person's Dismiss on a status note, for ui.dismiss_note. */
+export const dismissStatusNote = dismissFailedJob
 
 /** Tracks running jobs for the topbar chip and Render button disabled state,
  * plus failed jobs the person has not dismissed. A project change forgets the

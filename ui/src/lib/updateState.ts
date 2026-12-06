@@ -4,7 +4,9 @@
 // topbar "Update to vX" button + Settings > About controls). Kept pure (no
 // DOM, no bridge calls) so unit tests can exercise the state machine:
 // available → button shows; none/idle → hidden; error → honest
-// message; unsupported (Linux deb/rpm) → explanation instead of dead buttons.
+// message; unsupported (no updater at all) → explanation instead of dead
+// buttons. `mode: 'link_only'` (a Linux deb/rpm install) shows the same offer,
+// but its button opens the release page; it never installs.
 //
 // The snapshot originates in the shell (app/desktop/src-tauri/src/
 // update_state.rs — one serializer for command replies AND the
@@ -18,6 +20,9 @@ export const SHELL_UPDATE_STATE_SCHEMA = 'shellx-cut/update-state/1'
 
 /** Lifecycle status — mirrors update_state.rs `Status::as_str`. */
 export type ShellUpdateStatus = 'idle' | 'none' | 'available' | 'error' | 'unsupported'
+
+/** How this installation installs an offered update (update_install_mode.rs). */
+export type ShellUpdateMode = 'in_app' | 'link_only'
 
 /** The shell's honest update snapshot (see update_state.rs for field docs). */
 export interface ShellUpdateState {
@@ -35,13 +40,16 @@ export interface ShellUpdateState {
   checking: boolean
   /** An install is in flight right now. */
   installing: boolean
-  /** False where packages update outside the app (Linux deb/rpm). */
+  /** False where no update check exists at all (not a desktop build). */
   supported: boolean
+  /** in_app: download, verify, install, restart. link_only (Linux deb/rpm): the offer links to the release page. */
+  mode?: ShellUpdateMode
   agent_check_performed?: boolean
   next_check_after?: number | null
 }
 
 const STATUSES: readonly ShellUpdateStatus[] = ['idle', 'none', 'available', 'error', 'unsupported']
+const MODES: readonly ShellUpdateMode[] = ['in_app', 'link_only']
 
 /** Strict payload validation — a malformed bridge/event payload becomes null
  *  (callers keep their previous state) instead of corrupt UI state. */
@@ -58,7 +66,16 @@ export function validShellUpdateState(value: unknown): value is ShellUpdateState
     && (c.version == null || typeof c.version === 'string')
     && (c.checked_at == null || typeof c.checked_at === 'number')
     && (c.error == null || typeof c.error === 'string')
+    && (c.mode == null || (MODES as readonly string[]).includes(c.mode))
 }
+
+/** A package-manager install (Linux deb/rpm): the offer opens the release page and never installs. */
+export function isLinkOnly(state: ShellUpdateState | null): boolean {
+  return state?.mode === 'link_only'
+}
+
+/** What a link-only offer tells the person to do (the shell refuses an install with its own sentence). */
+export const LINK_ONLY_UPDATE_SENTENCE = 'Install the new deb or rpm package with your package manager.'
 
 /** Topbar rule: exactly one quiet button, only while an update is offered. */
 export function shouldShowUpdateButton(state: ShellUpdateState | null): boolean {
@@ -67,6 +84,7 @@ export function shouldShowUpdateButton(state: ShellUpdateState | null): boolean 
 
 /** Topbar button label — version-forward, quiet. */
 export function updateButtonLabel(state: ShellUpdateState): string {
+  if (isLinkOnly(state)) return `v${state.version ?? ''} is available`
   if (state.installing) return 'Installing update…'
   return `Update to v${state.version ?? ''}`
 }
@@ -96,6 +114,7 @@ export function describeUpdateStatus(state: ShellUpdateState | null): { tone: Up
   if (state.checking) return { tone: 'action', text: 'Checking for updates…' }
   switch (state.status) {
     case 'available':
+      if (isLinkOnly(state)) return { tone: 'action', text: `ShellX Cut ${state.version} is available. ${LINK_ONLY_UPDATE_SENTENCE}` }
       return { tone: 'action', text: `ShellX Cut ${state.version} is available.` }
     case 'none':
       return { tone: 'ok', text: "You're on the latest version." }
@@ -104,7 +123,7 @@ export function describeUpdateStatus(state: ShellUpdateState | null): { tone: Up
     case 'unsupported':
       return {
         tone: 'muted',
-        text: 'Linux builds update through deb/rpm package downloads — the in-app updater is not used.',
+        text: 'This build has no updater. Get newer versions from the ShellX Cut release page.',
       }
     case 'idle':
     default:

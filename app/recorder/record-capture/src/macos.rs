@@ -209,10 +209,17 @@ impl Drop for DisplayAwake {
 fn keep_display_awake() -> DisplayAwake {
     // Wake the display synchronously (turns it back on if it had blanked); the brief
     // 1 s blocks until the assertion is in effect, giving the panel time to come up.
-    let _ = Command::new("caffeinate").args(["-u", "-t", "1"]).status();
+    let _ = start_caffeinate(&["-u", "-t", "1"]).map(|mut wake| wake.wait());
     let pid = std::process::id().to_string();
-    let child = Command::new("caffeinate").args(["-d", "-w", &pid]).spawn();
-    DisplayAwake(child.ok())
+    DisplayAwake(start_caffeinate(&["-d", "-w", &pid]).ok())
+}
+
+/// Start `caffeinate` under the engine's start lock (`process_start`).
+#[allow(clippy::disallowed_methods)]
+fn start_caffeinate(args: &[&str]) -> std::io::Result<std::process::Child> {
+    let mut command = Command::new("caffeinate");
+    command.args(args);
+    cut_media::process_start::exclusive(|| command.spawn())
 }
 
 /// Live macOS capture backend.

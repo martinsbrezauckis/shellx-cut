@@ -18,6 +18,8 @@ pub enum OwnerState {
 pub struct RecoveryResult {
     pub receipt: RecoveryReceipt,
     pub quarantined: Option<PathBuf>,
+    /// What was wrong with the journal, when a check failed while recovering.
+    pub journal_problem: Option<crate::JournalProblem>,
 }
 
 /// Recover exactly the contiguous verified prefix of a dead capture. A live or
@@ -80,6 +82,7 @@ pub fn recover_interrupted(
     Ok(Some(RecoveryResult {
         receipt,
         quarantined: checkpoint_quarantine.or(torn_tail_quarantine),
+        journal_problem: crate::journal_problem(root),
     }))
 }
 
@@ -108,10 +111,9 @@ fn receipt_note(issue: Option<PrefixIssue>, recovered: bool) -> String {
         issue,
         Some(PrefixIssue::Corrupt(_) | PrefixIssue::AlreadyQuarantined(_))
     ) {
-        "interrupted capture: corrupt checkpoint quarantined; only verified prefix recovered".into()
+        crate::journal_problem::NOTE_CHANGED.into()
     } else if matches!(issue, Some(PrefixIssue::MissingEvidence)) {
-        "interrupted capture: missing or unsafe checkpoint was not moved; verified prefix recovered"
-            .into()
+        crate::journal_problem::NOTE_MISSING.into()
     } else if !recovered {
         "interrupted capture: no independently playable checkpoint was available".into()
     } else {

@@ -28,3 +28,4 @@
   color: var(--ink-3);
 }
 .env-about-update-actions { margin-top: var(--space-2); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.env-about-update-actions a { color: var(--ink); font: var(--type-mono-micro); text-decoration: underline; }

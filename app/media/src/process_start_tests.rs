@@ -112,3 +112,10 @@ fn a_program_still_open_for_writing_is_busy_and_starts_once_closed() {
         "{waited:?}"
     );
 }
+
+#[test]
+fn a_start_that_panics_leaves_the_start_lock_usable() {
+    let panicked = std::panic::catch_unwind(|| exclusive(|| panic!("start failed")));
+    assert!(panicked.is_err());
+    assert_eq!(exclusive(|| 7), 7);
+}

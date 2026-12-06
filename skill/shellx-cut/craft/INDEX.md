@@ -1,10 +1,8 @@
 # ShellX Cut craft library — index
 
-The CRAFT layer: how to edit video WELL with ShellX Cut's verbs. The TOOL layer
-(verb syntax, connection, envelopes) lives in `../SKILL.md` + `../reference.md` —
-craft files assume you've read it. Every craft skill is grounded in the public verb contract
-verb registry and ends with a **"Receipts to check"** section: editing claims
-are backed by measured evidence (op log, diff, RenderReceipt), never by vibes.
+These guides show how to edit with ShellX Cut. Read the Skill (`../SKILL.md`) and
+Reference (`../reference.md`) for connection and verb syntax. Review the edit
+log, timeline changes, and render receipt before reporting a result.
 The library is organized around the editor's supported workflow and quality
 contracts.
 
@@ -22,7 +20,7 @@ contracts.
 | [review-discipline.md](review-discipline.md) | ALWAYS — the self-review doctrine: diff before render, render ladder, receipt reading order, when to escalate |
 | [fix-failed-checks.md](fix-failed-checks.md) | any verify.checks failure — per-check evidence reading + concrete remediation verbs + the 2-round escalation cap |
 | [generate-director-questioning.md](generate-director-questioning.md) | guiding Generate storyboard intake in Agent Chat — one focused question per turn, stated/inferred/missing fields |
-| [generate-storyboard-planning.md](generate-storyboard-planning.md) | planning multi-scene Generate Storyboard IR — real template IDs, explicit missing assets, evidence before preview/insert claims |
+| [generate-storyboard-planning.md](generate-storyboard-planning.md) | planning multi-scene storyboards with `generate.storyboard` — real template IDs, explicit missing assets, evidence before preview/insert claims |
 
 ## Reading order for a first job
 

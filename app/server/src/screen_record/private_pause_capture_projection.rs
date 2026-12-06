@@ -121,6 +121,7 @@ impl PrivateFrameGridProjection {
                         codec_name: None,
                         avg_frame_rate: probed.avg_frame_rate,
                         r_frame_rate: probed.r_frame_rate,
+                        color: None,
                     },
                 )
             });

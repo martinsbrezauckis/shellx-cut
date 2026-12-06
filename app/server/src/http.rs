@@ -11,6 +11,10 @@
 //! main.rs (serve), UI fetch/WS clients, local agent clients.
 
 #[cfg(test)]
+#[path = "http/agent_discovery_tests.rs"]
+mod agent_discovery_tests;
+mod agent_executable;
+#[cfg(test)]
 #[path = "http/media_changed_tests.rs"]
 mod media_changed_tests;
 mod media_handles;
@@ -3448,12 +3452,29 @@ async fn get_verbs(State(state): State<AppState>) -> Response {
 /// agent where the bundled ShellX Cut skill/reference docs live in an installed
 /// desktop package, without needing the source repo.
 async fn get_agent_info(State(state): State<AppState>) -> Response {
+    const APPIMAGE_STANDALONE_UNAVAILABLE_REASON: &str = "the AppImage starts only the proxy (`<AppImage> mcp`); standalone needs a .deb/.rpm install or the engine binary";
     let docs_available = agent_docs_root()
         .map(|p| p.join("skill/shellx-cut/SKILL.md").is_file())
         .unwrap_or(false);
-    let executable = std::env::current_exe()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "cutd".to_string());
+    let resolved = agent_executable::resolve();
+    let executable = &resolved.command;
+    let standalone = if resolved.is_appimage {
+        serde_json::json!({
+            "available": false,
+            "command": serde_json::Value::Null,
+            "args": [],
+            "advanced_only": true,
+            "reason": APPIMAGE_STANDALONE_UNAVAILABLE_REASON,
+            "warning": APPIMAGE_STANDALONE_UNAVAILABLE_REASON
+        })
+    } else {
+        serde_json::json!({
+            "command": executable,
+            "args": ["mcp", "--standalone"],
+            "advanced_only": true,
+            "warning": "refused while a Cut engine is running; standalone owns separate state"
+        })
+    };
     let addr = state.addr.read().await.clone();
     Json(serde_json::json!({
         "schema": "shellx-cut/agent-docs/2",
@@ -3480,12 +3501,7 @@ async fn get_agent_info(State(state): State<AppState>) -> Response {
                 "mode": "proxy",
                 "authority": "the running ShellX Cut engine"
             },
-            "standalone": {
-                "command": executable,
-                "args": ["mcp", "--standalone"],
-                "advanced_only": true,
-                "warning": "refused while a Cut engine is running; standalone owns separate state"
-            }
+            "standalone": standalone
         },
         "mcp_client_config": {
             "mcpServers": {

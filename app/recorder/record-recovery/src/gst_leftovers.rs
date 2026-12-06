@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::manifest::{is_plain_dir, is_plain_regular_file};
 use crate::media::verify_media;
 
 const PREFIX: &str = "gst-fragment-";
@@ -27,6 +28,9 @@ pub(crate) struct Sweep {
 /// folder holding at most `segment.mp4` is touched; anything else is left.
 pub(crate) fn sweep(root: &Path, ffmpeg: &str, ffprobe: &str) -> Sweep {
     let mut done = Sweep::default();
+    if !is_plain_dir(root).unwrap_or(false) {
+        return done;
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return done;
     };
@@ -36,14 +40,14 @@ pub(crate) fn sweep(root: &Path, ffmpeg: &str, ffprobe: &str) -> Sweep {
             continue;
         };
         let dir = entry.path();
-        match fs::symlink_metadata(&dir) {
-            Ok(metadata) if metadata.is_dir() => {}
-            _ => continue,
+        // The folder name comes from a listing of the recording folder, but a
+        // received recording can plant a link there: only a plain folder is
+        // entered (the project's guard also refuses a Windows junction).
+        if !is_plain_dir(&dir).unwrap_or(false) {
+            continue;
         }
         let leaf = dir.join(LEAF);
-        let leaf_is_file = fs::symlink_metadata(&leaf)
-            .map(|metadata| metadata.file_type().is_file())
-            .unwrap_or(false);
+        let leaf_is_file = is_plain_regular_file(&leaf).unwrap_or(false);
         if leaf_is_file {
             if verify_media(ffmpeg, ffprobe, &leaf).is_ok() {
                 let kept = format!("unpublished-fragment-{number}.mp4");
@@ -103,6 +107,37 @@ mod tests {
         assert!(verify_media("ffmpeg", "ffprobe", &leaf).is_ok());
         assert!(result.kept.is_empty());
         assert_eq!(result.removed, 0);
+    }
+
+    /// A received folder can hold `gst-fragment-N` as a link to a folder
+    /// elsewhere; the sweep must neither enter nor remove anything through it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fragment_folder_that_is_a_link_is_not_followed() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("cap");
+        let outside = parent.path().join("elsewhere");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(LEAF), b"not an mp4").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("gst-fragment-000009")).unwrap();
+        // A real folder whose leaf is a link to a file elsewhere.
+        let real = root.join("gst-fragment-000010");
+        fs::create_dir(&real).unwrap();
+        fs::write(outside.join("other.mp4"), b"not an mp4").unwrap();
+        std::os::unix::fs::symlink(outside.join("other.mp4"), real.join(LEAF)).unwrap();
+
+        let done = sweep(&root, "ffmpeg", "ffprobe");
+
+        assert_eq!((done.removed, done.kept.len()), (0, 0), "{done:?}");
+        assert_eq!(fs::read(outside.join(LEAF)).unwrap(), b"not an mp4");
+        assert_eq!(fs::read(outside.join("other.mp4")).unwrap(), b"not an mp4");
+        assert!(fs::symlink_metadata(root.join("gst-fragment-000009"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(real.join(LEAF)).is_ok());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     }
 
     #[test]

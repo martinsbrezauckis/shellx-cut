@@ -157,21 +157,21 @@ pub(super) async fn record(
             fit_canvas,
         );
         let mut opened_at_ms = None;
-        let mut commit_resume = |at| -> std::result::Result<(), String> {
+        // Both stay unset when Stop wins during the append, so the code below
+        // drops the private stage as for any unopened Resume.
+        let mut commit_resume = |generation, at| -> std::result::Result<bool, String> {
             let at_ms = millis(request.start, at);
-            segment = Some(
-                owner
-                    .resume_segment_with_settings(
-                        at_ms,
-                        false,
-                        resumed
-                            .and_then(|command| clock.resume_selection(command.generation))
-                            .and_then(|selection| selection.settings_cut.clone()),
-                    )
-                    .map_err(|error| error.cause)?,
-            );
+            let settings_cut = resumed
+                .and_then(|command| clock.resume_selection(command.generation))
+                .and_then(|selection| selection.settings_cut.clone());
+            let Some(part) =
+                owner.commit_screen_resume(&clock, generation, at, at_ms, settings_cut)?
+            else {
+                return Ok(false);
+            };
+            segment = Some(part);
             opened_at_ms = Some(at_ms);
-            Ok(())
+            Ok(true)
         };
         let mut result = loop {
             tokio::select! {
@@ -334,13 +334,8 @@ pub(super) async fn record(
                 &mut attempted_generation,
                 retired_region.as_deref(),
                 || {
-                    control.gate.service_camera_only_resume(|generation, at| {
-                        let cut = clock
-                            .resume_selection(generation)
-                            .and_then(|selection| selection.settings_cut.clone());
-                        owner
-                            .resume_camera_segment(millis(request.start, at), generation, cut)
-                            .map_err(|error| error.cause)
+                    control.gate.service_camera_only_resume(|step| {
+                        owner.camera_only_step(step, request.start, &clock)
                     });
                 },
             )
@@ -422,13 +417,8 @@ fn record_camera_only_edges(
     for crate::pause_gate::CameraOnlyEdge::Pause(at) in control.gate.take_camera_only_edges() {
         owner.pause_start(millis(start, at))?;
     }
-    control.gate.service_camera_only_resume(|generation, at| {
-        let cut = clock
-            .resume_selection(generation)
-            .and_then(|selection| selection.settings_cut.clone());
-        owner
-            .resume_camera_segment(millis(start, at), generation, cut)
-            .map_err(|error| error.cause)
-    });
+    control
+        .gate
+        .service_camera_only_resume(|step| owner.camera_only_step(step, start, clock));
     Ok(())
 }

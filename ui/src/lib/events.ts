@@ -47,7 +47,7 @@ export type CutEvent =
   // The export destination changed (a person's choice or an agent's
   // project.set_output_dir); `status` is what project.get_output_dir returns.
   | { type: 'output_folder_changed'; status: OutputFolderStatus }
-  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.theme' | 'ui.keymap' | 'ui.update' | 'ui.highlight' | 'ui.focus_window' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
+  | { type: 'ui_command'; verb: 'ui.open' | 'ui.playhead' | 'ui.select' | 'ui.preview' | 'ui.view' | 'ui.dismiss_note' | 'ui.theme' | 'ui.keymap' | 'ui.update' | 'ui.highlight' | 'ui.focus_window' | 'preview.voiceover.playback'; args: Record<string, unknown>; request_id?: number }
   // The environment doctor's capabilities changed (startup scan, refresh,
   // or a completed system.fetch_tool) — the wizard + status-bar chip re-render.
   | { type: 'doctor_updated'; report: DoctorReport }
@@ -471,6 +471,8 @@ export function cutEventFrom(v: unknown): CutEvent | null {
         case 'ui.playhead':
         case 'ui.select':
         case 'ui.preview':
+        case 'ui.view':
+        case 'ui.dismiss_note':
         case 'ui.theme':
         case 'ui.keymap':
         case 'ui.update':

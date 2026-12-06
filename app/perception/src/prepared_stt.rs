@@ -63,7 +63,7 @@ pub fn prepared_stt_model(
 
     let model = selected.unwrap_or(DEFAULT_STT_MODEL);
     if !PARAKEET_MODELS.contains(&model) {
-        return Err(format!("STT model has no prepared local consumer: {model}"));
+        return Err("STT model has no prepared local consumer".into());
     }
 
     let prefix = format!("cut.stt.{model}/");
@@ -79,7 +79,7 @@ pub fn prepared_stt_model(
             return Err("prepared STT asset path does not match its declared filename".into());
         }
         let metadata = std::fs::symlink_metadata(&asset.path)
-            .map_err(|error| format!("cannot inspect prepared STT asset: {error}"))?;
+            .map_err(|_| "cannot inspect prepared STT asset".to_string())?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err("prepared STT asset is not a regular file".into());
         }
@@ -103,10 +103,10 @@ pub fn prepared_stt_model(
         .next()
         .expect("one parent was checked above");
     let actual = std::fs::read_dir(directory)
-        .map_err(|error| format!("cannot inspect prepared STT directory: {error}"))?
+        .map_err(|_| "cannot inspect prepared STT directory".to_string())?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<BTreeSet<PathBuf>, _>>()
-        .map_err(|error| format!("cannot inspect prepared STT directory: {error}"))?;
+        .map_err(|_| "cannot inspect prepared STT directory".to_string())?;
     let expected = declared
         .values()
         .map(|path| (*path).to_path_buf())

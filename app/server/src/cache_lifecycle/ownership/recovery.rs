@@ -49,7 +49,7 @@ pub(in crate::cache_lifecycle) fn retire_orphaned_pending_outputs(
         for (kind, relative) in pending_rebuild_outputs_for_asset(project_dir, &asset)? {
             match remove_owned_output(project_dir, kind, &asset, &relative)? {
                 OwnedRemoval::Retired | OwnedRemoval::LedgerRetiredMissing => {}
-                OwnedRemoval::UnlinkedLedgerPending(error) => return Err(error),
+                OwnedRemoval::UnlinkedLedgerPending(error) => return Err(*error),
             }
         }
     }

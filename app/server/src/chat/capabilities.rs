@@ -5,7 +5,7 @@
 //! `mcp.rs` at discovery and invocation; unknown generated tools are denied.
 
 use crate::registry::VerbSpec;
-use cut_core::AgentChatCapability;
+use cut_core::{AgentChatCapability, CutError};
 
 /// Discovery marker forwarded to Cut's MCP child for an Agent Chat turn. It is
 /// not authority: the server authenticates the separate restricted turn grant
@@ -45,9 +45,16 @@ pub fn active_broker_environment() -> bool {
     restricted_mcp_environment(marker_present, actor.as_deref(), locator_present)
 }
 
-pub fn denied_message(verb: &str) -> String {
-    format!(
-        "agent.chat capability policy denied '{verb}': only inspection of the open project and reversible in-project edits are available"
+/// The refusal a contained agent gets for a tool outside its policy: what
+/// happened, what Agent Chat is for, and who can run the action instead.
+pub fn denied_error() -> CutError {
+    CutError::new(
+        "agent_capability_denied",
+        "This action is unavailable in Agent Chat.",
+        "Agent Chat can inspect the open project and make reversible edits here.",
+    )
+    .with_suggested_action(
+        "Ask the person to run this action in Cut or use an authorized, directly connected Cut client.",
     )
 }
 

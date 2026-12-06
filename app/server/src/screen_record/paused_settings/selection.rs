@@ -150,7 +150,7 @@ pub(in crate::screen_record) struct ResumeArgs {
 const MAX_SELECTOR_BYTES: usize = 1_024;
 
 impl SettingsPatch {
-    pub(super) fn validate_values(&self) -> Result<(), CutError> {
+    pub(in crate::screen_record) fn validate_values(&self) -> Result<(), CutError> {
         if let Some(source) = &self.source {
             match source {
                 SourceSelection::Portal { .. } => {}
@@ -172,7 +172,7 @@ impl SettingsPatch {
                         ));
                     }
                     if preview_generation == &Some(0) {
-                        return Err(invalid("Choose the recording area again."));
+                        return Err(invalid("The recording area preview generation is invalid."));
                     }
                     if let Some(nonce) = preview_lease_nonce {
                         validate_selector(nonce)?;
@@ -198,7 +198,7 @@ impl SettingsPatch {
                 (None, None, false) => {}
                 _ => {
                     return Err(invalid(
-                        "Choose a camera and layout, or turn the camera off.",
+                        "An enabled camera requires both a device and a layout, and a disabled camera cannot keep them.",
                     ))
                 }
             }
@@ -225,7 +225,11 @@ fn validate_selector(id: &str) -> Result<(), CutError> {
     Ok(())
 }
 
-fn invalid(message: &str) -> CutError {
-    CutError::new(error_codes::INVALID_ARGS, message, message)
-        .with_suggested_action("Choose a current recording source from the Record settings.")
+fn invalid(reason: &str) -> CutError {
+    CutError::new(
+        error_codes::INVALID_ARGS,
+        "Cut could not use the selected recording source.",
+        reason,
+    )
+    .with_suggested_action("Choose a current source in Record, then try again.")
 }

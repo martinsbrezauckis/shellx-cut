@@ -45,7 +45,7 @@
     {
       "name": "jobs.list",
       "domain": "jobs",
-      "description": "All job records of this server run, newest first: the source of the status bar's running, retry and failed-job rows and of the Health & recovery jobs row, and the agent's way to see a job it did not start (a person's import, another agent's render) with its error. Active records retain their latest human-readable message so a reconnect can restore the current phase without waiting for another progress event.",
+      "description": "List this server run's jobs, newest first. All job records: the source of the status bar's running, retry and failed-job rows and of the Health & recovery jobs row, and the agent's way to see a job it did not start (a person's import, another agent's render) with its error. Active records retain their latest human-readable message so a reconnect can restore the current phase without waiting for another progress event.",
       "args": {
         "type": "object",
         "additionalProperties": false,

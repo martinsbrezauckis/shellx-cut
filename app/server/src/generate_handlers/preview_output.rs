@@ -23,11 +23,11 @@ pub(super) fn copy_motion_preview(
     let target = project_preview_path(project_dir, file_name)?;
     // Admission is required even when Motion already returned the served path.
     if source != target {
-        std::fs::copy(source, &target).map_err(|e| {
+        std::fs::copy(source, &target).map_err(|_| {
             CutError::new(
                 error_codes::IO,
                 "Could not save the Motion preview",
-                e.to_string(),
+                "The Motion preview file could not be copied to the project frames folder.",
             ).with_suggested_action("Check disk space and write access to the project folder, then request the preview again.")
         })?;
     }

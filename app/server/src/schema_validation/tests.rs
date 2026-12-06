@@ -502,3 +502,90 @@ fn generated_minimal_examples_pass_every_committed_schema() {
             .unwrap_or_else(|error| panic!("{} rejected generated {args}: {error:?}", spec.name));
     }
 }
+
+#[test]
+fn additional_properties_names_only_plain_identifiers_and_lists_allowed_fields() {
+    let verb_spec = spec(
+        "test.props",
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"panel": {"type": "string"}, "duration": {"type": "integer"}}
+        }),
+    );
+    let compiled = CompiledVerbSchemas::compile(std::slice::from_ref(&verb_spec)).unwrap();
+
+    for bad_key in [
+        "/tmp/CALLER_PATH_SECRET/file",
+        "C:\\CALLER\\x",
+        "bad key",
+        "1leading_digit",
+        &"x".repeat(42),
+    ] {
+        let mut payload = Map::new();
+        payload.insert(bad_key.to_string(), json!(1));
+        let err = compiled
+            .validate(&verb_spec, &Value::Object(payload))
+            .unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_ARGS);
+        let action = err.suggested_action.clone().unwrap_or_default();
+        let combined = format!("{} | {} | {}", err.message, err.cause, action);
+        assert!(
+            !combined.contains(bad_key),
+            "key {bad_key} leaked: {combined}"
+        );
+        assert!(err.message.contains("an unknown field"), "{err:?}");
+        assert!(
+            action.contains("panel")
+                && action.contains("duration")
+                && action.contains("GET /api/verbs"),
+            "{action}"
+        );
+    }
+
+    let typo = compiled
+        .validate(&verb_spec, &json!({"durationn": 1}))
+        .unwrap_err();
+    assert_eq!(typo.code, error_codes::INVALID_ARGS);
+    assert!(typo.message.contains("durationn"), "{typo:?}");
+    let typo_action = typo.suggested_action.unwrap_or_default();
+    assert!(
+        typo_action.contains("durationn")
+            && typo_action.contains("duration")
+            && typo_action.contains("panel"),
+        "{typo_action}"
+    );
+
+    let nested = spec(
+        "test.nested_paths",
+        json!({
+            "type": "object", "required": ["rows"], "additionalProperties": false,
+            "properties": {"rows": {"type": "array", "items": {
+                "type": "object", "required": ["id"], "additionalProperties": false,
+                "properties": {"id": {"type": "integer"}}
+            }}}
+        }),
+    );
+    let nested_compiled = CompiledVerbSchemas::compile(std::slice::from_ref(&nested)).unwrap();
+    let nested_err = nested_compiled
+        .validate(
+            &nested,
+            &json!({"rows": [{"id": 1}, {"/tmp/CALLER_PATH_SECRET/file": true}]}),
+        )
+        .unwrap_err();
+    assert_eq!(nested_err.code, error_codes::INVALID_ARGS);
+    assert!(
+        nested_err.message.contains("an unknown field"),
+        "{nested_err:?}"
+    );
+    let nested_action = nested_err.suggested_action.clone().unwrap_or_default();
+    let nested_combined = format!(
+        "{} | {} | {}",
+        nested_err.message, nested_err.cause, nested_action
+    );
+    assert!(
+        !nested_combined.contains("CALLER_PATH_SECRET"),
+        "{nested_combined}"
+    );
+    assert!(nested_action.contains("id"), "{nested_action}");
+}

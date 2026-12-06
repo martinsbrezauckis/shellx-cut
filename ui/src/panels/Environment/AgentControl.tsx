@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { callVerb, type McpSelfTestResult } from '../../lib/client'
 import {
   fetchAgentDiscovery,
+  formatMcpCommand,
   mcpConfigText,
   type AgentDiscovery,
 } from '../../lib/agentControl'
@@ -190,9 +191,9 @@ export default function AgentControl({ report }: { report: DoctorReport | null }
           items={[
             { label: 'REST route', value: restRoute || 'Not known yet', mono: true },
             { label: 'Installed executable', value: discovery ? displayMediaPath(discovery.runtime.executable) : 'Loading…', mono: true },
-            { label: 'MCP command', value: discovery ? `${JSON.stringify(displayMediaPath(discovery.runtime.executable))} mcp` : 'Loading…', mono: true },
+            { label: 'MCP command', value: discovery ? formatMcpCommand(discovery.runtime.executable) : 'Loading…', mono: true },
             { label: 'Default mode', value: 'Proxy to the running Cut engine (recommended).' },
-            { label: 'Standalone', value: discovery?.runtime.standalone.warning ?? 'Separate-state mode; advanced testing only.' },
+            { label: 'Standalone', value: discovery?.runtime.standalone.reason ?? discovery?.runtime.standalone.warning ?? 'Separate-state mode; advanced testing only.' },
           ]}
         />
         {config && <pre className="settings-agent-config" data-cut-agent-control-config>{displayConfig}</pre>}

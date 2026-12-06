@@ -43,18 +43,18 @@ pub(super) async fn execute_rebuild(
         Err(RebuildWorkerError::Cancelled(reason)) => {
             state.jobs.cancel_from_worker(&job_id, reason)
         }
-        Err(RebuildWorkerError::Failed(error)) => state.jobs.fail(&job_id, error),
+        Err(RebuildWorkerError::Failed(error)) => state.jobs.fail(&job_id, *error),
     }
 }
 
 enum RebuildWorkerError {
     Cancelled(crate::jobs::JobCancellationReason),
-    Failed(CutError),
+    Failed(Box<CutError>),
 }
 
 impl From<CutError> for RebuildWorkerError {
     fn from(error: CutError) -> Self {
-        Self::Failed(error)
+        Self::Failed(Box::new(error))
     }
 }
 
@@ -91,10 +91,10 @@ async fn execute_rebuild_inner(
         );
         if !source_matches(&plan.asset).await? {
             abandon_generated_outputs(project_dir, plan)?;
-            return Err(RebuildWorkerError::Failed(cache_error(
+            return Err(RebuildWorkerError::Failed(Box::new(cache_error(
                 format!("cache rebuild refused a changed source for {}", plan.asset.asset_id),
                 "the source identity no longer matches the imported asset; relink the asset before rebuilding its cache", crate::cache_lifecycle::CACHE_NEXT_ACTION,
-            )));
+            ))));
         }
 
         // The decode check of a rebuilt video proxy (see proxy_facts).
@@ -128,14 +128,14 @@ async fn execute_rebuild_inner(
         }
         if !source_matches(&plan.asset).await? {
             abandon_generated_outputs(project_dir, plan)?;
-            return Err(RebuildWorkerError::Failed(cache_error(
+            return Err(RebuildWorkerError::Failed(Box::new(cache_error(
                 format!(
                     "cache rebuild discarded output from a changed source for {}",
                     plan.asset.asset_id
                 ),
                 "the source changed during rebuilding, so no derived cache was published",
                 crate::cache_lifecycle::CACHE_NEXT_ACTION,
-            )));
+            ))));
         }
         for (kind, action) in &plan.outputs {
             if *action == OutputAction::Generate {
@@ -277,11 +277,11 @@ async fn rebuild_output(
             .await?;
         }
         _ => {
-            return Err(RebuildWorkerError::Failed(cache_error(
+            return Err(RebuildWorkerError::Failed(Box::new(cache_error(
                 "cache rebuild target is not supported",
                 "only video proxies and video/image base filmstrips are rebuildable",
                 crate::cache_lifecycle::CACHE_NEXT_ACTION,
-            )));
+            ))));
         }
     }
     Ok(None)
@@ -314,11 +314,11 @@ async fn apply_backfill(
         )
     })?;
     if store.dir != project_dir {
-        return Err(RebuildWorkerError::Failed(cache_error(
+        return Err(RebuildWorkerError::Failed(Box::new(cache_error(
             "cache rebuild cannot publish metadata",
             "a different project became active before rebuilt cache metadata could be saved",
             crate::cache_lifecycle::CACHE_NEXT_ACTION,
-        )));
+        ))));
     }
     // A decode check extends the probe; it stays verified only if it was.
     let was_verified = store.project.probe_is_verified(&plan.asset.asset_id);
@@ -334,10 +334,10 @@ async fn apply_backfill(
             )
         })?;
     if !asset_matches_snapshot(asset, &plan.asset) {
-        return Err(RebuildWorkerError::Failed(cache_error(
+        return Err(RebuildWorkerError::Failed(Box::new(cache_error(
             "cache rebuild cannot publish metadata",
             "the asset source metadata changed while rebuilding; no stale cache reference was saved", crate::cache_lifecycle::CACHE_NEXT_ACTION,
-        )));
+        ))));
     }
     for (kind, _) in &plan.outputs {
         let relative = relative_output(*kind, &plan.asset.asset_id)?;

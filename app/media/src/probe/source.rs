@@ -9,7 +9,7 @@
 //! the file's name, the reason, and what to do.
 
 use super::{normalize_ffprobe, MediaProbe};
-use cut_core::{error_codes, CutError};
+use cut_core::{error_codes, CutError, ErrorMarker};
 use std::path::Path;
 
 /// What a person can do with a file Cut cannot read.
@@ -23,32 +23,33 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// ffprobe's useful lines, without the demuxer address prefixes, bounded.
-fn ffprobe_reason(stderr: &str) -> String {
-    let lines: Vec<String> = stderr
-        .lines()
-        .map(|line| {
-            // "[mov,mp4,... @ 0x55d...] moov atom not found" -> "moov atom not found"
-            match line.find("] ") {
-                Some(i) if line.starts_with('[') => line[i + 2..].trim().to_string(),
-                _ => line.trim().to_string(),
-            }
-        })
-        .filter(|line| !line.is_empty())
-        .collect();
-    let mut text = lines.join("; ");
-    if text.len() > 400 {
-        let mut cut = 400;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.truncate(cut);
-        text.push('…');
-    }
-    if text.is_empty() {
-        "ffprobe gave no reason".into()
+/// The reason when the input policy refused to open something that is not a
+/// local media file (a web address, a playlist segment, a protocol Cut does not
+/// allow). Tests and callers compare this constant, not tool words.
+pub const INPUT_REFUSED_REASON: &str =
+    "The media inspector refused to open this input because it is not a local media file.";
+
+/// Why ffprobe rejected a file, as one fixed Cut sentence. ffprobe's own
+/// words and the file's path never pass through: the stderr text is only
+/// matched against known phrases here and is then dropped.
+pub(crate) fn ffprobe_reason(stderr: &str) -> &'static str {
+    let text = stderr.to_ascii_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    if has("not on whitelist") || has("protocol not found") {
+        INPUT_REFUSED_REASON
+    } else if has("no such file") || has("does not exist") {
+        "The media inspector could not find the file."
+    } else if has("permission denied") || has("access is denied") {
+        "The media inspector was not allowed to read the file."
+    } else if has("moov atom not found")
+        || has("invalid data found")
+        || has("could not find codec parameters")
+        || has("end of file")
+        || has("invalid argument")
+    {
+        "The media inspector found no readable video, audio or picture data in the file."
     } else {
-        text
+        "The media inspector could not read the file."
     }
 }
 
@@ -63,6 +64,7 @@ pub fn unreadable_media_error(path: &Path, why: &str) -> CutError {
         ),
         format!("{}: {why}", path.display()),
     )
+    .with_marker(ErrorMarker::FilePathInCause(path.display().to_string().into()))
     .with_suggested_action(UNREADABLE_ACTION)
 }
 
@@ -76,6 +78,9 @@ pub fn empty_media_error(path: &Path) -> CutError {
         ),
         format!("{}: file size is 0 bytes", path.display()),
     )
+    .with_marker(ErrorMarker::FilePathInCause(
+        path.display().to_string().into(),
+    ))
     .with_suggested_action(
         "Check that the file finished copying or downloading, then import it again.",
     )
@@ -91,8 +96,9 @@ pub fn probe_source(path: &Path) -> Result<MediaProbe, CutError> {
     }
     let raw = match crate::ffmpeg::ffprobe_json(path) {
         Ok(raw) => raw,
-        Err(e) if e.code == error_codes::FFMPEG && e.message.starts_with("ffprobe failed on ") => {
-            return Err(unreadable_media_error(path, &ffprobe_reason(&e.cause)));
+        // A file ffprobe read and rejected: its cause is already the fixed reason.
+        Err(e) if e.marker == Some(ErrorMarker::ProbeRejected) => {
+            return Err(unreadable_media_error(path, &e.cause));
         }
         Err(e) => return Err(e),
     };
@@ -110,7 +116,13 @@ pub(super) fn classify_normalized(
 ) -> Result<MediaProbe, CutError> {
     let probe = probed.map_err(|e| {
         if e.code == error_codes::FFMPEG {
-            unreadable_media_error(path, &format!("{} ({})", e.message, e.cause))
+            // An error that carries a tool's words (marked where they entered)
+            // must not have them copied into this error's cause.
+            if e.marker.is_some() {
+                unreadable_media_error(path, "the media inspector's answer could not be used")
+            } else {
+                unreadable_media_error(path, &format!("{} ({})", e.message, e.cause))
+            }
         } else {
             e
         }
@@ -120,7 +132,7 @@ pub(super) fn classify_normalized(
     if probe.width.is_none() && !probe.has_audio {
         return Err(unreadable_media_error(
             path,
-            &format!("no video or audio stream found ({})", probe.format),
+            "no video or audio stream was found in the file",
         ));
     }
     Ok(probe)
@@ -132,16 +144,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn ffprobe_noise_becomes_a_short_reason() {
+    fn ffprobe_noise_becomes_a_fixed_reason() {
         let reason = ffprobe_reason(
             "[mov,mp4,m4a,3gp,3g2,mj2 @ 0x5f25ed113fc0] moov atom not found\n\
-             text.mp4: Invalid data found when processing input\n",
+             /secret/dir/text.mp4: Invalid data found when processing input\n",
         );
         assert_eq!(
             reason,
-            "moov atom not found; text.mp4: Invalid data found when processing input"
+            "The media inspector found no readable video, audio or picture data in the file."
         );
-        assert_eq!(ffprobe_reason(""), "ffprobe gave no reason");
+        assert_eq!(
+            ffprobe_reason("x.mp4: No such file or directory"),
+            "The media inspector could not find the file."
+        );
+        assert_eq!(
+            ffprobe_reason("x.mp4: Permission denied"),
+            "The media inspector was not allowed to read the file."
+        );
+        assert_eq!(
+            ffprobe_reason("Protocol 'http' not on whitelist 'file,crypto'!"),
+            INPUT_REFUSED_REASON
+        );
+        assert_eq!(
+            ffprobe_reason("handle:: Protocol not found"),
+            INPUT_REFUSED_REASON
+        );
+        assert_eq!(
+            ffprobe_reason(""),
+            "The media inspector could not read the file."
+        );
+        assert_eq!(
+            ffprobe_reason("FX204 something new and unknown"),
+            "The media inspector could not read the file."
+        );
     }
 
     #[test]
@@ -165,6 +200,38 @@ mod tests {
         let err = classify_normalized(path, normalize_ffprobe(raw, path)).unwrap_err();
         assert_eq!(err.code, error_codes::UNREADABLE_MEDIA);
         assert!(err.cause.contains("no video or audio stream"));
+    }
+
+    #[test]
+    fn a_probe_with_no_streams_names_no_tool_words_in_its_cause() {
+        let raw = json!({
+            "format": {"format_name": "FX204C_FORMAT_NAME", "duration": "2.0"},
+            "streams": [{"codec_type": "data", "codec_name": "FX204C_CODEC_NAME"}]
+        });
+        let path = Path::new("data-only.mp4");
+        let err = classify_normalized(path, normalize_ffprobe(raw, path)).unwrap_err();
+        assert!(!err.cause.contains("FX204C"), "{}", err.cause);
+        assert_eq!(
+            err.marker,
+            Some(ErrorMarker::FilePathInCause("data-only.mp4".into()))
+        );
+    }
+
+    #[test]
+    fn a_marked_tool_error_is_not_copied_into_the_unreadable_cause() {
+        let marked = CutError::new(error_codes::FFMPEG, "tool said", "FX204C_STDERR words")
+            .with_outside_text();
+        let err = classify_normalized(Path::new("a.mp4"), Err(marked)).unwrap_err();
+        assert_eq!(err.code, error_codes::UNREADABLE_MEDIA);
+        let text = format!("{} {}", err.message, err.cause);
+        assert!(
+            !text.contains("FX204C") && !text.contains("tool said"),
+            "{text}"
+        );
+        // An error Cut wrote itself still keeps its reason.
+        let own = CutError::new(error_codes::FFMPEG, "has no duration", "reason 7");
+        let err = classify_normalized(Path::new("a.mp4"), Err(own)).unwrap_err();
+        assert!(err.cause.contains("has no duration") && err.cause.contains("reason 7"));
     }
 
     #[test]

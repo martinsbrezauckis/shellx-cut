@@ -5,7 +5,7 @@
     {
       "name": "project.create",
       "domain": "project",
-      "description": "Create a new project directory with default tracks (v1 video, a1t audio), empty op-log, receipts/ and proxies/ subdirs. Becomes the server's open project. dir defaults to a managed <ShellX Cut Projects>/<name>.cutproj under the OS home (~/Documents/ShellX Cut Projects/ on Windows, ~/ShellX Cut Projects/ on macOS/Linux), falling back to <cwd> only when no home resolves. When settings are omitted, the internal 1920x1080@30 fallback is automatically replaced by the first imported video's source width, height, and frame rate while the format remains untouched (odd sides are rounded down to even; a variable-frame-rate clip gives its nominal standard rate, e.g. 60 for a phone clip averaging 58.59; a clip larger than the frame limit of 16 to 8192 px per side and 8192x4320 pixels keeps the fallback). The import job result's `format` says what happened and why. Explicit settings must be within the same frame limit and have even sides. starter:first-edit installs the bundled synthetic tutorial clip inside the new project and returns its path for normal media.import.",
+      "description": "Create a new project directory and open it. It has default tracks (v1 video, a1t audio), empty op-log, receipts/ and proxies/ subdirs. Becomes the server's open project. dir defaults to a managed <ShellX Cut Projects>/<name>.cutproj under the OS home (~/Documents/ShellX Cut Projects/ on Windows, ~/ShellX Cut Projects/ on macOS/Linux), falling back to <cwd> only when no home resolves. When settings are omitted, the internal 1920x1080@30 fallback is automatically replaced by the first imported video's source width, height, and frame rate while the format remains untouched (odd sides are rounded down to even; a variable-frame-rate clip gives its nominal standard rate, e.g. 60 for a phone clip averaging 58.59; a clip larger than the frame limit of 16 to 8192 px per side and 8192x4320 pixels keeps the fallback). The import job result's `format` says what happened and why. Explicit settings must be within the same frame limit and have even sides. starter:first-edit installs the bundled synthetic tutorial clip inside the new project and returns its path for normal media.import.",
       "args": {
         "type": "object",
         "required": [
@@ -115,7 +115,7 @@
     {
       "name": "project.list",
       "domain": "project",
-      "description": "List recent projects from the global index (~/.shellx-cut/projects.json), reconciled against the managed projects dir + the filesystem: projects whose .cutproj vanished are flagged missing:true, and un-indexed .cutproj dirs found in the managed dir are discovered and added. READ-ONLY discovery — reopen a listed project with project.open{path}. The index is updated as a side-effect of project.create/open/rename. A damaged index is read from the copy kept at the last save (projects.last-good.json); without a usable copy it is moved aside as projects.damaged.json (never deleted), the list starts again from the projects folder, and the first project.list or project.create reply after that carries the warning project_list_rebuilt.",
+      "description": "List recent projects from the global index. It is ~/.shellx-cut/projects.json, reconciled against the managed projects dir + the filesystem: projects whose .cutproj vanished are flagged missing:true, and un-indexed .cutproj dirs found in the managed dir are discovered and added. READ-ONLY discovery — reopen a listed project with project.open{path}. The index is updated as a side-effect of project.create/open/rename. A damaged index is read from the copy kept at the last save (projects.last-good.json); without a usable copy it is moved aside as projects.damaged.json (never deleted), the list starts again from the projects folder, and the first project.list or project.create reply after that carries the warning project_list_rebuilt.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -201,7 +201,7 @@
     {
       "name": "project.delete",
       "domain": "project",
-      "description": "PERMANENTLY delete a project's .cutproj directory from disk AND drop it from the recent index (forget = index only; delete = the files). DESTRUCTIVE — the UI confirms before calling. GUARDRAILS: the resolved path must be an existing *.cutproj DIRECTORY, and it must NOT be the currently-open project (open/create another first → error conflict). Deletes everything inside the .cutproj directory, including any source media stored there. Linked source media outside that directory is not removed. Pass exactly one of id/path.",
+      "description": "PERMANENTLY delete a project from disk. Removes its .cutproj directory AND drops it from the recent index (forget = index only; delete = the files). DESTRUCTIVE — the UI confirms before calling. GUARDRAILS: the resolved path must be an existing *.cutproj DIRECTORY, and it must NOT be the currently-open project (open/create another first → error conflict). Deletes everything inside the .cutproj directory, including any source media stored there. Linked source media outside that directory is not removed. Pass exactly one of id/path.",
       "args": {
         "type": "object",
         "additionalProperties": false,

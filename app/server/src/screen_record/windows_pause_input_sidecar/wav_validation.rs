@@ -5,7 +5,7 @@
 //! hash, and WAV duration used below.
 
 use super::InputAudioSource;
-use record_recovery::{is_plain_dir, is_plain_regular_file, SealedRun};
+use record_recovery::{is_plain_dir, is_plain_regular_file, is_windows_device_name, SealedRun};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -72,9 +72,10 @@ pub(super) fn verify_audio_sources(
 fn contained_leaf(capture_dir: &Path, artifact: &str) -> Result<PathBuf, String> {
     let components = Path::new(artifact).components().collect::<Vec<_>>();
     if components.is_empty()
-        || components
-            .iter()
-            .any(|component| !matches!(component, Component::Normal(_)))
+        || components.iter().any(|component| match component {
+            Component::Normal(name) => name.to_str().is_some_and(is_windows_device_name),
+            _ => true,
+        })
     {
         return Err("recording-input WAV artifact is not a literal relative path".into());
     }
@@ -205,4 +206,20 @@ fn same_open_file(left: &File, right: &File) -> Result<bool, String> {
 /// itself, so they are not refused here (the shared project-file rule).
 fn is_reparse(metadata: &std::fs::Metadata) -> bool {
     cut_core::reparse::names_another_entry(metadata)
+}
+
+#[cfg(all(test, not(windows)))]
+mod device_name_tests {
+    use super::contained_leaf;
+
+    #[test]
+    fn a_wav_named_like_a_windows_device_is_refused() {
+        let capture = tempfile::tempdir().unwrap();
+        for name in ["NUL.wav", "COM1.wav", "prn"] {
+            std::fs::write(capture.path().join(name), b"wav").unwrap();
+            assert!(contained_leaf(capture.path(), name).is_err(), "{name}");
+        }
+        std::fs::write(capture.path().join("run-0.wav"), b"wav").unwrap();
+        assert!(contained_leaf(capture.path(), "run-0.wav").is_ok());
+    }
 }

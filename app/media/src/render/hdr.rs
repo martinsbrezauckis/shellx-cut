@@ -433,8 +433,17 @@ impl GraphColor {
     }
 }
 
-/// Overlay static opacity multiplier (`colorchannelmixer` on SDR for byte-identity;
-/// native-plane `lut=a=` on 10-bit `yuva420p10le` to avoid swscale BT.601 color shift).
+/// Scale the alpha plane of an 8-bit SDR overlay in place. `colorchannelmixer`
+/// would convert the picture to RGB and back, and before FFmpeg 7 that return
+/// conversion reads the frame as BT.601 whatever it is tagged: a BT.709 overlay
+/// came back darker and off-hue (a green (0,127,0) at 0.9 opacity measured
+/// (17,96,0) on FFmpeg 6.1.1, 114 expected). `lut` touches only the alpha plane.
+pub(super) fn sdr_alpha_scale(opacity: impl std::fmt::Display) -> String {
+    format!(",format=yuva420p,lut=a='val*{opacity}'")
+}
+
+/// Overlay static opacity multiplier: an in-place `lut=a=` on the native alpha
+/// plane (`yuva420p10le` for Keep HDR, `yuva420p` for SDR), never an RGB round trip.
 pub(super) fn overlay_static_opacity(
     t: &cut_core::ClipTransform,
     vopac: &str,
@@ -445,7 +454,7 @@ pub(super) fn overlay_static_opacity(
         if keep_hdr {
             format!(",lut=a='val*{o}'")
         } else {
-            format!(",colorchannelmixer=aa={o}")
+            sdr_alpha_scale(o)
         }
     } else {
         String::new()

@@ -64,6 +64,7 @@ pub fn measure(path: &Path) -> Result<Loudness, CutError> {
             "loudness analysis failed",
             stderr.trim().to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "the file may have no audio stream (media.probe reports has_audio)",
         ));
@@ -74,6 +75,7 @@ pub fn measure(path: &Path) -> Result<Loudness, CutError> {
             "The audio loudness could not be measured",
             format!("no measurement was returned: {}", stderr.trim()),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Check that the file has readable audio, then try measuring loudness again.",
         )
@@ -84,6 +86,7 @@ pub fn measure(path: &Path) -> Result<Loudness, CutError> {
             "The audio loudness result could not be read",
             e.to_string(),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Try measuring loudness again; if the problem persists, report this message.",
         )

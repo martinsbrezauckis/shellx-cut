@@ -29,7 +29,8 @@ itself as this ShellX Cut engine.
 - Agent docs index: GET http://127.0.0.1:6161/api/agent
 - Bundled docs: GET http://127.0.0.1:6161/api/agent-doc/<path>
 - MCP: cutd mcp proxies the discovered running server when cutd is on PATH or
-invoked by full path
+invoked by full path (on Linux .deb/.rpm installs, /usr/bin/cutd mcp; on a
+Linux AppImage install, "<path to ShellX-Cut.AppImage>" mcp)
 
 Local trust boundary:
 - Supported default: one personal workstation / one trusted interactive
@@ -44,10 +45,11 @@ Local trust boundary:
   docs/public/shellx-cut-threat-model.md before changing deployment.
 
 Safe MCP first steps:
-1. Configure the exact executable reported by GET /api/agent or Settings >
-   Agent control. Claude Code, Codex, Grok Build, and Antigravity CLI setup —
-   including their different scope, permission, and diagnostic behavior — is
-   in docs/public/DEBUG_API.md.
+1. In Settings > Agent control, copy the connection settings for your client.
+   Use the exact Cut executable path shown there (on Linux AppImage installs,
+   use "<path to ShellX-Cut.AppImage>" mcp rather than /usr/bin/cutd or a
+   temporary mount path). See MCP setup in docs/public/DEBUG_API.md for
+   client-specific steps.
 2. Run system.mcp_test {}. It is read-only and proves handshake, tool discovery,
    and same-engine proxying.
 3. Run system.doctor {} and project.list {} for read-only discovery.
@@ -66,10 +68,10 @@ First-edit behavior:
 Missing tools:
 - FFmpeg is not bundled. While system.doctor reports it missing, every verb that
   needs ffmpeg or ffprobe refuses up front with `tool_missing` and the way to get
-  it. system.fetch_tool {"tool":"ffmpeg","accept_license":true} downloads the
-  pinned build for this system; passing accept_license is the person's consent
-  to the publisher's licence, so ask the person first, unless they asked for
-  the download themselves.
+  it. Tell the person that FFmpeg uses GNU GPL v3
+  (https://www.gnu.org/licenses/gpl-3.0.html) and link its terms. When they ask
+  to install it, call `system.fetch_tool {"tool":"ffmpeg"}`. The legacy
+  `accept_license` field has no effect.
 - Captions and transcription need their own tools. Without them those verbs
   refuse with a plain "not installed" message that names Install captions
   (system.setup_perception); that is a download, so ask the person first. On
@@ -107,6 +109,3 @@ Motion integration quick path:
 
 See docs/public/SHELLX_MOTION_BOUNDARY.md for ownership and fallback behavior, and
 skill/shellx-cut/reference.md for exact argument/result contracts.
-
-This is not a public export checklist. It is the minimal installed-app docs
-payload an agent needs to operate ShellX Cut on a fresh machine.

@@ -205,3 +205,50 @@ fn projection_wav_open_refuses_a_link_before_hashing_or_copying() {
         .unwrap()
         .contains("restore its original audio"));
 }
+
+#[test]
+fn a_journal_named_audio_file_must_resolve_inside_its_own_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let capture = temp.path().join("capture");
+    let other = temp.path().join("other");
+    std::fs::create_dir_all(capture.join("audio")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    write_wav(&capture.join("audio/run-0.wav"), 10);
+    write_wav(&other.join("x.wav"), 10);
+    assert_eq!(
+        contained_audio_leaf(&capture, "audio/run-0.wav").unwrap(),
+        capture.join("audio/run-0.wav")
+    );
+    let absolute = other.join("x.wav").display().to_string();
+    for bad in [
+        "../other/x.wav",
+        "audio/../../other/x.wav",
+        absolute.as_str(),
+        "",
+        "audio/missing.wav",
+    ] {
+        assert!(contained_audio_leaf(&capture, bad).is_err(), "{bad:?}");
+    }
+    #[cfg(unix)]
+    {
+        // A folder that is a link out, and a file that is a link out.
+        std::os::unix::fs::symlink(&other, capture.join("linked")).unwrap();
+        std::os::unix::fs::symlink(other.join("x.wav"), capture.join("audio/link.wav")).unwrap();
+        assert!(contained_audio_leaf(&capture, "linked/x.wav").is_err());
+        assert!(contained_audio_leaf(&capture, "audio/link.wav").is_err());
+    }
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_journal_naming_a_windows_device_name_for_audio_is_refused() {
+    let capture = tempfile::tempdir().unwrap();
+    for name in ["NUL.wav", "COM1.wav", "con"] {
+        write_wav(&capture.path().join(name), 10);
+        assert!(
+            contained_audio_leaf(capture.path(), name).is_err(),
+            "{name}"
+        );
+    }
+}

@@ -27,6 +27,12 @@ mod finish;
 mod fresh;
 use finish::{spool_new_sound, StopOnError};
 pub(crate) use fresh::FreshFrame;
+#[cfg(test)]
+#[allow(
+    unused_imports,
+    reason = "used only by the private tests wired in with CUT_PRIVATE_RUST_HOOKS"
+)]
+pub(crate) use resume::{camera_only_journal, settle_held_picture};
 mod parts;
 use parts::compact_end;
 mod pause;

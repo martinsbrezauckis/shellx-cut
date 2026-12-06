@@ -24,12 +24,14 @@
 //!   itself. The whole updater flow therefore lives here; the UI only reads
 //!   state and requests actions over the app-command bridge (lib/tauri.ts).
 //!
-//! PLATFORM HONESTY
-//!   Linux (deb/rpm) never uses the in-app updater — the release feed carries
-//!   only windows-x86_64 + darwin-aarch64. On Linux the snapshot reports
-//!   `status: "unsupported"` and no
-//!   network request is ever made; the UI shows the honest explanation instead
-//!   of dead buttons.
+//! PLATFORM RULE (update_install_mode.rs)
+//!   Windows, macOS and a Linux AppImage update in the app: check, offer,
+//!   download, verify twice, install in place, restart. A Linux DEB or RPM
+//!   install belongs to the package manager: it checks the same feed and
+//!   offers the same "vX is available" notice with the official release page
+//!   (`mode: "link_only"`), and `update_install_now` refuses before any
+//!   download. On Linux the AppImage install also checks the feed's minimum
+//!   glibc first, and replaces the image file in one step (update_appimage.rs).
 //!
 //! SECURITY
 //!   The updater plugin verifies the minisign signature against the configured
@@ -43,14 +45,9 @@
 //!   downgrades are rejected by the `release.version > installed` comparator.
 //!
 //! Callers: lib.rs (setup wiring + invoke_handler). Deps: update_settings
-//! (the persisted automatic-check preference), tauri-plugin-updater,
-//! tauri-plugin-dialog (install confirmation).
-
-// Linux builds compile the pure state machine + the honest unsupported paths
-// only (no updater flow — deb/rpm packaging), so several items are exercised
-// exclusively by the non-Linux cfg and the unit tests. Silence the resulting
-// Linux-only dead-code lints in one visible place instead of per item.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+//! (the persisted automatic-check preference), update_install_mode,
+//! update_appimage, tauri-plugin-updater, tauri-plugin-dialog (install
+//! confirmation).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -60,6 +57,8 @@ use minisign_verify::PublicKey;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
+
+use crate::update_install_mode::InstallMode;
 
 /// How often the periodic re-check runs while the app stays open. Chosen so a
 /// long editing session learns about a new release the same day without
@@ -106,7 +105,7 @@ pub(crate) enum Status {
     Available,
     /// Last completed check failed and no earlier check had found an update.
     Error,
-    /// Platform never checks (Linux deb/rpm packaging).
+    /// The platform has no updater at all (not a desktop build).
     Unsupported,
 }
 
@@ -140,12 +139,14 @@ pub(crate) struct Snapshot {
     pub(crate) checking: bool,
     /// An install is in flight right now (topbar button shows "Installing…").
     pub(crate) installing: bool,
-    /// False on platforms whose packages update outside the app (Linux).
+    /// False where no update check exists at all (not a desktop build).
     pub(crate) supported: bool,
+    /// In-app install, or the notice + release page only (Linux DEB/RPM).
+    pub(crate) mode: InstallMode,
 }
 
 impl Snapshot {
-    pub(crate) fn new(current: String, supported: bool) -> Self {
+    pub(crate) fn new(current: String, supported: bool, mode: InstallMode) -> Self {
         Snapshot {
             status: if supported {
                 Status::Idle
@@ -159,6 +160,7 @@ impl Snapshot {
             checking: false,
             installing: false,
             supported,
+            mode,
         }
     }
 
@@ -210,6 +212,7 @@ impl Snapshot {
             "checking": self.checking,
             "installing": self.installing,
             "supported": self.supported,
+            "mode": self.mode.as_str(),
         })
     }
 }
@@ -224,7 +227,7 @@ fn safe_update_error(message: &str) -> &str {
     }
 }
 
-#[cfg(all(desktop, not(target_os = "linux")))]
+#[cfg(desktop)]
 fn check_error_message(error: &tauri_plugin_updater::Error) -> &'static str {
     use tauri_plugin_updater::Error;
     match error {
@@ -240,6 +243,24 @@ fn check_error_message(error: &tauri_plugin_updater::Error) -> &'static str {
         | Error::SignedVersionMismatch { .. }
         | Error::MissingSignedVersion => "The update signature could not be checked.",
         _ => "The update could not be checked for an unknown reason.",
+    }
+}
+
+/// The sentence shown when the update download fails. It is chosen by Cut and
+/// never carries the updater's own error text (which can hold a URL or a
+/// library message): a bad signature, a tampered file and a broken connection
+/// each get one fixed sentence, and nothing has been installed in any case.
+#[cfg(desktop)]
+fn download_error_sentence(error: &tauri_plugin_updater::Error) -> &'static str {
+    use tauri_plugin_updater::Error;
+    match error {
+        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
+            "The downloaded file does not match its signature. Nothing was installed."
+        }
+        Error::Reqwest(_) | Error::Network(_) => {
+            "The download from the update server did not finish. Nothing was installed."
+        }
+        _ => "The download could not be completed. Nothing was installed.",
     }
 }
 
@@ -297,12 +318,13 @@ impl AgentCheckGate {
 pub(crate) struct UpdateService {
     snapshot: Mutex<Snapshot>,
     agent_check: Mutex<AgentCheckGate>,
-    #[cfg(all(desktop, not(target_os = "linux")))]
+    #[cfg(desktop)]
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
-/// True on platforms whose installed app uses the in-app updater feed.
-pub(crate) const PLATFORM_SUPPORTED: bool = cfg!(all(desktop, not(target_os = "linux")));
+/// True where the installed app reads the release feed (every desktop build;
+/// whether it may also install is [`InstallMode`]).
+pub(crate) const PLATFORM_SUPPORTED: bool = cfg!(desktop);
 
 const ARTIFACT_IDENTITY_SCHEMA: &str = "shellx-cut/updater-artifact-identity@1";
 
@@ -405,9 +427,13 @@ fn verify_update_artifact_identity(
 impl UpdateService {
     pub(crate) fn new(current_version: String) -> Self {
         UpdateService {
-            snapshot: Mutex::new(Snapshot::new(current_version, PLATFORM_SUPPORTED)),
+            snapshot: Mutex::new(Snapshot::new(
+                current_version,
+                PLATFORM_SUPPORTED,
+                crate::update_install_mode::detect(),
+            )),
             agent_check: Mutex::new(AgentCheckGate::default()),
-            #[cfg(all(desktop, not(target_os = "linux")))]
+            #[cfg(desktop)]
             pending: Mutex::new(None),
         }
     }
@@ -457,9 +483,9 @@ pub(crate) async fn update_check_now(
                 json!(remaining.map(|d| now_ms().saturating_add(d.as_millis() as u64)));
             return Ok(result);
         }
-        #[cfg(all(desktop, not(target_os = "linux")))]
+        #[cfg(desktop)]
         let snapshot = perform_check(&app).await;
-        #[cfg(not(all(desktop, not(target_os = "linux"))))]
+        #[cfg(not(desktop))]
         let snapshot = state.snapshot.lock().unwrap().clone();
         let completed = snapshot.supported && !snapshot.checking;
         state
@@ -472,13 +498,13 @@ pub(crate) async fn update_check_now(
         result["next_check_after"] = json!(completed.then(|| now_ms().saturating_add(60_000)));
         return Ok(result);
     }
-    #[cfg(all(desktop, not(target_os = "linux")))]
+    #[cfg(desktop)]
     {
         Ok(perform_check(&app).await.to_json())
     }
-    #[cfg(not(all(desktop, not(target_os = "linux"))))]
+    #[cfg(not(desktop))]
     {
-        // Linux/deb+rpm (and any non-updater target): no network, honest state.
+        // A target without the updater: no network, honest state.
         let state = app.state::<UpdateService>();
         Ok(state.snapshot_json())
     }
@@ -490,36 +516,25 @@ pub(crate) async fn update_check_now(
 /// snapshot), and never returns on success (the app restarts).
 #[tauri::command]
 pub(crate) async fn update_install_now(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    #[cfg(all(desktop, not(target_os = "linux")))]
+    #[cfg(desktop)]
     {
         install_pending(&app).await
     }
-    #[cfg(not(all(desktop, not(target_os = "linux"))))]
+    #[cfg(not(desktop))]
     {
         let _ = &app;
-        Err(
-            "Linux builds update through deb/rpm packages — the in-app installer is not used"
-                .into(),
-        )
+        Err("This build has no updater.".into())
     }
 }
 
-/// The automatic check driver, spawned once from setup. Linux: one honest log
-/// line, snapshot already reports `unsupported`, zero network activity.
-#[cfg(all(desktop, target_os = "linux"))]
-pub(crate) async fn run_automatic_checks(_app: tauri::AppHandle) {
-    eprintln!(
-        "[shellx-cut] updater: Linux builds update through deb/rpm packages — launch update check skipped"
-    );
-}
-
-/// The automatic check driver, spawned once from setup (Windows/macOS).
+/// The automatic check driver, spawned once from setup (every desktop build;
+/// a Linux DEB/RPM install checks too, it only never installs).
 /// Preference-gated launch check, then a 6-hour loop that RE-READS the
 /// preference each tick — so turning the Settings toggle off stops all
 /// automatic checks immediately (not just from the next launch), and turning
 /// it back on resumes them at the next tick. The manual command never routes
 /// through here.
-#[cfg(all(desktop, not(target_os = "linux")))]
+#[cfg(desktop)]
 pub(crate) async fn run_automatic_checks(app: tauri::AppHandle) {
     if should_auto_check(crate::update_settings::check_on_launch(&app)) {
         perform_check(&app).await;
@@ -538,7 +553,7 @@ pub(crate) async fn run_automatic_checks(app: tauri::AppHandle) {
 
 /// Build the updater (honoring the QA feed override) — kept separate so both
 /// the checker and a future flow construct it identically.
-#[cfg(all(desktop, not(target_os = "linux")))]
+#[cfg(desktop)]
 fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
     let mut builder = app.updater_builder();
@@ -563,7 +578,7 @@ fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater
 /// One release-feed check: coalesces concurrent callers, stores the pending
 /// `Update` handle on success, folds the outcome into the snapshot, and
 /// broadcasts every transition. Returns the post-check snapshot.
-#[cfg(all(desktop, not(target_os = "linux")))]
+#[cfg(desktop)]
 async fn perform_check(app: &tauri::AppHandle) -> Snapshot {
     let state = app.state::<UpdateService>();
     // Coalesce: if a check is already in flight, report current state instead
@@ -614,17 +629,25 @@ async fn perform_check(app: &tauri::AppHandle) -> Snapshot {
 /// only blocking dialog in the whole update path — it answers an explicit
 /// button click, never a startup ambush), then the signature-verified
 /// download+install, then restart.
-#[cfg(all(desktop, not(target_os = "linux")))]
+#[cfg(desktop)]
 async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
     // Scoped reads: no Mutex guard may live across an await (Send + deadlock).
-    let (already_installing, pending) = {
+    let (already_installing, pending, mode) = {
         let state = app.state::<UpdateService>();
-        let installing = state.snapshot.lock().unwrap().installing;
+        let (installing, mode) = {
+            let snap = state.snapshot.lock().unwrap();
+            (snap.installing, snap.mode)
+        };
         let pending = state.pending.lock().unwrap().clone();
-        (installing, pending)
+        (installing, pending, mode)
     };
+    // A package-manager install (Linux DEB/RPM) never downloads or installs
+    // anything itself: refused here, before any network request or file write.
+    if let Some(refusal) = install_refusal(mode) {
+        return Ok(refusal);
+    }
     if already_installing {
         return Ok(json!({ "ok": false, "error": "an install is already running" }));
     }
@@ -654,6 +677,14 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
 
     let version = update.version.clone();
     let current = update.current_version.clone();
+    // Linux AppImage: the feed may need a newer C library than this computer
+    // has. Nothing is downloaded then.
+    #[cfg(target_os = "linux")]
+    if let Some(message) = appimage_system_refusal(&update) {
+        eprintln!("[shellx-cut] updater: {message}");
+        state.update_and_broadcast(app, |snap| snap.error = Some(message.clone()));
+        return Ok(json!({ "ok": false, "error": message }));
+    }
     // Native confirm on user request — "Install & restart" ⇒ proceed.
     let install = app
         .dialog()
@@ -687,7 +718,10 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
     let bytes = match update.download(|_chunk, _total| {}, || {}).await {
         Ok(bytes) => bytes,
         Err(e) => {
-            let message = format!("Update to {version} could not be downloaded: {e}");
+            let message = format!(
+                "Update to {version} could not be downloaded. {}",
+                download_error_sentence(&e)
+            );
             eprintln!("[shellx-cut] updater: {message}");
             state.update_and_broadcast(app, |snap| {
                 snap.installing = false;
@@ -695,7 +729,7 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
             });
             let _ = app
                 .dialog()
-                .message(format!("Update to {version} could not be downloaded:\n{e}"))
+                .message(&message)
                 .title("Update failed")
                 .blocking_show();
             return Ok(json!({ "ok": false, "error": message }));
@@ -708,8 +742,12 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
     // the app. A copied old package + its valid old signature therefore fails
     // closed even when a release writer lies in unsigned latest.json.
     if let Err(error) = verify_update_artifact_identity(&update, &bytes) {
-        let message = format!("Update to {version} was rejected: {error}");
-        eprintln!("[shellx-cut] updater: {message}");
+        // The detail (which identity field failed) goes to the log; the person
+        // gets one fixed sentence.
+        eprintln!("[shellx-cut] updater: update to {version} rejected: {error}");
+        let message = format!(
+            "Update to {version} was rejected: the downloaded file does not match its signed release record. Nothing was installed."
+        );
         state.update_and_broadcast(app, |snap| {
             snap.installing = false;
             snap.error = Some(message.clone());
@@ -743,9 +781,16 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
     #[cfg(not(windows))]
     let engine_was_stopped = false;
 
-    if let Err(e) = update.install(bytes) {
-        let message = format!("Update to {version} could not be installed: {e}");
-        eprintln!("[shellx-cut] updater: {message}");
+    // Linux AppImage: Cut puts the verified image in place itself, in one step
+    // (update_appimage.rs says why). Windows and macOS use the updater plugin.
+    #[cfg(target_os = "linux")]
+    let installed = crate::update_appimage::replace_running_image(&bytes);
+    #[cfg(not(target_os = "linux"))]
+    let installed = update.install(bytes);
+
+    if let Err(e) = installed {
+        eprintln!("[shellx-cut] updater: update to {version} could not be installed: {e}");
+        let message = install_failure_sentence(&version, &e);
         state.update_and_broadcast(app, |snap| {
             snap.installing = false;
             // Status stays `available` — the release is still real; only this
@@ -754,7 +799,7 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
         });
         let _ = app
             .dialog()
-            .message(format!("Update to {version} could not be installed:\n{e}"))
+            .message(&message)
             .title("Update failed")
             .blocking_show();
         // A verified Windows payload can still fail before NSIS takes over
@@ -766,10 +811,75 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
         }
         return Ok(json!({ "ok": false, "error": message }));
     }
+    // Linux AppImage: the new image is in place. Stop this shell's engine (it
+    // runs from the old image's mount) and keep the restart from inheriting the
+    // old mount's keep-alive descriptor, so the old image is released.
+    #[cfg(target_os = "linux")]
+    {
+        crate::update_handoff::stop_owned_engine_best_effort(app);
+        let changed = crate::update_appimage::stop_descriptor_inheritance();
+        eprintln!("[shellx-cut] updater: {changed} inherited descriptors closed for the restart");
+    }
     // Installed — relaunch into the new version. On Windows successful
     // `install` starts NSIS and exits the current process before reaching this
     // line; elsewhere this triggers the restart. Never returns on success.
+    // Linux: Tauri restarts `APPIMAGE` (the replaced file) after the exit event,
+    // which also releases the single-instance name; the image's AppRun drops
+    // what still points into the old mount (scripts/lib/appimage-host-stack.sh).
     app.restart();
+}
+
+/// The sentence for an install that failed. On Linux the old image is still whole
+/// and the person is told so; the detail goes to the log only.
+#[cfg(desktop)]
+fn install_failure_sentence(version: &str, error: &impl std::fmt::Display) -> String {
+    if cfg!(target_os = "linux") {
+        format!(
+            "Update to {version} could not be installed. Your installed version was not changed."
+        )
+    } else {
+        format!("Update to {version} could not be installed: {error}")
+    }
+}
+
+/// The fixed sentence a link-only install answers with (shown by the UI).
+pub(crate) const LINK_ONLY_REFUSAL: &str = "This ShellX Cut was installed by your package manager, so it does not update itself. Open the release page and install the new deb or rpm package.";
+
+/// `Some(reply)` when this installation may not install updates itself.
+fn install_refusal(mode: InstallMode) -> Option<serde_json::Value> {
+    (mode == InstallMode::LinkOnly)
+        .then(|| json!({ "ok": false, "link_only": true, "error": LINK_ONLY_REFUSAL }))
+}
+
+/// The plain refusal when this computer's glibc is older than the AppImage
+/// needs, or the feed's minimum cannot be read. `None`: go ahead.
+#[cfg(target_os = "linux")]
+fn appimage_system_refusal(update: &tauri_plugin_updater::Update) -> Option<String> {
+    let platform = tauri_plugin_updater::target()?;
+    let current = crate::update_appimage::running_glibc();
+    appimage_system_sentence(
+        &update.version,
+        crate::update_appimage::glibc_too_old(&update.raw_json, &platform, current.as_deref()),
+        current.as_deref(),
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn appimage_system_sentence(
+    version: &str,
+    check: Result<Option<String>, ()>,
+    current: Option<&str>,
+) -> Option<String> {
+    match check {
+        Ok(None) => None,
+        Ok(Some(minimum)) => Some(format!(
+            "ShellX Cut {version} needs a newer Linux system (glibc {minimum} or newer; this computer has {}). Nothing was downloaded.",
+            current.unwrap_or("an older one")
+        )),
+        Err(()) => Some(format!(
+            "The update to {version} names a system requirement ShellX Cut cannot read. Nothing was downloaded."
+        )),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -855,7 +965,25 @@ mod tests {
         assert_eq!(gate.reserve(start + Duration::from_secs(60)), Ok(()));
     }
 
-    #[cfg(all(desktop, not(target_os = "linux")))]
+    #[cfg(desktop)]
+    #[test]
+    fn a_failed_download_says_a_fixed_sentence_without_the_updater_text() {
+        // Same arm as `Error::Minisign` (a tampered file); the updater links its
+        // own minisign-verify version, so the test builds the sibling variant.
+        let tampered = tauri_plugin_updater::Error::SignatureUtf8("PRIVATE_MARKER".into());
+        assert_eq!(
+            download_error_sentence(&tampered),
+            "The downloaded file does not match its signature. Nothing was installed."
+        );
+        let network = tauri_plugin_updater::Error::Network(
+            "https://example.invalid/?token=PRIVATE_MARKER".into(),
+        );
+        let sentence = download_error_sentence(&network);
+        assert!(!sentence.contains("PRIVATE_MARKER") && !sentence.contains("example.invalid"));
+        assert!(sentence.ends_with("Nothing was installed."));
+    }
+
+    #[cfg(desktop)]
     #[test]
     fn updater_errors_are_classified_without_their_details() {
         let error = tauri_plugin_updater::Error::Network(
@@ -878,7 +1006,46 @@ mod tests {
     }
 
     fn fresh() -> Snapshot {
-        Snapshot::new("0.6.105".into(), true)
+        Snapshot::new("0.6.105".into(), true, InstallMode::InApp)
+    }
+
+    /// Every desktop build reads the release feed now, Linux included; the
+    /// snapshot says whether this installation installs in the app or only
+    /// links to the release page (Linux DEB/RPM).
+    #[test]
+    fn every_desktop_build_reads_the_feed_and_says_how_it_installs() {
+        const _: () = assert!(PLATFORM_SUPPORTED, "Linux desktop builds read the feed too");
+        assert_eq!(fresh().to_json()["mode"], "in_app");
+        let link_only = Snapshot::new("0.6.105".into(), true, InstallMode::LinkOnly);
+        assert_eq!(link_only.status, Status::Idle);
+        assert_eq!(link_only.to_json()["mode"], "link_only");
+        assert_eq!(link_only.to_json()["supported"], true);
+    }
+
+    #[test]
+    fn a_link_only_install_is_refused_before_any_download() {
+        let reply = install_refusal(InstallMode::LinkOnly).expect("refused");
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["link_only"], true);
+        assert_eq!(reply["error"], LINK_ONLY_REFUSAL);
+        assert!(LINK_ONLY_REFUSAL.contains("package manager"));
+        assert!(install_refusal(InstallMode::InApp).is_none());
+    }
+
+    #[test]
+    fn an_older_linux_system_is_told_plainly_and_nothing_downloads() {
+        assert_eq!(
+            appimage_system_sentence("0.6.205", Ok(None), Some("2.43")),
+            None
+        );
+        assert_eq!(
+            appimage_system_sentence("0.6.205", Ok(Some("2.39".into())), Some("2.35")).as_deref(),
+            Some("ShellX Cut 0.6.205 needs a newer Linux system (glibc 2.39 or newer; this computer has 2.35). Nothing was downloaded.")
+        );
+        assert_eq!(
+            appimage_system_sentence("0.6.205", Err(()), Some("2.43")).as_deref(),
+            Some("The update to 0.6.205 names a system requirement ShellX Cut cannot read. Nothing was downloaded.")
+        );
     }
 
     #[test]
@@ -1016,7 +1183,7 @@ mod tests {
 
     #[test]
     fn an_unsupported_platform_snapshot_is_honest_and_inert() {
-        let snap = Snapshot::new("0.6.105".into(), false);
+        let snap = Snapshot::new("0.6.105".into(), false, InstallMode::InApp);
         assert_eq!(snap.status, Status::Unsupported);
         let v = snap.to_json();
         assert_eq!(v["status"], "unsupported");
@@ -1038,5 +1205,6 @@ mod tests {
         assert_eq!(v["checking"], false);
         assert_eq!(v["installing"], false);
         assert_eq!(v["supported"], true);
+        assert_eq!(v["mode"], "in_app");
     }
 }

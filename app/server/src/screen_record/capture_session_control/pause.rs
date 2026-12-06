@@ -33,8 +33,13 @@ impl std::fmt::Debug for PauseControlRegistry {
 
 pub(super) fn refusal(reason: impl Into<String>) -> CutError {
     let reason = reason.into();
-    CutError::new(error_codes::CONFLICT, &reason, &reason).with_suggested_action(
-        "Read screen_record.status. Resume when paused, or Stop to save the recording.",
+    CutError::new(
+        error_codes::CONFLICT,
+        "Cut could not change the pause state.",
+        reason,
+    )
+    .with_suggested_action(
+        "Check the recording status before trying again. Stop saves what was recorded.",
     )
 }
 
@@ -119,10 +124,11 @@ impl CaptureSessionControl {
         at: Instant,
         candidate: Option<ResumeCandidate>,
     ) -> Result<StreamBoundary, CutError> {
-        let _request =
-            self.state.pause_request.try_lock().map_err(|_| {
-                refusal("Pause or resume is still in progress. Wait for it to finish.")
-            })?;
+        let _request = self
+            .state
+            .pause_request
+            .try_lock()
+            .map_err(|_| refusal("Pause or resume is still in progress."))?;
         if self.stop_requested() {
             return Err(refusal(
                 "This recording is ending. Pause and resume are unavailable.",
@@ -130,12 +136,10 @@ impl CaptureSessionControl {
         }
         #[cfg(target_os = "linux")]
         if self.state.paused_portal_picker.load(Ordering::Acquire) {
-            return Err(refusal(
-                "Finish choosing the shared source, or press Escape, then Resume.",
-            ));
+            return Err(refusal("The shared source picker is still open."));
         }
         if self.resume_selection_pending() {
-            return Err(refusal("Wait for the current Resume to finish."));
+            return Err(refusal("Another Resume request is already in progress."));
         }
         if kind == StreamBoundaryKind::Resume
             && candidate.as_ref().is_none_or(|new| {
@@ -153,9 +157,7 @@ impl CaptureSessionControl {
             return Err(refusal(super::super::recording_controls::REHEARSAL_REASON));
         };
         if !self.state.pause_ready.load(Ordering::Acquire) {
-            return Err(refusal(
-                "Pause controls are still getting ready. Wait a moment and try again.",
-            ));
+            return Err(refusal("Pause controls are still getting ready."));
         }
         // An open gate can still be waiting for actual native activation.
         // Leave that transition to the Resume driver until it can settle.

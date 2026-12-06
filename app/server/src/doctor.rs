@@ -309,7 +309,9 @@ fn provider_command_output(
             .apply_admitted_std_environment(&mut command, directory.path())
             .ok()?;
     }
-    let output = run_doctor_command(&mut command, timeout, context).ok()?;
+    let control = cut_media::ffmpeg::OwnedProcessControl::bounded(timeout, || false)
+        .with_clean_env(temporary_directory.is_some());
+    let output = cut_media::ffmpeg::run_owned_command(&mut command, &control, context).ok()?;
     let text = if !output.stdout.is_empty() {
         String::from_utf8_lossy(&output.stdout).into_owned()
     } else {

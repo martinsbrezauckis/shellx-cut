@@ -10,6 +10,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadRequirements, loadVerbs, verbRequirements } from './lib/requirements-contract.mjs'
 import { withRegionContract } from './lib/region-contract-docs.mjs'
+import { MARKER_PATHS, withReleaseTruthDocs } from './lib/release-doc-truth.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const AVAILABILITY_NOTE = [
@@ -124,15 +125,23 @@ export function withSection(text, section) {
 export function expectedDocuments(root = ROOT) {
   const registry = loadRequirements(root)
   const verbs = loadVerbs(root)
+  const schema = JSON.parse(readFileSync(resolve(root, 'schema/verbs.json'), 'utf8'))
+  const truth = schema.release_truth
   const skill = readFileSync(resolve(root, SKILL_PATH), 'utf8')
   const reference = readFileSync(resolve(root, REFERENCE_PATH), 'utf8')
   const apiPath = 'docs/public/DEBUG_API.md'
   const api = readFileSync(resolve(root, apiPath), 'utf8')
-  return [
-    [SKILL_PATH, skill, withRegionContract(withSection(skill, renderSkillSection(registry, verbs)), verbs)],
-    [REFERENCE_PATH, reference, withRegionContract(withSection(reference, renderReferenceSection(registry, verbs)), verbs)],
-    [apiPath, api, withRegionContract(api, verbs)],
+  const docs = [
+    [SKILL_PATH, skill, withReleaseTruthDocs(SKILL_PATH, withRegionContract(withSection(skill, renderSkillSection(registry, verbs)), verbs), truth)],
+    [REFERENCE_PATH, reference, withReleaseTruthDocs(REFERENCE_PATH, withRegionContract(withSection(reference, renderReferenceSection(registry, verbs)), verbs), truth)],
+    [apiPath, api, withReleaseTruthDocs(apiPath, withRegionContract(api, verbs), truth)],
   ]
+  for (const path of MARKER_PATHS) {
+    if (path === SKILL_PATH || path === REFERENCE_PATH || path === apiPath) continue
+    const current = readFileSync(resolve(root, path), 'utf8')
+    docs.push([path, current, withReleaseTruthDocs(path, current, truth)])
+  }
+  return docs
 }
 
 function main() {

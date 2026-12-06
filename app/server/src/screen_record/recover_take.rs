@@ -276,14 +276,31 @@ fn recovery_refusal(error: ManifestError) -> CutError {
     }
 }
 
+/// The fixed sentence for a damaged or changed journal of `capture_dir`, when
+/// one of its checks failed. Never the journal's own text.
+fn journal_notice(capture_dir: &Path) -> Option<String> {
+    record_recovery::journal_problem(capture_dir).map(|problem| problem.notice)
+}
+
+/// A refusal that also says why, when the reason is a journal that failed a check.
+fn with_journal_notice(mut error: CutError, capture_dir: &Path) -> CutError {
+    if let Some(sentence) = journal_notice(capture_dir) {
+        error.cause = format!("{} {sentence}", error.cause);
+    }
+    error
+}
+
 /// Seal the capture when no receipt exists yet and its owner is gone.
 fn ensure_sealed(capture_dir: &Path, capture_id: &str) -> Result<(), CutError> {
     let manifest = read_manifest(capture_dir).map_err(|_| {
-        refusal(
-            error_codes::IO,
-            "this recording's journal cannot be read",
-            "This recording's journal cannot be read.".into(),
-            "the files stay in files_folder; recover them by hand or dismiss the notice",
+        with_journal_notice(
+            refusal(
+                error_codes::IO,
+                "this recording's journal cannot be read",
+                "This recording's journal cannot be read.".into(),
+                "the files stay in files_folder; recover them by hand or dismiss the notice",
+            ),
+            capture_dir,
         )
     })?;
     if manifest.receipt.is_some() {
@@ -311,7 +328,7 @@ fn ensure_sealed(capture_dir: &Path, capture_id: &str) -> Result<(), CutError> {
         &ffprobe.to_string_lossy(),
         OwnerState::Dead,
     )
-    .map_err(recovery_refusal)?;
+    .map_err(|error| with_journal_notice(recovery_refusal(error), capture_dir))?;
     Ok(())
 }
 
@@ -352,38 +369,87 @@ fn sound(
     }
 }
 
+/// The finished video a capture's receipt names, as `screen_record.recover`
+/// admits it. The one rule: the receipt's state must be Complete, Recovered or
+/// Quarantined and its file must be an ordinary file inside the recording
+/// folder. `screen_record.pending` and `screen_record.recovery_status` call
+/// this same function, so what they offer is what recover adds.
+pub(crate) enum FinishedVideo {
+    /// The journal cannot be read: recover refuses in `ensure_sealed`, before
+    /// it looks at any file of the folder.
+    Unreadable,
+    /// No receipt: the verified parts are stitched.
+    NoReceipt,
+    /// A receipt exists but names no finished file recover would add.
+    NoFile,
+    /// An ordinary file; the receipt's state is kept for the damaged-log wording.
+    Plain(PathBuf, RecoveryState),
+    /// The named file is a link or not an ordinary file: recover refuses.
+    NotPlain,
+}
+
+impl FinishedVideo {
+    /// Recover stops on these two before it reaches sound or camera files
+    /// (`ensure_sealed` and `collect`), so an inventory must not offer the
+    /// folder however much sound or camera it holds.
+    pub(crate) fn recover_refuses(&self) -> bool {
+        matches!(self, Self::Unreadable | Self::NotPlain)
+    }
+}
+
+/// Parts verified, but the receipt leaves no finished file for recover to add
+/// (`NoFile`): the one fact the pending row and the recover error both say, so
+/// neither claims that "no part could be checked". `NoFile` covers three
+/// reasons (a receipt state with no result, no named source, a named source
+/// that is absent), so callers must say only "there is no finished video file
+/// to add", never that a file is missing. Recover's refusal and the row's
+/// `can_recover` are unchanged; this only says what was checked.
+pub(crate) fn verified_parts_without_video(capture_dir: &Path) -> bool {
+    matches!(finished_video(capture_dir), FinishedVideo::NoFile)
+        && record_recovery::journal_problem(capture_dir)
+            .is_some_and(|problem| problem.parts_kept > 0)
+}
+
+pub(crate) fn finished_video(capture_dir: &Path) -> FinishedVideo {
+    let Ok(manifest) = read_manifest(capture_dir) else {
+        return FinishedVideo::Unreadable;
+    };
+    let Some(receipt) = manifest.receipt else {
+        return FinishedVideo::NoReceipt;
+    };
+    if !matches!(
+        receipt.state,
+        RecoveryState::Complete | RecoveryState::Recovered | RecoveryState::Quarantined
+    ) {
+        return FinishedVideo::NoFile;
+    }
+    let Some(name) = receipt.source.as_deref() else {
+        return FinishedVideo::NoFile;
+    };
+    let path = capture_dir.join(name);
+    match plain_file_state(&path) {
+        PlainFileState::Plain => FinishedVideo::Plain(path, receipt.state),
+        PlainFileState::Missing => FinishedVideo::NoFile,
+        PlainFileState::NotPlain => FinishedVideo::NotPlain,
+    }
+}
+
 fn collect(
     capture_dir: &Path,
     capture_id: &str,
     paused: Option<&record_recovery::CaptureManifest>,
 ) -> Result<Media, CutError> {
-    let receipt = read_manifest(capture_dir)
-        .ok()
-        .and_then(|manifest| manifest.receipt);
-    let video = receipt
-        .as_ref()
-        .filter(|receipt| {
-            matches!(
-                receipt.state,
-                RecoveryState::Complete | RecoveryState::Recovered | RecoveryState::Quarantined
-            )
-        })
-        .and_then(|receipt| receipt.source.as_deref())
-        .map(|name| capture_dir.join(name));
-    let video = match video {
-        Some(path) => match plain_file_state(&path) {
-            PlainFileState::Plain => Some(path),
-            PlainFileState::Missing => None,
-            PlainFileState::NotPlain => {
-                return Err(refusal(
-                    error_codes::CONFLICT,
-                    "recovery refused: the saved video in this recording folder is a link or not an ordinary file",
-                    "The saved video was left untouched and nothing outside the project was read.".into(),
-                    "delete that file from the recording folder, then recover again",
-                ))
-            }
-        },
-        None => None,
+    let video = match finished_video(capture_dir) {
+        FinishedVideo::Plain(path, _) => Some(path),
+        FinishedVideo::Unreadable | FinishedVideo::NoReceipt | FinishedVideo::NoFile => None,
+        FinishedVideo::NotPlain => {
+            return Err(refusal(
+                error_codes::CONFLICT,
+                "recovery refused: the saved video in this recording folder is a link or not an ordinary file",
+                "The saved video was left untouched and nothing outside the project was read.".into(),
+                "delete that file from the recording folder, then recover again",
+            ))
+        }
     };
     if let (Some(manifest), Some(video)) = (paused, video.as_deref()) {
         super::paused_take_guard::admit_recovered_source(capture_dir, manifest, video)?;
@@ -395,7 +461,8 @@ fn collect(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
     );
     let mic = if use_mic_manifest {
-        let manifest = read_manifest(capture_dir).map_err(recovery_refusal)?;
+        let manifest = read_manifest(capture_dir)
+            .map_err(|error| with_journal_notice(recovery_refusal(error), capture_dir))?;
         super::switchable_microphone::recover_verified_runs(capture_dir, capture_id, &manifest)
             .map_err(|error| {
                 refusal(
@@ -774,18 +841,28 @@ pub(crate) async fn recover_handler(
             } else if let Some((_, cam_path)) = camera_report.recovered_takes.first() {
                 take = cam_path.clone();
             } else {
-                let mut cause = "it stopped before the first part of the video was saved (parts are saved every 15 seconds) and no sound was kept".to_string();
+                let mut cause = if verified_parts_without_video(&capture_dir) {
+                    "its parts were checked and kept, but there is no finished video file to add and no sound was kept".to_string()
+                } else if record_recovery::journal_problem(&capture_dir).is_some() {
+                    // Parts may exist; none of them passed its check.
+                    "no part of the video could be checked and no sound was kept".to_string()
+                } else {
+                    "it stopped before the first part of the video was saved (parts are saved every 15 seconds) and no sound was kept".to_string()
+                };
                 if !camera_report.unreadable.is_empty() {
                     cause.push_str(". ");
                     cause.push_str(super::recover_camera::unreadable_camera_detail(
                         &camera_report.unreadable,
                     ));
                 }
-                return Err(refusal(
-                    error_codes::NOTHING_RECOVERABLE,
-                    "nothing can be recovered from this recording",
-                    cause,
-                    "dismiss the notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
+                return Err(with_journal_notice(
+                    refusal(
+                        error_codes::NOTHING_RECOVERABLE,
+                        "nothing can be recovered from this recording",
+                        cause,
+                        "dismiss the notice with screen_record.pending_dismiss; the leftover files stay in files_folder",
+                    ),
+                    &capture_dir,
                 ));
             }
         }
@@ -941,7 +1018,47 @@ pub(crate) async fn recover_handler(
             extent.sound_of_lost_kept = false;
         }
     }
-    let extent_sentence = if camera_only
+    // A journal that failed a check is read once, for the extent words and for
+    // the notice at the end of the reply.
+    let journal_problem = record_recovery::journal_problem(&capture_dir);
+    // A finished recording (its receipt says Complete) whose log failed a check
+    // is added as the file it is: the reported length is that file's own, not
+    // what the checked parts add up to.
+    let finished_as_saved = journal_problem.is_some()
+        && camera_only.is_none()
+        && video_recovered
+        && read_manifest(&capture_dir)
+            .ok()
+            .and_then(|manifest| manifest.receipt)
+            .is_some_and(|receipt| receipt.state == RecoveryState::Complete);
+    if finished_as_saved {
+        // The file actually imported: with joined sound that is the joined
+        // take, not the finished video it was made from. When the probe gives
+        // no length the journal-derived figure above stays.
+        if let Some(length) = cut_media::probe(&take)
+            .ok()
+            .and_then(|probe| probe.duration_ms)
+        {
+            extent.recovered_ms = length;
+            extent.recorded_ms_at_least = extent.recorded_ms_at_least.max(length);
+            extent.lost_tail_lower_bound_ms = 0;
+            extent.longer_unknown = false;
+            extent.sound_of_lost_kept = false;
+        }
+    }
+    let parts_dropped = journal_problem
+        .as_ref()
+        .is_some_and(|problem| problem.parts_dropped > 0);
+    let extent_sentence = if finished_as_saved {
+        format!(
+            "The finished recording ({}) was added as it was saved.",
+            super::recovered_extent::duration_words(extent.recovered_ms)
+        )
+    } else if parts_dropped {
+        // The dropped parts WERE saved; they failed their check. Never "not
+        // saved": the notice below says what Cut could check.
+        extent.checked_sentence_after_placing(sound_placed)
+    } else if camera_only
         .as_ref()
         .is_some_and(|cut| cut.baked_from_timing_pin)
         && extent.lost_tail_lower_bound_ms == 0
@@ -960,9 +1077,17 @@ pub(crate) async fn recover_handler(
         // Sound only: "all that was recorded" would read as if nothing was
         // lost, while none of the picture was saved.
         format!(
-            "Only the sound of this recording could be recovered ({} of sound): none of its picture was saved, because the recording stopped before the first part of the picture was closed (every {}). It was added to the end of the timeline.",
+            "Only the sound of this recording could be recovered ({} of sound): {}. It was added to the end of the timeline.",
             super::recovered_extent::duration_words(extent.recovered_ms),
-            super::recovered_extent::duration_words(super::recovery::CHECKPOINT_INTERVAL_MS),
+            if journal_problem.is_some() {
+                // The picture parts exist but did not pass their check.
+                "none of the picture parts could be checked".to_string()
+            } else {
+                format!(
+                    "none of its picture was saved, because the recording stopped before the first part of the picture was closed (every {})",
+                    super::recovered_extent::duration_words(super::recovery::CHECKPOINT_INTERVAL_MS)
+                )
+            },
         )
     } else {
         "The camera (not finalized) recording was added to the end of the timeline.".to_string()
@@ -1007,6 +1132,11 @@ pub(crate) async fn recover_handler(
         message.push(' ');
         message.push_str(notice);
     }
+    // A journal that failed a check is said in the reply, with what was kept.
+    if let Some(problem) = journal_problem.as_ref() {
+        message.push(' ');
+        message.push_str(&problem.notice);
+    }
     Ok(VerbResult::ok(json!({
         "capture_id": args.capture_id,
         "format": format,
@@ -1030,6 +1160,7 @@ pub(crate) async fn recover_handler(
         "files_folder": folder,
         "skipped_files": media.skipped,
         "message": message,
+        "journal_problem": journal_problem,
         "clip_markers_added": attached_markers,
         "clip_markers_notice": clip_markers_notice,
     })))

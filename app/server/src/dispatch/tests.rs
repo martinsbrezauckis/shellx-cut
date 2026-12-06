@@ -100,10 +100,14 @@ mod engine_small_fixes;
 mod export_chapters;
 mod export_private_staging;
 mod generate_project_transition;
+mod generate_text_provenance;
+mod generate_validation_text;
 mod generation_cli;
 mod group_review_request_idempotency;
 mod hdr_render;
 mod hdr_tone_map_gate;
+#[cfg(unix)]
+mod helper_failed_job_text;
 mod interchange_warnings;
 mod jobs_interrupted_notices;
 mod jobs_project_binding;
@@ -122,6 +126,8 @@ mod media_tool_gate;
 mod motion_project_files;
 #[cfg(unix)]
 mod motion_project_transition;
+#[cfg(unix)]
+mod motion_reply_projection;
 mod multicam_switch;
 mod nest_cache_links;
 mod nest_media_io;

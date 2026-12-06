@@ -19,7 +19,11 @@ pub(crate) enum AppendFault {
     FailSyncAndRestore,
 }
 
+/// Append one record. `section` is the journal's write section: it is taken
+/// BEFORE this call and dropped only when it returns, so `old_len`, the write,
+/// the sync and any rollback to `old_len` all happen with no other writer.
 pub(crate) fn append_bytes_checked(
+    _section: crate::writer_fence::WriteSection,
     file: &mut File,
     manifest_path: &Path,
     bytes: &[u8],
@@ -29,6 +33,8 @@ pub(crate) fn append_bytes_checked(
         .metadata()
         .map_err(|source| (io(manifest_path, source), false))?
         .len();
+    #[cfg(test)]
+    crate::writer_fence::hooks::in_write();
 
     let step_result = (|| -> Result<(), ManifestError> {
         #[cfg(test)]
@@ -82,6 +88,8 @@ pub(crate) fn append_bytes_checked(
     })();
 
     if let Err(err) = step_result {
+        #[cfg(test)]
+        crate::writer_fence::hooks::before_restore();
         #[cfg(test)]
         let restore_result = if matches!(
             fault,
@@ -189,4 +197,24 @@ fn sync_parent(path: &Path) -> Result<(), ManifestError> {
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) -> Result<(), ManifestError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_write_nofollow_for_restore;
+
+    /// The rollback's second handle refuses a manifest that was renamed away
+    /// and replaced: it never truncates the replacement.
+    #[test]
+    fn the_rollback_handle_refuses_a_renamed_and_replaced_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.manifest.jsonl");
+        std::fs::write(&path, b"one\n").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).open(&path).unwrap();
+        std::fs::rename(&path, dir.path().join("renamed")).unwrap();
+        std::fs::write(&path, b"replacement\n").unwrap();
+        let error = open_write_nofollow_for_restore(&held, &path).unwrap_err();
+        assert!(error.to_string().contains("renamed or replaced"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement\n");
+    }
 }

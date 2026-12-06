@@ -616,15 +616,15 @@ fn route_verb<'a>(
         | DispatchTarget::UiPlayhead
         | DispatchTarget::UiSelect
         | DispatchTarget::UiPreview
+        | DispatchTarget::UiView
+        | DispatchTarget::UiDismissNote
         | DispatchTarget::UiTheme
         | DispatchTarget::UiKeymap
         | DispatchTarget::UiUpdate
         | DispatchTarget::UiHighlight => verb!(ui_forward(state, name, args)),
         DispatchTarget::UiFocusWindow => verb!(ui_focus::ui_focus_window(state, args)),
 
-        // ------------------------------------------------------------------
         // system.* — environment doctor + consented tool fetch
-        // ------------------------------------------------------------------
         DispatchTarget::SystemMcpTest => verb!(crate::mcp::self_test(state)),
         DispatchTarget::SystemDoctor => verb!(system_doctor(state, args)),
         DispatchTarget::SystemMotionStatus => verb!(system_motion_status(args)),

@@ -79,6 +79,7 @@ fn checkpoint(sequence: u64, start_ms: u64, end_ms: u64) -> WindowsSealedWgcChec
                 codec_name: None,
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             }),
             held_last_frame_ms: None,
             facts: CheckpointFacts {

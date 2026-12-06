@@ -12,7 +12,10 @@ use tokio::process::{Child, Command};
 pub(crate) async fn spawn_retrying_busy(command: &mut Command) -> io::Result<Child> {
     let mut waits = BUSY_RETRY_DELAYS.iter();
     loop {
-        match command.spawn() {
+        // The one tokio start in the engine; see `process_start::exclusive`.
+        #[allow(clippy::disallowed_methods)]
+        let started = cut_media::process_start::exclusive(|| command.spawn());
+        match started {
             Err(error) if is_program_busy(&error) => match waits.next() {
                 Some(wait) => tokio::time::sleep(*wait).await,
                 None => return Err(error),

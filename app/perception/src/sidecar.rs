@@ -769,6 +769,7 @@ fn run_instruments_recorded(
                 stdout.chars().take(200).collect::<String>()
             ),
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Run the analysis again; if the result still cannot be read, report this message.",
         )
@@ -778,7 +779,7 @@ fn run_instruments_recorded(
             error_codes::SIDECAR,
             "The analysis result is from an unsupported version",
             format!("the result version is '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
-        )
+        ).with_outside_cause()
         .with_suggested_action("Run the analysis again; if the problem persists, repair captions with system.setup_perception.") );
     }
     if report.asset_hash != asset_hash {
@@ -786,7 +787,7 @@ fn run_instruments_recorded(
             error_codes::SIDECAR,
             "The analysis result belongs to a different file",
             format!("the requested file identity is '{asset_hash}', but the result names '{}'", report.asset_hash),
-        )
+        ).with_outside_cause()
         .with_suggested_action("Run media.perception again for the selected file; report this message if the identities still differ."));
     }
     report.runtime_context = runtime_context;
@@ -833,6 +834,7 @@ fn require_live_receipts_dir(receipts_dir: &Path) -> Result<(), CutError> {
             receipts_dir.display()
         ),
     )
+    .with_path_in_text(receipts_dir)
     .with_suggested_action("Reopen the project and run the analysis again."))
 }
 
@@ -895,7 +897,7 @@ fn spawn_sidecar_streaming_with_runtime(
             error_codes::SIDECAR,
             "instruments.py not found",
             format!("expected at {}", script.display()),
-        )
+        ).with_path_in_text(script)
         .with_suggested_action(
             "The captions files are missing from this install: reinstall ShellX Cut, then choose Install captions",
         ));
@@ -987,6 +989,7 @@ fn spawn_sidecar_streaming_with_runtime(
                 "failed to run perception sidecar",
                 format!("{}: {} ({})", python.display(), error.message, error.cause),
             )
+            .with_outside_cause()
             .with_suggested_action(suggested_action));
         }
     };
@@ -1015,12 +1018,13 @@ fn spawn_sidecar_streaming_with_runtime(
             });
         return Err(CutError::new(
             error_codes::SIDECAR,
+            "perception sidecar failed",
             format!(
-                "perception sidecar failed ({})",
+                "perception sidecar exited with {}: {cause}",
                 describe_exit_status(&output.status)
             ),
-            cause,
         )
+        .with_outside_cause()
         .with_suggested_action(
             "Install or repair the captions tools in Settings > AI & transcription, or call \
              system.setup_perception and wait for its job. Then retry.",
@@ -1157,7 +1161,7 @@ pub fn load_report(
             error_codes::SIDECAR,
             "The analysis result cannot be read",
             format!("{} is a link or is not a regular file", path.display()),
-        )
+        ).with_path_in_text(&path)
         .with_suggested_action("Another program may be using this file. Wait a moment and try again; if it still cannot be read, check the reported path.")
     };
     match plain_file_state(&path) {
@@ -1177,7 +1181,7 @@ pub fn load_report(
                 error_codes::SIDECAR,
                 "The analysis result is too large to read",
                 format!("the result at {} exceeds the supported size", path.display()),
-            )
+            ).with_path_in_text(&path)
             .with_suggested_action("Run media.perception again for this file; report this message if the result is still too large."))
         }
         BoundedCacheRead::Unavailable => return Err(not_plain()),
@@ -1192,6 +1196,7 @@ pub fn load_report(
             format!("perception schema mismatch in {}", path.display()),
             format!("found '{}', expected '{PERCEPTION_SCHEMA}'", report.schema),
         )
+        .with_path_in_text_outside_cause(&path)
         .with_suggested_action(
             "call media.perception again for this asset to create a current report",
         ));

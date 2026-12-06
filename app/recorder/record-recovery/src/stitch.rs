@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::color::source_color;
 use crate::integrity::verified_prefix;
 use crate::manifest::{is_plain_dir, is_plain_regular_file, read_manifest};
 use crate::media::{bounded_status, probe_own_output, verify_media};
@@ -102,6 +103,12 @@ pub(crate) fn stitch_complete_with_media_bounded(
         .iter()
         .map(|segment| checkpoint_media(root, segment, ffmpeg, ffprobe))
         .collect::<Result<Vec<_>, _>>()?;
+    // Before any part is made, so that missing facts end the stitch with every
+    // checkpoint kept instead of shortening the take part by part.
+    let colors = source_media
+        .iter()
+        .map(source_color)
+        .collect::<Result<Vec<_>, _>>()?;
     let grid = grid(output_cadence, &source_media);
     let elapsed_ms = usable
         .last()
@@ -173,6 +180,7 @@ pub(crate) fn stitch_complete_with_media_bounded(
                 root,
                 segment,
                 &source_media[index],
+                &colors[index],
                 plan,
                 &grid,
                 &output,

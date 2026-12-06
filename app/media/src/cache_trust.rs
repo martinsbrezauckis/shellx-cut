@@ -109,6 +109,48 @@ pub fn remember_hash(path: &Path, sha256_hex: &str) {
     }
 }
 
+/// The facts record of a file: kept apart from its origin record, beside it in
+/// the private index, keyed by the same canonical path.
+fn facts_record_path(file: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(file).ok()?;
+    let mut h = Sha256::new();
+    h.update(b"facts\n");
+    h.update(canonical.to_string_lossy().as_bytes());
+    Some(
+        crate::private_work::work_root()?
+            .join("cache-trust")
+            .join(format!("{:x}", h.finalize())),
+    )
+}
+
+/// Keep `facts` (one line of text the caller can read back) for the file whose
+/// SHA-256 is `sha256_hex`, outside the project, like its origin record. `None`
+/// removes an earlier record. Best effort: without it the caller verifies again.
+pub fn remember_facts(file: &Path, sha256_hex: &str, facts: Option<&str>) {
+    let Some(record) = facts_record_path(file) else {
+        return;
+    };
+    match facts {
+        Some(facts) if !facts.contains('\n') && index_dir().is_some() => {
+            let _ = std::fs::write(record, format!("{sha256_hex}\n{facts}"));
+        }
+        _ => {
+            let _ = std::fs::remove_file(record);
+        }
+    }
+}
+
+/// The facts [`remember_facts`] kept, only while they belong to a file whose
+/// current SHA-256 is `sha256_hex` and this engine recorded that hash.
+pub fn trusted_facts(file: &Path, sha256_hex: &str) -> Option<String> {
+    if !trusted_hash(file, sha256_hex) {
+        return None;
+    }
+    let text = std::fs::read_to_string(facts_record_path(file)?).ok()?;
+    let (hash, facts) = text.split_once('\n')?;
+    (hash == sha256_hex).then(|| facts.to_string())
+}
+
 /// True when this engine recorded exactly `sha256_hex` for the file at `path`.
 /// The caller must have computed the hash from the file's current bytes; the
 /// record (outside the project) is what proves this engine wrote them.

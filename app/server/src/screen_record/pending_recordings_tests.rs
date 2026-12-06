@@ -250,6 +250,7 @@ fn finished_checkpoints_without_a_receipt_do_not_claim_recovered_or_lost_time() 
                     codec_name: Some("h264".into()),
                     avg_frame_rate: None,
                     r_frame_rate: None,
+                    color: None,
                 },
             )
             .unwrap();
@@ -301,6 +302,8 @@ fn finished_checkpoints_without_a_receipt_do_not_claim_recovered_or_lost_time() 
         .unwrap()
         .contains("were not saved"));
     std::fs::rename(&held_sound, &sound).unwrap();
+    // The recovered video the receipt names exists (an absent one is a damaged log).
+    std::fs::write(capture.join("recovered.mp4"), b"recovered").unwrap();
     record_recovery::ManifestOwner::open(&capture)
         .unwrap()
         .publish_receipt(record_recovery::RecoveryReceipt {
@@ -375,4 +378,166 @@ fn pending_lists_readable_and_unreadable_unsealed_camera_files() {
     );
     assert!(!msg.contains("camera_bad.mp4"), "{msg}");
     remove(&id_bad);
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_replaces_crafted_unix_camera_filename_with_neutral_label() {
+    let id = capture_id();
+    let (project, capture) = project_with_capture(&id, 0);
+    std::fs::create_dir(capture.join("camera")).unwrap();
+    std::fs::write(capture.join("camera/1_camera_bad.mp4"), b"corrupt").unwrap();
+    std::fs::write(capture.join(r"camera/C:\private\camera.mp4"), b"corrupt").unwrap();
+    note_started(&id, project.path());
+    after_failure(&id, false);
+    let item = listed(&id).expect("pending note must be listed");
+    assert_eq!(
+        item["camera_files"],
+        json!([
+            {"name": "1_camera_bad.mp4", "kind": "unreadable", "readable": false},
+            {"name": "camera file 2", "kind": "unreadable", "readable": false},
+        ])
+    );
+    remove(&id);
+}
+
+#[test]
+fn pending_notice_messages_omit_project_names_paths_and_markers() {
+    let id = capture_id();
+    let dir = tempfile::tempdir().unwrap();
+    let crafted_project = dir.path().join("STDERR_MARKER secret-proj.cutproj");
+    let capture = crafted_project
+        .join("cache")
+        .join("screen_record")
+        .join(&id);
+    std::fs::create_dir_all(&capture).unwrap();
+    record_recovery::ManifestOwner::begin(
+        &capture,
+        record_recovery::CaptureStart::new(&id, 15_000),
+    )
+    .unwrap();
+    for (outcome, added) in [
+        (Outcome::Recording, false),
+        (Outcome::Failed, false),
+        (Outcome::SavedOnClose, false),
+        (Outcome::SavedOnClose, true),
+    ] {
+        let item = describe(&Note {
+            schema: SCHEMA.into(),
+            capture_id: id.clone(),
+            project_dir: crafted_project.clone(),
+            started_unix_ms: 0,
+            outcome,
+            added_to_timeline: added,
+        })
+        .unwrap();
+        let message = item["message"].as_str().unwrap();
+        for forbidden in ["STDERR_MARKER", "secret-proj", "cutproj"] {
+            assert!(
+                !message.contains(forbidden),
+                "pending notice message leaked {forbidden}: {message}"
+            );
+        }
+        assert_eq!(
+            item["project_path"],
+            json!(crafted_project.display().to_string())
+        );
+        assert_eq!(item["files_folder"], json!(capture.display().to_string()));
+    }
+
+    let synthetic_html_project = dir
+        .path()
+        .join("STDERR_MARKER <img src=x> secret-proj.cutproj");
+    let html_note = describe(&Note {
+        schema: SCHEMA.into(),
+        capture_id: id.clone(),
+        project_dir: synthetic_html_project,
+        started_unix_ms: 0,
+        outcome: Outcome::Recording,
+        added_to_timeline: false,
+    })
+    .unwrap();
+    let html_msg = html_note["message"].as_str().unwrap();
+    for forbidden in ["STDERR_MARKER", "<img", "secret-proj", "cutproj"] {
+        assert!(
+            !html_msg.contains(forbidden),
+            "pending notice message leaked {forbidden}: {html_msg}"
+        );
+    }
+
+    let root_path = if cfg!(windows) {
+        PathBuf::from(r"C:\")
+    } else {
+        PathBuf::from("/")
+    };
+    let root_note = describe(&Note {
+        schema: SCHEMA.into(),
+        capture_id: id,
+        project_dir: root_path.clone(),
+        started_unix_ms: 0,
+        outcome: Outcome::Recording,
+        added_to_timeline: false,
+    })
+    .unwrap();
+    let root_msg = root_note["message"].as_str().unwrap();
+    assert!(
+        !root_msg.contains(&root_path.display().to_string()),
+        "leaked root path: {root_msg}"
+    );
+    assert_eq!(
+        root_note["project_name"],
+        json!(""),
+        "project_name must not fall back to dir.display()"
+    );
+}
+
+const DAMAGED: &str = "This recording's log is damaged or was changed.";
+
+fn append_to_journal(capture: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(capture.join(record_recovery::MANIFEST_FILE))
+        .unwrap();
+    file.write_all(bytes).unwrap();
+}
+
+#[test]
+fn a_received_recording_with_a_cut_off_journal_says_so_in_its_notice() {
+    let id = capture_id();
+    let (project, capture) = project_with_capture(&id, 100_000);
+    append_to_journal(&capture, b"{\"kind\":\"checkpoint\",\"seq");
+    note_started(&id, project.path());
+    let row = listed(&id).expect("listed");
+    remove(&id);
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains(DAMAGED), "{message}");
+    assert_eq!(row["journal_problem"]["kind"], "torn_tail");
+    // The fixed sentence only: no path and no journal text.
+    assert!(!message.contains(capture.to_str().unwrap()));
+    assert!(!message.contains("checkpoint\""));
+}
+
+#[test]
+fn a_received_recording_with_an_unreadable_journal_says_so_in_its_notice() {
+    let id = capture_id();
+    let (project, capture) = project_with_capture(&id, 100_000);
+    append_to_journal(&capture, b"{\"kind\":\"checkpoint\",\"sequence\":5}\n");
+    note_started(&id, project.path());
+    let row = listed(&id).expect("listed");
+    remove(&id);
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains(DAMAGED), "{message}");
+    assert_eq!(row["journal_problem"]["parts_kept"], 0);
+}
+
+#[test]
+fn an_intact_recording_has_no_journal_sentence_in_its_notice() {
+    let id = capture_id();
+    let (project, _capture) = project_with_capture(&id, 100_000);
+    note_started(&id, project.path());
+    let row = listed(&id).expect("listed");
+    remove(&id);
+    assert!(!row["message"].as_str().unwrap().contains(DAMAGED));
+    assert!(row.get("journal_problem").is_none());
 }

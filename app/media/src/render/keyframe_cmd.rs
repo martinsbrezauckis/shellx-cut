@@ -67,14 +67,9 @@ pub(super) fn base_opacity_body_bytes(uniq_len: u64) -> u64 {
     94u64.saturating_add(3u64.saturating_mul(uniq_len))
 }
 
-pub(super) fn overlay_opacity_body_bytes(uniq_len: u64, keep_hdr: bool) -> u64 {
-    if keep_hdr {
-        // "lut@op{uniq} a val*{v}"
-        19u64.saturating_add(uniq_len)
-    } else {
-        // "colorchannelmixer@op{uniq} aa {v}"
-        30u64.saturating_add(uniq_len)
-    }
+pub(super) fn overlay_opacity_body_bytes(uniq_len: u64) -> u64 {
+    // "lut@op{uniq} a val*{v}"
+    19u64.saturating_add(uniq_len)
 }
 
 pub(super) fn scale_crop_body_bytes(uniq_len: u64) -> u64 {
@@ -459,9 +454,9 @@ pub(super) fn base_opacity_filter_cmd(
 }
 
 /// Overlay opacity filter supporting multi-point keyframe curves via `sendcmd`.
-/// SDR keeps the released `colorchannelmixer` graph. Keep HDR scales the alpha
-/// plane of the 10-bit YUVA frame in place with `lut` (no RGB round trip, so the
-/// BT.2020 picture is untouched), driven by the same command file.
+/// Both SDR and Keep HDR scale the alpha plane of the YUVA frame in place with
+/// `lut` (no RGB round trip, so the picture's colours are untouched on every
+/// FFmpeg version; see [`super::hdr::sdr_alpha_scale`]), driven by a command file.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn opacity_kf_filter_cmd(
     pts: &[(f64, f64)],
@@ -480,7 +475,7 @@ pub(super) fn opacity_kf_filter_cmd(
         return Ok(if keep_hdr {
             format!(",format=yuva420p10le,lut=a=val*{v0}")
         } else {
-            format!(",format=gbrap,colorchannelmixer=aa={v0},format=yuva420p")
+            super::hdr::sdr_alpha_scale(&v0)
         });
     }
 
@@ -488,23 +483,17 @@ pub(super) fn opacity_kf_filter_cmd(
     let script = build_video_cmd_script(
         fps,
         dur_ms,
-        overlay_opacity_body_bytes(uniq.len() as u64, keep_hdr),
+        overlay_opacity_body_bytes(uniq.len() as u64),
         |t_sec, body| {
             let v = fmt_cmd_float(cursor.eval(t_sec).clamp(0.0, 1.0));
-            if keep_hdr {
-                let _ = write!(body, "lut@op{uniq} a val*{v}");
-            } else {
-                let _ = write!(body, "colorchannelmixer@op{uniq} aa {v}");
-            }
+            let _ = write!(body, "lut@op{uniq} a val*{v}");
         },
     )?;
     let escaped = attach_cmd_file(&script, cmd_files)?;
     Ok(if keep_hdr {
         format!(",format=yuva420p10le,sendcmd=f={escaped},lut@op{uniq}=a=val*{v0}")
     } else {
-        format!(
-            ",format=gbrap,sendcmd=f={escaped},colorchannelmixer@op{uniq}=aa={v0},format=yuva420p"
-        )
+        format!(",format=yuva420p,sendcmd=f={escaped},lut@op{uniq}=a=val*{v0}")
     })
 }
 
@@ -661,6 +650,34 @@ mod tests {
         assert_eq!(out, "<dry-run>");
     }
 
+    /// FFmpeg before 7 returns an RGB round trip to YUV as BT.601 whatever the
+    /// frame is tagged, so an SDR overlay opacity of one point or of a curve
+    /// must scale the alpha plane in place and never leave YUVA.
+    #[test]
+    fn sdr_overlay_opacity_scales_alpha_in_place() {
+        let one = opacity_kf_filter_cmd(
+            &[(0.0, 0.5)],
+            KfInterp::Linear,
+            30.0,
+            1000,
+            "u",
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(one, ",format=yuva420p,lut=a='val*0.5'");
+        let curve = [(0.0, 1.0), (1.0, 0.0)];
+        let many =
+            opacity_kf_filter_cmd(&curve, KfInterp::Linear, 30.0, 1000, "u", false, None).unwrap();
+        assert_eq!(many, ",format=yuva420p,sendcmd=f=<dry-run>,lut@opu=a=val*1");
+        for graph in [&one, &many] {
+            assert!(
+                !graph.contains("gbr") && !graph.contains("colorchannelmixer"),
+                "{graph}"
+            );
+        }
+    }
+
     #[test]
     fn keep_hdr_opacity_curves_stay_ten_bit() {
         let pts: Vec<_> = (0..=80)
@@ -674,10 +691,7 @@ mod tests {
         );
         let sdr =
             opacity_kf_filter_cmd(&pts, KfInterp::Linear, 30.0, 1000, "u", false, None).unwrap();
-        assert_eq!(
-            sdr,
-            ",format=gbrap,sendcmd=f=<dry-run>,colorchannelmixer@opu=aa=0,format=yuva420p"
-        );
+        assert_eq!(sdr, ",format=yuva420p,sendcmd=f=<dry-run>,lut@opu=a=val*0");
         let keys = vec![Keyframe {
             lead_in: None,
             param: KfParam::Opacity,

@@ -157,7 +157,7 @@
     {
       "name": "export.chapters",
       "domain": "export",
-      "description": "Write the timeline markers as a time-sorted chapter list (\"M:SS Label\" / \"H:MM:SS Label\" lines) for YouTube/podcast chapters. Default <project>/exports/chapters.txt; an explicit FENCED path must end in .txt. first_at_zero flags whether chapter 1 is at 0:00 (YouTube requires it).",
+      "description": "Write the timeline markers as chapter lines. A time-sorted chapter list (\"M:SS Label\" / \"H:MM:SS Label\" lines) for YouTube/podcast chapters. Default <project>/exports/chapters.txt; an explicit FENCED path must end in .txt. first_at_zero flags whether chapter 1 is at 0:00 (YouTube requires it).",
       "args": {
         "type": "object",
         "additionalProperties": false,

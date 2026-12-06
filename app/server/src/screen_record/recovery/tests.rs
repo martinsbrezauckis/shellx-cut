@@ -15,7 +15,7 @@ fn stitch_limit_names_the_reason_and_next_step_in_the_job_result() {
     assert!(scan.failed_closed[0].contains("keep the original capture folder"));
 }
 
-fn begin_fixture(capture: &Path, capture_id: &str) {
+pub(super) fn begin_fixture(capture: &Path, capture_id: &str) {
     let cadence = record_core::CaptureCadence::from_server_fps(30.0).unwrap();
     begin(capture, capture_id, &cadence).unwrap();
 }
@@ -246,6 +246,8 @@ fn status_page_requires_emitted_cursor_and_serializes_snake_case_receipts() {
                 note: "test".into(),
             })
             .unwrap();
+        // The finished video the receipt names (an absent one is a damaged log).
+        std::fs::write(root.join("source.mp4"), b"finished").unwrap();
     }
     let first = status_page(temp.path(), None, 1).unwrap();
     assert_eq!(first.captures[0].capture_id, "capture-a");
@@ -313,38 +315,4 @@ fn scan_never_follows_quarantine_or_normal_completion_symlinks() {
             item.capture_id != "linked-capture"
                 && (item.capture_id != "sealed" || item.status.receipt.is_none())
         }));
-}
-
-#[cfg(unix)]
-#[test]
-fn scan_and_status_never_follow_a_manifest_symlink() {
-    use std::os::unix::fs::symlink;
-
-    let cache = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let outside_capture = outside.path().join("outside");
-    begin_fixture(&outside_capture, "outside");
-    let outside_manifest = outside_capture.join(MANIFEST_FILE);
-    let before = std::fs::read(&outside_manifest).unwrap();
-    let capture = cache.path().join("capture");
-    std::fs::create_dir(&capture).unwrap();
-    symlink(&outside_manifest, capture.join(MANIFEST_FILE)).unwrap();
-    std::fs::create_dir(cache.path().join("cap_missing")).unwrap();
-
-    let scan = scan(cache.path(), "missing-ffmpeg", "missing-ffprobe");
-    assert!(scan
-        .failed_closed
-        .contains(&"capture: manifest_invalid".into()));
-    assert!(scan
-        .failed_closed
-        .contains(&"cap_missing: manifest_invalid".into()));
-    let page = status_page(cache.path(), None, 10).unwrap();
-    assert_eq!(page.captures.len(), 2);
-    assert!(page.captures.iter().all(|item| {
-        matches!(
-            serde_json::to_value(item).unwrap()["state"].as_str(),
-            Some("corrupt")
-        )
-    }));
-    assert_eq!(std::fs::read(&outside_manifest).unwrap(), before);
 }

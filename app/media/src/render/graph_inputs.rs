@@ -158,6 +158,7 @@ pub(super) fn bake_mask_png_atomic(
             format!("The mask image {} could not be saved", alpha_path.display()),
             e.to_string(),
         )
+        .with_path_in_text_outside_cause(alpha_path)
         .with_suggested_action(
             "Check access and free space at the reported path, then try again.",
         )),

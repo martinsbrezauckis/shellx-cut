@@ -1,10 +1,13 @@
+const PACKAGE_STREAM_BUFFER_BYTES: usize = 512 * 1024;
+
 fn copy_source(
     file: &PackageSourceFile,
     part: &Path,
     cancel: &crate::jobs::JobCancellation,
+    mut on_bytes: impl FnMut(u64),
 ) -> Result<(), CutError> {
     if let Some((_, bytes)) = &file.rewritten {
-        verify_source(file, Some(cancel))?;
+        verify_source_with_progress(file, Some(cancel), &mut on_bytes)?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -12,6 +15,7 @@ fn copy_source(
             .map_err(package_write_io_error)?;
         output.write_all(bytes).map_err(package_write_io_error)?;
         output.sync_all().map_err(package_write_io_error)?;
+        on_bytes(bytes.len() as u64);
         return Ok(());
     }
     let mut input = open_plain_regular(&file.source)
@@ -37,6 +41,7 @@ fn copy_source(
         cancel,
         &file.source,
         &file.recorded_path,
+        on_bytes,
     )?;
     output.sync_all().map_err(package_write_io_error)?;
     drop(output);
@@ -57,13 +62,19 @@ fn stream_sha256(
     input: &mut File,
     cancel: Option<&crate::jobs::JobCancellation>,
 ) -> Result<(u64, String), CutError> {
+    stream_sha256_with_progress(input, cancel, |_| {})
+}
+fn stream_sha256_with_progress(
+    input: &mut File,
+    cancel: Option<&crate::jobs::JobCancellation>,
+    mut on_bytes: impl FnMut(u64),
+) -> Result<(u64, String), CutError> {
     let mut digest = Sha256::new();
     let mut bytes = 0u64;
-    // Tokio blocking workers have a bounded native stack. Keeping the MiB
-    // transfer buffer there can overflow the release server before the first
-    // package manifest is published, so all package I/O buffers live on the
-    // heap.
-    let mut buffer = vec![0u8; 1024 * 1024];
+    // Tokio blocking workers have a bounded native stack. Keeping the transfer
+    // buffer there can overflow the release server before the first package
+    // manifest is published, so all package I/O buffers live on the heap.
+    let mut buffer = vec![0u8; PACKAGE_STREAM_BUFFER_BYTES];
     loop {
         if cancel.is_some_and(crate::jobs::JobCancellation::is_cancelled) {
             return Err(cancelled());
@@ -74,6 +85,7 @@ fn stream_sha256(
         }
         bytes = bytes.saturating_add(read as u64);
         digest.update(&buffer[..read]);
+        on_bytes(bytes);
     }
     Ok((bytes, format!("{:x}", digest.finalize())))
 }
@@ -83,10 +95,11 @@ fn stream_copy_sha256(
     cancel: &crate::jobs::JobCancellation,
     source: &Path,
     recorded: &Path,
+    mut on_bytes: impl FnMut(u64),
 ) -> Result<(u64, String), CutError> {
     let mut digest = Sha256::new();
     let mut bytes = 0u64;
-    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; PACKAGE_STREAM_BUFFER_BYTES];
     loop {
         if cancel.is_cancelled() {
             return Err(cancelled());
@@ -102,6 +115,7 @@ fn stream_copy_sha256(
             .map_err(package_write_io_error)?;
         bytes = bytes.saturating_add(read as u64);
         digest.update(&buffer[..read]);
+        on_bytes(bytes);
     }
     Ok((bytes, format!("{:x}", digest.finalize())))
 }

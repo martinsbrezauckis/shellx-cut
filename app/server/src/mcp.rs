@@ -34,7 +34,8 @@ const TARGET_TOOLS_LIST_PERCENT: usize = 80;
 // skill/reference docs and the MCP resources (`shellx-cut://verbs`,
 // `shellx-cut://verb/{name}`).
 const MAX_TOOL_DESCRIPTION_CHARS: usize = 120;
-// Full result descriptions remain in the verb resources.
+// A result shape is listed only when it fits whole; a cut-off key list told an
+// agent nothing it could rely on. Every verb resource carries the full text.
 const MAX_TOOL_RESULT_DESCRIPTION_CHARS: usize = 28;
 const MAX_INPUT_SCHEMA_DESCRIPTION_CHARS: usize = 50;
 const MAX_DEPRECATED_SCHEMA_DESCRIPTION_CHARS: usize = 35;
@@ -43,6 +44,10 @@ const SHARED_MUTATION_CONTROL_NAMES: [&str; 3] = [
     "expected_revision",
     "expected_project_origin_sha256",
 ];
+
+/// A verb whose registry description starts with this refuses every direct call.
+/// Its tool entry stays listed (every verb has one) and says only this.
+const NOT_CALLABLE_LABEL: &str = "Internal recording link. Direct calls are unavailable.";
 
 /// How tools/call executes a verb (the public single-state-holder contract: one state holder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +191,7 @@ pub(super) fn handle_sync_method(
     }
 }
 
-async fn handle_tools_call(
+pub(crate) async fn handle_tools_call(
     state: &AppState,
     mode: McpMode,
     id: Value,
@@ -206,7 +211,7 @@ async fn handle_tools_call(
                 // capability merely by guessing its generated tool
                 // name. Return an ordinary MCP tool error so the
                 // agent sees an actionable, typed rejection.
-                rpc_result(id, denied_agent_chat_tool_call(&verb_name))
+                rpc_result(id, denied_agent_chat_tool_call())
             } else {
                 // Envelope JSON regardless of execution path; isError
                 // mirrors envelope.ok so clients can branch.
@@ -304,9 +309,9 @@ fn summarize_tool_description(s: &str, max: usize) -> String {
     concise(s, max)
 }
 
-fn summarize_result_shape(s: &str, max: usize) -> String {
+fn whole_result_shape(s: &str, max: usize) -> Option<&str> {
     let base = s.split(" — ").next().unwrap_or(s);
-    concise(base, max)
+    (base.chars().count() <= max).then_some(base)
 }
 
 fn summarize_arg_description(s: &str, max: usize, deprecated: bool) -> String {
@@ -342,6 +347,10 @@ fn trim_schema_descriptions(v: &Value, max: usize) -> Value {
             let deprecated = map.get("deprecated").and_then(Value::as_bool) == Some(true);
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, val) in map {
+                // An empty `required` list means the same as no list.
+                if k == "required" && val.as_array().is_some_and(Vec::is_empty) {
+                    continue;
+                }
                 if k == "description" && val.is_string() {
                     if max == 0 {
                         continue;
@@ -398,8 +407,8 @@ fn json_contains_ref(v: &Value) -> bool {
 }
 
 /// Generate the MCP tool list from the registry (public verb contract: "MCP tools are
-/// generated from it"). The description is a concise purpose summary (+ shape
-/// when no inline `outputSchema` is attached); full docs live in MCP resources
+/// generated from it"). The description is a concise purpose summary (+ a short
+/// result shape when no inline `outputSchema` is attached); full docs live in MCP resources
 /// and `skill/shellx-cut/`.
 pub fn list_tools(state: &AppState) -> Vec<Value> {
     list_tools_matching(state, |_| true)
@@ -438,21 +447,22 @@ where
         .map(|v| {
             let inline_output_schema = v.result_schema.as_ref().filter(|rs| !json_contains_ref(rs));
             let summary = summarize_tool_description(&v.description, MAX_TOOL_DESCRIPTION_CHARS);
-            let description = if inline_output_schema.is_some() {
-                summary
+            let description = if v.description.starts_with(NOT_CALLABLE_LABEL) {
+                NOT_CALLABLE_LABEL.to_string()
             } else {
-                format!(
-                    "{} Returns: {}",
-                    summary,
-                    summarize_result_shape(&v.result, MAX_TOOL_RESULT_DESCRIPTION_CHARS),
-                )
+                match whole_result_shape(&v.result, MAX_TOOL_RESULT_DESCRIPTION_CHARS) {
+                    Some(shape) if inline_output_schema.is_none() => {
+                        format!("{summary} Returns: {shape}")
+                    }
+                    _ => summary,
+                }
             };
             let mut tool = json!({
                 "name": VerbRegistry::mcp_tool_name(&v.name),
                 "description": description,
                 "inputSchema": compact_mcp_input_schema(&v.args),
             });
-            // Forward the machine-readable result contract as MCP outputSchema
+            // Publish the machine-readable result contract as MCP outputSchema
             // when the verb declares one, but only if it is self-contained.
             // A schema using `$ref` (ours point at a custom `shellx-cut://`
             // receipts-schema URI) is UNRESOLVABLE by a generic MCP client;
@@ -460,20 +470,35 @@ where
             // fetch failed"), which silently broke agent.chat. Inline schemas are
             // fine.
             if let Some(rs) = inline_output_schema {
-                tool["outputSchema"] = rs.clone();
+                tool["outputSchema"] = envelope_output_schema(rs);
             }
             tool
         })
         .collect()
 }
 
-fn denied_agent_chat_tool_call(verb: &str) -> Value {
+/// `outputSchema` describes `structuredContent`, which is the whole envelope
+/// (`tool_call_result`), not the verb's payload alone. The registry's
+/// `result_schema` is that payload, so it goes under `result`; a refusal carries
+/// `error` instead and must validate too.
+fn envelope_output_schema(payload: &Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {"result": payload},
+        "anyOf": [
+            {"properties": {"ok": {"const": true}}, "required": ["ok", "result"]},
+            {
+                "properties": {"ok": {"const": false}, "error": {"type": "object"}},
+                "required": ["ok", "error"],
+            },
+        ],
+    })
+}
+
+fn denied_agent_chat_tool_call() -> Value {
     tool_call_result(json!({
         "ok": false,
-        "error": {
-            "code": "agent_capability_denied",
-            "message": crate::chat::capabilities::denied_message(verb),
-        },
+        "error": crate::chat::capabilities::denied_error(),
     }))
 }
 
@@ -670,7 +695,7 @@ mod tests {
                 "blocked tool leaked: {blocked}"
             );
         }
-        let denied = denied_agent_chat_tool_call("project.open");
+        let denied = denied_agent_chat_tool_call();
         assert_eq!(denied["isError"], json!(true));
         assert_eq!(
             denied["structuredContent"]["error"]["code"],

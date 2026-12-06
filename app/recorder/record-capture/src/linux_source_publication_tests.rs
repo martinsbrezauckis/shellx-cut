@@ -250,6 +250,7 @@ fn quality_resolution_requires_final_dimensions_and_the_expected_verified_codec(
         codec_name: Some("h264".into()),
         avg_frame_rate: None,
         r_frame_rate: None,
+        color: None,
     };
     let resolution = resolve_quality(request.clone(), &media).unwrap();
     assert_eq!((resolution.width, resolution.height), (1_280, 720));
@@ -291,6 +292,7 @@ fn paused_raw_without_producer_origin_is_refused_before_normalization() {
                 codec_name: Some("h264".into()),
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();

@@ -161,3 +161,30 @@ fn sealed_camera_artifact_is_not_listed_as_unsealed() {
     .unwrap();
     assert!(item.get("camera_files").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn status_page_replaces_crafted_unix_camera_filename_with_neutral_label() {
+    let temp = tempfile::tempdir().unwrap();
+    let cap = temp.path().join("cap_cam_crafted");
+    begin_fixture(&cap, "cap_cam_crafted");
+    std::fs::create_dir(cap.join("camera")).unwrap();
+    std::fs::write(cap.join("camera/1_camera_bad.mp4"), b"not an mp4").unwrap();
+    std::fs::write(cap.join(r"camera/C:\private\camera.mp4"), b"not an mp4").unwrap();
+
+    let page = status_page(temp.path(), None, 10).unwrap();
+    let item = serde_json::to_value(
+        page.captures
+            .iter()
+            .find(|item| item.capture_id == "cap_cam_crafted")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        item["camera_files"],
+        serde_json::json!([
+            {"name": "1_camera_bad.mp4", "kind": "unreadable", "readable": false},
+            {"name": "camera file 2", "kind": "unreadable", "readable": false},
+        ])
+    );
+}

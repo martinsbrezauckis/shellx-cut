@@ -15,6 +15,18 @@ use std::time::{Duration, Instant};
 mod resume_activation;
 use resume_activation::ActivationState;
 pub(crate) use resume_activation::CameraOnlyEdge;
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "capture-linux"),
+    all(target_os = "macos", feature = "capture-macos"),
+    all(windows, feature = "capture-windows")
+))]
+pub(crate) use resume_activation::CameraOnlyJournal;
+// Only the private tests pause a callback inside the admission decision; a
+// build without them leaves this re-export unused.
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use resume_activation::IN_ADMISSION_DECISION;
 
 const CLOSED: u8 = 1;
 const MICROPHONE_MUTED: u8 = 2;

@@ -154,13 +154,6 @@ fn has_curve(seg: &EdlSegment, param: KfParam, min_points: usize) -> bool {
 
 fn accumulate_video_budget(project: &Project, edl: &Edl, acc: &mut BudgetAcc) {
     let fps = project.settings.fps;
-    let keep_hdr = super::hdr::GraphColor::resolve_with(
-        project,
-        edl,
-        super::RenderOptions::default().color,
-        None,
-    )
-    .keep_hdr();
     let tracks = super::planned_video_tracks(project);
 
     if let Some(base) = tracks.first().filter(|t| t.visible) {
@@ -212,7 +205,7 @@ fn accumulate_video_budget(project: &Project, edl: &Edl, acc: &mut BudgetAcc) {
                 seg_bytes = seg_bytes.saturating_add(estimate_video_cmd_bytes(
                     fps,
                     dur_ms,
-                    overlay_opacity_body_bytes(uniq_len, keep_hdr),
+                    overlay_opacity_body_bytes(uniq_len),
                 ));
             }
             if super::keyframe_window::long(seg, KfParam::Scale)

@@ -10,10 +10,9 @@
 //     paused. ON by default, as large editors show the program picture in the
 //     viewer; the person's OFF is remembered the same way as guides.
 //
-// UI-only by design (no verb): both are pure presentation state of THIS
-// client's monitor — they never touch the project, the op-log, or the render,
-// so there is nothing for an agent to co-edit or replay. Agents inspect them
-// via the `data-cut-*` selectors on the transport buttons / stage overlay.
+// All are presentation state of THIS client's monitor: they never touch the
+// project, the op-log or the render. Agents set composed with ui.preview and
+// guides with ui.view; full screen stays the person's own control.
 // Callers: panels/Preview/index.tsx. Deps: react only.
 
 import { useCallback, useEffect, useState, type RefObject } from 'react'
@@ -155,17 +154,21 @@ export function usePreviewViewOptions(rootRef: RefObject<HTMLElement | null>) {
   // --- guides ----------------------------------------------------------------
   const [guides, setGuides] = useState<GuideMode>(loadGuideMode)
 
-  const cycleGuides = useCallback(() => {
-    setGuides((g) => {
-      const next = GUIDE_ORDER[(GUIDE_ORDER.indexOf(g) + 1) % GUIDE_ORDER.length]
+  const setGuideMode = useCallback((next: GuideMode | ((current: GuideMode) => GuideMode)) => {
+    setGuides((current) => {
+      const value = typeof next === 'function' ? next(current) : next
       try {
-        localStorage.setItem(GUIDE_KEY, next)
+        localStorage.setItem(GUIDE_KEY, value)
       } catch {
         /* storage unavailable — session-only, still works */
       }
-      return next
+      return value
     })
   }, [])
+
+  const cycleGuides = useCallback(() => {
+    setGuideMode((g) => GUIDE_ORDER[(GUIDE_ORDER.indexOf(g) + 1) % GUIDE_ORDER.length])
+  }, [setGuideMode])
 
   // --- composed --------------------------------------------------------------
   const [composed, setComposedState] = useState<boolean>(() => loadComposedPreference())
@@ -181,5 +184,5 @@ export function usePreviewViewOptions(rootRef: RefObject<HTMLElement | null>) {
     })
   }, [])
 
-  return { isFullscreen, toggleFullscreen, guides, cycleGuides, composed, setComposed }
+  return { isFullscreen, toggleFullscreen, guides, cycleGuides, setGuideMode, composed, setComposed }
 }

@@ -267,6 +267,32 @@ async fn the_pending_notice_says_what_can_be_recovered_and_matches_the_reply() {
 }
 
 #[tokio::test]
+async fn a_received_recording_with_a_cut_off_journal_says_so_in_the_reply() {
+    let (_temp, dir, state) = project("cut-off-journal").await;
+    let (id, capture) = interrupted_capture(&dir);
+    unfinished_microphone(&capture, 2);
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(capture.join(record_recovery::MANIFEST_FILE))
+            .unwrap();
+        file.write_all(b"{\"kind\":\"checkpoint\",\"seq").unwrap();
+    }
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("This recording's log is damaged or was changed."),
+        "{message}"
+    );
+    assert_eq!(result["journal_problem"]["kind"], "torn_tail");
+    assert!(!message.contains(capture.to_str().unwrap()));
+}
+
+#[tokio::test]
 async fn a_recording_with_nothing_saved_says_so_and_names_no_clip() {
     let (_temp, dir, state) = project("nothing-saved").await;
     let (id, capture) = interrupted_capture(&dir);
@@ -687,6 +713,7 @@ fn killed_after_one_checkpoint(project_dir: &Path) -> (String, PathBuf) {
                 codec_name: Some("h264".into()),
                 avg_frame_rate: None,
                 r_frame_rate: None,
+                color: None,
             },
         )
         .unwrap();
@@ -924,9 +951,46 @@ fn write_test_mp4(dest: &Path, fragmented: bool) {
     assert!(status.success());
 }
 
+fn assert_camera_reply_names_only(files: &Value, expected: Value) {
+    let serialized = files.to_string();
+    assert!(
+        !serialized.contains("fx203-camera-private-root")
+            && !serialized.contains('/')
+            && !serialized.contains('\\'),
+        "{serialized}"
+    );
+    assert_eq!(files, &expected);
+}
+
+#[tokio::test]
+async fn numbered_camera_recovery_reports_only_the_leaf_and_state() {
+    let (_temp, dir, state) = project("fx203-camera-private-root-runs").await;
+    let (id, capture) = finished_capture_with_video(&dir);
+    let staging = capture.join(".camera-staging");
+    std::fs::create_dir(&staging).unwrap();
+    let first = "camera_0123456789abcdef0123456789abcdef.mp4";
+    let tail = "camera_0123456789abcdef0123456789abcdef_run_000001.mp4";
+    write_test_mp4(&staging.join(first), false);
+    std::fs::write(staging.join(tail), b"unreadable tail").unwrap();
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_camera_reply_names_only(
+        &result["camera_files"],
+        json!([
+            {"name": first, "kind": "camera (not finalized)", "recovered": true},
+            {"name": tail, "kind": "unreadable", "recovered": false}
+        ]),
+    );
+    assert!(capture.join("camera.recovered.mp4").is_file());
+    assert!(staging.join(tail).is_file());
+}
+
 #[tokio::test]
 async fn readable_unsealed_camera_is_recovered_onto_its_own_track() {
-    let (_temp, dir, state) = project("cam-readable").await;
+    let (_temp, dir, state) = project("fx203-camera-private-root-legacy").await;
     let (id, capture) = finished_capture_with_video(&dir);
     std::fs::create_dir(capture.join("camera")).unwrap();
     write_test_mp4(&capture.join("camera/camera_refused.mp4"), false);
@@ -941,15 +1005,10 @@ async fn readable_unsealed_camera_is_recovered_onto_its_own_track() {
     let msg = result["message"].as_str().unwrap();
     assert!(msg.contains("camera (not finalized)"), "{msg}");
     assert!(!msg.contains("camera_refused.mp4"), "{msg}");
-    assert_eq!(
-        result["camera_files"][0]["name"],
-        json!("camera_refused.mp4")
+    assert_camera_reply_names_only(
+        &result["camera_files"],
+        json!([{"name": "camera_refused.mp4", "kind": "camera (not finalized)", "recovered": true}]),
     );
-    assert_eq!(
-        result["camera_files"][0]["kind"],
-        json!("camera (not finalized)")
-    );
-    assert_eq!(result["camera_files"][0]["recovered"], json!(true));
     let guard = state.project.read().await;
     let store = guard.as_ref().unwrap();
     let cam_track = store
@@ -1136,3 +1195,57 @@ fn camera_notices_show_a_place_without_the_extended_windows_prefix() {
         assert!(!text.contains(r"\\?\"), "{text}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn crafted_unix_camera_filename_uses_neutral_public_label_while_keeping_real_name_internally()
+{
+    let (_temp, dir, state) = project("cam-crafted-unix").await;
+    let (id, capture) = finished_capture_with_video(&dir);
+    let cam_dir = capture.join("camera");
+    std::fs::create_dir(&cam_dir).unwrap();
+    let ordinary = "1_camera_ok.mp4";
+    let crafted = r"C:\private\camera.mp4";
+    let control = "cam\x07ctrl.mp4";
+    write_test_mp4(&cam_dir.join(ordinary), false);
+    std::fs::write(cam_dir.join(crafted), b"crafted name bytes").unwrap();
+    std::fs::write(cam_dir.join(control), b"control char bytes").unwrap();
+
+    let report = crate::screen_record::recover_camera::prepare_for_recover(&capture).unwrap();
+    let internal_names: Vec<&str> = report
+        .unreadable
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        internal_names.contains(&crafted) && internal_names.contains(&control),
+        "internal report must retain the real file names: {internal_names:?}"
+    );
+    assert_camera_reply_names_only(
+        &serde_json::Value::Array(report.files),
+        json!([
+            {"name": ordinary, "kind": "camera (not finalized)", "recovered": true},
+            {"name": "camera file 2", "kind": "unreadable", "recovered": false},
+            {"name": "camera file 3", "kind": "unreadable", "recovered": false}
+        ]),
+    );
+
+    let reply = recover_handler(&state, json!({"capture_id": id}), Actor::system())
+        .await
+        .unwrap();
+    let result = reply.result.unwrap();
+    assert_camera_reply_names_only(
+        &result["camera_files"],
+        json!([
+            {"name": ordinary, "kind": "camera (not finalized)", "recovered": true},
+            {"name": "camera file 2", "kind": "unreadable", "recovered": false},
+            {"name": "camera file 3", "kind": "unreadable", "recovered": false}
+        ]),
+    );
+}
+
+#[path = "recover_take_journal_tests.rs"]
+mod recover_take_journal_tests;
+
+#[path = "recover_take_inventory_tests.rs"]
+mod recover_take_inventory_tests;

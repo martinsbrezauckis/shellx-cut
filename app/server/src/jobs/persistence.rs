@@ -11,6 +11,7 @@ mod paths;
 mod quarantine;
 mod read_retry;
 mod retry;
+mod sequence;
 mod sweep;
 
 use super::{outcome::restart_interrupted, JobRecord};
@@ -26,6 +27,7 @@ use retry::{
     promote_temporary, write_atomically_with_retry, write_atomically_with_retry_and_cleanup,
     PromotionFailure,
 };
+use sequence::{sequence_from_filename, sequence_from_job_id};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io;
@@ -221,9 +223,6 @@ const MAX_LOADED_JOB_RECORDS: usize = 50_000;
 const MAX_LOADED_JOB_BYTES: u64 = 512 * 1024 * 1024;
 /// Most bad records moved to quarantine on one open; the rest stay in place.
 const MAX_QUARANTINED_PER_OPEN: usize = 1_000;
-/// Highest job sequence number taken from a name: a planted
-/// `job_18446744073709551615.json` must not wrap the counter.
-const MAX_JOB_SEQUENCE: u64 = 1_000_000_000_000;
 
 struct LoadBudget {
     max_records: usize,
@@ -295,11 +294,12 @@ impl LoadBudget {
 }
 
 pub(super) fn persist(path: &Path, record: &JobRecord) -> Result<(), CutError> {
-    let json = serde_json::to_string_pretty(record).map_err(|error| {
+    let json = serde_json::to_string_pretty(record).map_err(|_error| {
         CutError::new(
             cut_core::error::codes::IO,
             format!("could not save job '{}'", record.job_id),
-            error.to_string(),
+            // Fixed words only: the serializer's own text never enters a job record.
+            "the job record could not be converted to text",
         )
         .with_suggested_action(format!(
             "Report the failure to save job {} and include its id.",
@@ -310,7 +310,10 @@ pub(super) fn persist(path: &Path, record: &JobRecord) -> Result<(), CutError> {
         CutError::new(
             cut_core::error::codes::IO,
             format!("could not persist job '{}'", record.job_id),
-            format!("job record write failed: {error}"),
+            // The error KIND is a fixed word; the operating system's own text
+            // and the path never enter `JobRecord::persistence_error`, which
+            // jobs.status and jobs.list return.
+            format!("the job record could not be written ({:?})", error.kind()),
         )
         .with_suggested_action(
             "Check disk space and write access to the project folder, then try again.",
@@ -320,20 +323,6 @@ pub(super) fn persist(path: &Path, record: &JobRecord) -> Result<(), CutError> {
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomically_with(path, bytes, |_| Ok(()))
-}
-
-fn sequence_from_filename(filename: &str) -> Option<u64> {
-    filename
-        .strip_suffix(".json")
-        .and_then(sequence_from_job_id)
-}
-
-fn sequence_from_job_id(job_id: &str) -> Option<u64> {
-    let suffix = job_id.strip_prefix("job_")?;
-    (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| suffix.parse().ok())
-        .flatten()
-        .filter(|sequence| *sequence <= MAX_JOB_SEQUENCE)
 }
 
 #[cfg(test)]

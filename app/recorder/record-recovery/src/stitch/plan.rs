@@ -236,6 +236,7 @@ mod tests {
             codec_name: None,
             avg_frame_rate: None,
             r_frame_rate: None,
+            color: None,
         }
     }
 

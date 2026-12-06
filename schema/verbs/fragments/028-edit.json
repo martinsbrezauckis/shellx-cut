@@ -5,7 +5,7 @@
     {
       "name": "edit.blend",
       "domain": "edit",
-      "description": "Set an OVERLAY video track's LAYER blend mode \u2014 how the whole track composites onto everything below it (a standard layer blend mode). mode 'normal' (the default when omitted) = the usual alpha-over composite (clears the blend); other modes blend the layer with the base ONLY where the overlay has content: multiply (darken/burn), screen (brighten/glow), overlay (contrast), darken, lighten, difference, addition, subtract, Soft Light (`softlight`), Hard Light (`hardlight`). Useful for light leaks, textures, double-exposure, and grade layers. A LAYER property (it applies to the whole track) \u2014 put a clip on its own overlay track via edit.add_track to blend just that clip. VIDEO tracks only (the first non-empty video track is the base; empty tracks do not claim the base slot; audio/caption tracks ignore it). CPU-only \u2192 opts the timeline out of the GPU fast-track.",
+      "description": "Set an overlay video track's blend mode. This LAYER setting is how the whole track composites onto everything below it (a standard layer blend mode). mode 'normal' (the default when omitted) = the usual alpha-over composite (clears the blend); other modes blend the layer with the base ONLY where the overlay has content: multiply (darken/burn), screen (brighten/glow), overlay (contrast), darken, lighten, difference, addition, subtract, Soft Light (`softlight`), Hard Light (`hardlight`). Useful for light leaks, textures, double-exposure, and grade layers. A LAYER property (it applies to the whole track) \u2014 put a clip on its own overlay track via edit.add_track to blend just that clip. VIDEO tracks only (the first non-empty video track is the base; empty tracks do not claim the base slot; audio/caption tracks ignore it). CPU-only \u2192 opts the timeline out of the GPU fast-track.",
       "args": {
         "type": "object",
         "required": [
@@ -272,7 +272,7 @@
     {
       "name": "edit.pan",
       "domain": "edit",
-      "description": "Set an AUDIO track's NON-DESTRUCTIVE stereo PAN/balance (core editing): -1.0 = full left, 0 = center, +1.0 = full right. BALANCE semantics on the stereo track chain \u2014 center is unity (no filter emitted; untouched mixes stay byte-identical) and panning ATTENUATES the opposite channel on a cosine taper (never boosts, no clipping risk). Applied at the mix stage after concat/duck, so render, preview, and export.audio stems agree. Independent of gain_db (like edit.mute / edit.solo); survives reload. Video/caption tracks refused; out-of-range/NaN refused (not clamped).",
+      "description": "Set an audio track's stereo pan/balance. NON-DESTRUCTIVE (core editing): -1.0 = full left, 0 = center, +1.0 = full right. BALANCE semantics on the stereo track chain \u2014 center is unity (no filter emitted; untouched mixes stay byte-identical) and panning ATTENUATES the opposite channel on a cosine taper (never boosts, no clipping risk). Applied at the mix stage after concat/duck, so render, preview, and export.audio stems agree. Independent of gain_db (like edit.mute / edit.solo); survives reload. Video/caption tracks refused; out-of-range/NaN refused (not clamped).",
       "args": {
         "type": "object",
         "required": [

@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.203 source; v0.6.202 is the latest published release.
+This reference describes the Debug API in v0.6.204 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -19,6 +19,8 @@ cutd serve --project x.cutproj            # REST + WS + UI at http://127.0.0.1:6
 cutd serve --headless                     # API only (UI optional, attach any time)
 cutd serve --addr 127.0.0.1:6169 …        # non-default port (loopback only)
 cutd mcp                                  # MCP over stdio — proxies the running serve
+# Linux .deb/.rpm: /usr/bin/cutd mcp
+# Linux AppImage: "<path to ShellX-Cut.AppImage>" mcp
 cutd verb project.state '{}'              # one-shot CLI escape hatch (no server needed)
 ```
 
@@ -133,7 +135,7 @@ All verbs go through one route; the rest are read-side support surfaces.
 | `/api/verbs` | GET | the live verb registry (generated from `schema/verbs.json`) |
 | `/api/events` | GET (WS) | event stream: `op_applied · job_progress · render_done · receipt_ready · project_changed · ui_state · doctor_updated · output_folder_changed · chat_updated`. `job_progress` may carry a human-facing `display_name`; `kind` remains the stable job filter. `job_progress` carries `terminal:true` on the event that ends a job (done, failed or canceled); an ended job keeps the progress it reached (1.0 means finished), so read "ended" from `terminal` or the job state. `op_applied` carries `revision`, `from_revision`, and `{delta:{kind:"op",count:1}}`; clients repair a missed frame through bounded `project.state{since_revision}` deltas or an explicit snapshot fallback. (`project_changed` refreshes visible clients after REST/CLI/MCP create, open, or close; `doctor_updated` refreshes environment capabilities; agents key on `receipt_ready`) |
 | `/api/frame?at_ms=[&h=][&compose=1]` | GET | bounded composited/scrub JPEG at a timeline position. The requested height `h` defaults to 540 pixels and may not exceed 2160. A composed frame never grows past the project height. Fast scrub frames can scale to `h` within the 4K UHD width and pixel limits. The `X-Cut-Frame-Fast` header identifies the path used. Use `export.frame` for an explicit full-resolution still. |
-| `/api/agent` | GET | `shellx-cut/agent-docs/2`: machine-readable API/docs discovery, exact running executable, MCP proxy/standalone metadata, copyable client config, and self-test contract |
+| `/api/agent` | GET | `shellx-cut/agent-docs/2`: machine-readable API/docs discovery, exact running executable, MCP proxy/standalone metadata (`runtime.standalone` marks `available: false` on Linux AppImage installs), copyable client config, and self-test contract |
 | `/api/agent-doc/*path` | GET | serves the agent docs (e.g. `skill/shellx-cut/SKILL.md`) over HTTP for installed-app onboarding |
 | `/api/third-party-notices` | GET | the bundled `THIRD-PARTY-NOTICES.txt` (libraries compiled into ShellX Cut with copyright lines and license texts) as plain text; Settings > About shows it |
 | `/api/export/*path` | GET | download rendered artifacts by PROJECT-RELATIVE path, resolved against the open project's `exports/` subtree. Refuses (409) when the same relative name also matches a different file in the chosen output folder — an ambiguous request is never answered with a guess |
@@ -282,8 +284,8 @@ unowned path remain outside both verbs' deletion roots.
 ### Executable argument contract
 
 Every public verb's `args` entry in `schema/verbs.json` is an executable JSON
-Schema Draft 7 contract, not documentation-only metadata. The server compiles
-all 333 schemas once at startup and applies the selected schema at the shared
+Schema Draft 7 contract, not documentation-only metadata. The engine loads the
+registered verb schemas at startup and applies the selected schema at the shared
 dispatch boundary. Direct/internal dispatch, REST, `cutd verb`, and
 `cutd mcp` therefore reject the same malformed input before a handler runs.
 
@@ -609,6 +611,15 @@ Three more `ui.*` verbs act on the selected window the same way; each reply
 carries `applied`, `changed`, `verb`, `request_id`, `requested` and `state`. The
 refusals of `ui.keymap` and `ui.update` carry `cause` and `suggested_action`:
 
+- `ui.view {timeline_zoom?, preview_sound?, guides?, tools_pinned?,
+  tools_collapsed?, review_collapsed?}` sets view settings, as the timeline zoom
+  buttons, the preview's Audio and Framing guides buttons and the tool panel's
+  pin, close and Review collapse buttons do. If one setting cannot be applied,
+  none changes. Read them back in `ui.state.timeline`, `ui.state.preview.sound`
+  and `.guides`, and `ui.state.right`. Full screen has no verb: only the person
+  turns it on or off.
+- `ui.dismiss_note {job_id}` is the Dismiss button of one status note listed in
+  `ui.state.notices`. The job record stays in `jobs.list`.
 - `ui.theme {theme:"dark"|"light"}` sets the window's appearance, as the
   appearance button does, and the choice is remembered when storage is
   available. The reply has `window:"desktop"|"browser"`. A theme that is already
@@ -823,8 +834,9 @@ Audio track controls.
 For new polished recordings, select the screen clip in Edit and open the Inspector
 Zoom card. Select, add or delete zooms and adjust strength, target, timing or speed.
 Redo automatic zooms keeps your own zooms. Press Update video to see the changes;
-playback keeps the previous zooms until the update finishes. Old polished clips
-and Raw MP4s do not gain editable recording zooms.
+playback keeps the previous zooms until the update finishes. Use Make editable on
+polished recordings from 0.6.116 to 0.6.118 when their capture files are still
+available. Raw MP4s keep their original picture.
 
 A separate camera track is on by default. Select the Camera track clip for the
 Inspector Camera section: corners/center, size, Circle / Rounded / Rectangle,
@@ -1725,6 +1737,12 @@ by `mcp`. Only the client-side registration, scope, and diagnostic commands
 differ. The commands below deliberately use the exact executable placeholder;
 replace it with the value shown by `/api/agent` or Settings > Agent control.
 
+On Linux `.deb` and `.rpm` installs, that executable is `/usr/bin/cutd`. On a
+Linux AppImage install, `cutd` lives inside the image's temporary mount, so use
+the AppImage itself with `mcp` as its argument: `"<path to ShellX-Cut.AppImage>" mcp`
+(for example, `"command": "<path to ShellX-Cut.AppImage>", "args": ["mcp"]` in
+an `mcpServers` config, or `claude mcp add --scope user shellx-cut -- "<path to ShellX-Cut.AppImage>" mcp`).
+
 | Client | Register ShellX Cut | Client-side check | Scope behavior |
 |---|---|---|---|
 | Claude Code | `claude mcp add --scope user shellx-cut -- "/absolute/path/to/cutd" mcp` | `claude mcp get shellx-cut` or `claude mcp list` health-checks approved servers | Claude defaults to `local`; the shown `user` scope makes Cut available across projects. `project` is also supported. |
@@ -1785,12 +1803,14 @@ Antigravity's `/mcp` overlay exposes live status and connection logs. For
 (`system.mcp_test` in Cut verb notation) through that client. The bounded test
 allows 120 seconds for the full doctor's cold tool/hardware checks and reports
 total proxy-check time as `elapsed_ms`; no doctor checks are skipped. That Cut-owned
-read-only check proves protocol negotiation, ping, every verb as a tool (333), and that the
-MCP proxy resolves to the same running Cut engine.
+read-only check proves protocol negotiation, ping, every verb as a tool, and that the
+MCP proxy resolves to the same running Cut engine. Test MCP checks that tool discovery
+matches the running engine's verb registry.
 
-REST and MCP are generated from the same canonical verb registry. Use
-`scripts/mcp-probe.mjs` against a running engine to check the MCP handshake,
-tool inventory, and same-engine proxy behavior.
+REST and MCP are generated from the same canonical verb registry. Run
+`scripts/mcp-probe.mjs --budget` to list the tools and check their size. Run Test
+MCP in Settings > Agent control to confirm the connection reaches this Cut
+instance.
 
 Motion live-job tools follow the normal dots-to-underscores MCP mapping:
 `motion.job.get` becomes `motion_job_get` and `motion.job.list` becomes
@@ -1808,9 +1828,13 @@ curl -sS http://127.0.0.1:6161/api/verb/system.mcp_test \
 Success reports `mode:"proxy"`, the exact executable and command, negotiated
 protocol version, tool count and payload size, `ping:true`, the resolved engine
 address, and `same_engine:true`. `--standalone` is an advanced testing mode
-with separate state and is refused while a served engine is running.
+with separate state and is refused while a served engine is running. On a Linux
+AppImage install, `<AppImage> mcp` starts only the proxy and drops extra
+arguments, so `GET /api/agent` marks `runtime.standalone` with
+`available: false`, `command: null`, `args: []`, and a reason stating that
+standalone needs a `.deb`/`.rpm` install or the engine binary.
 
-## B5 bulk offline-media relink
+## Bulk offline-media relink
 
 `media.relink_preview {root}` is a bounded, read-only, symlink-refusing folder
 scan for offline assets in the open project. Its `plan_hash` is only actionable
@@ -1827,7 +1851,7 @@ timestamps, scores, or metadata values.
 
 `media.relink_apply {root, plan_hash, accept, request_id, expected_revision}`
 revalidates the exact plan and writes one replayable project-local metadata op.
-It returns immutable `shellx-cut/media-relink-receipt/1` data for B6 (project
+It returns immutable `shellx-cut/media-relink-receipt/1` data for project packaging (project
 identity, pre/post revisions, plan hash, grouped op id, expected hash, chosen
 path, and disposition per accepted asset); the ordinary immutable mutation
 request receipt is retained too. Neither verb touches the global Library or
@@ -1835,7 +1859,7 @@ starts import/proxy/enrichment work, and bulk recovery makes no Ctrl-Z promise.
 
 ## Project packages
 
-`project.package_plan {destination, name, format?, b5_receipt?}` previews the project media referenced across all sequences. It checks each whole file against a stored receipt and returns a `plan_hash` bound to the project revision, destination and checked content. Files without a complete receipt must be relinked or added again. Offline media and external Motion links require repair before packaging. The preview lists editable recording takes that cannot travel and why. If the current revision is a grouped relink, supply its exact immutable B5 receipt.
+`project.package_plan {destination, name, format?, b5_receipt?}` previews the project media referenced across all sequences. It checks each whole file against a stored receipt and returns a `plan_hash` bound to the project revision, destination and checked content. Files without a complete receipt must be relinked or added again. Offline media and external Motion links require repair before packaging. The preview lists editable recording takes that cannot travel and why. If you just applied a bulk media relink, pass its `b5_receipt` to both commands.
 
 `project.package_create {destination, name, format?, plan_hash, b5_receipt?}` checks the same plan and queues a `portable_package` job. Choose `format: "file"` for a single `.cutpackage` file. Omit `format` or choose `"folder"` for an editable `.cutproj` directory. A file preview reports `estimated_required_bytes` for the working stage and final file, plus `available_bytes` when Cut can read that volume's free space. Cut publishes only a completed, checked copy and refuses an occupied destination. Poll `jobs.status` for progress, the destination and the manifest checksum.
 
@@ -1850,7 +1874,9 @@ Read `screen_record.doctor` and use `region_selection.supported` and its reason 
 
 The coordinates are physical pixels local to one display's top-left. Left, top, width and height must be integers divisible by 2; the minimum is 32 by 32. The area must fit wholly inside that current display. Cut refuses invalid or changed geometry with a sentence, cause and next action; it never rounds, clamps or records the whole display instead.
 
-A connected MCP/Debug agent may send exact geometry directly without a foreground picker:
+Send an exact area from the current display or use a recent desktop selection. Use one method.
+
+A connected MCP/Debug agent may send exact geometry directly:
 
 ```json
 {
@@ -1868,9 +1894,9 @@ A connected MCP/Debug agent may send exact geometry directly without a foregroun
 }
 ```
 
-Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. The arms cannot be combined. Either arm excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
+Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. Either option excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
 
-A desktop selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once; after refusal, expiry, project change or server restart choose the area again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown.
+A selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once. If the area no longer matches, or after refusal, expiry, project change or server restart, choose it again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown. Cut records only the area you confirmed.
 
-Windows uses native WGC crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; no full-display fallback is admitted. Linux crops before encoding. Native UI and installed recording qualification are separate release checks.
+Windows uses native display-region crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; Cut never falls back to recording the whole display. Linux crops before encoding.
 <!-- generated:region-contract:end -->

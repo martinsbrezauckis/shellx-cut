@@ -295,3 +295,62 @@ fn a_take_without_a_manifest_folder_is_one_whole_file() {
     let media = verify_media("ffmpeg", "ffprobe", &raw).unwrap();
     assert!(media.duration_ms >= 1_000, "{} ms", media.duration_ms);
 }
+
+/// The Stop press closes the take's gate before the capture loop notices the
+/// stop flag. No picture that arrives in between may enter the take. Here the
+/// two are held 2 s apart so the interval is visible.
+#[test]
+#[ignore = "requires native Linux GStreamer x264/splitmuxsink/videotestsrc runtime"]
+fn no_picture_enters_the_take_after_its_gate_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    ManifestOwner::begin(dir.path(), CaptureStart::new("cap-gate", 15_000)).unwrap();
+    let checkpoints = Checkpoints::open(Some(&CheckpointConfig {
+        manifest_dir: dir.path().to_string_lossy().into_owned(),
+        interval_ms: 15_000,
+    }))
+    .unwrap();
+    let owner = crate::PauseStreamCoordinator::new(
+        crate::SelectedCaptureStreams::new(false, false, false, false),
+        None,
+    );
+    let (gate, closer) = (owner.pause_gate(), owner.pause_gate_closer());
+    let stop = Arc::new(AtomicBool::new(false));
+    let press_stop = stop.clone();
+    let press = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1_500));
+        closer.close_terminal_at(Instant::now());
+        std::thread::sleep(Duration::from_millis(2_000));
+        press_stop.store(true, std::sync::atomic::Ordering::Release);
+    });
+    capture_continuous(GstContinuousCapture {
+        clock: crate::CaptureClock::new().with_pause_gate(gate),
+        source: GstSource::Synthetic {
+            caps: "video/x-raw,framerate=30/1,width=320,height=180".into(),
+            props: String::new(),
+        },
+        raw_path: dir.path().join("raw.mp4").to_str().unwrap(),
+        out_dir: dir.path().to_str().unwrap(),
+        duration_ms: u64::MAX / 4,
+        start: Instant::now(),
+        stop,
+        checkpoints,
+        readiness: None,
+        active_preview: None,
+        region: None,
+        region_validity: None,
+        deadlines: Default::default(),
+    })
+    .unwrap();
+    press.join().unwrap();
+    let manifest = read_manifest(dir.path()).unwrap();
+    let mut frames = 0;
+    for checkpoint in &manifest.checkpoints {
+        let file = dir.path().join(&checkpoint.file);
+        frames += verify_media("ffmpeg", "ffprobe", &file)
+            .unwrap()
+            .decoded_video_frames;
+    }
+    println!("frames in the take: {frames}");
+    // 1.5 s at 30 fps is 45 pictures; the 2 s after the close would add 60.
+    assert!((20..=55).contains(&frames), "{frames} pictures in the take");
+}

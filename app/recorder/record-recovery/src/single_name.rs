@@ -53,10 +53,73 @@ pub(crate) fn same_open_file(left: &File, right: &File) -> io::Result<bool> {
     }
 }
 
+/// The identity of the file object behind an open handle: device + inode on
+/// Unix (macOS included), volume serial number + file index on Windows. Two
+/// spellings of one file (symlinked parent, `..`, case, verbatim prefix) give
+/// the same identity. Where it cannot be read, the caller must fail closed.
+pub(crate) fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let (volume, index, _) = windows_handle_identity(file)?;
+        Ok((u64::from(volume), index))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no file identity on this system",
+        ))
+    }
+}
+
+/// Open a directory read-only so that its identity can be read from the handle
+/// and so that, while the handle lives, nothing else can be given that
+/// identity: an open handle keeps the inode (Unix) or the file record
+/// (NTFS file index) allocated even when the directory is removed meanwhile.
+pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Opening a directory handle needs backup semantics on Windows.
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    let dir = options.open(path)?;
+    if !dir.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a directory",
+        ));
+    }
+    Ok(dir)
+}
+
 /// Open an existing local regular file read-only without following symlinks or
 /// name-surrogate reparse points, and refuse hard links (`nlink != 1`) checked
 /// on the opened handle itself.
 pub(crate) fn open_readonly_nofollow(path: &Path) -> io::Result<File> {
+    let file = open_regular_nofollow(path)?;
+    if !has_single_name(&file)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a hard link",
+        ));
+    }
+    Ok(file)
+}
+
+/// The same open without the hard-link refusal: for reading a file's identity
+/// only. A second name changes nothing about which file it is, and the writers
+/// refuse such a journal on their own.
+pub(crate) fn open_regular_nofollow(path: &Path) -> io::Result<File> {
     let initial = std::fs::symlink_metadata(path)?;
     if !initial.file_type().is_file() || initial.file_type().is_symlink() {
         return Err(io::Error::new(
@@ -81,12 +144,6 @@ pub(crate) fn open_readonly_nofollow(path: &Path) -> io::Result<File> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "opened path is not a local regular file",
-        ));
-    }
-    if !has_single_name(&file)? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is a hard link",
         ));
     }
     Ok(file)

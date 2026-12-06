@@ -28,14 +28,6 @@ const PACKAGE_MANIFEST_SCHEMA: &str = "shellx-cut/portable-package/1";
 const B5_RECEIPT_SCHEMA: &str = "shellx-cut/media-relink-receipt/1";
 const PACKAGE_JOB_KIND: &str = "portable_package";
 const PACKAGE_STAGE_ATTEMPTS: u32 = 16;
-// A metadata-only package should complete promptly. Media packages receive a
-// conservative extra second per MiB, with the same thirty-minute ceiling used
-// for owned recorder exports. A timed-out worker remains confined to its
-// private stage: every publication path checks cancellation before it can
-// acquire project state or expose the destination.
-const PACKAGE_MIN_TIMEOUT: Duration = Duration::from_secs(15);
-const PACKAGE_BYTES_PER_SECOND: u64 = 1024 * 1024;
-const PACKAGE_MAX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,41 +188,6 @@ struct PackageManifestTotals {
     bytes: u64,
 }
 
-fn package_timeout(total_source_bytes: u64) -> Duration {
-    let transfer_seconds =
-        total_source_bytes.saturating_add(PACKAGE_BYTES_PER_SECOND - 1) / PACKAGE_BYTES_PER_SECOND;
-    PACKAGE_MIN_TIMEOUT
-        .saturating_add(Duration::from_secs(transfer_seconds))
-        .min(PACKAGE_MAX_TIMEOUT)
-}
-
-/// On timeout, signal the blocking worker and terminalize the job immediately.
-/// Waiting for a filesystem call to return would make the Cut runtime itself
-/// unavailable. The detached worker can only finish private-stage work; the
-/// cancellation gate before publication prevents it from exposing a package
-/// or racing a later project transition.
-async fn await_bounded_package_work<T: Send + 'static>(
-    timeout: Duration,
-    work: impl Future<Output = Result<T, CutError>>,
-) -> Result<T, CutError> {
-    let cancellation = crate::jobs::current_job_cancellation();
-    tokio::pin!(work);
-    match tokio::time::timeout(timeout, &mut work).await {
-        Ok(result) => result,
-        Err(_) => {
-            cancellation.request_cancel();
-            Err(CutError::new(
-                error_codes::JOB_FAILED,
-                "portable package timed out",
-                "Cut could not finish reading or writing the package in time.",
-            )
-            .with_suggested_action(
-                "retry the package; if it persists, check the destination volume and available disk space",
-            ))
-        }
-    }
-}
-
 pub(super) async fn project_package_plan(
     state: &AppState,
     args: Value,
@@ -306,24 +263,28 @@ pub(super) async fn project_package_create(
     let task_id = job_id.clone();
     let response_source_revision = prepared.source.project_revision.clone();
     let response_target = prepared.target.clone();
-    let package_timeout = package_timeout(prepared.plan.total_source_bytes);
+    #[cfg(test)]
+    let (inactivity_timeout, max_timeout) =
+        transition_gate::package_watchdog_timeouts(&prepared.name)
+            .unwrap_or((PACKAGE_INACTIVITY_TIMEOUT, PACKAGE_MAX_TIMEOUT));
+    #[cfg(not(test))]
+    let (inactivity_timeout, max_timeout) = (PACKAGE_INACTIVITY_TIMEOUT, PACKAGE_MAX_TIMEOUT);
     let task_state = state.clone();
     state.jobs.spawn_limited(&job_id, PACKAGE_JOB_KIND, 1, async move {
         task_state
             .jobs
             .progress(&task_id, 0.02, Some("validating portable package destination".into()));
-        let job_state = task_state.clone();
+        let (activity, activity_rx) = PackageActivity::channel();
+        let mut reporter =
+            PackageProgressReporter::new(task_state.clone().jobs, task_id.clone(), activity);
         let publication_state = task_state.clone();
-        let progress_job_id = task_id.clone();
         let worker_job_id = task_id.clone();
         let package_source = prepared.source.clone();
         let worker = run_blocking_cancellable("project.package_create", move |cancel| {
             let package_span = tracing::info_span!("project_package", job_id = %worker_job_id);
             let _package_span = package_span.enter();
             publish_package(prepared, &cancel, |progress, message| {
-                job_state
-                    .jobs
-                    .progress(&progress_job_id, progress, Some(message));
+                reporter.report(progress, message);
             }, |stage, target| {
                 source_revision_then_publish(
                     &publication_state,
@@ -335,7 +296,9 @@ pub(super) async fn project_package_create(
             })
         });
         let result = match await_bounded_package_work(
-            package_timeout,
+            inactivity_timeout,
+            max_timeout,
+            activity_rx,
             worker,
         )
         .await
@@ -374,6 +337,7 @@ pub(super) async fn project_package_create(
     })))
 }
 
+include!("project_package/watchdog.rs");
 include!("project_package/plan.rs");
 include!("project_package/recordings.rs");
 include!("project_package/b5_evidence.rs");

@@ -49,6 +49,7 @@ pub(super) type FormatLocationCb = unsafe extern "C" fn(
 pub(super) type PreviewCb =
     unsafe extern "C" fn(user_data: *mut libc::c_void, bytes: *const u8, len: libc::size_t);
 pub(super) type FirstBufferCb = unsafe extern "C" fn(user_data: *mut libc::c_void);
+pub(super) type AdmitCb = unsafe extern "C" fn(user_data: *mut libc::c_void) -> libc::c_int;
 pub(super) type FragmentClosedCb = unsafe extern "C" fn(
     user_data: *mut libc::c_void,
     fragment_id: u32,
@@ -75,6 +76,7 @@ unsafe extern "C" {
         on_loc: FormatLocationCb,
         on_prev: PreviewCb,
         on_first: FirstBufferCb,
+        on_admit: AdmitCb,
         reason: *mut libc::c_char,
         reason_size: u32,
         left_alive: *mut libc::c_int,

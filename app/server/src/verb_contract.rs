@@ -275,6 +275,8 @@ pub enum DispatchTarget {
     UiPlayhead,
     UiSelect,
     UiPreview,
+    UiView,
+    UiDismissNote,
     UiTheme,
     UiKeymap,
     UiUpdate,

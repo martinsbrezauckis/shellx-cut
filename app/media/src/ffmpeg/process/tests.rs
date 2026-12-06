@@ -508,3 +508,52 @@ fn multi_threaded_render_spawns_never_call_fork() {
         "multi-threaded media child spawns called fork() {forks} times"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn render_loop_timeout_with_cleanup_failure_keeps_cuts_own_cause_and_code() {
+    struct ResetSeams;
+    impl Drop for ResetSeams {
+        fn drop(&mut self) {
+            child::SKIP_STOP_FOR_TEST.with(|skip| skip.set(false));
+            child::REAPER_START_FAILS.with(|fails| fails.set(false));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("render-cleanup.pid");
+    let pid_arg = pid_file.display().to_string();
+    let error = std::thread::spawn(move || {
+        child::SKIP_STOP_FOR_TEST.with(|skip| skip.set(true));
+        child::REAPER_START_FAILS.with(|fails| fails.set(true));
+        let _reset = ResetSeams;
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "printf '%s' \"$$\" > \"$1\"; exec sleep 30",
+            "sh",
+            &pid_arg,
+        ]);
+        let control = RenderProcessControl::bounded(Duration::from_millis(20), || false);
+        drive_with_control(&mut command, 0, &|_| {}, &control)
+    })
+    .join()
+    .unwrap()
+    .unwrap_err();
+
+    if let Ok(text) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = text.trim().parse::<libc::pid_t>() {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+
+    assert_eq!(error.code, error_codes::FFMPEG, "{error:?}");
+    assert_eq!(
+        error.cause, "ffmpeg render: the operation-wide deadline elapsed",
+        "{error:?}"
+    );
+    assert!(!error.outside_detail && error.marker.is_none(), "{error:?}");
+}

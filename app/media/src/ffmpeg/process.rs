@@ -8,12 +8,17 @@ mod child;
 mod control;
 mod exhaustion;
 mod hw_exit;
+#[cfg(target_os = "macos")]
+pub mod macos_spawn;
 mod pipes;
+mod spawned;
 mod stall;
 #[cfg(test)]
 mod tests;
 mod tool_missing;
 mod tree;
+#[doc(hidden)]
+pub use child::attach_cleanup_failure;
 use child::{exit_error, spawn_error, ManagedChild};
 pub(crate) use control::bounded_current_control;
 use cut_core::{error_codes, CutError};
@@ -21,8 +26,9 @@ use pipes::{
     finish_progress, finish_reader, finish_writer, read_capped, read_capped_lines, read_progress,
     start_writer, LineObserver,
 };
+use spawned::StdioSpec;
 use std::cell::RefCell;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,6 +48,7 @@ pub struct RenderProcessControl {
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     output_cap_bytes: usize,
     stall_after: Option<Duration>, // no work for this long ends a render (`stall`)
+    clean_env: bool,
 }
 /// Generic name for the same cross-platform owner when a caller is not a
 /// final render (for example a foreground perception or archive helper).
@@ -62,6 +69,7 @@ impl RenderProcessControl {
             cancelled: Arc::new(cancelled),
             output_cap_bytes: OUTPUT_CAP_BYTES,
             stall_after: stall::stall_after_from_env(),
+            clean_env: false,
         }
     }
 
@@ -154,11 +162,7 @@ fn command_output_with_stdout_lines(
     context: &str,
     stdout_line: Option<ProcessStdoutLineObserver>,
 ) -> Result<Output, CutError> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = ManagedChild::spawn(command, control.clone(), context)?;
+    let mut child = ManagedChild::spawn_io(command, StdioSpec::OUTPUT, control.clone(), context)?;
     let stdout = read_capped_lines(
         child.take_stdout(context)?,
         control.output_cap_bytes,
@@ -229,11 +233,7 @@ pub fn run_owned_command_with_input(
             "Reduce the size of the request or split it into smaller tasks, then try again.",
         ));
     }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = ManagedChild::spawn(command, control.clone(), context)?;
+    let mut child = ManagedChild::spawn_io(command, StdioSpec::PIPED, control.clone(), context)?;
     let writer = start_writer(child.take_stdin(context)?, input.to_vec());
     let stdout = read_capped(child.take_stdout(context)?, control.output_cap_bytes);
     let stderr = read_capped_lines(
@@ -291,12 +291,9 @@ fn drive_with_control(
     on_progress: &dyn Fn(f32),
     control: &RenderProcessControl,
 ) -> Result<(), CutError> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     let exhaustion = exhaustion::Watch::start();
-    let mut child = ManagedChild::spawn(command, control.clone(), "ffmpeg render")?;
+    let mut child =
+        ManagedChild::spawn_io(command, StdioSpec::OUTPUT, control.clone(), "ffmpeg render")?;
     let mut stall = stall::Watch::new(control.stall_after);
     let progress = read_progress(child.take_stdout("ffmpeg render")?);
     let stderr = read_capped(
@@ -306,9 +303,9 @@ fn drive_with_control(
     on_progress(0.0);
     let status = loop {
         let stop = control.check("ffmpeg render").err();
-        if let Some(mut error) = stop.or_else(|| stall.poll(&child.tree)) {
+        if let Some(error) = stop.or_else(|| stall.poll(&child.tree)) {
             if let Err(cleanup) = child.stop_and_reap("ffmpeg render") {
-                error.cause = format!("{}; cleanup failed: {cleanup}", error.cause);
+                child::attach_cleanup_failure(&error, &cleanup);
             }
             break Err(error);
         }

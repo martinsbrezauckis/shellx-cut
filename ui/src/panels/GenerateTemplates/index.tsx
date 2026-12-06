@@ -16,6 +16,7 @@ import TemplatePanel from './TemplatePanel'
 import WorkspaceTabs from './WorkspaceTabs'
 import {
   failure,
+  failureFromError,
   missingRequired,
   promptTemplateHint,
   seedParams,
@@ -336,12 +337,14 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
         setStoryboardResult(r.result)
         if (r.result.insert) onInserted?.()
       } else if (r.ok) {
-        setStoryboardError(failure('The storyboard did not come back. Try again.'))
+        setStoryboardError(failure('Cut did not get a reply. Check the connection and try again.'))
       } else {
-        setStoryboardError(failure(r.error?.message ?? 'The storyboard did not finish. Try again.', r.error?.code ?? 'failed'))
+        setStoryboardError(failureFromError(r.error, 'The storyboard did not finish. Try again.'))
       }
     } catch {
-      if (storyboardRequestGuard.current.isCurrent(request)) setStoryboardError(failure('The storyboard did not come back. Try again.'))
+      if (storyboardRequestGuard.current.isCurrent(request)) {
+        setStoryboardError(failure('Cut did not get a reply. Check the connection and try again.'))
+      }
     } finally {
       if (storyboardRequestGuard.current.isCurrent(request)) setStoryboardBusy(null)
     }

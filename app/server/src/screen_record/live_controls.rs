@@ -71,7 +71,7 @@ async fn choose_paused_portal(
         };
         let revision = revision.ok_or_else(|| {
             unavailable(
-                "Read the paused recording settings revision before opening the sharing dialog.",
+                "The paused recording settings revision is required before opening the sharing dialog.",
             )
         })?;
         let (control, _claim) = {
@@ -102,7 +102,7 @@ async fn choose_paused_portal(
     {
         let _ = (state, capture_id, revision, kind, settings);
         Err(unavailable(
-            "Use this system's normal display or window picker.",
+            "Linux screen sharing portal choices are unavailable on this system.",
         ))
     }
 }

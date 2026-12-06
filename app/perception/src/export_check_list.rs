@@ -522,7 +522,8 @@ enum AssetState {
     ToolMissing,
     NotRun,
     Legacy,
-    Failed(CutError),
+    // Boxed: CutError carries two provenance fields since the 0.6.204 merge.
+    Failed(Box<CutError>),
 }
 
 fn failure_of(attempt: &AnalysisAttempt, instrument: &str) -> Option<CutError> {
@@ -544,7 +545,7 @@ fn failure_of(attempt: &AnalysisAttempt, instrument: &str) -> Option<CutError> {
                     } else {
                         raw.to_string()
                     },
-                )
+                ).with_outside_cause()
                 .with_suggested_action(format!("call media.perception for this asset and wait for its job, then repeat the {instrument} export check"))
             })
         })
@@ -589,7 +590,7 @@ fn asset_state(instrument: &str, a: &AssetEvidence, captions: &ToolFact) -> Asse
         }
     }
     match &a.report {
-        ReportEvidence::Unreadable(e) => AssetState::Failed((**e).clone()),
+        ReportEvidence::Unreadable(e) => AssetState::Failed(Box::new((**e).clone())),
         ReportEvidence::Loaded { attempt, .. } => {
             if attempt.is_none() && attempts.is_empty() {
                 AssetState::Legacy
@@ -600,14 +601,14 @@ fn asset_state(instrument: &str, a: &AssetEvidence, captions: &ToolFact) -> Asse
         ReportEvidence::Missing => match captions.status {
             ExportCheckProviderStatus::Missing => AssetState::ToolMissing,
             ExportCheckProviderStatus::Damaged => {
-                AssetState::Failed(captions.error.clone().unwrap_or_else(|| {
+                AssetState::Failed(Box::new(captions.error.clone().unwrap_or_else(|| {
                     CutError::new(
                         cut_core::error_codes::SIDECAR,
                         "The captions tools could not start",
                         "the installation is present but its probe failed",
                     )
                     .with_suggested_action("open Settings > AI & transcription, repair the captions tools, then repeat the export check")
-                }))
+                })))
             }
             _ => AssetState::NotRun,
         },
@@ -619,12 +620,12 @@ fn not_installed_or(err: CutError, captions: &ToolFact) -> AssetState {
         return match captions.status {
             ExportCheckProviderStatus::Missing => AssetState::ToolMissing,
             ExportCheckProviderStatus::Damaged => {
-                AssetState::Failed(captions.error.clone().unwrap_or(err))
+                AssetState::Failed(Box::new(captions.error.clone().unwrap_or(err)))
             }
             _ => AssetState::NotRun,
         };
     }
-    AssetState::Failed(err)
+    AssetState::Failed(Box::new(err))
 }
 
 fn risk_findings(pregate: Option<&PregateReport>, kind: &str) -> Vec<ExportCheckFinding> {
@@ -681,7 +682,7 @@ impl Ctx<'_> {
                 }
                 AssetState::Failed(e) => {
                     unchecked.push(a.id.clone());
-                    errors.push((a.id.clone(), e));
+                    errors.push((a.id.clone(), *e));
                 }
                 AssetState::Skip => {}
             }
@@ -927,7 +928,7 @@ impl Ctx<'_> {
                         cut_core::error_codes::IO,
                         "The check could not measure the file",
                         why.to_string(),
-                    )
+                    ).with_outside_cause()
                     .with_suggested_action("inspect the finished export file and run verify.pregate again after repairing it");
                     self.failed(def, &e, true)
                 }

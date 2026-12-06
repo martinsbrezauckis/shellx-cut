@@ -53,6 +53,7 @@ pub mod sync;
 pub mod title;
 pub mod tool_setup;
 pub mod toolpath;
+pub mod video_color;
 pub mod waveform;
 
 pub use captions::{captions_to_ass, captions_to_ass_for_edl, captions_to_ass_karaoke};

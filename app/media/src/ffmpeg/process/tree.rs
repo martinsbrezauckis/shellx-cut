@@ -1,9 +1,12 @@
 //! Platform child-tree ownership for bounded media renders.
 
 use std::io;
-use std::process::{Child, Command};
+#[cfg(windows)]
+use std::process::Child;
+use std::process::Command;
 
 #[cfg(unix)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) fn configure(command: &mut Command) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
 
@@ -40,8 +43,8 @@ pub(super) struct ProcessTree {
 
 #[cfg(unix)]
 impl ProcessTree {
-    pub(super) fn establish(child: &Child) -> io::Result<Self> {
-        let pgid = i32::try_from(child.id())
+    pub(super) fn establish(pid: u32) -> io::Result<Self> {
+        let pgid = i32::try_from(pid)
             .map_err(|_| io::Error::other("render worker process id exceeds i32"))?;
         validate_process_group(pgid)?;
         Ok(Self { pgid })
@@ -52,10 +55,10 @@ impl ProcessTree {
         self.pgid
     }
 
-    pub(super) fn exit_ready(&self, child: &mut Child) -> io::Result<bool> {
-        let pid = i32::try_from(child.id())
+    pub(super) fn exit_ready(&self, pid: u32) -> io::Result<bool> {
+        let pid_i32 = i32::try_from(pid)
             .map_err(|_| io::Error::other("render worker process id exceeds i32"))?;
-        if pid != self.pgid {
+        if pid_i32 != self.pgid {
             return Err(io::Error::other(
                 "render worker process group identity drifted",
             ));
@@ -70,7 +73,7 @@ impl ProcessTree {
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
-                child.id() as libc::id_t,
+                pid as libc::id_t,
                 &mut info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
@@ -158,9 +161,9 @@ mod tests {
         command.args(["-c", "exit 0"]);
         configure(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
-        let mut tree = ProcessTree::establish(&child).unwrap();
+        let mut tree = ProcessTree::establish(child.id()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !tree.exit_ready(&mut child).unwrap() {
+        while !tree.exit_ready(child.id()).unwrap() {
             assert!(Instant::now() < deadline, "child did not exit in time");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -177,7 +180,7 @@ pub(super) struct ProcessTree {
 
 #[cfg(windows)]
 impl ProcessTree {
-    pub(super) fn establish(child: &Child) -> io::Result<Self> {
+    pub(super) fn establish(pid: u32) -> io::Result<Self> {
         use std::mem::size_of;
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
         use windows_sys::Win32::System::JobObjects::{
@@ -189,7 +192,6 @@ impl ProcessTree {
             OpenProcess, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
         };
 
-        let pid = child.id();
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {

@@ -238,6 +238,23 @@ impl CaptureSessionControl {
         self.send_recovery_pause(boundary, at, handles)
     }
 
+    /// How long the pause/resume driver waits for a silent recording source
+    /// before it acts.
+    pub(crate) fn driver_wait(&self, default: std::time::Duration) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(wait) = self.state.resume_wait_for_test.get() {
+            return *wait;
+        }
+        default
+    }
+
+    /// Lets a test reach the driver's deadline without waiting for it.
+    #[cfg(test)]
+    #[allow(dead_code)] // called by the private test suite only
+    pub(crate) fn shorten_driver_wait_for_test(&self, wait: std::time::Duration) {
+        let _ = self.state.resume_wait_for_test.set(wait);
+    }
+
     pub(crate) fn resume_recovery_pending(&self, generation: Option<u64>) -> bool {
         let timeline = self.timeline();
         timeline.coordinator.phase() == SessionPhase::Pausing

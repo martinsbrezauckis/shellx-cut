@@ -100,3 +100,79 @@ fn normally_stopped_child_is_reaped_without_handoff() {
     assert!(child.tree_closed);
     assert!(child.child.as_mut().unwrap().try_wait().unwrap().is_some());
 }
+
+#[test]
+fn failed_reaper_start_keeps_the_stopped_child_owned() {
+    let mut command = Command::new("/bin/sleep");
+    command.arg("30");
+    let control = RenderProcessControl::bounded(Duration::from_secs(60), || false);
+    let mut child = ManagedChild::spawn(&mut command, control, "reaper start fixture").unwrap();
+    let pid = child.child.as_ref().unwrap().id() as libc::pid_t;
+    let mut cleanup = KillOnDrop(Some(pid));
+    child.skip_stop = true;
+
+    REAPER_START_FAILS.with(|fails| fails.set(true));
+    let error = child.stop_and_reap("reaper start fixture").unwrap_err();
+    REAPER_START_FAILS.with(|fails| fails.set(false));
+    assert!(error.to_string().contains("start child reaper"), "{error}");
+    // The owner still holds the child: nothing was handed to a thread that
+    // never started, so a later cleanup can still reap it.
+    assert!(child.child.is_some(), "child owner was lost");
+    assert!(!child.reaped);
+
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    child.stop_and_reap("reaper start retry").unwrap();
+    assert!(child.reaped);
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    assert_eq!(result, -1, "pid {pid} was not reaped");
+    assert_eq!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+    cleanup.0 = None;
+}
+
+#[test]
+fn wait_timeout_with_cleanup_failure_keeps_cuts_own_cause_and_code() {
+    struct ResetReaper;
+    impl Drop for ResetReaper {
+        fn drop(&mut self) {
+            REAPER_START_FAILS.with(|fails| fails.set(false));
+        }
+    }
+
+    let mut command = Command::new("/bin/sleep");
+    command.arg("30");
+    let control = RenderProcessControl::bounded(Duration::from_millis(10), || false);
+    let mut child = ManagedChild::spawn(&mut command, control, "wait cleanup fixture").unwrap();
+    let pid = child.child.as_ref().unwrap().id() as libc::pid_t;
+    let mut cleanup = KillOnDrop(Some(pid));
+    child.skip_stop = true;
+
+    thread::sleep(Duration::from_millis(20));
+    REAPER_START_FAILS.with(|fails| fails.set(true));
+    let _reset = ResetReaper;
+    let error = child.wait("wait cleanup fixture").unwrap_err();
+    drop(_reset);
+
+    assert_eq!(error.code, error_codes::FFMPEG, "{error:?}");
+    // The cleanup error goes to the engine log; Cut's timeout cause is
+    // untouched and carries no outside words, so no provenance flag is set.
+    assert_eq!(
+        error.cause, "wait cleanup fixture: the operation-wide deadline elapsed",
+        "{error:?}"
+    );
+    assert!(!error.outside_detail && error.marker.is_none(), "{error:?}");
+
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    child.stop_and_reap("wait cleanup retry").unwrap();
+    cleanup.0 = None;
+}

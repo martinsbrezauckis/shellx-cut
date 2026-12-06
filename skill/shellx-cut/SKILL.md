@@ -76,26 +76,25 @@ a changed source or call `media.relink` from an Agent Chat turn.
 | Quick prompt / Director brief / Existing media | `generate.storyboard` mode values `quick_prompt` / `director_brief` / `existing_media` |
 | Slide up / Slide down / Slide left / Slide right | `shape.update` animation values `slide_up` / `slide_down` / `slide_left` / `slide_right` |
 
-**Downloading or installing a tool.** When a tool has a separate licence, tell
-the person what it is and give the licence name and link (no licence acceptance
-step is required by the app). Four entries of `system.doctor`'s
-`requirements.tools` name a license (`license`): FFmpeg and ffprobe (GNU GPL
-version 3, https://www.gnu.org/licenses/gpl-3.0.html), Microsoft's Visual C++
-runtime on Windows (Microsoft's own license terms, linked on its card; its
-installer runs with progress only and Windows asks for administrator
-permission), and premium background removal (separate licence: S-Lab License 1.0,
-non-commercial use,
+**Downloading or installing a tool.** If a download has separate license terms,
+tell the person the license name and link to it (no license acceptance step is
+required by the app). Four entries of `system.doctor`'s `requirements.tools`
+name a license (`license`): FFmpeg and ffprobe (GNU GPL version 3,
+https://www.gnu.org/licenses/gpl-3.0.html), Microsoft's Visual C++ runtime on
+Windows (Microsoft's own license terms, linked on its card; its installer runs
+with progress only and Windows asks for administrator permission), and premium
+background removal (separate license: S-Lab License 1.0, non-commercial use,
 https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt — tell the person;
-no licence acceptance flag is needed). Example: "FFmpeg is missing. It has a
-separate licence: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
+no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
+separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
-> **Engine v0.6.203 candidate.** v0.6.202 is the latest published release.
+<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
+> **Engine v0.6.204 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
-> the file): **339 verbs across 34 domains** under the public verb contract.
-> **`reference.md` is the full 339-verb table —
+> the file): **341 verbs across 34 domains** under the public verb contract.
+> **`reference.md` is the full 341-verb table —
 > consult it for any verb not detailed below.** A
 > capability-grouped public-safe feature inventory lives in
 > `docs/public/FEATURES.md`.
@@ -821,7 +820,7 @@ Three equivalent channels (same verbs, same JSON args — see reference.md):
 | Channel | How |
 |---|---|
 | REST | `POST http://127.0.0.1:6161/api/verb/{name}` body = args JSON; if the installed app had to use another loopback port, use the URL reported by `engine_status` / `/api/agent` |
-| MCP | `cutd mcp` (stdio) — PROXIES the running serve via live discovery when the app is not on 6161; tools generated from `schema/verbs.json`, dots→underscores |
+| MCP | `cutd mcp` (stdio; or `"<path to ShellX-Cut.AppImage>" mcp` on a Linux AppImage install) — PROXIES the running serve via live discovery when the app is not on 6161; tools generated from `schema/verbs.json`, dots→underscores |
 | CLI | `cutd verb <name> '<json>'` — quick tests; uses the same live discovery as MCP |
 
 **Local trust boundary.** The supported default is one personal workstation /
@@ -842,7 +841,12 @@ they do not change local REST/MCP authentication. Read
 `docs/public/shellx-cut-threat-model.md` before altering deployment.
 
 Register that same proxy with the exact packaged executable reported by
-`/api/agent` or Settings > Agent control:
+`/api/agent` or Settings > Agent control (on Linux `.deb`/`.rpm` installs,
+`/usr/bin/cutd`; on a Linux AppImage install, use
+`"<path to ShellX-Cut.AppImage>" mcp` instead of `/usr/bin/cutd` or a temporary
+mount path — note that the AppImage starts only the proxy, so `/api/agent`
+marks `runtime.standalone` with `available: false` because standalone mode needs
+a `.deb`/`.rpm` install or the `cutd` binary):
 
 - Claude Code: `claude mcp add --scope user shellx-cut -- "/absolute/path/to/cutd" mcp`.
   Claude defaults to local scope; the shown user scope works across projects.
@@ -864,7 +868,7 @@ Register that same proxy with the exact packaged executable reported by
   `--dangerously-skip-permissions` just to test Cut.
 
 For every client, call `system.mcp_test {}` through the configured MCP server as
-the final proof of protocol negotiation, ping, all 339 tools, and same-engine
+the final proof of protocol negotiation, ping, all 341 tools, and same-engine
 resolution. Client-specific configuration commands never change Cut's verb or
 argument contract.
 
@@ -1096,7 +1100,7 @@ the asset removal itself is not undoable. Both relink replies list at most 200 a
 locked tracks and report the omitted count as `locked_tracks_affected_more`. Track IDs
 are project data; display names are cleaned.
 
-### Offline-media bulk recovery (B5)
+### Offline-media bulk recovery
 
 For several missing sources, use `media.relink_preview {root}` first and treat
 its opaque `plan_hash` as a fresh, bounded evidence set. The preview refuses
@@ -1115,13 +1119,13 @@ Apply only selected eligible rows with `media.relink_apply {root, plan_hash,
 accept, request_id, expected_revision}`. It re-scans/re-hashes and writes one
 replayable project metadata op plus an immutable request receipt. This has no
 Library transaction, import/proxy/enrichment job, derived-state cleanup, or
-Ctrl-Z promise. Preserve the `shellx-cut/media-relink-receipt/1` result for B6:
+Ctrl-Z promise. Preserve the `shellx-cut/media-relink-receipt/1` result for project packaging:
 it carries the project identity, revisions, plan hash, grouped op id, and each
 asset's expected hash/chosen path/disposition.
 
 ### Project packages
 
-Use Projects → **Save project package…** or call `project.package_plan` with `destination`, `name`, and `format: "file"`. The preview lists project-referenced media, estimated disk space, any editable recordings that cannot travel, and the exact `plan_hash`. Review the source files before confirming. Cut verifies the full content of each file against the record from when the media was added or relinked. If a file needs a new record, relink or re-add it and wait for Cut to finish checking. If the current revision is a grouped B5 relink, pass its exact immutable `b5_receipt` to both commands.
+Use Projects → **Save project package…** or call `project.package_plan` with `destination`, `name`, and `format: "file"`. The preview lists project-referenced media, estimated disk space, any editable recordings that cannot travel, and the exact `plan_hash`. Review the source files before confirming. Cut verifies the full content of each file against the record from when the media was added or relinked. If a file needs a new record, relink or re-add it and wait for Cut to finish checking. If you just applied a bulk media relink, pass its `b5_receipt` to both commands.
 
 External media named by a project received from someone else needs a local import or relink before Cut packages it. A matching digest in the received project does not choose that file on this computer. Verified members of a received package keep their package receipts. The preview names editable takes left out because their events or plans contain recorded typed keys; their referenced playable media remains in the package when it passes the media checks.
 
@@ -1359,12 +1363,12 @@ analysis) refuses before it changes anything: `ok:false`, code
 `suggested_action` with this platform's way to get them. Relay it to the person;
 do not retry in a loop. Where a built-in download
 exists (Windows/Linux x86_64 and Apple silicon Macs), tell the person FFmpeg
-has a separate licence (GNU GPL version 3,
+has a separate license (GNU GPL version 3,
 https://www.gnu.org/licenses/gpl-3.0.html) and call
 `system.fetch_tool {"tool":"ffmpeg"}`. On an
 Apple silicon Mac the download is Martin Riedl's notarized build, which has no
 vid.stab: Stabilize then needs Homebrew's complete build. On Windows and Linux
-x86_64 it is a pinned FFmpeg-Builds 9.0.2 build; if its publisher has removed
+x86_64 it is a pinned FFmpeg-Builds 9.1 build; if its publisher has removed
 it the job fails and names the other ways. Linux arm64 has no download: the
 distribution's package (`sudo apt install ffmpeg`; Fedora `sudo dnf install
 ffmpeg-free`). Intel Macs have no
@@ -1546,8 +1550,9 @@ an uncropped screen demo no longer passes silently. Alternative for one render:
 For new polished recordings, select the screen clip in Edit and open the Inspector
 Zoom card. Select, add or delete zooms and adjust strength, target, timing or speed.
 Redo automatic zooms keeps your own zooms. Press Update video to see the changes;
-playback keeps the previous zooms until the update finishes. Old polished clips
-and Raw MP4s do not gain editable recording zooms.
+playback keeps the previous zooms until the update finishes. Use Make editable on
+polished recordings from 0.6.116 to 0.6.118 when their capture files are still
+available. Raw MP4s keep their original picture.
 
 A separate camera track is on by default. Select the Camera track clip for the
 Inspector Camera section: corners/center, size, Circle / Rounded / Rectangle,
@@ -2122,6 +2127,8 @@ With the app window open, these `ui.*` verbs act on and describe the app window;
   `composed_frame` (`state` off | waiting | pending | shown | failed, `at_ms`,
   `reason`, `latency_ms`, `requests`).
   Read it before judging a `ui.screenshot` of the preview.
+- `ui.view {timeline_zoom?, preview_sound?, guides?, tools_pinned?, tools_collapsed?, review_collapsed?}` sets view settings as the person's buttons do. Read `ui.state.timeline` (`zoom`, `min_zoom`, `max_zoom`), `ui.state.preview` (`sound`, `guides`) and `ui.state.right` (`pinned`, `collapsed`, `review_collapsed`). Full screen is the person's own control: there is no verb for it.
+- `ui.dismiss_note {job_id}` dismisses a status note listed in `ui.state.notices` after you have read it; the job record stays.
 - `ui.theme {theme:"dark"|"light"}` applies the selected window's appearance. Its reply has `window`; read `ui.state.theme` and `ui.state.state_window`. A current choice succeeds with `changed:false`.
 - `ui.keymap` reads and changes shortcuts in the selected window, applies presets, and transfers profile JSON without file paths. Its reply has `window`.
 - `ui.update` reads update status or asks the update server for the latest release. A check is rate-limited and never downloads or installs; changing update settings and installing need the person.
@@ -2268,8 +2275,8 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 
 | Tool or condition | Needed for | Get it |
 |---|---|---|
-| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); FFmpeg has a separate licence: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which licence applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
-| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download and separate licence as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Video processing (FFmpeg) `ffmpeg` | Import and relink media; Transcription; Silences, scenes, beats and loudness; Word edits, transcript search, chapters and generated captions; Speaker labels; Dubbing; Motion tracking and the visual search index; Remove background; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Generate templates, previews and plans; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); FFmpeg has a separate license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html); tell the person which license applies. In the app the person chooses Download or Choose ffmpeg; an ffmpeg they already have works through system.set_ffmpeg {path}. When Cut's pinned download is already installed but a different build is selected, the live requirement points to changing the selection instead of Download; an environment pin must be removed first.; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
+| Media inspection (ffprobe) `ffprobe` | Import and relink media; Word edits, transcript search, chapters and generated captions; Color match, auto balance and multicam audio sync; Titles, shapes and Generate templates on the timeline; Preview frames, comparisons, timeline contact sheets and scopes; Export and render; Smart reframe and directed cuts; Output checks; Render review; Stock media and b-roll; Generated media; ShellX Motion templates and tracking; Recording results and recovery | `system.fetch_tool {"tool":"ffmpeg"}`; Download (`ui.open {panel:"settings-video-performance"}`); comes with FFmpeg: the same download and separate license as FFmpeg; license: GNU General Public License version 3 (https://www.gnu.org/licenses/gpl-3.0.html) |
 | Stabilization in FFmpeg (vid.stab) `ffmpeg_vidstab` | Stabilize | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed (on a Mac: Homebrew's ffmpeg-full); the steps are in system.doctor's ffmpeg card, details.setup |
 | Caption burn-in in FFmpeg (libass) `ffmpeg_libass` | Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
 | Color management in FFmpeg (zimg) `ffmpeg_zimg` | Project color management (optional); Preview frames, comparisons, timeline contact sheets and scopes (optional); Export and render (optional) | `system.set_ffmpeg`; Choose ffmpeg (`ui.open {panel:"settings-video-performance"}`); a complete FFmpeg build is needed; the steps are in system.doctor's ffmpeg card, details.setup |
@@ -2279,7 +2286,7 @@ omit the field: missing means unknown, never unsupported. Do not query recorder 
 | Speech-to-text model `speech_model` | Transcription | `system.setup_perception`; Install captions (`ui.open {panel:"settings-ai-transcription"}`); comes with Install captions; system.set_stt_model chooses the model |
 | Microsoft Visual C++ Redistributable `vc_runtime` (windows) | Transcription; Silences, scenes, beats and loudness; Motion tracking and the visual search index; Smart reframe and directed cuts; Setup and environment | `system.fetch_tool {"tool":"vc-runtime"}`; Install (`ui.open {panel:"settings-ai-transcription"}`); Microsoft's own installer from Microsoft (aka.ms/vc14), checked for Microsoft's signature; Windows asks for administrator permission; or install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist; license: Microsoft Software License Terms for the Microsoft Visual C++ Redistributable (https://aka.ms/VCRedistLicense) |
 | Background removal `matte_runtime` | Remove background | `system.setup_matte`; Install (`ui.open {panel:"settings-ai-transcription"}`); license: GPL-3.0 (RobustVideoMatting upstream code) (https://www.gnu.org/licenses/gpl-3.0.html) |
-| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone"}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); Premium has a separate licence: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU; license: S-Lab License 1.0 (non-commercial) (https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt) |
+| Premium background removal `matte_premium` | Remove background (optional) | `system.setup_matte {"model":"matanyone"}`; Install premium (`ui.open {panel:"settings-ai-transcription"}`); Premium has a separate license: S-Lab License 1.0 (non-commercial use), https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt. It needs an NVIDIA GPU; license: S-Lab License 1.0 (non-commercial) (https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt) |
 | Render review (a signed-in agent CLI) `review_judge` | Render review | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Agent CLI for chat and translation `chat_cli` | Translation of captions and transcripts; Agent Chat | the person installs the CLI and signs in to it themselves; Cut never signs in for anyone. Then Re-scan (system.doctor {refresh:true}) |
 | Media generation provider `generation_provider` | Generated media; Generate templates, previews and plans (optional) | the person installs the provider's CLI and signs in themselves; Cut never signs in for anyone |
@@ -2325,7 +2332,9 @@ Read `screen_record.doctor` and use `region_selection.supported` and its reason 
 
 The coordinates are physical pixels local to one display's top-left. Left, top, width and height must be integers divisible by 2; the minimum is 32 by 32. The area must fit wholly inside that current display. Cut refuses invalid or changed geometry with a sentence, cause and next action; it never rounds, clamps or records the whole display instead.
 
-A connected MCP/Debug agent may send exact geometry directly without a foreground picker:
+Send an exact area from the current display or use a recent desktop selection. Use one method.
+
+A connected MCP/Debug agent may send exact geometry directly:
 
 ```json
 {
@@ -2343,9 +2352,9 @@ A connected MCP/Debug agent may send exact geometry directly without a foregroun
 }
 ```
 
-Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. The arms cannot be combined. Either arm excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
+Alternatively, send `region: {selection_id: "<one-use desktop selection>"}`. Either option excludes top-level `window`, `monitor` and `monitor_id`. Keep all ordinary Start options and use `expected_project_identity` from `project.state` when targeting an open project.
 
-A desktop selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once; after refusal, expiry, project change or server restart choose the area again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown.
+A selection expires after 90 seconds and belongs to its server and project context, including no open project. Start consumes it once. If the area no longer matches, or after refusal, expiry, project change or server restart, choose it again. Keep selection handles out of logs, receipts, restored UI state and project files. A person chooses and reviews the area before normal Start and countdown. Cut records only the area you confirmed.
 
-Windows uses native WGC crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; no full-display fallback is admitted. Linux crops before encoding. Native UI and installed recording qualification are separate release checks.
+Windows uses native display-region crop and macOS uses ScreenCaptureKit crop. On Linux, call `screen_record.preview_start` with `source:{kind:"portal"}` and `region_selection:true`, grant one display, and review its real frame inside Cut. Use the same public monitor and geometry IDs returned by `screen_record.preview_frame.region_selection` or the current Doctor row; rectangle coordinates use its physical stream dimensions, not the scaled preview or logical desktop. Normal Start consumes that same live portal stream within 90 seconds. Missing consent, a changed source or geometry, or expiry requires a new selection; Cut never falls back to recording the whole display. Linux crops before encoding.
 <!-- generated:region-contract:end -->

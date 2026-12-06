@@ -173,6 +173,7 @@ pub(crate) fn check_held_proxies(state: &AppState, held: HeldProxies, source_gen
                         "the editing proxies could not be checked",
                         error.to_string(),
                     )
+                    .with_outside_cause()
                     .with_suggested_action("reopen the project to check its proxies again"),
                 );
                 return;

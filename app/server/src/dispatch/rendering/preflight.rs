@@ -231,6 +231,7 @@ pub(super) fn decide(
                     "the typical file size for this length, size and encoder is larger than \
                      the free space on the output drive",
                 )
+                .with_path_in_text(volume)
                 .with_suggested_action(format!(
                     "Free at least {} on that drive, or choose another output folder \
                      (project.set_output_dir; in the app Export > Choose folder).",

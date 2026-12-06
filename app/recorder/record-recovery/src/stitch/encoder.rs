@@ -1,5 +1,7 @@
 //! Which H.264 encoder makes the constant-rate parts.
 
+use cut_media::video_color::SDR_BT709_ARGS;
+
 use crate::MediaFacts;
 
 /// Encoders to try, in order. macOS: x264 `veryfast` first. Measured on
@@ -26,6 +28,7 @@ pub(crate) fn encoder_choices(
         args.extend(["-bf".to_string(), "0".to_string()]);
         args.extend(extra.iter().map(|arg| arg.to_string()));
         args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+        args.extend(SDR_BT709_ARGS.map(String::from));
         args
     };
     #[cfg(target_os = "macos")]

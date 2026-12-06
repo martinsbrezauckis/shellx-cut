@@ -87,3 +87,292 @@ fn outside_process_holding_a_pipe_is_still_a_bounded_error() {
         assert!(elapsed < Duration::from_secs(7), "elapsed: {elapsed:?}");
     }
 }
+
+/// Leaf probe shared by the mixed-spawner tests: exits 42 when any descriptor
+/// from 3 up is a pipe or FIFO, i.e. when the child inherited a pipe end.
+/// Lists only the descriptors that are open (`/dev/fd`), so it covers every
+/// number and costs little; a checked macOS and Linux control finds a FIFO on
+/// descriptor 200 and a pipe on 9, and nothing without one.
+#[cfg(unix)]
+const INHERITED_PIPE_PROBE: &str = "for f in /dev/fd/*; do n=${f##*/}; \
+if [ \"$n\" -ge 3 ] && [ -p \"$f\" ]; then exit 42; fi; done; exit 0";
+
+/// The rig keeps 48 media spawns in flight; each holds several descriptors, and
+/// the macOS default soft limit of 256 runs out (EMFILE) long before any leak
+/// shows. Raise the soft limit toward the hard one for this test process only.
+#[cfg(unix)]
+fn raise_open_file_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit/setrlimit read and write a valid local struct.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            let wanted: libc::rlim_t = 4096;
+            if limit.rlim_cur < wanted {
+                limit.rlim_cur = wanted.min(limit.rlim_max);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+}
+
+/// SEC204-01: a child started by another spawner in the process (here a
+/// `std::process::Command`, which sets no close-on-exec default on macOS,
+/// started under `process_start::exclusive` like every shipped one) must never
+/// hold a media pipe end. A stress run of thousands of process starts:
+/// run it alone (rig `media-pipe-mixed-standard-stress`), so neither its load
+/// disturbs timing tests nor pipes made by other tests are counted.
+#[cfg(unix)]
+#[test]
+#[ignore = "stress run: thousands of process starts"]
+fn media_pipes_never_reach_standard_command_children() {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    raise_open_file_limit();
+    // Measured without the start lock (pipe() + FIOCLEX, plain starts) on a
+    // 10-core Mac with these numbers: 15 to 33 of 16,000 children took a
+    // media pipe. Owned
+    // media spawns sleep in their wait poll, so many creators are needed to
+    // keep pipe creation busy; no extra CPU load (it starved sibling tests).
+    const CREATORS: usize = 48;
+    const CHECKERS: usize = 8;
+    const CHECKS: usize = 16_000;
+    let stop = AtomicBool::new(false);
+    let next = AtomicUsize::new(0);
+    let leaks = AtomicUsize::new(0);
+    let barrier = Barrier::new(CREATORS + CHECKERS);
+    let started = Instant::now();
+    thread::scope(|scope| {
+        for _ in 0..CREATORS {
+            scope.spawn(|| {
+                barrier.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    let control =
+                        super::super::OwnedProcessControl::bounded(Duration::from_secs(60), || {
+                            false
+                        });
+                    let output = super::super::run_owned_command(
+                        &mut Command::new("true"),
+                        &control,
+                        "media pipe creator",
+                    )
+                    .expect("media pipe creator");
+                    assert!(output.status.success());
+                }
+            });
+        }
+        for _ in 0..CHECKERS {
+            scope.spawn(|| {
+                barrier.wait();
+                // Stops the creators even if this checker panics.
+                struct StopOnDrop<'a>(&'a AtomicBool);
+                impl Drop for StopOnDrop<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _stop = StopOnDrop(&stop);
+                while next.fetch_add(1, Ordering::Relaxed) < CHECKS {
+                    // Null stdio: the checker itself creates no pipe, so any
+                    // pipe its child holds is a media pipe.
+                    let mut command = Command::new("/bin/sh");
+                    command
+                        .args(["-c", INHERITED_PIPE_PROBE])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    let status = crate::process_start::exclusive(|| command.spawn())
+                        .and_then(|mut child| child.wait())
+                        .expect("standard checker");
+                    match status.code() {
+                        Some(0) => {}
+                        Some(42) => {
+                            leaks.fetch_add(1, Ordering::Relaxed);
+                        }
+                        other => panic!("probe ended unexpectedly: {other:?}"),
+                    }
+                }
+            });
+        }
+    });
+    let leaked = leaks.load(Ordering::Relaxed);
+    println!(
+        "MIXED_STANDARD checks={CHECKS} leaks={leaked} seconds={}",
+        started.elapsed().as_secs()
+    );
+    assert_eq!(
+        leaked, 0,
+        "{leaked} of {CHECKS} standard children held a media pipe"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    const PROBE_DRIVER_ENV: &str = "SHELLX_CUT_MEDIA_PIPE_LEAK_DRIVER";
+    const PROBE_LEAF_ENV: &str = "SHELLX_CUT_MEDIA_PIPE_LEAK_LEAF";
+
+    if std::env::var_os(PROBE_LEAF_ENV).is_some() {
+        let mut leaked = Vec::new();
+        for fd in 3..256 {
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut stat) } == 0
+                && (stat.st_mode & libc::S_IFMT) == libc::S_IFIFO
+            {
+                leaked.push(fd);
+            }
+        }
+        if !leaked.is_empty() {
+            eprintln!("LEAKED_PIPE_FDS={leaked:?}");
+            std::process::exit(42);
+        }
+        return;
+    }
+
+    let current_exe = std::env::current_exe().expect("current test binary");
+    if std::env::var_os(PROBE_DRIVER_ENV).is_none() {
+        let mut command = Command::new(&current_exe);
+        command
+            .args([
+                "--exact",
+                "ffmpeg::process::pipes::pipe_tests::concurrent_owned_spawns_never_inherit_each_others_pipes",
+                "--nocapture",
+            ])
+            .env(PROBE_DRIVER_ENV, "1");
+        let control = super::super::OwnedProcessControl::bounded(Duration::from_secs(60), || false);
+        let output = super::super::run_owned_command(&mut command, &control, "pipe leak driver")
+            .expect("run pipe leak driver");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "pipe leak driver failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+        return;
+    }
+
+    const CREATOR_THREADS: usize = 4;
+    const CHECKER_THREADS: usize = 4;
+    const CHECKER_SPAWNS: usize = 800;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let next_spawn = Arc::new(AtomicUsize::new(0));
+    let leaks = Arc::new(AtomicUsize::new(0));
+    let barrier = Barrier::new(CREATOR_THREADS + CHECKER_THREADS);
+
+    thread::scope(|scope| {
+        for _ in 0..CREATOR_THREADS {
+            let stop = stop.clone();
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let control =
+                    super::super::OwnedProcessControl::bounded(Duration::from_secs(60), || false);
+                barrier.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    let mut command = Command::new("true");
+                    let output =
+                        super::super::run_owned_command(&mut command, &control, "pipe creator")
+                            .expect("spawn pipe creator");
+                    assert!(output.status.success());
+                }
+            });
+        }
+        for _ in 0..CHECKER_THREADS {
+            let stop = stop.clone();
+            let next_spawn = next_spawn.clone();
+            let leaks = leaks.clone();
+            let current_exe = &current_exe;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                let control =
+                    super::super::OwnedProcessControl::bounded(Duration::from_secs(60), || false);
+                barrier.wait();
+                loop {
+                    if next_spawn.fetch_add(1, Ordering::Relaxed) >= CHECKER_SPAWNS {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let mut command = Command::new(current_exe);
+                    command
+                        .args([
+                            "--exact",
+                            "ffmpeg::process::pipes::pipe_tests::concurrent_owned_spawns_never_inherit_each_others_pipes",
+                            "--nocapture",
+                        ])
+                        .env(PROBE_LEAF_ENV, "1");
+                    let output =
+                        super::super::run_owned_command(&mut command, &control, "pipe leak leaf")
+                            .expect("spawn pipe leak leaf");
+                    if output.status.code() == Some(42) {
+                        leaks.fetch_add(1, Ordering::Relaxed);
+                        eprintln!(
+                            "inherited pipe fd detected: {}",
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        );
+                    } else {
+                        assert!(
+                            output.status.success(),
+                            "leaf probe failed unexpectedly: {:?}\n{}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                    }
+                }
+            });
+        }
+    });
+
+    let leaked_count = leaks.load(Ordering::Acquire);
+    assert_eq!(
+        leaked_count, 0,
+        "concurrent owned spawns inherited another thread's pipe {leaked_count} times out of {CHECKER_SPAWNS} spawns"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn with_clean_env_hides_parent_environment_variables() {
+    let mut command = std::process::Command::new("/usr/bin/env");
+    command.env_clear();
+    command.env("CUT_CLEAN_ENV_ONLY", "present");
+    let control = super::super::OwnedProcessControl::bounded(Duration::from_secs(10), || false)
+        .with_clean_env(true);
+    let output = super::super::run_owned_command(&mut command, &control, "clean env")
+        .expect("run /usr/bin/env with clean env");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines, ["CUT_CLEAN_ENV_ONLY=present"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_program_with_current_dir_runs_through_owned_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let bin_dir = temp.path().join("sub/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let script = bin_dir.join("hello");
+    std::fs::write(&script, "#!/bin/sh\nprintf 'ok-cwd'\n").unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let mut command = std::process::Command::new("./sub/bin/hello");
+    command.current_dir(temp.path());
+    let control = super::super::OwnedProcessControl::bounded(Duration::from_secs(10), || false);
+    let output = super::super::run_owned_command(&mut command, &control, "relative cwd program")
+        .expect("run relative program with current_dir");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok-cwd");
+}

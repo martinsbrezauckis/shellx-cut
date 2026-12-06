@@ -26,8 +26,8 @@ pub(super) fn for_version(version: Option<&str>, os: &str, arch: &str) -> Option
     };
     Some(json!({
         "in_use": version,
-        "tested_versions": ["8.0.1", "9.0.2"],
-        "message": format!("FFmpeg {version} is in use; ShellX Cut is tested with FFmpeg 8.0.1 and 9.0.2."),
+        "tested_versions": ["8.0.1", "9.1"],
+        "message": format!("FFmpeg {version} is in use; ShellX Cut is tested with FFmpeg 8.0.1 and 9.1."),
         "upgrade": upgrade,
     }))
 }

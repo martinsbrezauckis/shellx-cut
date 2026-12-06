@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.203; published=0.6.202 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,13 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.203 candidate
+## v0.6.204 candidate
 
-v0.6.202 remains the latest published release.
+Prepublication feature list for 0.6.204 (see the release-truth marker above).
+
+## v0.6.203 published
+
+This section records the published v0.6.203 release.
 
 - One look for the whole app: buttons, lists, menus, tabs, dialogs, drawers and tooltips are the same on every page, in Dark and in Light. Drop-down lists are drawn by Cut, so they look and behave the same on Windows, macOS and Linux.
 - Duplicate a clip: in the clip menu or with Ctrl+D.
@@ -1304,13 +1308,13 @@ establish a tested editing workflow for the current release.
   ShellX Cut" setup window, and the Preview monitor shows a direct setup
   notice that opens the Video processing card. On Windows/Linux x86_64 and on
   Apple silicon Macs that card offers Download, with the publisher, version,
-  size, license (GNU GPL version 3) and source link shown beside it. Windows and Linux x86_64 get FFmpeg 9.0.2 from
-  FFmpeg-Builds (a GPL 9.0 monthly build), pinned by exact files, sizes and
+  size, license (GNU GPL version 3) and source link shown beside it. Windows and Linux x86_64 get FFmpeg 9.1 from
+  FFmpeg-Builds (a GPL 9.1 monthly build), pinned by exact files, sizes and
   SHA-256; only its ffmpeg and ffprobe are unpacked and each is checked again.
   If the publisher has removed that build, nothing is installed and the card
   names the other ways (Windows: the publisher's page and Choose ffmpeg;
   Linux: the distribution's package). Apple silicon gets Martin
-  Riedl's notarized FFmpeg 9.0.2, pinned by size and SHA-256 and accepted only
+  Riedl's notarized FFmpeg 9.1, pinned by size and SHA-256 and accepted only
   when its Apple Developer ID signature verifies; it cannot stabilize video,
   which the card says. Homebrew's complete build stays offered as the other way
   (and the only way on Intel Macs): numbered steps with Copy buttons, Check
@@ -1429,7 +1433,7 @@ establish a tested editing workflow for the current release.
   - `GET /api/agent-doc/<path>`
   - `GET /api/verbs`
   - `POST /api/verb/<name>`
-  - `cutd mcp`
+  - `cutd mcp` (or `"<path to ShellX-Cut.AppImage>" mcp` on a Linux AppImage install)
 - Local REST/MCP trust is the supported one personal workstation / one trusted
   interactive environment, not same-user authentication: the default loopback
   server has no token and any local process/account able to connect can drive

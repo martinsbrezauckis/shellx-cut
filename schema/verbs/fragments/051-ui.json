@@ -210,6 +210,105 @@
       }
     },
     {
+      "name": "ui.view",
+      "domain": "ui",
+      "description": "Set view settings of the person's Cut window: timeline zoom, preview sound, framing guides, and the tool and Review panels. Send one or more settings; if one cannot be applied, none changes. They are the same switches as the timeline zoom buttons, the preview's Audio and Framing guides buttons and the tool panel's pin, close and Review collapse buttons. They change only what is on screen, never the project. Full screen has no setter: only the person turns it on or off. Read ui.state.timeline, ui.state.preview (sound, guides) and ui.state.right (pinned, collapsed, review_collapsed).",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "timeline_zoom": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Zoom factor (1 = 50 pixels per second), within ui.state.timeline min_zoom and max_zoom"
+          },
+          "preview_sound": {
+            "type": "boolean",
+            "description": "true = the preview plays the timeline mix; false = silent"
+          },
+          "guides": {
+            "type": "string",
+            "enum": [
+              "off",
+              "thirds",
+              "safe",
+              "both"
+            ],
+            "description": "Framing guides over the preview"
+          },
+          "tools_pinned": {
+            "type": "boolean",
+            "description": "true = the tool panel takes its own space; false = it floats over the editor"
+          },
+          "tools_collapsed": {
+            "type": "boolean",
+            "description": "true = the tool panel is closed"
+          },
+          "review_collapsed": {
+            "type": "boolean",
+            "description": "true = the Review panel is folded to its header"
+          }
+        }
+      },
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested, state} only after a later ui-state revision reports every requested setting. Settings already as requested, a screen without that panel, a zoom out of range and uncommitted requests return ok:false with result.applied:false.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": false,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_view",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "agent_only",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
+      "name": "ui.dismiss_note",
+      "domain": "ui",
+      "description": "Dismiss one status note that the person's Cut window shows, by the job_id of its failed_job entry in ui.state.notices. It is the note's Dismiss button: the job record stays in jobs.list and jobs.status. For work stopped by a crash this also records the dismissal, like jobs.interrupted_dismiss. Dismiss a note only after you have read it and told the person what it says.",
+      "args": {
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "job_id of a failed_job entry in ui.state.notices"
+          }
+        }
+      },
+      "result": "window:'desktop'|'browser'; Confirmed UI transition: {applied:true, verb, request_id, requested:{job_id}, state} only after a later ui-state revision no longer lists the note. A job_id with no shown note returns ok:false with result.applied:false.",
+      "behavior": {
+        "mutation_class": "external_side_effect",
+        "side_effects": {
+          "filesystem": true,
+          "process": false,
+          "network": false,
+          "ui": true
+        },
+        "dispatch": "ui_dismiss_note",
+        "project_state": "none",
+        "idempotency": "request_key",
+        "replayability": "not_replayable",
+        "async_job": "none",
+        "ui_exposure": "agent_only",
+        "agent_chat": "deny",
+        "risk": "reversible",
+        "facets": []
+      }
+    },
+    {
       "name": "ui.theme",
       "domain": "ui",
       "description": "Set the appearance to dark or light, just like the appearance button. The choice is applied immediately and remembered when storage is available.",

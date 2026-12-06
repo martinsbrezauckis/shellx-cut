@@ -71,23 +71,24 @@ pub(crate) fn sound_ms_even_if_unfinished(path: &Path) -> Option<u64> {
 }
 
 /// End of the recovered video on the capture clock: the end of the last
-/// checkpoint that recovery kept.
-fn kept_video_ms(manifest: &CaptureManifest) -> u64 {
+/// checkpoint that recovery kept AND that verifies on disk (`verified` is the
+/// count of leading checkpoints whose file matches its recorded size and
+/// fingerprint). A receipt that claims more than that is not believed.
+fn kept_video_ms(manifest: &CaptureManifest, verified: usize) -> u64 {
     // A take saved whole (at close) keeps every checkpoint.
-    if manifest
+    let claimed = if manifest
         .receipt
         .as_ref()
         .is_some_and(|receipt| receipt.state == record_recovery::RecoveryState::Complete)
     {
-        return manifest
-            .checkpoints
-            .last()
-            .map_or(0, |checkpoint| checkpoint.facts.end_ms);
-    }
-    let kept = manifest
-        .receipt
-        .as_ref()
-        .map_or(0, |receipt| receipt.recovered_segments as usize);
+        manifest.checkpoints.len()
+    } else {
+        manifest
+            .receipt
+            .as_ref()
+            .map_or(0, |receipt| receipt.recovered_segments as usize)
+    };
+    let kept = claimed.min(verified);
     kept.checked_sub(1)
         .and_then(|index| manifest.checkpoints.get(index))
         .map_or(0, |checkpoint| checkpoint.facts.end_ms)
@@ -145,15 +146,29 @@ pub(crate) fn measure(capture_dir: &Path, video: bool, sounds: &[Option<&Path>])
                 clock_ms
             }
         };
+        let verified = record_recovery::verified_checkpoint_count(capture_dir, manifest) as usize;
+        // A checkpoint that failed its check, and anything the journal says
+        // came after it, is a claim and not evidence of recorded time: the
+        // "of about N" stops at the verified prefix.
+        let damaged = verified < manifest.checkpoints.len();
+        let committed_end = if damaged {
+            verified
+                .checked_sub(1)
+                .and_then(|index| manifest.checkpoints.get(index))
+                .map_or(0, |checkpoint| checkpoint.facts.end_ms)
+        } else {
+            manifest
+                .checkpoints
+                .last()
+                .map_or(0, |checkpoint| checkpoint.facts.end_ms)
+        };
         (
-            recorded(kept_video_ms(manifest)),
-            recorded(
-                manifest
-                    .checkpoints
-                    .last()
-                    .map_or(0, |checkpoint| checkpoint.facts.end_ms),
-            ),
-            manifest.open_segment_start_ms().map(recorded),
+            recorded(kept_video_ms(manifest, verified)),
+            recorded(committed_end),
+            manifest
+                .open_segment_start_ms()
+                .filter(|_| !damaged)
+                .map(recorded),
         )
     });
     measure_from(video.then_some(kept), committed, open, sound)
@@ -225,6 +240,27 @@ impl Extent {
         } else {
             format!("Recovered {recovered}, all that was recorded.")
         }
+    }
+}
+
+impl Extent {
+    /// What recovery kept, when parts of the recording were dropped because
+    /// they failed their check: they were saved, so nothing says "not saved";
+    /// the fixed damaged-log sentence next to this one says what Cut could check.
+    pub(crate) fn checked_sentence_after_placing(&self, sound_placed: bool) -> String {
+        let mut text = format!("Recovered {}.", duration_words(self.recovered_ms));
+        if sound_placed {
+            text.push_str(" Their sound was recovered and placed after the picture.");
+        }
+        text
+    }
+
+    /// The same, before the person presses recover.
+    pub(crate) fn checked_notice_sentence(&self) -> String {
+        format!(
+            "About {} can be recovered.",
+            duration_words(self.recovered_ms)
+        )
     }
 }
 

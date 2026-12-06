@@ -118,6 +118,29 @@ fn provider_launches_from_environment_value(
     provider_launches_from_context_path(Path::new(&context_path)).map(Some)
 }
 
+/// Provenance rule: the parser's and the operating system's own error text
+/// (which can quote file content, positions or paths) is mapped here, at its
+/// origin, to a fixed Cut sentence chosen by the error KIND. Every `Err` this
+/// module returns is therefore Cut-authored; no caller needs to guess whether
+/// a message is safe to show.
+fn context_io_error(action: &str, kind: std::io::ErrorKind) -> String {
+    let reason = match kind {
+        std::io::ErrorKind::NotFound => "the file was not found",
+        std::io::ErrorKind::PermissionDenied => "access was denied",
+        _ => "the file could not be accessed",
+    };
+    format!("cannot {action} provider runtime context: {reason}")
+}
+
+fn context_json_error(category: serde_json::error::Category) -> String {
+    use serde_json::error::Category;
+    match category {
+        Category::Eof => "provider runtime context JSON ends unexpectedly".into(),
+        Category::Io => "provider runtime context could not be read".into(),
+        Category::Syntax | Category::Data => "provider runtime context is not valid JSON".into(),
+    }
+}
+
 fn provider_launches_from_context_path(
     context_path: &Path,
 ) -> Result<BTreeMap<String, ProviderChildLaunch>, String> {
@@ -126,7 +149,7 @@ fn provider_launches_from_context_path(
     }
 
     let metadata = fs::symlink_metadata(context_path)
-        .map_err(|error| format!("cannot inspect provider runtime context: {error}"))?;
+        .map_err(|error| context_io_error("inspect", error.kind()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("provider runtime context must be a regular file".into());
     }
@@ -136,16 +159,16 @@ fn provider_launches_from_context_path(
 
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     fs::File::open(context_path)
-        .map_err(|error| format!("cannot open provider runtime context: {error}"))?
+        .map_err(|error| context_io_error("open", error.kind()))?
         .take(MAX_CONTEXT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read provider runtime context: {error}"))?;
+        .map_err(|error| context_io_error("read", error.kind()))?;
     if bytes.len() as u64 > MAX_CONTEXT_BYTES {
         return Err("provider runtime context exceeds 64 KiB".into());
     }
 
-    let document: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("invalid provider runtime context JSON: {error}"))?;
+    let document: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| context_json_error(error.classify()))?;
     let schema = document
         .get("schema")
         .and_then(serde_json::Value::as_str)
@@ -154,7 +177,7 @@ fn provider_launches_from_context_path(
     match schema {
         V1_SCHEMA => {
             let context: SingleContext = serde_json::from_value(document)
-                .map_err(|error| format!("invalid v1 provider runtime context: {error}"))?;
+                .map_err(|_| "provider runtime context does not match the v1 schema".to_string())?;
             if context.schema != V1_SCHEMA {
                 return Err("provider runtime context schema is invalid".into());
             }
@@ -164,7 +187,7 @@ fn provider_launches_from_context_path(
         }
         V2_SCHEMA => {
             let context: SetContext = serde_json::from_value(document)
-                .map_err(|error| format!("invalid v2 provider runtime context: {error}"))?;
+                .map_err(|_| "provider runtime context does not match the v2 schema".to_string())?;
             if context.schema != V2_SCHEMA
                 || context.providers.is_empty()
                 || context.providers.len() > 16

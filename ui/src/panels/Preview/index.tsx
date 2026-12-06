@@ -328,7 +328,17 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const monitorRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLElement>(null)
-  const { isFullscreen, toggleFullscreen, guides, cycleGuides, composed, setComposed } = usePreviewViewOptions(rootRef)
+  const { isFullscreen, toggleFullscreen, guides, cycleGuides, setGuideMode, composed, setComposed } = usePreviewViewOptions(rootRef)
+  useEffect(() => {
+    // ui.view {preview_sound, guides} relayed by the UI command controller.
+    const onView = (e: Event) => {
+      if (!(e instanceof CustomEvent)) return
+      if (typeof e.detail?.sound === 'boolean') setAudioOn(e.detail.sound)
+      if (e.detail?.guides) setGuideMode(e.detail.guides)
+    }
+    document.addEventListener('cut:set-preview-view', onView)
+    return () => document.removeEventListener('cut:set-preview-view', onView)
+  }, [setGuideMode])
   useEffect(() => {
     const onShow = () => setComposed(true)
     // ui.preview {composed} relayed by the UI command controller.
@@ -718,7 +728,7 @@ export default function Preview({ project, doctor = null, playheadMs, onSeek, on
   const liveOnScreen = showVideo && (liveBaseVideo === null || visibleBaseKind !== null)
   const waitingForBase = !playing && !!liveBaseVideo && !liveOnScreen && !exactOnScreen && !decodeProblem
   return (
-    <section ref={rootRef} tabIndex={-1} className="panel pv-root" data-panel="preview" data-cut-panel="preview" data-cut-playing={playing ? 'true' : 'false'} data-cut-voiceover-playback={voiceoverPlayback ? `${voiceoverPlayback.requestId}:${voiceoverPlayback.bridgeEpoch}` : undefined} data-cut-fullscreen={isFullscreen ? 'true' : 'false'}
+    <section ref={rootRef} tabIndex={-1} className="panel pv-root" data-panel="preview" data-cut-panel="preview" data-cut-playing={playing ? 'true' : 'false'} data-cut-preview-sound={audioOn ? 'on' : 'off'} data-cut-preview-guides={guides} data-cut-voiceover-playback={voiceoverPlayback ? `${voiceoverPlayback.requestId}:${voiceoverPlayback.bridgeEpoch}` : undefined} data-cut-fullscreen={isFullscreen ? 'true' : 'false'}
       data-cut-preview-mode={composed ? 'composed' : 'live'}
       data-cut-preview-showing={exactOnScreen ? 'composed_frame' : liveOnScreen ? 'live_preview' : posterSrc ? (composed ? 'composed_frame' : 'source_frame') : 'none'}
       data-cut-preview-hidden={liveOnScreen && !exactOnScreen ? hiddenLive.join(' ') : ''}

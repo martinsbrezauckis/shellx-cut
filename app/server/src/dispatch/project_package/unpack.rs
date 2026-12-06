@@ -46,8 +46,8 @@ pub(in crate::dispatch) async fn project_package_unpack(
         .jobs
         .spawn_limited(&job.job_id, PACKAGE_JOB_KIND, 1, async move {
             jobs.progress(&job_id, 0.02, Some("Checking the project package".into()));
-            let progress_jobs = jobs.clone();
-            let progress_id = job_id.clone();
+            let (activity, activity_rx) = PackageActivity::channel();
+            let mut reporter = PackageProgressReporter::new(jobs.clone(), job_id.clone(), activity);
             let worker = run_blocking_cancellable("project.package_unpack", move |cancel| {
                 unpack(
                     &path,
@@ -56,11 +56,18 @@ pub(in crate::dispatch) async fn project_package_unpack(
                     &args.name,
                     &cancel,
                     |progress, message| {
-                        progress_jobs.progress(&progress_id, progress, Some(message.into()));
+                        reporter.report(progress, message.into());
                     },
                 )
             });
-            match await_bounded_package_work(PACKAGE_MAX_TIMEOUT, worker).await {
+            match await_bounded_package_work(
+                PACKAGE_INACTIVITY_TIMEOUT,
+                PACKAGE_MAX_TIMEOUT,
+                activity_rx,
+                worker,
+            )
+            .await
+            {
                 Ok(result) => jobs.finish(&job_id, result),
                 Err(error) if error.code == "job_cancelled" => jobs.fail(
                     &job_id,
@@ -108,17 +115,13 @@ fn unpack(
     let mut store =
         ProjectStore::create(stage.path(), name, None).map_err(|_| unpack_save_error())?;
     let mut transferred = 0;
-    let mut last_percent = 0;
     archive::read_media(&mut input, &header, &store.dir, cancel, |count| {
         transferred += count;
-        let percent = transferred.saturating_mul(100) / bytes.max(1);
-        if percent != last_percent {
-            progress(
-                0.05 + percent as f32 * 0.008,
-                "Copying and verifying package media",
-            );
-            last_percent = percent;
-        }
+        let fraction = transferred as f32 / bytes.max(1) as f32;
+        progress(
+            0.05 + fraction.clamp(0.0, 1.0) * 0.80,
+            "Copying and verifying package media",
+        );
     })?;
     progress(0.9, "Preparing the editable project");
     let receipt = json!({

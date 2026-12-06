@@ -5,7 +5,7 @@
     {
       "name": "recipe.list",
       "domain": "recipe",
-      "description": "List the built-in pipeline-manifest RECIPES — named, gated WORKFLOWS over the existing verbs (e.g. first-project, podcast-repurpose, talking-head-cleanup, screen-demo-polish, phone-clip-cleanup, social-short-bundle, area-privacy-mask, add-captions, youtube-export, tiktok-export). Each entry carries its title, description, declared params, and stage count. Pure READ: no project required, no op, no checkpoint. Pair with recipe.describe (full manifest) then recipe.run.",
+      "description": "List the built-in workflow recipes. Pipeline-manifest RECIPES are named, gated WORKFLOWS over the existing verbs (e.g. first-project, podcast-repurpose, talking-head-cleanup, screen-demo-polish, phone-clip-cleanup, social-short-bundle, area-privacy-mask, add-captions, youtube-export, tiktok-export). Each entry carries its title, description, declared params, and stage count. Pure READ: no project required, no op, no checkpoint. Pair with recipe.describe (full manifest) then recipe.run.",
       "args": {
         "type": "object",
         "additionalProperties": false,
@@ -34,7 +34,7 @@
     {
       "name": "recipe.describe",
       "domain": "recipe",
-      "description": "Describe ONE recipe in full — its params (type/required/default/enum) and the ordered stages it will run ({id, verb, templated args, rationale, gate}). Lets an agent read EXACTLY what a recipe will do (and the per-stage success gates) BEFORE running it. Pure READ. NOT_FOUND for an unknown name (names come from recipe.list).",
+      "description": "Describe ONE recipe: params and stages. In full — its params (type/required/default/enum) and the ordered stages it will run ({id, verb, templated args, rationale, gate}). Lets an agent read EXACTLY what a recipe will do (and the per-stage success gates) BEFORE running it. Pure READ. NOT_FOUND for an unknown name (names come from recipe.list).",
       "args": {
         "type": "object",
         "required": [
@@ -104,9 +104,24 @@
       "result": "{job_id, checkpoint, recipe, stages} — the clean report lands in the job result (jobs.status): {summary_line, recipe, status: completed|completed_with_warnings|failed|gate_failed, policy, stages_run, stage_results:[{id, verb, ok, op_ids, job_id?, job_result?, gate?:{pass, checks:[{name,pass,found,evidence}], state:[{fact,op,value,measured,pass}]}}], changed:DiffSummary, checkpoint, receipt_ids, restore_hint}. policy:dry_run returns the resolved plan directly (no job). A recipe that stopped (a failed verb or gate) is a FAILED job whose report stays in its result; completed_with_warnings ends done with warnings.",
       "result_schema": {
         "type": "object",
-        "required": [
-          "job_id",
-          "checkpoint"
+        "anyOf": [
+          {
+            "required": [
+              "job_id",
+              "checkpoint"
+            ]
+          },
+          {
+            "required": [
+              "policy",
+              "stages"
+            ],
+            "properties": {
+              "policy": {
+                "const": "dry_run"
+              }
+            }
+          }
         ],
         "properties": {
           "job_id": {
@@ -114,6 +129,12 @@
           },
           "checkpoint": {
             "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "stages": {
+            "type": "array"
           },
           "x-async-result": {
             "type": "string",

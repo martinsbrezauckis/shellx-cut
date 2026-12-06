@@ -17,6 +17,7 @@ import type {
 } from '../../lib/clientResults'
 import type { CaptureRecoveryInventory } from './captureRecoveryModel'
 import { editingCacheRow } from './cacheHealthModel'
+import { damagedCaptureText } from './damagedCaptureText'
 
 export type HealthState = 'healthy' | 'attention' | 'recoverable' | 'active-recovery' | 'unrecoverable' | 'unsupported' | 'checking' | 'not-checked'
 export type HealthAction = 'assets' | 'recording' | 'toolchain' | 'check-capture' | 'recover-recordings' | null
@@ -249,24 +250,8 @@ function captureRow(input: {
       input.doctor.cards.filter((card) => card.status !== 'ok').map((card) => card.detail).join(' ') || undefined,
     )
   }
-  // Person-facing words; the snake-case states stay in the engine contract.
-  const damagedStates = ['corrupt', 'torn_journal', 'quarantined'] as const
-  const damagedWords: Record<typeof damagedStates[number], string> = {
-    corrupt: 'its recovery record cannot be read',
-    torn_journal: 'its recovery record was cut off',
-    quarantined: 'a damaged part was set aside',
-  }
-  const damaged = input.recovery.captures.filter((capture) => damagedStates.includes(capture.state as typeof damagedStates[number]))
-  if (damaged.length > 0) {
-    const found = damagedStates.filter((state) => damaged.some((capture) => capture.state === state))
-    const canRecover = damaged.some((capture) => capture.recoverable !== false)
-    const detail = `For ${damaged.length === 1 ? 'this recording' : 'these recordings'}, ${found.map((state) => damagedWords[state]).join('; ')}.`
-    const next = !canRecover ? ' The recording files are kept.'
-      : damaged.every((capture) => capture.recoverable !== false)
-        ? ' What could be read can still be added to the timeline.'
-        : ' The recoverable recordings can be added to the timeline.'
-    return attention('capture', 'Capture', `${damaged.length} recording${plural(damaged.length)} could not be fully recovered.`, detail + next, canRecover ? 'recover-recordings' : null)
-  }
+  const damage = damagedCaptureText(input.recovery.captures)
+  if (damage) return attention('capture', 'Capture', damage.summary, damage.detail, damage.canRecover ? 'recover-recordings' : null)
   // An unfinished capture (owner_ambiguous: no sealed result yet) or an
   // interrupted or recovered one; captures with nothing saved are left out.
   const waitingStates = ['owner_ambiguous', 'interrupted', 'recovered'] as const

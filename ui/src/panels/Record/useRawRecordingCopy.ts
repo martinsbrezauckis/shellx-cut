@@ -3,8 +3,64 @@ import { callVerb } from '../../lib/client'
 import { withAuthorizedOutputPath } from '../../lib/exportDestination'
 import { availabilitySentence, useAvailability } from '../../lib/availability'
 import { pickExportOutput } from '../../lib/tauri'
+import { firstPathStart } from '../../lib/safeSystemText'
+import { humanFailureMessage, isAgentInstruction } from '../../lib/userActionFeedback'
 
 interface CopyJob { id: string; projectKey: string; ownerKey: string }
+
+const CONTROL_OR_ESCAPE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+const OS_ERROR_DETAIL = /\(os error \d+\)/i
+
+function isDirtySystemDetail(value: string | null | undefined): boolean {
+  const trimmed = value?.trim() ?? ''
+  if (!trimmed) return false
+  return firstPathStart(trimmed) >= 0 || CONTROL_OR_ESCAPE.test(trimmed) || OS_ERROR_DETAIL.test(trimmed)
+}
+
+function copyFailureNote(error: {
+  code?: string | null
+  message?: string | null
+  cause?: string | null
+  suggested_action?: string | null
+  requirement?: { id?: string } | null
+} | null | undefined): string {
+  const sanitized = error
+    ? {
+        ...error,
+        message: isDirtySystemDetail(error.message) ? 'Cut could not copy the recording' : error.message,
+        cause: isDirtySystemDetail(error.cause) ? null : error.cause,
+        suggested_action: isDirtySystemDetail(error.suggested_action) ? null : error.suggested_action,
+      }
+    : error
+  const action = sanitized?.suggested_action?.trim() ?? ''
+  if (action && isAgentInstruction(action)) {
+    const cleaned = action
+      .replace(
+        /Pass a different path to screen_record\.copy_raw so the source recording is kept\./i,
+        "Keep the original file in this project's export folder, then choose a new destination.",
+      )
+      .replace(
+        /Restore the original recording file, then call screen_record\.copy_raw again\./i,
+        'Restore the original recording file, then try saving a copy again.',
+      )
+      .replace(
+        /Pass raw_path[^.]*screen_record\.copy_raw\./i,
+        'Finish saving the recording first, then try saving a copy again.',
+      )
+      .replace(
+        /Check access and free space in the source and destination folders, then call screen_record\.copy_raw again\./i,
+        'Check access and free space in the source and destination folders, then try saving a copy again.',
+      )
+      .replace(
+        /Call screen_record\.copy_raw again if you still want a copy\./i,
+        'Try saving a copy again if you still want a copy.',
+      )
+    if (!isAgentInstruction(cleaned)) {
+      return humanFailureMessage({ ...sanitized, suggested_action: cleaned }, 'Cut could not copy the recording')
+    }
+  }
+  return humanFailureMessage(sanitized, 'Cut could not copy the recording')
+}
 
 /** Post-Stop Save a copy; the first raw MP4 has already been saved. */
 export function useRawRecordingCopy(rawPath: string | null, projectKey: string | null, takeKey: string | null = null) {
@@ -80,7 +136,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
             if (job.ownerKey !== ownerRef.current) setNote('Previous recording copy finished. You can copy this recording now.')
             else if (status.state === 'done') setNote('Copy saved.')
             else setNote(status.outcome === 'cancelled' || status.error?.code === 'job_cancelled'
-              ? 'Copy canceled.' : `Copy failed: ${status.error?.message ?? 'unknown error'}`)
+              ? 'Copy canceled.' : copyFailureNote(status.error))
             return
           }
           if (job.ownerKey === ownerRef.current) {
@@ -146,7 +202,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
       })
       if (!liveRef.current) return
       if (!reply.ok) {
-        if (ownerKey === ownerRef.current) setNote(`Copy failed: ${reply.error?.message ?? 'unknown error'}`)
+        if (ownerKey === ownerRef.current) setNote(copyFailureNote(reply.error))
         return
       }
       const id = (reply.result as { job_id?: unknown } | undefined)?.job_id
@@ -170,7 +226,7 @@ export function useRawRecordingCopy(rawPath: string | null, projectKey: string |
       } else if (!intentCurrent()) {
         setNote('Recording changed before copy started. Choose Save a copy again.')
       } else {
-        setNote(`Could not save copy: ${error instanceof Error ? error.message : 'unknown error'}`)
+        setNote('Could not save copy. Check access and try again.')
       }
     } finally {
       pendingRef.current = false

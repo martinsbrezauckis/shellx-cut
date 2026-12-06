@@ -294,9 +294,14 @@ pub(super) fn kept_after_legacy_recovery(
     )
 }
 
-pub(crate) fn pending_camera_notice(files: &[UnsealedCameraFile]) -> String {
+/// `recovery_offered` is the row's own `can_recover` decision: a camera file is
+/// "kept for recovery" only where recover would be offered.
+pub(crate) fn pending_camera_notice(
+    files: &[UnsealedCameraFile],
+    recovery_offered: bool,
+) -> String {
     let mut parts = Vec::new();
-    if files.iter().any(|file| file.readable) {
+    if recovery_offered && files.iter().any(|file| file.readable) {
         parts.push(
             "Kept for recovery, camera (not finalized). Recover verifies it before adding it.",
         );

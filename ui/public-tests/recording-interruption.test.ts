@@ -115,11 +115,11 @@ assert.match(
   recoverOutcome({
     ok: true,
     result: {
-      message: 'The recovered recording was added to the end of the timeline. Includes camera (not finalized): camera_refused.mp4.',
-      camera_files: [{ name: 'camera_refused.mp4', kind: 'camera (not finalized)', recovered: true, path: 'C:\\rec\\cap_1\\camera.recovered.mp4' }],
+      message: 'The recovered recording was added to the end of the timeline.',
+      camera_files: [{ name: '.camera-staging/camera_refused.mp4', kind: 'camera (not finalized)', recovered: true }],
     },
   }),
-  /Includes camera \(not finalized\): camera_refused\.mp4\. Camera file kept at C:\\rec\\cap_1\\camera\.recovered\.mp4\./,
+  /The recovered recording was added to the end of the timeline\. Includes camera \(not finalized\)\./,
 )
 const camPending = pendingNotices({
   recordings: [{
@@ -127,11 +127,12 @@ const camPending = pendingNotices({
     situation: 'failed',
     can_recover: true,
     files_folder: 'C:\\rec\\cap_cam',
-    message: 'A recording stopped with an error. Includes camera (not finalized): cam.mp4.',
+    message: 'A recording stopped with an error.',
     camera_files: [{ name: 'cam.mp4', kind: 'camera (not finalized)', readable: true }],
   }],
 })
-assert.match(camPending[0].message, /Includes camera \(not finalized\): cam\.mp4\. Camera files are kept in C:\\rec\\cap_cam\./)
+assert.match(camPending[0].message, /Includes camera \(not finalized\)\. Camera files are kept with the take\./)
+assert.doesNotMatch(camPending[0].message, /cam\.mp4|C:\\rec\\cap_cam/)
 const camLocal = projectCaptureNotices({
   captures: [{
     capture_id: 'cap_local_cam',
@@ -140,7 +141,8 @@ const camLocal = projectCaptureNotices({
     camera_files: [{ name: 'cam_local.mp4', kind: 'camera (not finalized)', readable: true }],
   }],
 }, new Set())
-assert.match(camLocal[0].message, /Includes camera \(not finalized\): cam_local\.mp4\./)
+assert.match(camLocal[0].message, /Includes camera \(not finalized\)\./)
+assert.doesNotMatch(camLocal[0].message, /cam_local\.mp4/)
 
 function inventory(rows: Array<{ state: 'owner_ambiguous' | 'interrupted' | 'corrupt'; recoverable?: boolean; checkpoints?: number }>): CaptureRecoveryInventory {
   return {

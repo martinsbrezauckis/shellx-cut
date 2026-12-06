@@ -57,8 +57,8 @@ test("FFmpeg guidance matches the consented separate runtime", () => {
   const desktopTools = read("app/desktop/src-tauri/src/tools.rs");
   const pins = read("app/media/src/tool_setup/download.rs");
   // The built-in download installs the GPL static builds, pinned by file.
-  assert.match(pins, /ffmpeg-n9\.0\.2-39-g7adfbe40dc-win64-gpl-9\.0\.zip/);
-  assert.match(pins, /ffmpeg-n9\.0\.2-39-g7adfbe40dc-linux64-gpl-9\.0\.tar\.xz/);
+  assert.match(pins, /ffmpeg-n9\.1-7-gb19b76de55-win64-gpl-9\.1\.zip/);
+  assert.match(pins, /ffmpeg-n9\.1-7-gb19b76de55-linux64-gpl-9\.1\.tar\.xz/);
   assert.match(desktopTools, /win64-gpl zip/);
   assert.doesNotMatch(desktopTools + pins, /lgpl/);
   assert.match(desktopTools, /separate GPL-licensed runtime, not part of Cut/);

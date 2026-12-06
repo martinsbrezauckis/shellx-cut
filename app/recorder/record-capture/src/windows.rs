@@ -23,7 +23,7 @@ use record_core::{EventTrack, Monitor as RMonitor, Result, Settings};
 use windows_capture::{
     capture::GraphicsCaptureApiHandler,
     settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
         MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings as WcSettings,
     },
 };
@@ -82,46 +82,7 @@ impl Capture for WindowsCapture {
 
         let (w, h, surface, crop) = match cfg.region {
             Some(region) => {
-                if !cfg.monitor_id.as_deref().is_some_and(|id| {
-                    crate::region_display_source::region_guard_is_current(id, region)
-                }) {
-                    return Err(cap_err(
-                        "capture the selected Region",
-                        "the selected display changed before WGC started; choose the region again",
-                    ));
-                }
-                if matches!(src, Src::Window(_)) {
-                    return Err(cap_err(
-                        "capture the selected Region",
-                        "a Region must be bound to one exact monitor, not a window",
-                    ));
-                }
-                let crop = NativePixelCrop::from_capture_region(region).ok_or_else(|| {
-                    cap_err("capture the selected Region", "the native crop is invalid")
-                })?;
-                if crop.parent_size() != (parent_w, parent_h) {
-                    return Err(cap_err(
-                        "capture the selected Region",
-                        "the selected display changed size before WGC started",
-                    ));
-                }
-                let subsurface = parent_surface
-                    .and_then(|surface| {
-                        surface.subsurface_from_native_crop(crop, parent_w, parent_h)
-                    })
-                    .ok_or_else(|| {
-                        cap_err(
-                            "capture the selected Region",
-                            "the selected display geometry no longer maps to the native crop",
-                        )
-                    })?;
-                let (width, height) = crop.output_size();
-                (
-                    width,
-                    height,
-                    Some(subsurface.capture_surface()),
-                    Some(crop),
-                )
+                source::region_target(cfg, region, src, parent_w, parent_h, parent_surface)?
             }
             None => (parent_w, parent_h, parent_surface, None),
         };
@@ -340,7 +301,7 @@ impl Capture for WindowsCapture {
                     SecondaryWindowSettings::Default,
                     MinimumUpdateIntervalSettings::Default,
                     DirtyRegionSettings::Default,
-                    ColorFormat::Rgba8,
+                    crate::windows_wgc_encoder_profile::CAPTURE_COLOR_FORMAT,
                     flags,
                 )),
                 Src::Window(win) => Handler::start_free_threaded(WcSettings::new(
@@ -350,7 +311,7 @@ impl Capture for WindowsCapture {
                     SecondaryWindowSettings::Default,
                     MinimumUpdateIntervalSettings::Default,
                     DirtyRegionSettings::Default,
-                    ColorFormat::Rgba8,
+                    crate::windows_wgc_encoder_profile::CAPTURE_COLOR_FORMAT,
                     flags,
                 )),
             }
@@ -403,20 +364,38 @@ impl Capture for WindowsCapture {
             let activation_closed = source_closed.clone();
             let activation_halted = control.halt_handle();
             let activation_pending = resume_activation_pending.clone();
+            let activation_suspended = picture_suspended.clone();
             let activation_lifecycle = source_lifecycle.clone();
             let selected_window = matches!(target, Src::Window(_));
             let session_effects = session_effects.map(|effects| {
                 effects.with_activation(move |report| {
-                    let _handler = activation_callback.lock();
+                    let mut handler = activation_callback.lock();
                     if activation_closed.load(Ordering::Acquire)
                         || activation_halted.load(Ordering::Acquire)
                     {
+                        handler.settle_resume_picture(false);
+                        activation_suspended.store(true, Ordering::Release);
                         return Err(cap_err(
                             "finish Resume activation",
                             "the screen source closed",
                         ));
                     }
-                    report()?;
+                    let admitted = match report() {
+                        Ok(admitted) => admitted,
+                        Err(cause) => {
+                            handler.settle_resume_picture(false);
+                            activation_suspended.store(true, Ordering::Release);
+                            return Err(cause);
+                        }
+                    };
+                    // The held first picture reaches the encoder only now.
+                    handler.settle_resume_picture(admitted);
+                    if !admitted {
+                        handler.refuse_resume_pictures();
+                        // Stop won: close the picture path before the callback
+                        // mutex is released and the take-back runs outside it.
+                        activation_suspended.store(true, Ordering::Release);
+                    }
                     if provisional {
                         if let (Some(lifecycle), Some(epoch)) =
                             (activation_lifecycle.as_ref(), source_epoch)
@@ -425,7 +404,7 @@ impl Capture for WindowsCapture {
                         }
                     }
                     activation_pending.store(false, Ordering::Release);
-                    Ok(())
+                    Ok(admitted)
                 })
             });
             let rotation_callback = control.callback();

@@ -307,8 +307,11 @@ fn copy_to_output(
     expected: &str,
     cancel: crate::jobs::JobCancellation,
 ) -> Result<u64, CutError> {
-    let stage_dir = cut_media::PrivateStageDir::new()?;
-    let staged_path = stage_dir.reserve_named_file("raw-recording-copy.mp4")?;
+    let stage_dir = cut_media::PrivateStageDir::new()
+        .map_err(|error| stage_or_publish_error("prepare private copy stage", error))?;
+    let staged_path = stage_dir
+        .reserve_named_file("raw-recording-copy.mp4")
+        .map_err(|error| stage_or_publish_error("reserve private copy stage", error))?;
     let mut stage = std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -351,8 +354,20 @@ fn copy_to_output(
         )
         .with_suggested_action("Save the raw recording again with Stop, then make its copy."));
     }
-    cut_media::publish_staged_file(&staged_path, &output, false)?;
+    cut_media::publish_staged_file(&staged_path, &output, false)
+        .map_err(|error| stage_or_publish_error("publish raw recording copy", error))?;
     Ok(bytes)
+}
+
+fn stage_or_publish_error(action: &str, error: CutError) -> CutError {
+    let cause = if action.contains("publish") {
+        "The destination recording file could not be saved."
+    } else {
+        "The private staging folder could not be accessed."
+    };
+    CutError::new(&error.code, format!("could not {action}"), cause).with_suggested_action(
+        "Check access and free space in the source and destination folders, then call screen_record.copy_raw again.",
+    )
 }
 
 fn io_error(action: &str, _error: std::io::Error) -> CutError {
@@ -613,5 +628,163 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .starts_with(".raw-recording-copy-")));
+    }
+
+    #[test]
+    fn copy_stage_and_publish_failures_keep_paths_and_os_detail_out_of_job_reply() {
+        const CHILD: &str = "CUT_RAW_COPY_FAIL_CHILD";
+        const STAGE_MARKER: &str = "fx204-raw-copy-stage-marker";
+        const PUBLISH_MARKER: &str = "fx204-raw-copy-publish-marker";
+
+        if let Some(mode) = std::env::var_os(CHILD) {
+            let mode = mode.to_string_lossy();
+            let _output_fixture = crate::output_paths::test_fixture::SessionOutputDirFixture::new();
+            let temp = tempfile::tempdir().unwrap();
+            let project = temp.path().join("copy_fail.cutproj");
+            let state = AppState::new();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            if mode == "stage" {
+                runtime.block_on(async {
+                    let created = dispatch(
+                        &state,
+                        "project.create",
+                        json!({"name":"copy_fail","dir":project}),
+                        Actor::system(),
+                    )
+                    .await;
+                    assert!(created.ok, "{:?}", created.error);
+                    let identity =
+                        dispatch(&state, "project.state", json!({}), Actor::system()).await;
+                    let origin = identity.result.unwrap()["project_identity"]["origin_path_sha256"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let source = project.join("exports/raw_recording.mp4");
+                    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+                    std::fs::write(&source, b"raw recording bytes").unwrap();
+                    let project_dir = project.canonicalize().unwrap();
+                    let saved_path = source.canonicalize().unwrap();
+                    record_saved_raw(&state, &project_dir, &saved_path).unwrap();
+
+                    let queued = dispatch(
+                        &state,
+                        "screen_record.copy_raw",
+                        json!({"source": saved_path, "expected_origin_path_sha256": origin}),
+                        Actor::system(),
+                    )
+                    .await;
+                    assert!(queued.ok, "{:?}", queued.error);
+                    let job_id = queued.result.unwrap()["job_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    let status = loop {
+                        let reply = dispatch(
+                            &state,
+                            "jobs.status",
+                            json!({"job_id": job_id, "expected_origin_path_sha256": origin}),
+                            Actor::system(),
+                        )
+                        .await;
+                        assert!(reply.ok, "{:?}", reply.error);
+                        let res = reply.result.unwrap();
+                        if res["state"] == "failed" {
+                            break res;
+                        }
+                        assert_ne!(
+                            res["state"], "done",
+                            "staging failure unexpectedly succeeded"
+                        );
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    };
+                    assert_eq!(status["error"]["code"], error_codes::IO, "{status}");
+                    let serialized = status.to_string();
+                    assert!(
+                        !serialized.contains(STAGE_MARKER)
+                            && !serialized.contains("export-staging")
+                            && !serialized.contains("os error")
+                            && !serialized.contains("File exists")
+                            && !serialized.contains("already exists"),
+                        "jobs.status leaked staging error detail: {serialized}"
+                    );
+                });
+            } else if mode == "publish" {
+                std::fs::create_dir_all(&project).unwrap();
+                let source = project.join("source.mp4");
+                let bytes = b"capture";
+                std::fs::write(&source, bytes).unwrap();
+                let expected = format!(
+                    "sha256:{}",
+                    crate::project_copy_source::full_file_digest(&source).unwrap()
+                );
+                let missing_parent = project.join(PUBLISH_MARKER);
+                std::fs::create_dir_all(&missing_parent).unwrap();
+                let output = fence_output_path(
+                    &project,
+                    Some(missing_parent.join("copy.mp4").to_str().unwrap()),
+                    "exports/raw_recording-copy.mp4",
+                    OutputPathPolicy::MP4,
+                )
+                .unwrap();
+                // Force publish_staged_file to fail with a path/OS error after fencing.
+                #[cfg(unix)]
+                std::fs::remove_dir_all(&missing_parent).unwrap();
+                #[cfg(windows)]
+                std::fs::create_dir(output.as_ref()).unwrap();
+
+                let cancel = crate::jobs::JobCancellation::test_active();
+                let error = copy_to_output(File::open(&source).unwrap(), output, &expected, cancel)
+                    .unwrap_err();
+                let expected_code = if cfg!(unix) {
+                    error_codes::NOT_FOUND
+                } else {
+                    error_codes::IO
+                };
+                assert_eq!(error.code, expected_code, "{error:?}");
+                let serialized = serde_json::to_string(&error).unwrap();
+                assert!(
+                    !serialized.contains(PUBLISH_MARKER)
+                        && !serialized.contains("os error")
+                        && !serialized.contains("No such file")
+                        && !serialized.contains("cannot find"),
+                    "copy_to_output leaked publish error detail: {serialized}"
+                );
+            } else {
+                panic!("unexpected mode: {mode}");
+            }
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let stage_home = temp.path().join(STAGE_MARKER);
+        std::fs::create_dir_all(&stage_home).unwrap();
+        // Blocking <home>/export-staging with a plain file lets project.create
+        // succeed while PrivateStageDir::new() fails with a path-bearing error.
+        std::fs::write(stage_home.join("export-staging"), b"not a folder").unwrap();
+        let ok_home = temp.path().join("ok-home");
+        std::fs::create_dir_all(&ok_home).unwrap();
+
+        for (mode, home) in [("stage", &stage_home), ("publish", &ok_home)] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "screen_record::raw_copy_job::tests::copy_stage_and_publish_failures_keep_paths_and_os_detail_out_of_job_reply",
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .env("SHELLX_CUT_HOME", home)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "mode={mode} failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@
     {
       "name": "plugins.list",
       "domain": "plugins",
-      "description": "List the registered PLUGINS — each is a PERMISSION-SCOPED SUBSET of the verb registry (NOT a parallel API): {name, version, description, provides, consumes, enabled}. `provides` / `consumes` are verb-name patterns (a trailing `.*` matches a whole domain). The asset providers (openverse-assets) and the matte runtime (matte-runtime) are the first capabilities re-expressed as scoped plugins. `permission_state` is ready, corrupt, or unavailable; corrupt/unavailable blocks every plugin and returns a recovery action. Pure read.",
+      "description": "List the registered plugins and scopes. Each is a PERMISSION-SCOPED SUBSET of the verb registry (NOT a parallel API): {name, version, description, provides, consumes, enabled}. `provides` / `consumes` are verb-name patterns (a trailing `.*` matches a whole domain). The asset providers (openverse-assets) and the matte runtime (matte-runtime) are the first capabilities re-expressed as scoped plugins. `permission_state` is ready, corrupt, or unavailable; corrupt/unavailable blocks every plugin and returns a recovery action. Pure read.",
       "args": {
         "type": "object",
         "additionalProperties": false,

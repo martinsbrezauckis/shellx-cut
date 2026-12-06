@@ -23,6 +23,7 @@ fn media(duration_ms: u64) -> MediaFacts {
         codec_name: None,
         avg_frame_rate: None,
         r_frame_rate: None,
+        color: None,
     }
 }
 
@@ -476,7 +477,11 @@ fn begin_removes_newly_created_manifest_on_first_line_failure_and_never_touches_
 }
 
 #[test]
-fn restore_via_second_handle_refuses_renamed_and_replaced_manifest_without_mutating() {
+fn an_append_on_a_renamed_and_replaced_manifest_is_refused_before_any_write() {
+    // The journal is checked INSIDE the write section: a journal that was
+    // renamed away and replaced is refused before a byte is written, so the
+    // renamed file and the replacement both stay exactly as they were. (The
+    // rollback's own second-handle guard is pinned in `manifest_append`.)
     for fault in [AppendFault::SyncFileSecondHandle, AppendFault::SyncFile] {
         let dir = tempdir().unwrap();
         let mut owner =
@@ -484,44 +489,22 @@ fn restore_via_second_handle_refuses_renamed_and_replaced_manifest_without_mutat
         publish_part(&mut owner, 0, 0, 1_000);
         drop(owner);
 
-        // Reopen with ManifestOwner::open (append-only handle, matching Windows FILE_APPEND_DATA).
         let mut owner = ManifestOwner::open(dir.path()).unwrap();
         let manifest_path = dir.path().join(MANIFEST_FILE);
         let renamed_path = dir.path().join("capture.manifest.jsonl.renamed");
         fs::rename(&manifest_path, &renamed_path).unwrap();
+        let renamed_bytes = fs::read(&renamed_path).unwrap();
         let replacement_bytes = b"{\"replacement\":\"must-not-be-truncated\"}\n";
         fs::write(&manifest_path, replacement_bytes).unwrap();
 
         owner.set_next_append_fault(fault);
         let err = owner.pause_start(1_000).unwrap_err().to_string();
-        // On Unix, SyncFile uses file.set_len directly on the open handle; SyncFileSecondHandle
-        // exercises the second-handle path (which Windows also hits naturally on SyncFile).
-        if matches!(fault, AppendFault::SyncFileSecondHandle) || cfg!(windows) {
-            assert!(err.contains("further writes are refused"), "{err}");
-            assert!(err.contains("renamed or replaced"), "{err}");
-            assert_eq!(
-                fs::read(&manifest_path).unwrap(),
-                replacement_bytes,
-                "replacement manifest must never be truncated or modified"
-            );
-            assert!(owner
-                .pause_start(1_100)
-                .unwrap_err()
-                .to_string()
-                .contains("further writes are refused"));
-            assert!(owner
-                .pause_end(2_000)
-                .unwrap_err()
-                .to_string()
-                .contains("further writes are refused"));
-            assert!(owner
-                .begin_segment(1, 2_000)
-                .unwrap_err()
-                .to_string()
-                .contains("further writes are refused"));
-        } else {
-            assert_eq!(fs::read(&manifest_path).unwrap(), replacement_bytes);
-        }
+        assert!(
+            err.contains(crate::writer_fence::REPLACED_REASON),
+            "{fault:?}: {err}"
+        );
+        assert_eq!(fs::read(&manifest_path).unwrap(), replacement_bytes);
+        assert_eq!(fs::read(&renamed_path).unwrap(), renamed_bytes);
     }
 }
 

@@ -1,5 +1,6 @@
 //! Window-only full-content GPU fitting; queued output textures stay immutable.
 use crate::window_frame_fit::WindowFrameFit;
+use crate::windows_wgc_encoder_profile::CAPTURE_TEXTURE_FORMAT;
 use windows::core::{s, Interface};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -7,7 +8,6 @@ use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11SurfaceFromDXGISurface;
 use windows_capture::frame::Frame;
@@ -159,13 +159,13 @@ impl WindowFrameFitter {
         unsafe {
             source.GetDesc(&mut desc);
         }
-        if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM
+        if desc.Format != CAPTURE_TEXTURE_FORMAT
             || desc.SampleDesc.Count != 1
             || desc.ArraySize != 1
             || size.0 > desc.Width
             || size.1 > desc.Height
         {
-            return Err("window fit requires an admitted full RGBA8 single-sample texture".into());
+            return Err("window fit requires an admitted full single-sample texture in the capture pixel order".into());
         }
         desc.MipLevels = 1;
         desc.ArraySize = 1;
@@ -342,7 +342,7 @@ mod tests {
             Height: size.1,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: CAPTURE_TEXTURE_FORMAT,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,

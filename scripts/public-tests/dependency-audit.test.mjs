@@ -202,7 +202,7 @@ test('macOS ScreenCaptureKit bridge contract accepts a later compatible patch', 
 
 test('checked-in warning policy is exact, owned, and expiry-bound', () => {
   const policies = Object.values(RUST_WARNING_EXCEPTIONS).flat()
-  assert.equal(policies.length, 15)
+  assert.equal(policies.length, 13)
   for (const scopePolicies of Object.values(RUST_WARNING_EXCEPTIONS)) {
     assert.equal(new Set(scopePolicies.map((policy) => (
       `${policy.advisoryId}:${policy.package}@${policy.version}`

@@ -29,3 +29,23 @@ fn import_read_names_the_media_file() {
     assert!(error.message.contains("read"), "{}", error.message);
     assert!(error.suggested_action.is_some());
 }
+
+#[test]
+fn a_file_operation_error_keeps_the_os_words_out_of_its_message() {
+    let path = std::path::Path::new("/some/dir/project.json");
+    let error = cut_core::CutError::file_operation(
+        "save the project file",
+        path,
+        std::io::Error::from_raw_os_error(2),
+    );
+    assert_eq!(
+        error.message,
+        "Could not save the project file '/some/dir/project.json'"
+    );
+    assert!(!error.message.contains("os error"), "{}", error.message);
+    assert!(error.cause.contains("os error"), "{}", error.cause);
+    assert!(matches!(
+        error.marker,
+        Some(cut_core::ErrorMarker::PathInTextOutsideCause(_))
+    ));
+}

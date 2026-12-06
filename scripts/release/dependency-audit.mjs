@@ -9,9 +9,10 @@ import { macosScreenCaptureKitBridgeContract } from './screencapturekit-bridge-c
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..')
 
-// Reviewed 2026-11-05 against the exact locked graph. These are warning-only
+// Re-reviewed 2026-12-06 against the exact locked graph (advisory text read, newest
+// parent releases tried). These are warning-only
 // maintenance/compatibility dispositions; vulnerability entries still fail.
-const REVIEW_BY = '2026-12-05'
+const REVIEW_BY = '2026-12-20'
 const RELEASE_OWNER = 'ShellX Cut release'
 
 const exception = (advisoryId, packageName, version, reason, kind = 'unmaintained') => Object.freeze({
@@ -34,40 +35,28 @@ export const NPM_TOOLING_EXCEPTION = null
 export const RUST_WARNING_EXCEPTIONS = Object.freeze({
   workspace: Object.freeze([
     exception(
-      'RUSTSEC-2026-0206',
-      'rustybuzz',
-      '0.20.1',
-      'Unmaintained through locked usvg 0.47; resvg/usvg 0.48+ require coordinated harfrust/fontdb migration and title-rendering qualification.',
-    ),
-    exception(
-      'RUSTSEC-2026-0192',
-      'ttf-parser',
-      '0.25.1',
-      'Unmaintained through fontdb 0.23/usvg 0.47; replacing with fontdb 0.24 and resvg/usvg 0.48+ requires font/title-rendering qualification.',
-    ),
-    exception(
       'RUSTSEC-2026-0371',
       'zbus_names',
       '4.3.2',
-      'Standalone crate merged into zbus 6; capture-linux uses ashpd 0.13/zbus 5. ashpd 0.14 migration needs portal/capture qualification.',
+      'Merged into zbus 6; no patched release. Locked zbus 5.16 comes from ashpd 0.13 (capture-linux) and secret-service 5.2 (connection-auth). Tried 2026-12-06: ashpd 0.14 and secret-service 6.0 build only after changing the portal capture code (SourceType, CursorMode) and the credential error map, which needs a live portal and Secret Service run; not qualified for this release.',
     ),
     exception(
       'RUSTSEC-2026-0370',
       'zvariant',
       '5.12.0',
-      'Standalone crate merged into zbus 6; locked ashpd 0.13 requires zbus 5 wire types. Qualify portal/capture before migrating.',
+      'Merged into zbus 6; no patched release. Wire types of the same zbus 5.16 (ashpd 0.13, secret-service 5.2); leaves with the zbus 6 migration of the entry above.',
     ),
     exception(
       'RUSTSEC-2026-0372',
       'zvariant_derive',
       '5.12.0',
-      'Build-time derive for the same ashpd 0.13/zbus 5 wire types; upstream replacement is part of the coordinated zbus 6 migration.',
+      'Merged into zbus 6; no patched release. Build-time derive of the same zbus 5.16 wire types; leaves with the zbus 6 migration of the first zbus entry.',
     ),
     exception(
       'RUSTSEC-2026-0543',
       'chrono',
       '0.4.45',
-      'Unmaintained notice without a known vulnerability, and no successor release exists. The engine uses it for RFC 3339 timestamps; replacement with the time crate is planned and this entry is reviewed until then.',
+      'Unmaintained notice, no vulnerability; 0.4.45 is the newest chrono and the advisory lists no patched version. Used for RFC 3339 timestamps (core/src/ops.rs, server doctor.rs, motion_artifact.rs, dispatch/media.rs); replacing it with the time crate is a separate change, reviewed until then.',
     ),
   ]),
   desktop: Object.freeze([
@@ -75,38 +64,38 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       'RUSTSEC-2024-0370',
       'proc-macro-error',
       '1.0.4',
-      'The inherited GTK3 macro stack still uses this build-time helper.',
+      'Build-time helper of glib-macros 0.18.5 in the GTK3 stack; goes away with the GTK migration named in the glib entry.',
     ),
     exception(
       'RUSTSEC-2024-0429',
       'glib',
       '0.18.5',
-      'Existing GLib compatibility deferral: Linux Tauri/GTK selects 0.18.5. Cut and the inspected normal dependency graph contain no VariantStrIter calls; GNOME Settings::strv uses g_settings_get_strv. Other feature/target paths remain unproven; upstream fixed >=0.20 needs GTK-stack migration.',
+      'Fix is glib >=0.20, which comes with tauri 2.13 (gtk 0.19, webkit2gtk 3); tauri 2.12 requires gtk 0.18 and Cut pins webkit2gtk =2.0.2 and gio 0.18, and the wdio test plugin needs gtk ^0.18 (one gtk-3 link allowed), so it is a GTK-stack migration. Not affected: no crate in any of the three lockfiles calls VariantStrIter or array_iter_str (only glib tests); GNOME Settings::strv uses g_settings_get_strv.',
       'unsound',
     ),
     exception(
       'RUSTSEC-2026-0371',
       'zbus_names',
       '4.3.4',
-      'Standalone crate merged into zbus 6; Tauri opener 2.5.5 selects zbus 5 and stable opener 2.7.2 still requires zbus 5. Revisit with upstream migration.',
+      'Merged into zbus 6; no patched release. tauri-plugin-opener 2.5.5 selects zbus 5 and the newest stable opener 2.7.3 still requires zbus ^5.9; no compatible replacement edge.',
     ),
     exception(
       'RUSTSEC-2026-0370',
       'zvariant',
       '5.15.0',
-      'Standalone crate merged into zbus 6; the maintained Tauri opener line still requires zbus 5 wire types. No compatible replacement edge is available.',
+      'Merged into zbus 6; no patched release. Wire types of the zbus 5 that tauri-plugin-opener (newest stable 2.7.3) still requires.',
     ),
     exception(
       'RUSTSEC-2026-0372',
       'zvariant_derive',
       '5.15.0',
-      'Build-time derive for the Tauri opener/zbus 5 wire types; replacement follows upstream opener migration to zbus 6.',
+      'Merged into zbus 6; no patched release. Build-time derive of the zbus 5 wire types of tauri-plugin-opener; follows its upstream move to zbus 6.',
     ),
     exception(
       'RUSTSEC-2026-0543',
       'chrono',
       '0.4.45',
-      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; chrono is not compiled into this graph.',
+      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; `cargo tree -i chrono --target all` prints nothing for this lock (checked 2026-12-06), so it is not compiled.',
     ),
   ]),
   // The optional installed-UI harness lock: only the desktop entries for the
@@ -116,20 +105,20 @@ export const RUST_WARNING_EXCEPTIONS = Object.freeze({
       'RUSTSEC-2024-0370',
       'proc-macro-error',
       '1.0.4',
-      'The inherited GTK3 macro stack still uses this build-time helper.',
+      'Build-time helper of glib-macros 0.18.5 in the GTK3 stack; goes away with the GTK migration named in the glib entry.',
     ),
     exception(
       'RUSTSEC-2024-0429',
       'glib',
       '0.18.5',
-      'Existing GLib compatibility deferral: Linux Tauri/GTK selects 0.18.5. Cut and the inspected normal dependency graph contain no VariantStrIter calls; GNOME Settings::strv uses g_settings_get_strv. Other feature/target paths remain unproven; upstream fixed >=0.20 needs GTK-stack migration.',
+      'Fix is glib >=0.20, which comes with tauri 2.13 (gtk 0.19, webkit2gtk 3); tauri 2.12 requires gtk 0.18 and Cut pins webkit2gtk =2.0.2 and gio 0.18, and the wdio test plugin needs gtk ^0.18 (one gtk-3 link allowed), so it is a GTK-stack migration. Not affected: no crate in any of the three lockfiles calls VariantStrIter or array_iter_str (only glib tests); GNOME Settings::strv uses g_settings_get_strv.',
       'unsound',
     ),
     exception(
       'RUSTSEC-2026-0543',
       'chrono',
       '0.4.45',
-      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; chrono is not compiled into this graph.',
+      'Lockfile-only entry: optional dependency of serde_with (through tauri-utils) that no target enables; `cargo tree -i chrono --target all` prints nothing for this lock (checked 2026-12-06), so it is not compiled.',
     ),
   ]),
 })

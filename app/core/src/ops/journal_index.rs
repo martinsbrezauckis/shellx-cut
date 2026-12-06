@@ -13,6 +13,15 @@ use std::time::SystemTime;
 /// Result of an acknowledged journal append. A degraded identity stamp is a
 /// committed success: the operation is durable and indexed, while the next
 /// journal access fails closed until the project is reopened and revalidated.
+/// Fixed Cut sentence for a post-append identity refresh failure; the
+/// operating-system error text is never carried into the reply.
+fn identity_degraded_text(kind: std::io::ErrorKind) -> String {
+    format!(
+        "Cut could not read the journal file's identity after saving: {}.",
+        crate::error::io_kind_phrase(kind)
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct AppendOutcome {
     pub(super) identity_degraded: Option<String>,
@@ -249,7 +258,7 @@ impl JournalIndex {
         #[cfg(test)]
         if std::mem::take(&mut self.fail_next_stamp_refresh) {
             self.identity = JournalIdentity::Degraded;
-            return Some("injected post-sync journal identity refresh failure".into());
+            return Some(identity_degraded_text(std::io::ErrorKind::Other));
         }
         match JournalStamp::from_path(path) {
             Ok(stamp) => {
@@ -258,7 +267,12 @@ impl JournalIndex {
             }
             Err(error) => {
                 self.identity = JournalIdentity::Degraded;
-                Some(error.to_string())
+                Some(identity_degraded_text(
+                    error
+                        .io_diagnostic
+                        .as_ref()
+                        .map_or(std::io::ErrorKind::Other, |io| io.kind),
+                ))
             }
         }
     }

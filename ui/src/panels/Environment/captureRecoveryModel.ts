@@ -6,6 +6,7 @@
 
 import type { VerbArgs, VerbResult } from '../../lib/client'
 import type {
+  CaptureJournalProblem,
   CaptureRecoveryItem,
   CaptureRecoveryReceipt,
   CaptureRecoveryState,
@@ -130,6 +131,20 @@ function validateReceiptFacts(
   }
 }
 
+/** The engine's fixed sentence for a failed log check; a malformed fact is left out, never trusted. */
+function decodeJournalProblem(value: unknown): CaptureJournalProblem | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const fact = value as Record<string, unknown>
+  if (typeof fact.notice !== 'string' || fact.notice.length === 0 || fact.notice.length > 400) return null
+  return {
+    kind: typeof fact.kind === 'string' ? fact.kind : 'changed',
+    parts_kept: Number.isSafeInteger(fact.parts_kept) ? fact.parts_kept as number : 0,
+    parts_dropped: Number.isSafeInteger(fact.parts_dropped) ? fact.parts_dropped as number : 0,
+    kept_ms: Number.isSafeInteger(fact.kept_ms) ? fact.kept_ms as number : 0,
+    notice: fact.notice,
+  }
+}
+
 function decodeCapture(value: unknown): CaptureRecoveryItem {
   const capture = record(value, 'capture row')
   const captureId = capture.capture_id
@@ -154,12 +169,14 @@ function decodeCapture(value: unknown): CaptureRecoveryItem {
     invalid('returned an owner-ambiguous or corrupt capture with a terminal receipt')
   }
   if (receipt) validateReceiptFacts(state as CaptureRecoveryState, checkpoints, receipt)
+  const journalProblem = decodeJournalProblem(capture.journal_problem)
   return {
     capture_id: captureId,
     state: state as CaptureRecoveryState,
     checkpoints,
     has_open_segment: hasOpenSegment,
     receipt,
+    ...(journalProblem ? { journal_problem: journalProblem } : {}),
     ...(typeof capture.recoverable === 'boolean' ? { recoverable: capture.recoverable } : {}),
     ...(message ? { message } : {}),
   }

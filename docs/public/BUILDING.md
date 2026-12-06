@@ -56,6 +56,16 @@ packaged agent documents, UI and captions payload from its own location; the
 `SHELLX_CUT_AGENT_DOCS_DIR` and `SHELLX_CUT_SIDECAR_DIR` variables only override
 that.
 
+`scripts/build-linux.sh` also builds the AppImage, the Linux form that updates
+itself in the app. The image carries only WebKitGTK and the few libraries only
+WebKitGTK uses; GTK, GLib, GStreamer and PipeWire come from the host, exactly as
+for the `.deb` and `.rpm`, so the host's screen-capture plugins load
+(`scripts/lib/appimage-host-stack.sh` explains why). The same host packages and
+the same glibc 2.39 minimum apply. The build leaves the AppImage unsigned; the
+release signs it for the in-app updater in a separate step. A `.deb` or `.rpm`
+install never downloads an update itself: it shows that a new version is
+available and links to the release page.
+
 Optional, feature-gated (the app degrades honestly without them):
 
 - **Python 3.12 + [uv](https://docs.astral.sh/uv/)** — the perception sidecar

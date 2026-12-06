@@ -379,3 +379,85 @@ fn restart_reopens_and_replays_exact_durable_entries() {
     assert_eq!(reopened.journal().entries(), expected);
     assert_eq!(fs::read(reopened.path()).unwrap().last(), Some(&b'\n'));
 }
+
+fn session_notice(root: &CaptureRoot, capture_id: &str) -> Option<(String, String)> {
+    let dir = journal_path(root, capture_id)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let status = serde_json::to_value(crate::recovery_status(&dir)).unwrap();
+    let problem = status.get("journal_problem")?;
+    Some((
+        problem["kind"].as_str()?.to_string(),
+        problem["notice"].as_str()?.to_string(),
+    ))
+}
+
+const DAMAGED: &str = "This recording's log is damaged or was changed.";
+
+#[test]
+fn a_session_journal_naming_a_part_outside_its_folder_is_shown_and_touches_nothing() {
+    for (index, artifact) in [
+        "../other/part.mp4",
+        "/tmp/cut-session-notice-abs.mp4",
+        "C:/other/part.mp4",
+        "..\\other\\part.mp4",
+        "checkpoints/../../other/part.mp4",
+        "screen/NUL.mp4",
+        "CON",
+        "COM1.wav",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("capture-io-outside-{index}");
+        let (temp, root) = setup_capture(&id);
+        let other = temp.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("part.mp4"), b"outside").unwrap();
+        write_entries(&journal_path(&root, &id), &valid_entries(artifact));
+        let (kind, notice) = session_notice(&root, &id).unwrap_or_else(|| panic!("{artifact}"));
+        assert_eq!(kind, "outside_folder", "{artifact}");
+        assert!(notice.starts_with(DAMAGED), "{notice}");
+        assert!(
+            !notice.contains("other") && !notice.contains(artifact),
+            "{notice}"
+        );
+        assert_eq!(fs::read(other.join("part.mp4")).unwrap(), b"outside");
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+        assert!(!std::path::Path::new("/tmp/cut-session-notice-abs.mp4").exists());
+    }
+}
+
+#[test]
+fn a_session_journal_with_a_torn_tail_or_a_broken_order_is_shown() {
+    let (_temp, root) = setup_capture("capture-io-torn-notice");
+    let path = journal_path(&root, "capture-io-torn-notice");
+    write_entries(&path, &valid_entries("screen/part-000000.mp4"));
+    assert_eq!(session_notice(&root, "capture-io-torn-notice"), None);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"{\"kind\":\"transition\"");
+    fs::write(&path, bytes).unwrap();
+    let (kind, notice) = session_notice(&root, "capture-io-torn-notice").unwrap();
+    assert_eq!(kind, "torn_tail");
+    assert!(notice.starts_with(DAMAGED));
+
+    let (_temp2, root2) = setup_capture("capture-io-order-notice");
+    let mut entries = valid_entries("screen/part-000000.mp4");
+    entries.swap(1, 4);
+    write_entries(&journal_path(&root2, "capture-io-order-notice"), &entries);
+    let (kind, notice) = session_notice(&root2, "capture-io-order-notice").unwrap();
+    assert_eq!(kind, "order");
+    assert!(notice.starts_with(DAMAGED));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_journal_that_is_a_link_out_of_its_folder_is_shown_and_not_read() {
+    let (temp, root) = setup_capture("capture-io-link-notice");
+    let outside = temp.path().join("elsewhere.jsonl");
+    write_entries(&outside, &valid_entries("screen/part-000000.mp4"));
+    std::os::unix::fs::symlink(&outside, journal_path(&root, "capture-io-link-notice")).unwrap();
+    let (kind, _) = session_notice(&root, "capture-io-link-notice").unwrap();
+    assert_eq!(kind, "outside_folder");
+}

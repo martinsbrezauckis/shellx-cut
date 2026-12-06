@@ -20,6 +20,13 @@ use crate::windows_wgc_timing::WgcTimingRecorder;
 use crate::CheckpointConfig;
 
 pub(crate) mod pause;
+#[cfg(any(
+    test,
+    all(target_os = "linux", feature = "capture-linux"),
+    all(target_os = "macos", feature = "capture-macos"),
+    all(windows, feature = "capture-windows")
+))]
+pub(crate) mod resume;
 
 pub(crate) struct Checkpoints {
     root: PathBuf,

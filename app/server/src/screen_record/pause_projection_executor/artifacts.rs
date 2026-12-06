@@ -4,8 +4,8 @@ use super::types::{
 };
 use cut_core::{error_codes, CutError};
 use record_recovery::{
-    is_plain_dir, is_plain_regular_file, FrameGridStitchPlan, PrivateStaging,
-    RecordingSessionJournal, RecordingStream, RunAwareStitchPlan,
+    is_plain_dir, is_plain_regular_file, is_windows_device_name, FrameGridStitchPlan,
+    PrivateStaging, RecordingSessionJournal, RecordingStream, RunAwareStitchPlan,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -152,9 +152,10 @@ fn contained_artifact(capture_dir: &Path, artifact: &str) -> Result<PathBuf, Cut
     let mut path = capture_dir.to_path_buf();
     let components = Path::new(artifact).components().collect::<Vec<_>>();
     if components.is_empty()
-        || components
-            .iter()
-            .any(|component| !matches!(component, Component::Normal(_)))
+        || components.iter().any(|component| match component {
+            Component::Normal(name) => name.to_str().is_some_and(is_windows_device_name),
+            _ => true,
+        })
     {
         return Err(invalid(
             "the video location is not a relative path",

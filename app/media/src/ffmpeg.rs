@@ -20,6 +20,8 @@ mod input_policy_tests;
 mod process;
 #[cfg(test)]
 mod real_tool_escape_tests;
+#[doc(hidden)]
+pub use process::attach_cleanup_failure;
 pub(crate) use process::bounded_current_control;
 pub(crate) use process::current_render_process_control;
 pub(crate) use process::scoped_render_process_control;
@@ -273,6 +275,8 @@ fn literal_input_error(path: &Path, reason: impl std::fmt::Display) -> CutError 
         "cannot safely read media file with pattern characters",
         format!("{}: {reason}", path.display()),
     )
+    // The reason can hold ffprobe's stderr and the path: a failed job shows a fixed cause.
+    .with_outside_cause()
     .with_suggested_action(
         "use a readable copy of this file, or rename it without %, *, ? or [ and try again",
     )
@@ -734,13 +738,16 @@ fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
             .collect();
         return Err(CutError::new(
             error_codes::FFMPEG,
-            format!("ffmpeg exited with {}", out.status),
+            "ffmpeg exited with an error",
             if tail.trim().is_empty() {
-                "video processing stopped without an error detail".to_string()
+                format!("ffmpeg exited with {}: video processing stopped without an error detail", out.status)
             } else {
-                tail
+                format!("ffmpeg exited with {}: {tail}", out.status)
             },
-        ).with_suggested_action("Check the source file and the video tool in Settings > Video tool, then retry the export or preview that stopped."));
+        )
+        .with_outside_detail()
+        .with_outside_cause()
+        .with_suggested_action("Check the source file and the video tool in Settings > Video tool, then retry the export or preview that stopped."));
     }
     Ok(())
 }
@@ -1006,21 +1013,26 @@ pub fn ffprobe_json(path: &Path) -> Result<serde_json::Value, CutError> {
             error_codes::FFMPEG,
             "failed to spawn ffprobe",
             e.to_string(),
-        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
+        ).with_outside_cause().with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
     })?;
     if !out.status.success() {
+        // Cut's own sentences: ffprobe's words and the file's path stay out. The
+        // typed marker (not this text) is how `probe_source` knows the file was
+        // read and rejected.
         return Err(CutError::new(
             error_codes::FFMPEG,
-            format!("ffprobe failed on {}", path.display()),
-            stderr_cause(&out.stderr),
-        ).with_suggested_action("Check that the source file is readable, then check Settings > Video tool and retry the media check."));
+            "The media inspector could not check the file",
+            crate::probe::ffprobe_reason(&String::from_utf8_lossy(&out.stderr)),
+        )
+        .with_marker(cut_core::ErrorMarker::ProbeRejected)
+        .with_suggested_action("Check that the source file is readable, then check Settings > Video tool and retry the media check."));
     }
     let mut raw: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
             "ffprobe emitted unparseable JSON",
             e.to_string(),
-        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
+        ).with_outside_cause().with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the media check.")
     })?;
     maybe_enrich_hdr10_frame_side_data(path, &mut raw);
     Ok(raw)
@@ -1143,14 +1155,14 @@ pub fn ffprobe_packet_counts(path: &Path) -> Result<Vec<(u32, u64)>, CutError> {
             error_codes::FFMPEG,
             format!("ffprobe could not count the packets of {}", path.display()),
             stderr_cause(&out.stderr),
-        ).with_suggested_action("Check that the source file is readable, then choose a working video tool in Settings > Video tool before retrying the media check."));
+        ).with_path_in_text_outside_cause(path).with_suggested_action("Check that the source file is readable, then choose a working video tool in Settings > Video tool before retrying the media check."));
     }
     let raw: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
         CutError::new(
             error_codes::FFMPEG,
             "ffprobe emitted unparseable JSON",
             e.to_string(),
-        ).with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the packet check.")
+        ).with_outside_cause().with_suggested_action("Choose a working video tool with its matching media inspector in Settings > Video tool, then retry the packet check.")
     })?;
     Ok(raw["streams"]
         .as_array()
@@ -1476,12 +1488,7 @@ mod tests {
         let playlist = temp.path().join("embedded.m3u8");
         std::fs::write(&playlist, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nhttp://127.0.0.1:9/segment.ts\n#EXT-X-ENDLIST\n").unwrap();
         let error = ffprobe_json(&playlist).expect_err("nested HTTP must be denied");
-        assert!(
-            error.cause.to_ascii_lowercase().contains("format")
-                && error.cause.contains("not on whitelist"),
-            "{}",
-            error.cause
-        );
+        assert_eq!(error.cause, crate::probe::INPUT_REFUSED_REASON);
         let args = vec![
             "-i".into(),
             playlist.display().to_string(),

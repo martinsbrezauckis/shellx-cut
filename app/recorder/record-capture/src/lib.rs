@@ -566,6 +566,8 @@ mod windows_wgc_empty_segment;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_wgc_encoder;
 #[cfg(all(windows, feature = "capture-windows"))]
+mod windows_wgc_encoder_color;
+#[cfg(all(windows, feature = "capture-windows"))]
 mod windows_wgc_encoder_profile;
 #[cfg(all(windows, feature = "capture-windows"))]
 mod windows_wgc_encoder_setup;
@@ -749,7 +751,8 @@ pub use camera::{CameraBackend, CameraDevice, CameraReadiness, CameraRequest, Re
 pub(crate) use camera_timing::CameraFrameObservation;
 pub use capture_clock::{
     CaptureClock, NativeResumeSelection, PauseRegistrationCallback, ResumeActivationCallback,
-    ResumeDeviceChange, ResumeScreenSelection, ResumeSelectionRead, RESUME_SAVE_REFUSAL,
+    ResumeCommit, ResumeDeviceChange, ResumeScreenSelection, ResumeSelectionRead,
+    RESUME_SAVE_REFUSAL,
 };
 #[cfg(all(target_os = "linux", feature = "capture-linux"))]
 pub use capture_clock::{ResumePortalRegion, ResumePortalSource};

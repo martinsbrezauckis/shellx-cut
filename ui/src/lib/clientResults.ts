@@ -1468,6 +1468,16 @@ export interface CaptureRecoveryItem {
   recoverable?: boolean
   /** Person-facing refusal for a capture that cannot be recovered. */
   message?: string
+  /** Set when the recording's log failed a check; `notice` is the engine's one fixed sentence. */
+  journal_problem?: CaptureJournalProblem
+}
+
+export interface CaptureJournalProblem {
+  kind: string
+  parts_kept: number
+  parts_dropped: number
+  kept_ms: number
+  notice: string
 }
 
 export interface ScreenRecordRecoveryStatusResult {

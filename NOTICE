@@ -308,21 +308,21 @@ builds: the download comes from the publisher's own server, which distributes
 it under the GNU GPL version 3. The runtime is stored in the user's app-data
 tools directory and invoked as a separate process.
 
-Windows and Linux (x86_64): FFmpeg 9.0.2 (n9.0.2-39-g7adfbe40dc), the GPL
-9.0 build published by FFmpeg-Builds in its monthly release
-autobuild-2026-10-31-12-59. ShellX Cut pins the exact files by size and
+Windows and Linux (x86_64): FFmpeg 9.1 (n9.1-7-gb19b76de55), the GPL
+9.1 build published by FFmpeg-Builds in its monthly release
+autobuild-2026-11-30-12-45. ShellX Cut pins the exact files by size and
 SHA-256. The publisher keeps the last build of each month for two years; once
 it removes that release, the download is refused and the other ways are
 named. FFmpeg's source for this build and the build scripts are at:
 
-  https://github.com/FFmpeg/FFmpeg/commit/7adfbe40dc
+  https://github.com/FFmpeg/FFmpeg/commit/b19b76de55
   https://github.com/FFmpeg-Builds/FFmpeg-Builds
 
-macOS (Apple silicon): FFmpeg 9.0.2 built and published by Martin Riedl at
+macOS (Apple silicon): FFmpeg 9.1 built and published by Martin Riedl at
 https://ffmpeg.martin-riedl.de. FFmpeg's source for this version and the
 build script are available at:
 
-  https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+  https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
   https://git.martin-riedl.de/ffmpeg/build-script
 
 FFmpeg licensing:
