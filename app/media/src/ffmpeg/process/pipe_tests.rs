@@ -211,6 +211,39 @@ fn media_pipes_never_reach_standard_command_children() {
 }
 
 #[cfg(unix)]
+fn open_fifo_fds(only_inheritable: bool) -> Vec<libc::c_int> {
+    let mut fds = Vec::new();
+    for fd in 3..256 {
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut stat) } == 0
+            && (stat.st_mode & libc::S_IFMT) == libc::S_IFIFO
+        {
+            if only_inheritable {
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                if flags < 0 || (flags & libc::FD_CLOEXEC) != 0 {
+                    continue;
+                }
+            }
+            fds.push(fd);
+        }
+    }
+    fds
+}
+
+#[cfg(unix)]
+fn parse_ignored_fds(raw: Option<&std::ffi::OsStr>) -> Vec<libc::c_int> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.to_str()
+        .expect("UTF-8 fd ignore list")
+        .split(',')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<libc::c_int>().expect("valid ignored fd"))
+        .collect()
+}
+
+#[cfg(unix)]
 #[test]
 fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
     use std::process::Command;
@@ -219,17 +252,14 @@ fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
 
     const PROBE_DRIVER_ENV: &str = "SHELLX_CUT_MEDIA_PIPE_LEAK_DRIVER";
     const PROBE_LEAF_ENV: &str = "SHELLX_CUT_MEDIA_PIPE_LEAK_LEAF";
+    const PROBE_IGNORE_ENV: &str = "SHELLX_CUT_MEDIA_PIPE_LEAK_IGNORE";
 
     if std::env::var_os(PROBE_LEAF_ENV).is_some() {
-        let mut leaked = Vec::new();
-        for fd in 3..256 {
-            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd, &mut stat) } == 0
-                && (stat.st_mode & libc::S_IFMT) == libc::S_IFIFO
-            {
-                leaked.push(fd);
-            }
-        }
+        let ignored = parse_ignored_fds(std::env::var_os(PROBE_IGNORE_ENV).as_deref());
+        let leaked: Vec<_> = open_fifo_fds(false)
+            .into_iter()
+            .filter(|fd| !ignored.contains(fd))
+            .collect();
         if !leaked.is_empty() {
             eprintln!("LEAKED_PIPE_FDS={leaked:?}");
             std::process::exit(42);
@@ -246,7 +276,8 @@ fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
                 "ffmpeg::process::pipes::pipe_tests::concurrent_owned_spawns_never_inherit_each_others_pipes",
                 "--nocapture",
             ])
-            .env(PROBE_DRIVER_ENV, "1");
+            .env(PROBE_DRIVER_ENV, "1")
+            .env_remove(PROBE_IGNORE_ENV);
         let control = super::super::OwnedProcessControl::bounded(Duration::from_secs(60), || false);
         let output = super::super::run_owned_command(&mut command, &control, "pipe leak driver")
             .expect("run pipe leak driver");
@@ -259,6 +290,15 @@ fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
         );
         return;
     }
+
+    // Record pipe descriptors already inherited by the driver (for example
+    // CI runner IPC pipes) so leaf probes ignore only those baseline fds and
+    // still catch any pipe created during the concurrent spawns.
+    let ignore_value = open_fifo_fds(true)
+        .into_iter()
+        .map(|fd| fd.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
 
     const CREATOR_THREADS: usize = 4;
     const CHECKER_THREADS: usize = 4;
@@ -291,6 +331,7 @@ fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
             let next_spawn = next_spawn.clone();
             let leaks = leaks.clone();
             let current_exe = &current_exe;
+            let ignore_value = &ignore_value;
             let barrier = &barrier;
             scope.spawn(move || {
                 let control =
@@ -308,7 +349,8 @@ fn concurrent_owned_spawns_never_inherit_each_others_pipes() {
                             "ffmpeg::process::pipes::pipe_tests::concurrent_owned_spawns_never_inherit_each_others_pipes",
                             "--nocapture",
                         ])
-                        .env(PROBE_LEAF_ENV, "1");
+                        .env(PROBE_LEAF_ENV, "1")
+                        .env(PROBE_IGNORE_ENV, ignore_value);
                     let output =
                         super::super::run_owned_command(&mut command, &control, "pipe leak leaf")
                             .expect("spawn pipe leak leaf");
