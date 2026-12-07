@@ -168,35 +168,62 @@ impl FreshFrame {
         // and admit its result only in this interval, never a later Resume.
         self.pending = Some(thread::spawn(move || {
             crate::macos::sck_init_cg();
-            let sample = SCScreenshotManager::capture_sample_buffer(&filter, &config);
-            let admitted = admission
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !*admitted
-                || !clock
-                    .pause_gate()
-                    .is_some_and(|gate| gate.screen_active_since() == Some(opened))
-            {
-                return Ok(());
+            let in_interval = || {
+                *admission
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    && clock
+                        .pause_gate()
+                        .is_some_and(|gate| gate.screen_active_since() == Some(opened))
+            };
+            let display_changed = std::cell::Cell::new(false);
+            // One try: a screenshot, then its entry into the resumed file. A
+            // picture the writer rejects (for example one stamped before the
+            // Resume edge) is retried like a failed screenshot.
+            let attempt = || -> std::result::Result<(), ()> {
+                let sample =
+                    SCScreenshotManager::capture_sample_buffer(&filter, &config).map_err(|_| ())?;
+                // The read lock is held through the seed so a Pause or Stop
+                // cannot revoke admission halfway.
+                let admitted = admission
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !*admitted
+                    || !clock
+                        .pause_gate()
+                        .is_some_and(|gate| gate.screen_active_since() == Some(opened))
+                {
+                    return Ok(());
+                }
+                if region_mode
+                    .as_ref()
+                    .is_some_and(|mode| !mode.check(Some(&sample)))
+                {
+                    display_changed.set(true);
+                    return Ok(());
+                }
+                if !writer.seed_after_resume(&sample, opened)
+                    && writer.window().is_ok_and(|window| window.frames == 0)
+                {
+                    return Err(());
+                }
+                Ok(())
+            };
+            match super::fresh_retry::capture_with_retry(
+                attempt,
+                in_interval,
+                || writer.window().is_ok_and(|window| window.frames > 0),
+                super::fresh_retry::REFRESH_BUDGET,
+                super::fresh_retry::REFRESH_PAUSE,
+            ) {
+                _ if display_changed.get() => {
+                    Err("the selected display changed before the refreshed picture arrived".into())
+                }
+                super::fresh_retry::Refresh::Failed => {
+                    Err("The first screen picture after Resume could not be refreshed.".into())
+                }
+                _ => Ok(()),
             }
-            let sample = sample
-                .map_err(|_| "The first screen picture after Resume could not be refreshed.")?;
-            if region_mode
-                .as_ref()
-                .is_some_and(|mode| !mode.check(Some(&sample)))
-            {
-                return Err(
-                    "the selected display changed before the refreshed picture arrived".into(),
-                );
-            }
-            if !writer.seed_after_resume(&sample, opened)
-                && writer.window().is_ok_and(|window| window.frames == 0)
-            {
-                return Err(
-                    "the refreshed screen picture could not enter the resumed recording".into(),
-                );
-            }
-            Ok(())
         }));
     }
 }

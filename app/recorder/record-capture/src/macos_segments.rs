@@ -25,6 +25,7 @@ mod audio_pause;
 pub(crate) use audio_pause::spawn_microphone;
 mod finish;
 mod fresh;
+mod fresh_retry;
 use finish::{spool_new_sound, StopOnError};
 pub(crate) use fresh::FreshFrame;
 #[cfg(test)]
