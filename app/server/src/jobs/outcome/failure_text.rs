@@ -50,6 +50,14 @@
 
 use cut_core::{error_codes, CutError, ErrorMarker};
 
+#[path = "failure_text/result_and_legacy.rs"]
+mod result_and_legacy;
+
+pub(crate) use result_and_legacy::{
+    for_job_result_error, for_stored_error, job_result_error_value, remap_saved_job_record,
+    sanitize_job_result, warning_from_error,
+};
+
 const FFMPEG_MESSAGE: &str = "The video tool could not finish this job";
 const FFMPEG_CAUSE: &str = "The video tool stopped before the work was complete.";
 const IO_MESSAGE: &str = "Cut could not read or write a file for this job";
@@ -71,10 +79,16 @@ fn fixed_for(code: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn clear_provenance(mut error: CutError) -> CutError {
+    error.marker = None;
+    error.io_diagnostic = None;
+    error
+}
+
 /// Map `error` to the text a failed job may carry.
-pub(super) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
+pub(crate) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
     let outside = match &error.marker {
-        Some(ErrorMarker::ProbeRejected) => return error,
+        Some(ErrorMarker::ProbeRejected) => return clear_provenance(error),
         Some(ErrorMarker::OutsideText) => true,
         Some(ErrorMarker::OutsideCause) => {
             tracing::warn!(
@@ -83,14 +97,14 @@ pub(super) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
                 "job failed; outside text dropped"
             );
             error.cause = fixed_for(&error.code).1.into();
-            return error;
+            return clear_provenance(error);
         }
         Some(ErrorMarker::PathInText(path)) => {
             if !path.is_empty() {
                 error.message = error.message.replace(&**path, THE_FILE);
                 error.cause = error.cause.replace(&**path, THE_FILE);
             }
-            return error;
+            return clear_provenance(error);
         }
         Some(ErrorMarker::PathInTextOutsideCause(path)) => {
             // Cut's sentence stays without the path; only the cause is outside.
@@ -110,14 +124,14 @@ pub(super) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
                 code = error.code.as_str(),
                 "job failed; outside text dropped"
             );
-            return error;
+            return clear_provenance(error);
         }
         Some(ErrorMarker::FilePathInCause(path)) => {
             // Only the path goes; the sentences Cut put around it stay.
             if !path.is_empty() {
                 error.cause = error.cause.replace(&**path, THE_FILE);
             }
-            return error;
+            return clear_provenance(error);
         }
         None => {
             if error.code == error_codes::IO && error.io_diagnostic.is_some() {
@@ -131,7 +145,7 @@ pub(super) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
                 );
                 error.cause = fixed_for(&error.code).1.into();
             }
-            return error;
+            return clear_provenance(error);
         }
     };
     if outside {
@@ -144,7 +158,7 @@ pub(super) fn for_failed_job(job_id: &str, mut error: CutError) -> CutError {
         error.message = message.into();
         error.cause = cause.into();
     }
-    error
+    clear_provenance(error)
 }
 
 #[cfg(test)]

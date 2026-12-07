@@ -31,6 +31,7 @@ import { ColorField, NumberField, PositionPad, Select, TextField, type PadAnchor
 import { Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
+import { userVerbFailureMessage } from '../../lib/userActionFeedback'
 import { closeThenOpenSurface } from '../toolpanel/openSurface'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
@@ -226,7 +227,7 @@ export default function TitleDrawer({ project, defaultInMs, onClose }: TitleDraw
         // proxy never shows overlays) — makes the receipt below true.
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
-        setErr(failureSentence('title'))
+        setErr(userVerbFailureMessage(r, failureSentence('title')) ?? failureSentence('title'))
       }
     } catch {
       setErr(NO_ANSWER)

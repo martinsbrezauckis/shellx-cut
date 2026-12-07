@@ -967,6 +967,28 @@ where
                                 )
                             },
                         )?;
+                        // A take that ended by itself is saved here and may never
+                        // get a Stop. Write its pause-free sound now, through the
+                        // step Stop uses. A failure is logged and left for Stop,
+                        // which reports it: the saved take is not lost for it.
+                        if let Err(error) = capture_artifacts::finish_sound_for_completed_take(
+                            &out_dir,
+                            &project.source_video,
+                            project.audio.as_deref(),
+                        ) {
+                            if let Ok(mut f) = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(&log_path)
+                            {
+                                use std::io::Write;
+                                let _ = writeln!(
+                                    f,
+                                    "pause-free sound not written [{}] for {capture_id}",
+                                    error.code
+                                );
+                            }
+                        }
                         Ok(())
                     })
                     }

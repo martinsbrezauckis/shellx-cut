@@ -17,16 +17,7 @@ fn choices_root(home: &Path) -> PathBuf {
     home.join(CHOICES)
 }
 
-fn private_directory(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !meta.is_dir()
-        || meta.file_type().is_symlink()
-        || cut_core::reparse::names_another_entry(&meta)
-    {
-        return false;
-    }
+fn private_directory_owner_and_mode(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -34,8 +25,19 @@ fn private_directory(path: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
+        let _ = meta;
         true
     }
+}
+
+fn private_directory(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    meta.is_dir()
+        && !meta.file_type().is_symlink()
+        && !cut_core::reparse::names_another_entry(&meta)
+        && private_directory_owner_and_mode(&meta)
 }
 
 fn marker(root: &Path, canonical: &Path, whole_digest: &str) -> Option<PathBuf> {

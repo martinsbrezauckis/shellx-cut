@@ -14,6 +14,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Icon } from "../icons";
 import { isEditableTarget } from "../lib/dom";
 import { CommandPalette as PaletteFrame, type PaletteRow } from "../ds/overlays";
+import { Kbd } from "../ds/controls";
+import { detectMenuKeyPlatform, menuKey, type MenuKeyPlatform } from "../panels/Timeline/menuKeys";
 import { useControl } from "../lib/availability";
 import type { RecordingWorkspaceAdmissionPhase } from "../panels/Record/recordingWorkspaceAdmission";
 import { COMMANDS, commandLeavesRecord, type Command } from "./commands";
@@ -140,13 +142,17 @@ export function CommandPalette({ recordExitPhase = "idle" }: {
       closeKey="esc"
       inputProps={{ "data-cut-command-search": "", spellCheck: false }}
       empty={`No commands match “${query}”.`}
-      footer={(
-        <>
-          <span><kbd className="ds-kbd">↑</kbd> <kbd className="ds-kbd">↓</kbd> navigate</span>
-          <span><kbd className="ds-kbd">↵</kbd> run</span>
-          <span>ShellX Cut · ⌘K</span>
-        </>
-      )}
+      footer={<CommandPaletteFooter />}
     />
+  );
+}
+
+export function CommandPaletteFooter({ platform = detectMenuKeyPlatform() }: { platform?: MenuKeyPlatform }) {
+  return (
+    <>
+      <span><kbd className="ds-kbd">↑</kbd> <kbd className="ds-kbd">↓</kbd> navigate</span>
+      <span><kbd className="ds-kbd">↵</kbd> run</span>
+      <span>ShellX Cut · <Kbd keys={menuKey("Mod+K", platform)} /></span>
+    </>
   );
 }

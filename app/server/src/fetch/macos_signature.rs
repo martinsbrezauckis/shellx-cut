@@ -94,18 +94,21 @@ mod tests {
 /// copy, an unsigned copy, an Apple system binary and (when one is named) an
 /// other-team binary fail. Set SHELLX_CUT_TEST_PUBLISHER_FFMPEG to the
 /// downloaded ffmpeg; SHELLX_CUT_TEST_OTHER_TEAM_BINARY optionally names a
-/// Developer ID binary of another team. Without the first variable the test
-/// skips (CI has no download).
+/// Developer ID binary of another team. Ignored outside the explicit native
+/// rig so an ordinary run never reports a silent pass without the binary, and
+/// fails when invoked explicitly without SHELLX_CUT_TEST_PUBLISHER_FFMPEG.
 #[cfg(all(test, target_os = "macos"))]
 mod real_signature_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires SHELLX_CUT_TEST_PUBLISHER_FFMPEG pointing at a publisher-signed macOS arm64 ffmpeg"]
     fn real_publisher_signature_passes_and_others_fail() {
-        let Some(real) = std::env::var_os("SHELLX_CUT_TEST_PUBLISHER_FFMPEG") else {
-            eprintln!("skipped: SHELLX_CUT_TEST_PUBLISHER_FFMPEG is not set");
-            return;
-        };
+        let real = std::env::var_os("SHELLX_CUT_TEST_PUBLISHER_FFMPEG")
+            .filter(|value| !value.is_empty())
+            .expect(
+                "SHELLX_CUT_TEST_PUBLISHER_FFMPEG must be set to a publisher-signed macOS arm64 ffmpeg",
+            );
         let cut_media::tool_setup::ProgramCheck::MacArm64DeveloperId { team } =
             cut_media::tool_setup::MACOS_ARM64_FFMPEG.check
         else {

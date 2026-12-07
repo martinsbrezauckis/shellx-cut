@@ -31,6 +31,7 @@ pub(super) struct QueueTally {
 impl QueueTally {
     /// Record a delivery that failed (refused to start or its render failed).
     pub(super) fn fail(&mut self, idx: usize, error: Option<CutError>) {
+        let error = error.map(|e| crate::jobs::outcome::for_job_result_error("", e));
         let reason = error
             .as_ref()
             .map(|e| e.message.clone())
@@ -108,7 +109,7 @@ pub(super) fn finish_queue(
                 "the delivery ended without reporting why it failed",
             )
             .with_suggested_action(
-                "inspect jobs[].error in the queue result before starting render.queue again",
+                "Check each failed delivery in the queue results, fix the problem, and run the queue again.",
             )
         });
         let mut error = first;
@@ -117,7 +118,7 @@ pub(super) fn finish_queue(
             error.message
         );
         if error.suggested_action.is_none() {
-            error.suggested_action = Some("Read each delivery's error in the queue result (jobs[].error), fix it, then run the queue again.".into());
+            error.suggested_action = Some("Check each failed delivery in the queue results, fix the problem, and run the queue again.".into());
         }
         st.jobs.fail_with_result(job_id, error, result);
     } else if failed > 0 {
@@ -171,5 +172,31 @@ mod tests {
             "render queue: 2/3 delivered, 1 failed, 1 with warnings"
         );
         assert_eq!(tally.failures, ["delivery 2: the render did not start"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_queue_maps_outside_text_in_prestart_refusal_and_warnings() {
+        let state = AppState::new();
+        let job = state.jobs.create("render_queue");
+        let mut tally = QueueTally::default();
+        let refusal = CutError::new(
+            error_codes::IO,
+            "arbitrary outside message without path",
+            "arbitrary outside cause without path",
+        )
+        .with_outside_text();
+        tally.fail(0, Some(refusal.clone()));
+        let results = vec![json!({
+            "idx": 0,
+            "ok": false,
+            "error": crate::jobs::outcome::job_result_error_value(&job.job_id, refusal),
+        })];
+        finish_queue(&state, &job.job_id, 1, tally, results, None);
+        let rec = state.jobs.get(&job.job_id).unwrap();
+        let serialized = serde_json::to_string(&rec).unwrap();
+        assert!(
+            !serialized.contains("arbitrary outside"),
+            "queue job leaked outside text: {serialized}"
+        );
     }
 }

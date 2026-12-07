@@ -210,6 +210,30 @@ fn write_saved_folder(file: &Path, dir: Option<&Path>) -> std::io::Result<()> {
     }
 }
 
+fn persist_saved_folder(file: Option<&Path>, dir: Option<&Path>) -> Result<(), CutError> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    write_saved_folder(file, dir).map_err(|error| {
+        let kind = error.kind();
+        let (message, cause) = if dir.is_some() {
+            (
+                "could not save the export folder choice",
+                "saving the export folder setting for future launches failed",
+            )
+        } else {
+            (
+                "could not clear the saved export folder choice",
+                "removing the saved export folder setting failed",
+            )
+        };
+        tracing::warn!(?kind, "{message}");
+        CutError::new(error_codes::IO, message, cause).with_suggested_action(
+            "Check that Cut's settings folder is writable and has free space, then try again.",
+        )
+    })
+}
+
 #[cfg(test)]
 fn chosen_session_output_dir() -> Option<PathBuf> {
     SESSION_OUTPUT_DIR.with(|store| store.borrow().lock().ok()?.clone())
@@ -217,40 +241,53 @@ fn chosen_session_output_dir() -> Option<PathBuf> {
 
 /// Set (Some) or clear (None) the session output dir.
 #[cfg(not(test))]
-pub(crate) fn set_session_output_dir(dir: Option<PathBuf>) {
+fn apply_session_output_dir(dir: Option<PathBuf>) -> Result<(), CutError> {
     // Load the saved choice first, so this write replaces it rather than racing it.
     let _ = chosen_session_output_dir();
-    if let Ok(mut g) = SESSION_OUTPUT_DIR.write() {
-        persist_session_output_dir(dir.as_deref());
-        *g = dir;
-    }
+    let mut g = SESSION_OUTPUT_DIR.write().map_err(|_| {
+        CutError::new(
+            error_codes::CONFLICT,
+            "could not update the export folder setting",
+            "the export-folder state lock could not be acquired",
+        )
+        .with_suggested_action("Restart ShellX Cut, then try choosing the export folder again.")
+    })?;
+    persist_session_output_dir(dir.as_deref())?;
+    *g = dir;
+    Ok(())
 }
 
 #[cfg(not(test))]
-fn persist_session_output_dir(dir: Option<&Path>) {
-    if let Some(file) = saved_folder_file() {
-        if let Err(error) = write_saved_folder(&file, dir) {
-            tracing::warn!(%error, "could not remember the export folder across restarts");
-        }
-    }
+fn persist_session_output_dir(dir: Option<&Path>) -> Result<(), CutError> {
+    persist_saved_folder(saved_folder_file().as_deref(), dir)
 }
 
 #[cfg(not(test))]
-fn set_session_output_dir_if_empty(dir: PathBuf) -> bool {
+fn apply_session_output_dir_if_empty(dir: PathBuf) -> Result<bool, CutError> {
     let _ = chosen_session_output_dir();
-    let Ok(mut current) = SESSION_OUTPUT_DIR.write() else {
-        return false;
-    };
+    let mut current = SESSION_OUTPUT_DIR.write().map_err(|_| {
+        CutError::new(
+            error_codes::CONFLICT,
+            "could not update the export folder setting",
+            "the export-folder state lock could not be acquired",
+        )
+        .with_suggested_action("Restart ShellX Cut, then try choosing the export folder again.")
+    })?;
     if current.is_some() {
-        return false;
+        return Ok(false);
     }
-    persist_session_output_dir(Some(&dir));
+    persist_session_output_dir(Some(&dir))?;
     *current = Some(dir);
-    true
+    Ok(true)
 }
 
 #[cfg(test)]
 pub(crate) fn set_session_output_dir(dir: Option<PathBuf>) {
+    let _ = apply_session_output_dir(dir);
+}
+
+#[cfg(test)]
+fn apply_session_output_dir(dir: Option<PathBuf>) -> Result<(), CutError> {
     // A test's temp folder must meet the render's permission rule whatever the
     // machine's umask is (many Linux accounts create 0775 folders by default).
     if let Some(dir) = &dir {
@@ -261,21 +298,22 @@ pub(crate) fn set_session_output_dir(dir: Option<PathBuf>) {
             *slot = dir;
         }
     });
+    Ok(())
 }
 
 #[cfg(test)]
-fn set_session_output_dir_if_empty(dir: PathBuf) -> bool {
+fn apply_session_output_dir_if_empty(dir: PathBuf) -> Result<bool, CutError> {
     test_fixture::make_private(&dir);
     SESSION_OUTPUT_DIR.with(|store| {
         let shared = store.borrow().clone();
         let Ok(mut current) = shared.lock() else {
-            return false;
+            return Ok(false);
         };
         if current.is_some() {
-            return false;
+            return Ok(false);
         }
         *current = Some(dir);
-        true
+        Ok(true)
     })
 }
 
@@ -1353,7 +1391,7 @@ pub(crate) async fn project_set_output_dir(
     }
     let cleared = match a.dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => {
-            set_session_output_dir(None);
+            apply_session_output_dir(None)?;
             true
         }
         Some(d) => {
@@ -1388,11 +1426,11 @@ pub(crate) async fn project_set_output_dir(
             // not at the end of the first export.
             check_export_folder(&path).map_err(|error| selected_folder_refusal(d, error))?;
             if a.only_if_empty {
-                if !set_session_output_dir_if_empty(path) {
+                if !apply_session_output_dir_if_empty(path)? {
                     return Ok(VerbResult::ok(output_folder_status()));
                 }
             } else {
-                set_session_output_dir(Some(path));
+                apply_session_output_dir(Some(path))?;
             }
             false
         }
@@ -1527,13 +1565,27 @@ mod tests {
         assert_eq!(read_saved_folder(&file), None);
         let chosen = dir.path().join("exports out");
         write_saved_folder(&file, Some(&chosen)).unwrap();
-        assert_eq!(read_saved_folder(&file), Some(chosen));
+        assert_eq!(read_saved_folder(&file), Some(chosen.clone()));
         write_saved_folder(&file, None).unwrap();
         assert_eq!(read_saved_folder(&file), None);
         // Clearing twice is fine.
         write_saved_folder(&file, None).unwrap();
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(read_saved_folder(&file), None);
+
+        // A failing save or clear returns an IO error without panicking.
+        assert!(persist_saved_folder(None, Some(&chosen)).is_ok());
+        let blocker = dir.path().join("blocker");
+        std::fs::create_dir(&blocker).unwrap();
+        let save_err = persist_saved_folder(Some(&blocker), Some(&chosen)).unwrap_err();
+        assert_eq!(save_err.code, error_codes::IO);
+        assert_eq!(save_err.message, "could not save the export folder choice");
+        let clear_err = persist_saved_folder(Some(&blocker), None).unwrap_err();
+        assert_eq!(clear_err.code, error_codes::IO);
+        assert_eq!(
+            clear_err.message,
+            "could not clear the saved export folder choice"
+        );
     }
 
     #[tokio::test]

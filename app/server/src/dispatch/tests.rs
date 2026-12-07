@@ -109,6 +109,8 @@ mod hdr_tone_map_gate;
 #[cfg(unix)]
 mod helper_failed_job_text;
 mod interchange_warnings;
+#[cfg(unix)]
+mod job_result_warnings;
 mod jobs_interrupted_notices;
 mod jobs_project_binding;
 mod jobs_retry;
@@ -173,12 +175,14 @@ mod screen_record_sparse_export_regression;
 mod screen_record_start_project_identity;
 mod screen_record_take_edit;
 mod screen_record_terminal;
+mod self_ended_paused_sound;
 mod sequence_index;
 mod setup_perception_cancel;
 mod smart_bins;
 mod subframe_guard;
 mod system_tools;
 mod title_remake_paths;
+mod title_size_limits;
 mod transition_test_support;
 mod transitions_catalog;
 mod truncated_source;

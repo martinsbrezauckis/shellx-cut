@@ -36,10 +36,30 @@ fn read_check_on_launch(path: &Path) -> bool {
 }
 
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|dir| dir.join(SETTINGS_FILE))
-        .map_err(|error| format!("could not resolve app settings: {error}"))
+    resolve_settings_path(|| {
+        app.path()
+            .app_config_dir()
+            .map_err(|error| format!("could not resolve app settings: {error}"))
+    })
+}
+
+fn resolve_settings_path(
+    app_config_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    settings_path_with(
+        std::env::var_os("SHELLX_CUT_HOME").as_deref(),
+        app_config_dir,
+    )
+}
+
+fn settings_path_with(
+    cut_home: Option<&std::ffi::OsStr>,
+    app_config_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(home) = cut_home.filter(|home| !home.is_empty()) {
+        return Ok(PathBuf::from(home).join(SETTINGS_FILE));
+    }
+    app_config_dir().map(|dir| dir.join(SETTINGS_FILE))
 }
 
 /// Where this shell makes no update request (Linux: deb/rpm packages), the
@@ -202,5 +222,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn shellx_cut_home_moves_update_preferences_path() {
+        const FIXTURE: &str = "CUT_UPDATE_PREF_HOME_FIXTURE";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let root = PathBuf::from(root);
+            let custom_home = root.join("custom-home");
+            let default_config = root.join("default-config");
+            let resolved = resolve_settings_path(|| Ok(default_config.clone())).unwrap();
+            assert_eq!(resolved, custom_home.join(SETTINGS_FILE));
+            let saved = store_preference(true, &resolved, false).unwrap();
+            assert_eq!(saved["check_on_launch"], false);
+            assert!(!read_check_on_launch(&resolved));
+            assert!(!default_config.join(SETTINGS_FILE).exists());
+            return;
+        }
+
+        let dir = scratch("cut-home");
+        let custom_home = dir.join("custom-home");
+        std::fs::create_dir_all(&custom_home).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "update_settings::tests::shellx_cut_home_moves_update_preferences_path",
+            ])
+            .env(FIXTURE, &dir)
+            .env("SHELLX_CUT_HOME", &custom_home)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn settings_path_falls_back_when_shellx_cut_home_is_unset_or_empty() {
+        let default_dir = PathBuf::from("/default/app-config");
+        assert_eq!(
+            settings_path_with(None, || Ok(default_dir.clone())).unwrap(),
+            default_dir.join(SETTINGS_FILE)
+        );
+        assert_eq!(
+            settings_path_with(Some(std::ffi::OsStr::new("")), || Ok(default_dir.clone())).unwrap(),
+            default_dir.join(SETTINGS_FILE)
+        );
+        assert_eq!(
+            settings_path_with(Some(std::ffi::OsStr::new("/custom/cut-home")), || Err(
+                "missing config".to_string()
+            ))
+            .unwrap(),
+            PathBuf::from("/custom/cut-home").join(SETTINGS_FILE)
+        );
+        assert!(settings_path_with(None, || Err("missing config".to_string())).is_err());
     }
 }

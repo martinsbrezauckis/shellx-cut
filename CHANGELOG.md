@@ -1,5 +1,38 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.205 - 2026-12-07
+
+**Easier**
+
+- Revealing a source file (Source file in Source Monitor and Reveal Source File on the timeline) now reports that it asked your system file manager to open, instead of claiming the file was already shown, and tells you how to open the folder or check the asset if the launch fails.
+- Choosing or clearing the default export folder now reports a clear error with a next step if saving the setting fails.
+- Moving Cut's data folder (`SHELLX_CUT_HOME`) now moves plugin permissions and your automatic-update setting along with your projects and app state.
+- Very large crafted titles, shapes and motion templates (oversized text, huge font sizes, too many layers or too much text-shaping work) are refused up front with a clear message and next step, while long titles and word-by-word captions keep working.
+- In Agent Chat, Settings, Inspector, Source Monitor, the Command Palette, Review, preflight warnings and storyboards, labels, keyboard focus and small wording match what each control does: New chat and conversation rows are cleanly labeled for assistive technology, the caption size and saved-look name fields have visible labels, an unseekable waveform stays in the Tab order with its reason, storyboard times round cleanly before splitting into minutes and seconds, Cancel in the preflight warning uses the quiet button style, the Command Palette shows your system's shortcut key, Review disclosures announce their state, and Generate uses consistent “cancelled” spelling.
+- Fallback screenshots for connected agents now keep scrolled menus and panels at their live scroll positions without extra scrollbars in small windows, and on Linux in the Light theme with the Music drawer open no longer show an extra grey horizontal line near the bottom.
+- The README, public docs and agent guides now document **Source > Fit to fill gap…**, explain when an installed engine picks a hardware-capable FFmpeg automatically, complete the Ubuntu build package list, clarify when a Linux AppImage updates in-app versus showing a release link, and fix five details in the agent guides (fresh receipts after edits, silence check scope, voiceover playhead tracking, export aspect overrides and word-by-word captions).
+
+**Recording**
+
+- On macOS, starting a recording stops waiting after a short limit if the system video writer fails to start and gives a clear message with next steps instead of hanging.
+- Finishing a recording closes the capture and sound devices right away before waiting for the timeline, so a slow timeline step no longer holds your microphone or capture device busy and the sound ends where the recording ends.
+- A recording with a set length that finishes on its own (such as when started by an agent) now writes its pause-free microphone and system-sound files just like Stop does, and its sound file ends cleanly at the picture end (including on Linux).
+- On the Record page, the Check recording state button stays visible while checking, and the readiness summary keeps the plain-recording hint visible while tucking terminal steps under Details.
+- Recording auto-edit merges large click and cursor event tracks quickly instead of stalling on very long recordings, and sorts out-of-order cursor events cleanly.
+
+**Export and media**
+
+- If a project package export is cancelled or times out while waiting to read the project, it is no longer published after the wait finishes.
+- Export receipts, bundle manifests, quality check records and older saved job records now use Cut's own plain sentences without raw FFmpeg or operating-system text or local file paths (raw hardware-encoder details stay in the local log). On Windows, a failure writing a live job record now distinguishes access denied from another program holding the file.
+
+**Security**
+
+- Job result warnings, quality check records, export receipts, bundle manifests and older saved job records no longer carry text from outside Cut or local file paths.
+- On Windows, when a saved install folder belongs to another user account or cannot be read, the installer checks folder ownership before copying any files, falling back to your per-user folder during a silent install or refusing without changing anything.
+- On Windows and Linux, setting up premium background removal installs the current `filelock` package (`4.3.3`) after PyTorch rather than keeping the older version with known lock-race advisories.
+
+- Smaller fixes.
+
 ## 0.6.204 - 2026-12-06
 
 **New**

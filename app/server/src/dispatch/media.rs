@@ -2454,15 +2454,22 @@ fn spawn_proxy_chain(
                         match update_asset(&state, &asset_id, |a| a.proxy = Some(rel)).await {
                             Ok(_) => true,
                             Err(e) => {
-                                warnings
-                                    .push(format!("proxy write-back: {} ({})", e.message, e.cause));
+                                warnings.push(crate::jobs::outcome::warning_from_error(
+                                    &jid,
+                                    "proxy write-back",
+                                    e.clone(),
+                                ));
                                 decode_check::record_proxy_error(&state, &asset_id, &e).await;
                                 false
                             }
                         }
                     }
                     Err(e) => {
-                        warnings.push(format!("proxy ownership: {} ({})", e.message, e.cause));
+                        warnings.push(crate::jobs::outcome::warning_from_error(
+                            &jid,
+                            "proxy ownership",
+                            e.clone(),
+                        ));
                         decode_check::record_proxy_error(&state, &asset_id, &e).await;
                         false
                     }
@@ -2474,7 +2481,11 @@ fn spawn_proxy_chain(
                 return;
             }
             Err(e) => {
-                warnings.push(format!("proxy: {} ({})", e.message, e.cause));
+                warnings.push(crate::jobs::outcome::warning_from_error(
+                    &jid,
+                    "proxy",
+                    e.clone(),
+                ));
                 decode_check::record_proxy_error(&state, &asset_id, &e).await;
                 false
             }
@@ -2492,9 +2503,10 @@ fn spawn_proxy_chain(
                     }
                     decode_check = current_decode_check(&state, &asset_id).await;
                 }
-                Err(e) => warnings.push(format!(
-                    "Could not check how much of the file can be read: {} ({})",
-                    e.message, e.cause
+                Err(e) => warnings.push(crate::jobs::outcome::warning_from_error(
+                    &jid,
+                    "Could not check how much of the file can be read",
+                    e,
                 )),
             }
         }
@@ -2537,14 +2549,18 @@ fn spawn_proxy_chain(
                             if let Err(e) =
                                 update_asset(&state, &asset_id, |a| a.filmstrip = Some(rel)).await
                             {
-                                warnings.push(format!(
-                                    "filmstrip write-back: {} ({})",
-                                    e.message, e.cause
+                                warnings.push(crate::jobs::outcome::warning_from_error(
+                                    &jid,
+                                    "filmstrip write-back",
+                                    e,
                                 ));
                             }
                         }
-                        Err(e) => warnings
-                            .push(format!("filmstrip ownership: {} ({})", e.message, e.cause)),
+                        Err(e) => warnings.push(crate::jobs::outcome::warning_from_error(
+                            &jid,
+                            "filmstrip ownership",
+                            e,
+                        )),
                     }
                 }
             }
@@ -2643,9 +2659,10 @@ fn spawn_enrich_chain(
                 match update_asset(&state, &asset_id, |a| a.transcript = Some(rel)).await {
                     Ok(_) => true,
                     Err(e) => {
-                        warnings.push(format!(
-                            "transcript write-back: {} ({})",
-                            e.message, e.cause
+                        warnings.push(crate::jobs::outcome::warning_from_error(
+                            &jid,
+                            "transcript write-back",
+                            e,
                         ));
                         false
                     }
@@ -2683,7 +2700,11 @@ fn spawn_enrich_chain(
                 );
             }
             Err(e) => {
-                warnings.push(format!("transcribe: {} ({})", e.message, e.cause));
+                warnings.push(crate::jobs::outcome::warning_from_error(
+                    &jid,
+                    "transcribe",
+                    e,
+                ));
                 false
             }
         };
@@ -2737,16 +2758,21 @@ fn spawn_enrich_chain(
                 match update_asset(&state, &asset_id, |a| a.perception = Some(rel)).await {
                     Ok(_) => true,
                     Err(e) => {
-                        warnings.push(format!(
-                            "perception write-back: {} ({})",
-                            e.message, e.cause
+                        warnings.push(crate::jobs::outcome::warning_from_error(
+                            &jid,
+                            "perception write-back",
+                            e,
                         ));
                         false
                     }
                 }
             }
             Err(e) => {
-                warnings.push(format!("perception: {} ({})", e.message, e.cause));
+                warnings.push(crate::jobs::outcome::warning_from_error(
+                    &jid,
+                    "perception",
+                    e,
+                ));
                 false
             }
         };

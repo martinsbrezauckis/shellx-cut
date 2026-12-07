@@ -473,10 +473,10 @@ def build_job_catalog(bundled: dict, model_slug: str) -> dict:
     model["shell_type"] = "disabled"
     model["experimental_supported_tools"] = []
     model["supports_search_tool"] = False
-    # ModelInfo.tool_mode takes precedence over the CodeMode feature switches.
-    # Current GPT-6 bundled entries can force code_mode_only unless changed.
-    # ToolMode uses serde snake_case in both tagged 0.160.1 and 0.162.0.
-    # "Direct" would silently deserialize as None in the optional selector.
+    # ModelInfo.tool_mode takes precedence over the CodeMode feature switches,
+    # so bundled entries that specify code_mode_only must be overridden here.
+    # ToolMode uses serde snake_case; "Direct" would silently deserialize as
+    # None in the optional selector and leave the bundled mode active.
     model["tool_mode"] = "direct"
     model["multi_agent_version"] = None
     model["node_repl_disabled"] = True

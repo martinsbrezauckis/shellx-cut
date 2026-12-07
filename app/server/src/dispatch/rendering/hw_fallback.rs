@@ -13,7 +13,7 @@
 
 use cut_core::{CutError, EncodeReport};
 use cut_media::hwencode::SoftwareFallback;
-use cut_media::hwencode_runtime::classify_runtime_failure;
+use cut_media::hwencode_runtime::{classify_runtime_failure, HwRuntimeFailure};
 use cut_media::render::RenderPreset;
 
 /// The software preset a failed hardware render retries with.
@@ -65,6 +65,28 @@ pub(super) fn software_retry(
     })
 }
 
+fn runtime_fallback_detail(kind: HwRuntimeFailure) -> String {
+    let (code, sentence) = match kind {
+        HwRuntimeFailure::DeviceOutOfMemory => (
+            "hw_device_out_of_memory",
+            "The hardware encoder ran out of video memory during export.",
+        ),
+        HwRuntimeFailure::SessionLimit => (
+            "hw_session_limit",
+            "The hardware encoder reached its concurrent encode-session limit.",
+        ),
+        HwRuntimeFailure::DriverError => (
+            "hw_driver_error",
+            "The hardware encoder driver reported a runtime error during export.",
+        ),
+        HwRuntimeFailure::UnsupportedInput => (
+            "hw_unsupported_input",
+            "The hardware encoder rejected the export frame size or pixel format.",
+        ),
+    };
+    format!("{code}: {sentence}")
+}
+
 /// Why the hardware encoder failed, when the failure is its own: the reason
 /// the job result and receipt carry after the software retry.
 pub(super) fn runtime_fallback(
@@ -72,6 +94,14 @@ pub(super) fn runtime_fallback(
     error: &CutError,
 ) -> Option<SoftwareFallback> {
     let kind = classify_runtime_failure(&error.cause)?;
+    let raw_detail =
+        cut_media::hwencode_runtime::runtime_detail(&retry.hardware_encoder, &error.cause);
+    tracing::warn!(
+        hardware_encoder = %retry.hardware_encoder,
+        failure_kind = ?kind,
+        raw_detail = %raw_detail,
+        "hardware encoder failed during export; retrying with software encoder"
+    );
     Some(SoftwareFallback {
         message: format!(
             "The hardware encoder ({}) failed during this export: {}. The export was made \
@@ -80,10 +110,7 @@ pub(super) fn runtime_fallback(
             kind.reason(),
             kind.action()
         ),
-        detail: Some(cut_media::hwencode_runtime::runtime_detail(
-            &retry.hardware_encoder,
-            &error.cause,
-        )),
+        detail: Some(runtime_fallback_detail(kind)),
     })
 }
 
@@ -165,5 +192,35 @@ mod tests {
         assert!(runtime_fallback(&r, &filter).is_none());
         let both = both_failed(filter, &fb);
         assert!(both.message.contains("software encoding was tried"));
+    }
+
+    #[test]
+    fn runtime_fallback_replaces_raw_ffmpeg_detail_with_fixed_sentence_and_code() {
+        let r = software_retry("h264", "high", "h264_nvenc", None, None, None).unwrap();
+        let e = CutError::new(
+            cut_core::error_codes::FFMPEG,
+            "ffmpeg exited with exit status: 244",
+            "[h264_nvenc @ 0x7f12] InitializeEncoder failed: out of memory (10) on /fx205-hw-secret-dir/clip.mp4\nConversion failed!",
+        )
+        .with_outside_text();
+        let fb = runtime_fallback(&r, &e).expect("hardware failure");
+        let detail = fb.detail.as_deref().expect("fixed fallback detail");
+        assert!(
+            detail.contains("hw_device_out_of_memory"),
+            "missing stable code: {detail}"
+        );
+        for leaked in [
+            "/fx205-hw-secret-dir",
+            "InitializeEncoder",
+            "0x7f12",
+            "Conversion failed",
+        ] {
+            assert!(
+                !detail.contains(leaked),
+                "runtime_fallback leaked `{leaked}`: {detail}"
+            );
+        }
+        let report = fallback_report(&r, &fb);
+        assert_eq!(report.fallback_detail.as_deref(), Some(detail));
     }
 }

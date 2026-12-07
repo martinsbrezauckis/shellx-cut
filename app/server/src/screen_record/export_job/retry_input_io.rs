@@ -182,7 +182,7 @@ fn retry_io_error(_path: &Path, _error: impl std::fmt::Display) -> CutError {
         error_codes::IO,
         "The recording could not be prepared for export.",
         "The recording folder could not be accessed.",
-    ).with_suggested_action("Restore access to the recording source, then call jobs.retry for the failed screen_record.export job; otherwise start a new export." )
+    ).with_suggested_action("Restore access to the recording source, then retry the failed export or start a new export.")
 }
 pub(super) fn retry_staging_join_error(error: tokio::task::JoinError) -> CutError {
     CutError::new(

@@ -18,6 +18,7 @@ use super::title_proof::{
     open_check_pending, present_unproven, resolve_spec, set_open_check, title_binding,
 };
 use super::*;
+use cut_media::{render::encode_title_overlay_with_limits, title::TitleLimits};
 use std::path::{Path, PathBuf};
 
 /// One title or shape movie a timeline clip shows and whose file is missing.
@@ -160,16 +161,20 @@ async fn remake(
     let out_cl = out.clone();
     let binding = title_binding(&missing.asset, &spec);
     let encoded = tokio::task::spawn_blocking(move || {
-        cut_media::render::encode_title_overlay(&spec, &out_cl)
+        encode_title_overlay_with_limits(&spec, &out_cl, &TitleLimits::LEGACY_REMAKE)
     })
     .await
     .map_err(|e| not_drawn(&name, &e.to_string(), "try again"))?;
     if let Err(error) = encoded {
-        return Err(not_drawn(
-            &name,
-            &error.message,
-            "check that FFmpeg is installed, then try again",
-        ));
+        // The fixed drawing-budget refusal names no title text: pass it as is.
+        let hint = error.suggested_action.clone();
+        let hint = hint
+            .as_deref()
+            .unwrap_or("check that FFmpeg is installed, then try again");
+        return Err(match error.code == error_codes::INVALID_ARGS {
+            true => error,
+            false => not_drawn(&name, &error.message, hint),
+        });
     }
     // The movie is content-addressed by its first hash; a renderer update can
     // draw different bytes. The clip plays the file at the same path either way.

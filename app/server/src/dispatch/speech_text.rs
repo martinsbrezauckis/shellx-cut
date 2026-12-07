@@ -1966,7 +1966,16 @@ pub(super) fn source_to_timeline(
     src: [u64; 2],
     track: Option<&str>,
 ) -> Vec<[u64; 2]> {
-    let edl = cut_core::edl_from_project(project);
+    source_to_timeline_in_edl(&cut_core::edl_from_project(project), asset_id, src, track)
+}
+
+/// `source_to_timeline` over an already built EDL, for callers that map many words.
+pub(super) fn source_to_timeline_in_edl(
+    edl: &cut_core::Edl,
+    asset_id: &str,
+    src: [u64; 2],
+    track: Option<&str>,
+) -> Vec<[u64; 2]> {
     let mut out = Vec::new();
     for seg in &edl.segments {
         if seg.asset.as_deref() != Some(asset_id) {

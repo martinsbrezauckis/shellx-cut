@@ -224,9 +224,10 @@ async fn rebuild_output(
                         }
                         return Ok(Some(check));
                     }
-                    Err(e) => warnings.push(format!(
-                        "Could not check how much of the file can be read: {} ({})",
-                        e.message, e.cause
+                    Err(e) => warnings.push(crate::jobs::outcome::warning_from_error(
+                        job_id,
+                        "Could not check how much of the file can be read",
+                        e,
                     )),
                 }
             }

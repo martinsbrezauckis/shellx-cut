@@ -5,7 +5,7 @@
 //! worker reconciliation only when project detachment already recorded the
 //! matching terminal cancellation.
 
-use super::super::persistence::persist;
+use super::super::persistence::{persist, plain_persistence_notice};
 use super::{JobCompletion, JobManager, JobOutcome, JobOutcomeReason, JobState};
 use cut_core::CutError;
 
@@ -18,6 +18,8 @@ impl JobManager {
         reason: JobOutcomeReason,
         message: &str,
     ) {
+        let mut result = result;
+        super::failure_text::sanitize_job_result(&mut result);
         // `outcome` says whether the job did what was asked: a job that ran
         // to its end but did not fully deliver is `partial`, never
         // `succeeded` (an agent may judge a job by this one field).
@@ -82,8 +84,9 @@ impl JobManager {
         job_id: &str,
         outcome: JobOutcome,
         reason: JobOutcomeReason,
-        result: serde_json::Value,
+        mut result: serde_json::Value,
     ) {
+        super::failure_text::sanitize_job_result(&mut result);
         let mut inner = self.lock_inner();
         let persist_dir = inner.persist_dir.clone();
         let Some(record) = inner.jobs.get_mut(job_id) else {
@@ -102,7 +105,7 @@ impl JobManager {
         if let Some(dir) = persist_dir {
             if let Err(error) = persist(&dir.join(format!("{job_id}.json")), record) {
                 tracing::error!(job_id, error = %error, "failed to persist terminal job result");
-                record.persistence_error = Some(error.to_string());
+                record.persistence_error = Some(plain_persistence_notice(&error));
             }
         }
     }
@@ -118,6 +121,10 @@ impl JobManager {
     ) {
         // The ONE boundary between a job's error and its failed-job record.
         let error = super::failure_text::for_failed_job(job_id, error);
+        let result = result.map(|mut r| {
+            super::failure_text::sanitize_job_result(&mut r);
+            r
+        });
         let mut final_progress = 1.0_f32;
         let kind = self.update(job_id, |record| {
             record.state = JobState::Failed;

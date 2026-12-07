@@ -12,7 +12,7 @@
 // error → red line with the cause.
 // Callers: Review/index.tsx. Deps: ./shared, lib/client types.
 
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { editorMedia } from '../../lib/editorMedia'
 import { exportUrl as sharedExportUrl } from '../../lib/client'
 import type { CheckResult, JudgeEnvelope, JudgeIssue, RenderReceipt } from '../../lib/client'
@@ -183,6 +183,7 @@ function checksTime(ts: string | undefined): string {
 }
 
 function ReceiptCard({ receipt, onSeek }: CardProps) {
+  const cardId = useId()
   const [downloadError, setDownloadError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [folderNote, setFolderNote] = useState('')
@@ -319,10 +320,11 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
           const state = na ? 'na' : unmeasured ? 'unmeasured' : waiver ? 'waived' : typeof c.pass !== 'boolean' ? 'pending' : c.pass ? 'pass' : 'fail'
           const metric = keyMetric(c)
           const isOpen = expanded === c.name
+          const evidenceId = `${cardId}-check-${c.name}`
           const seeks = isOpen ? collectSeeks(c.evidence) : []
           return (
             <div key={c.name} className={`rr-check rr-check--${state}`} data-cut-check={c.name} data-cut-check-state={state}>
-              <Hint as="button" className="rr-check__row" data-cut-receipt-check-toggle={c.name} tip={na ? `Not applicable: ${na.reason}` : undefined} onClick={() => setExpanded(isOpen ? null : c.name)}>
+              <Hint as="button" type="button" className="rr-check__row" data-cut-receipt-check-toggle={c.name} aria-expanded={isOpen} aria-controls={evidenceId} tip={na ? `Not applicable: ${na.reason}` : undefined} onClick={() => setExpanded(isOpen ? null : c.name)}>
                 <span className={`rr-dot rr-dot--${state}`} />
                 <span className="rr-check__name" data-cut-check-name={c.name}>{checkLabel(c.name)}</span>
                 {/* a waived row always shows what was actually measured */}
@@ -335,7 +337,7 @@ function ReceiptCard({ receipt, onSeek }: CardProps) {
                 <span className={`rr-check__state rr-check__state--${state}`}>{state === 'na' ? 'N/A' : state.toUpperCase()}</span>
               </Hint>
               {isOpen && (
-                <div className="rr-check__evidence" data-cut-evidence={c.name}>
+                <div id={evidenceId} className="rr-check__evidence" data-cut-evidence={c.name}>
                   {na && (
                     <div className="rr-check__na-note" data-cut-check-not-applicable={c.name}>
                       Does not apply to this export: {na.reason}
@@ -417,6 +419,7 @@ function ProfileRow({ entry }: { entry: CheckResult }) {
 
 function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefined; onSeek: (atMs: number) => void }) {
   const [open, setOpen] = useState(false)
+  const bodyId = useId()
   if (!judge || judge.status === 'not_run') {
     // D42: no completed review: one sentence and the step (the review is asked for on the Quality checks tab).
     return (
@@ -464,7 +467,7 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
 
   return (
     <div className="rr-judge" data-cut-judge={verdict}>
-      <button className="rr-judge__head" data-cut-receipt-judge-toggle onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="rr-judge__head" data-cut-receipt-judge-toggle aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((o) => !o)}>
         <span className={`rr-judge__badge rr-judge__badge--${vKind}`}>
           Visual review: {verdict === 'needs_review' ? 'NEEDS REVIEW' : verdict.toUpperCase()}
         </span>
@@ -476,7 +479,7 @@ function JudgeSection({ judge, onSeek }: { judge: JudgeEnvelope | null | undefin
       </button>
       {costLine && <div className="rr-judge__backend">{costLine}</div>}
       {open && (
-        <div className="rr-judge__body">
+        <div id={bodyId} className="rr-judge__body">
           {review.summary && <div className="rr-judge__summary">{review.summary}</div>}
           {issues.map((iss: JudgeIssue, i: number) => (
             <div key={i} className="rr-judge__issue" data-cut-judge-issue={i}>

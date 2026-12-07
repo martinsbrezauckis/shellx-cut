@@ -191,7 +191,7 @@ export async function openAboutLink(
 
 /** A deliberately small reply from the identity-bound desktop source reveal. */
 export interface RegisteredSourceRevealReply {
-  status: 'revealed' | 'refused'
+  status: 'launch_requested' | 'refused'
   /** User-facing result text. It never contains the registered source path. */
   message: string
 }
@@ -199,7 +199,7 @@ export interface RegisteredSourceRevealReply {
 function validRegisteredSourceRevealReply(value: unknown): value is RegisteredSourceRevealReply {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Partial<RegisteredSourceRevealReply>
-  return (candidate.status === 'revealed' || candidate.status === 'refused')
+  return (candidate.status === 'launch_requested' || candidate.status === 'refused')
     && typeof candidate.message === 'string'
 }
 
@@ -225,7 +225,7 @@ export async function revealRegisteredSource(assetId: string): Promise<Registere
     if (validRegisteredSourceRevealReply(value)) return value
     return { status: 'refused', message: 'The desktop shell returned an invalid source-reveal result' }
   } catch {
-    return { status: 'refused', message: 'The desktop shell could not reveal the registered source' }
+    return { status: 'refused', message: 'The desktop shell could not request the file manager for the registered source. Check the asset in Project Assets or Library instead.' }
   }
 }
 

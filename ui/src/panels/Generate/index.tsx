@@ -340,7 +340,7 @@ export default function GenerateDrawer({
         localStorage.removeItem(generationJobStorageKey(ownerKey))
         setJobId(null); setBusy(false); setPhase('')
         setRetryPlacement(retry)
-        if (job.error?.code === 'job_cancelled') setErr('Generation canceled.')
+        if (job.error?.code === 'job_cancelled') setErr('Generation cancelled.')
         else setErr(messageWithNextStep(job.error, 'The generation did not finish.'), job.error?.code ?? 'generation_failed')
         return
       }
@@ -494,8 +494,8 @@ export default function GenerateDrawer({
     setRetryPlacement(retry)
     setJobId(null); setBusy(false); setPhase('')
     setErr(retry
-      ? 'Generation canceled. The pending timeline slot was kept for retry.'
-      : 'Generation canceled.')
+      ? 'Generation cancelled. The pending timeline slot was kept for retry.'
+      : 'Generation cancelled.')
   }
 
   const prepareRetry = () => {

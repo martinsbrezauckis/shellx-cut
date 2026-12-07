@@ -148,7 +148,6 @@ fn exhaustion_error(kind: Exhaustion, status: ExitStatus, stderr: &str) -> CutEr
         message,
         format!("ffmpeg exited with {status}; {tail}"),
     )
-    .with_outside_detail()
     .with_outside_cause()
     .with_suggested_action(action)
 }

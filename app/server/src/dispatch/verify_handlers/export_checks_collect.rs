@@ -320,6 +320,10 @@ pub(crate) fn captions_tool() -> (list::ToolFact, Option<String>) {
 }
 
 pub(crate) fn collect(input: Inputs<'_>) -> ExportChecks {
+    collect_inner(input, false)
+}
+
+fn collect_inner(input: Inputs<'_>, sanitize_errors: bool) -> ExportChecks {
     let mut ids: Vec<String> = input
         .edl
         .segments
@@ -328,7 +332,7 @@ pub(crate) fn collect(input: Inputs<'_>) -> ExportChecks {
         .collect();
     ids.sort();
     ids.dedup();
-    let assets: Vec<list::AssetEvidence> = ids
+    let mut assets: Vec<list::AssetEvidence> = ids
         .iter()
         .map(|id| asset_evidence(input.project, input.receipts, id))
         .collect();
@@ -346,8 +350,40 @@ pub(crate) fn collect(input: Inputs<'_>) -> ExportChecks {
             .count(),
     };
     let caches = on_request_cache::load_all(input.receipts);
-    let on_request = on_request_results(input.project, input.edl, &caches, &input.at_op);
-    let direct = direct_results(input.project);
+    let mut on_request = on_request_results(input.project, input.edl, &caches, &input.at_op);
+    let mut direct = direct_results(input.project);
+    let mapped_source_errors: BTreeMap<String, CutError>;
+    let source_errors = if sanitize_errors {
+        for asset in &mut assets {
+            if let list::ReportEvidence::Unreadable(error) = &mut asset.report {
+                let mapped = crate::jobs::outcome::for_job_result_error("", (**error).clone());
+                **error = mapped;
+            }
+        }
+        for val in direct.values_mut() {
+            if let list::DirectResult::Failed(error) = val {
+                *error = crate::jobs::outcome::for_job_result_error("", error.clone());
+            }
+        }
+        for entry in on_request.values_mut() {
+            if let Some(list::OnRequestFact::Failed { error, .. }) = &mut entry.fact {
+                *error = crate::jobs::outcome::for_job_result_error("", error.clone());
+            }
+        }
+        mapped_source_errors = input
+            .source_errors
+            .iter()
+            .map(|(k, e)| {
+                (
+                    k.clone(),
+                    crate::jobs::outcome::for_job_result_error("", e.clone()),
+                )
+            })
+            .collect();
+        &mapped_source_errors
+    } else {
+        input.source_errors
+    };
     let (captions, installation_id) = captions_tool();
     let tools = list::Tools {
         captions,
@@ -371,7 +407,7 @@ pub(crate) fn collect(input: Inputs<'_>) -> ExportChecks {
         pregate: input.pregate,
         before_snapshot: input.before_snapshot,
         receipt_checks: input.receipt_checks,
-        source_errors: input.source_errors,
+        source_errors,
         direct: &direct,
         on_request: &on_request,
         memory: input.memory,
@@ -450,34 +486,40 @@ pub(crate) fn finished(
 ) -> ExportChecks {
     let pregate = pregate_snapshot(project, edl, receipts);
     let (memory, disk) = resource_facts(resources);
-    let before = collect(Inputs {
-        project,
-        edl,
-        receipts,
-        at_op: at_op.to_string(),
-        phase: ExportCheckPhase::BeforeExport,
-        render_id: Some(render_id.to_string()),
-        pregate: Some(&pregate),
-        before_snapshot: None,
-        receipt_checks: &[],
-        source_errors,
-        memory: memory.clone(),
-        disk: disk.clone(),
-    });
-    collect(Inputs {
-        project,
-        edl,
-        receipts,
-        at_op: at_op.to_string(),
-        phase: ExportCheckPhase::FinishedFile,
-        render_id: Some(render_id.to_string()),
-        pregate: Some(&pregate),
-        before_snapshot: Some(&before),
-        receipt_checks,
-        source_errors,
-        memory,
-        disk,
-    })
+    let before = collect_inner(
+        Inputs {
+            project,
+            edl,
+            receipts,
+            at_op: at_op.to_string(),
+            phase: ExportCheckPhase::BeforeExport,
+            render_id: Some(render_id.to_string()),
+            pregate: Some(&pregate),
+            before_snapshot: None,
+            receipt_checks: &[],
+            source_errors,
+            memory: memory.clone(),
+            disk: disk.clone(),
+        },
+        true,
+    );
+    collect_inner(
+        Inputs {
+            project,
+            edl,
+            receipts,
+            at_op: at_op.to_string(),
+            phase: ExportCheckPhase::FinishedFile,
+            render_id: Some(render_id.to_string()),
+            pregate: Some(&pregate),
+            before_snapshot: Some(&before),
+            receipt_checks,
+            source_errors,
+            memory,
+            disk,
+        },
+        true,
+    )
 }
 
 #[cfg(test)]

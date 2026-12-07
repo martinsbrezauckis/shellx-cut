@@ -3679,3 +3679,64 @@ fn empty_hidden_and_audio_only_plans_handle_command_budget_precisely() {
     project.tracks[0].visible = false;
     assert!(check_command_budget(&project, &edl).is_ok());
 }
+
+#[test]
+fn overlay_opacity_command_budget_matches_exact_boundary() {
+    use cut_core::{Clip, Keyframe, KfInterp, KfParam, KfPoint, ProjectSettings, Track, TrackKind};
+
+    let make_project = |dur_ms: u64| {
+        let settings = ProjectSettings {
+            fps: 100.0,
+            ..Default::default()
+        };
+        let mut project = Project::new("overlay-opacity-boundary", settings);
+        let base_clip = cut_core::edit::make_media_clip("base1", "missing-base", 0, dur_ms);
+        project.tracks[0].clips.push(Clip::Media(base_clip));
+        let mut clip = cut_core::edit::make_media_clip("ov1", "missing-overlay", 0, dur_ms);
+        clip.keyframes.push(Keyframe {
+            lead_in: None,
+            param: KfParam::Opacity,
+            points: vec![
+                KfPoint {
+                    t_ms: 0,
+                    value: 0.0,
+                },
+                KfPoint {
+                    t_ms: dur_ms,
+                    value: 1.0,
+                },
+            ],
+            interp: KfInterp::Linear,
+        });
+        project.tracks.push(Track {
+            id: "v2".into(),
+            kind: TrackKind::Video,
+            clips: vec![Clip::Media(clip)],
+            gain_db: 0.0,
+            gain_windows: vec![],
+            blend_mode: None,
+            visible: true,
+            locked: false,
+            muted: false,
+            solo: false,
+            pan: 0.0,
+        });
+        project
+    };
+
+    // ti=1, n=0 => uniq "o1_1" (len 4). line_overhead(67_108_840) = 5 + 10 = 15.
+    // Exact per-line bytes = 21 + 4 + 15 = 40.
+    // 6_710_885 frames * 40 = 268_435_400 <= 268_435_456 (256 MiB).
+    let ok_project = make_project(67_108_840);
+    let ok_edl = cut_core::edl_from_project(&ok_project);
+    check_command_budget(&ok_project, &ok_edl)
+        .expect("6_710_885 frames at 40 bytes/line sits 56 bytes under 256 MiB");
+
+    // 67_108_850 ms yields 6_710_887 frames: 6_710_887 * 40 = 268_435_480 > 268_435_456: must refuse!
+    // With the old 19+uniq estimate (38 bytes/line), 6_710_887 * 38 = 255_013_706 <= 256 MiB.
+    let over_project = make_project(67_108_850);
+    let over_edl = cut_core::edl_from_project(&over_project);
+    let err = check_command_budget(&over_project, &over_edl)
+        .expect_err("6_710_887 frames at 40 bytes/line exceeds 256 MiB and must refuse");
+    assert_eq!(err.code, cut_core::error_codes::INVALID_ARGS);
+}

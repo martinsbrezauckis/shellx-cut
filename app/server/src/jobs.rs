@@ -11,7 +11,7 @@ pub(crate) mod interrupted;
 mod locking;
 #[cfg(test)]
 mod locking_tests;
-mod outcome;
+pub(crate) mod outcome;
 mod persistence;
 mod process;
 mod queue;
@@ -530,7 +530,7 @@ impl JobManager {
                         error = %e,
                         "failed to persist job transition"
                     );
-                    rec.persistence_error = Some(e.to_string());
+                    rec.persistence_error = Some(persistence::plain_persistence_notice(&e));
                 }
             }
         }

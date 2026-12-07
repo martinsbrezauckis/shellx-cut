@@ -68,8 +68,8 @@ pub(super) fn base_opacity_body_bytes(uniq_len: u64) -> u64 {
 }
 
 pub(super) fn overlay_opacity_body_bytes(uniq_len: u64) -> u64 {
-    // "lut@op{uniq} a val*{v}"
-    19u64.saturating_add(uniq_len)
+    // "lut@op{uniq} a val*{v}" where {v} is clamped to [0, 1] -> max 8 bytes ("0.123456").
+    21u64.saturating_add(uniq_len)
 }
 
 pub(super) fn scale_crop_body_bytes(uniq_len: u64) -> u64 {
@@ -770,5 +770,38 @@ mod tests {
 
         // Zero body bytes keeps short/empty scripts at zero byte estimate.
         assert_eq!(estimate_video_cmd_bytes(30.0, u64::MAX, 0), 0);
+    }
+
+    #[test]
+    fn overlay_opacity_body_estimate_is_exact_and_refuses_precheck_at_boundary() {
+        let uniq = "o1_1";
+        let max_v = fmt_cmd_float(0.123456);
+        let body = format!("lut@op{uniq} a val*{max_v}");
+        assert_eq!(
+            overlay_opacity_body_bytes(uniq.len() as u64),
+            body.len() as u64,
+            "overlay opacity body estimate must match max emitted body ({body:?})"
+        );
+
+        // 2_000_002 frames, line overhead 15, uniq len 100:
+        // with 19+uniq: (19+100+15) * 2_000_002 = 268_000_268 <= 256 MiB (passes pre-check)
+        // with 21+uniq: (21+100+15) * 2_000_002 = 272_000_272 > 256 MiB (refuses up front at ~260 MB)
+        let long_uniq = "x".repeat(100);
+        let err = opacity_kf_filter_cmd(
+            &[(0.0, 0.1), (66_666.667, 0.9)],
+            KfInterp::Linear,
+            30.0,
+            66_666_667,
+            &long_uniq,
+            false,
+            None,
+        )
+        .expect_err("oversized overlay opacity script must refuse");
+        assert_eq!(err.code, cut_core::error_codes::INVALID_ARGS);
+        assert!(
+            err.cause.contains("260 MB"),
+            "must refuse in pre-check with exact 260 MB estimate, got: {}",
+            err.cause
+        );
     }
 }

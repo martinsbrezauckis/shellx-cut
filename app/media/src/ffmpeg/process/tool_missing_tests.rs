@@ -219,6 +219,9 @@ fn a_spawn_error_for_an_absent_selected_tool_keeps_cuts_own_cause_without_os_wor
         crate::tool_setup::missing_tool_error("ffprobe").cause
     );
     assert!(!error.cause.contains("os error"), "{error:?}");
-    assert!(!error.outside_detail && error.marker.is_none(), "{error:?}");
+    assert!(
+        !error.carries_outside_text() && error.marker.is_none(),
+        "{error:?}"
+    );
     assert_missing(error, "ffprobe");
 }

@@ -12,6 +12,11 @@ mod captions_cancel;
 mod failure_text;
 mod terminal;
 
+pub(crate) use failure_text::{
+    for_job_result_error, for_stored_error, job_result_error_value, remap_saved_job_record,
+    warning_from_error,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobOutcome {
@@ -333,5 +338,7 @@ impl JobManager {
     }
 }
 
+#[cfg(test)]
+mod result_warnings_tests;
 #[cfg(test)]
 mod tests;

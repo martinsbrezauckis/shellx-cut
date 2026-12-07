@@ -288,6 +288,28 @@ impl CaptureSessionControl {
         owner.map_or(Ok(()), |owner| owner.seal_at_cut())
     }
 
+    #[cfg(test)]
+    pub(super) fn install_microphone_for_test(&self, mic: Arc<SwitchableMicrophoneCapture>) {
+        self.state
+            .late_sound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .microphone = Some(mic);
+    }
+
+    /// Close active late-sound devices immediately at shutdown without yet
+    /// fixing `late_sound_terminal_at` (used when `terminalize_after_capture_at`
+    /// must wait for the timeline lock to compute the natural media end).
+    pub(super) fn stop_late_sound_devices(&self) {
+        let Ok(late) = self.state.late_sound.try_lock() else {
+            return;
+        };
+        if let Some(worker) = late.microphone.as_ref() {
+            worker.stop_device_without_terminal_timestamp();
+        }
+        stop_late_system_devices(&late);
+    }
+
     pub(crate) fn stop_late_sound(&self, at: Instant) {
         // This fact is outside the native reservation lock. Stop keeps its
         // exact instant even if a pending microphone open holds that lock.
@@ -305,14 +327,7 @@ impl CaptureSessionControl {
         if let Some(worker) = late.microphone.as_ref() {
             worker.stop_at(at);
         }
-        #[cfg(any(windows, target_os = "linux"))]
-        if let Some(worker) = late.system.as_ref() {
-            worker.stop.store(true, Ordering::Release);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(worker) = late.mac_system.as_ref() {
-            worker.stop();
-        }
+        stop_late_system_devices(&late);
     }
 
     pub(crate) fn finish_late_microphone(
@@ -588,6 +603,17 @@ impl CaptureSessionControl {
                 None => Ok(()),
             }
         })
+    }
+}
+
+fn stop_late_system_devices(late: &LateSoundState) {
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(worker) = late.system.as_ref() {
+        worker.stop.store(true, Ordering::Release);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(worker) = late.mac_system.as_ref() {
+        worker.stop();
     }
 }
 

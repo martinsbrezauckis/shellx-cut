@@ -30,9 +30,9 @@ export interface StoryboardOverlayProps {
 
 /** Format a duration in ms as a compact, glanceable `M:SS.s` (mono = fact). */
 function fmtDuration(ms: number): string {
-  const totalS = ms / 1000
-  const m = Math.floor(totalS / 60)
-  const s = totalS - m * 60
+  const totalTenths = Number.isFinite(ms) ? Math.max(0, Math.round(ms / 100)) : 0
+  const m = Math.floor(totalTenths / 600)
+  const s = (totalTenths % 600) / 10
   return m > 0 ? `${m}:${s.toFixed(1).padStart(4, '0')}` : `${s.toFixed(1)}s`
 }
 

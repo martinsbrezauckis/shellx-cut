@@ -584,7 +584,7 @@ export default function AgentChat({ project, prefill, session, onSessionChange, 
             <p>{engine.unreadableDetail.reason}</p>
             <div>
               <Button size="sm" variant="cut" data-cut-chat-new onClick={engine.startNewConversation}>
-                Start new conversation
+                New chat
               </Button>
             </div>
           </div>

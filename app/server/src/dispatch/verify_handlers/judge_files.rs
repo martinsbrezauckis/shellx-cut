@@ -16,6 +16,7 @@
 //!
 //! The adapters apply the same rules again on their side.
 
+use super::receipt_file::shown_relative as shown;
 use crate::output_paths::{authorized_export_read_roots, write_output_atomic};
 use cut_core::store::{plain_file_state, read_bounded_cache, BoundedCacheRead, PlainFileState};
 use cut_core::{error_codes, CutError};
@@ -43,13 +44,6 @@ impl JudgeRefusal {
     pub(super) fn reason(&self) -> String {
         format!("{}: {}", self.message, self.cause)
     }
-}
-
-fn shown(project_dir: &Path, path: &Path) -> String {
-    path.strip_prefix(project_dir)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 fn delete_and_retry(shown: &str) -> String {
@@ -274,4 +268,72 @@ pub(super) fn save_review_copy(path: &Path, envelope: &Value) -> Result<(), CutE
         .with_suggested_action("Start a new review so Cut can create a fresh review file."));
     }
     write_output_atomic(path, serde_json::to_vec_pretty(envelope)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventBus;
+    use crate::jobs::JobManager;
+    use serde_json::json;
+
+    #[test]
+    fn backslash_relative_path_in_untrusted_report_note_survives_job_warning_mapping() {
+        let project_dir = Path::new("project");
+        let report_path = project_dir.join("receipts\\render_001.output.perception.json");
+        let name = shown(project_dir, &report_path);
+        let note = format!(
+            "{name} was not made by this engine on this computer, so it was not given to the reviewer; the reviewer analyzed the render itself. Render again on this computer to keep an analysis with the render."
+        );
+
+        let manager = JobManager::new(EventBus::new());
+        let job = manager.create("judge");
+        manager.finish(&job.job_id, json!({ "warnings": [note] }));
+
+        let saved = manager.get(&job.job_id).unwrap();
+        let warning = saved.result.unwrap()["warnings"][0]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            warning.contains("receipts/render_001.output.perception.json")
+                && warning.contains("not made by this engine on this computer"),
+            "job warning mapping replaced relative-path note: {warning}"
+        );
+    }
+
+    #[test]
+    fn backslash_relative_path_for_review_envelope_normalizes_to_forward_slashes() {
+        let project_dir = Path::new("project");
+        let envelope_path = project_dir.join(".scratch\\judge\\render_001\\envelope.json");
+        assert_eq!(
+            shown(project_dir, &envelope_path),
+            ".scratch/judge/render_001/envelope.json"
+        );
+    }
+
+    #[test]
+    fn absolute_path_outside_project_stays_unmodified_and_is_sanitized() {
+        let project_dir = Path::new("project");
+        for outside in [
+            Path::new(r"C:\outside\secret.json"),
+            Path::new("/outside/secret.json"),
+        ] {
+            let name = shown(project_dir, outside);
+            assert_eq!(name, outside.display().to_string());
+            let note = format!("{name} was not made by this engine on this computer.");
+            let manager = JobManager::new(EventBus::new());
+            let job = manager.create("judge");
+            manager.finish(&job.job_id, json!({ "warnings": [note] }));
+            let saved = manager.get(&job.job_id).unwrap();
+            let warning = saved.result.unwrap()["warnings"][0]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert_eq!(
+                warning,
+                "A background step reported a problem before finishing."
+            );
+        }
+    }
 }

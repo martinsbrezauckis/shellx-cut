@@ -46,6 +46,10 @@ assert.match(blockedHtml, /0s-29.2s/)
 assert.doesNotMatch(blockedHtml, /13066ms frozen of source|pregate FAIL|<code>/, 'Details uses plain check wording and the timeline range')
 const exportHtml = renderToStaticMarkup(React.createElement(PreflightWarning, { report: blocked, actionLabel: 'exporting Video', onCancel: () => {}, onContinue: () => {} }))
 assert.match(exportHtml, /Export anyway/)
+const cancelBtn = exportHtml.match(/<button[^>]*data-cut-pregate-cancel[^>]*>/)?.[0] ?? ''
+const continueBtn = exportHtml.match(/<button[^>]*data-cut-pregate-continue[^>]*>/)?.[0] ?? ''
+assert.match(cancelBtn, /ds-btn--quiet/, 'Cancel uses the quiet variant beside primary Export anyway')
+assert.match(continueBtn, /ds-btn--primary/)
 await (pending as (() => Promise<void>) | null)?.()
 assert.deepEqual(enqueued, [jobs], 'high-risk acknowledgment invokes the original two profiles once')
 

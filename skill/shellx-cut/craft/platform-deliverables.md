@@ -13,7 +13,7 @@ SHORTS/REELS/TT:  1080×1920 (9:16) · ≤60s (Shorts) · burn-in captions · -1
 LINKEDIN:         16:9 or 1:1 · ≤ ~2-3min sweet spot · burn-in captions (muted autoplay)
 PODCAST (VIDEO):  16:9 · -16 LUFS · TP ≤ -1 · SRT + chapter markers
 NLE HANDOFF:      export.xml{format:"fcpxml"|"premiere"|"resolve"} + SRT, no render needed
-ASPECT IS A PROJECT SETTING: set width/height/fps at project.create — reframing isn't a render flag
+ASPECT OVERRIDE:  render.final {"aspect":"9:16","fit":"cover"} or {"width":1080,"height":1920,"fit":"contain"} exports a new geometry without changing project settings (preview dimensions with {"dry_run":true,"aspect":"9:16"})
 ```
 
 ## YouTube long-form (16:9)

@@ -2412,6 +2412,259 @@ mod tests {
             assert_eq!(copied_middle, middle);
         }
     }
+
+    #[tokio::test]
+    async fn cancel_during_publish_lock_wait_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let destination = root_path.join("packages");
+        fs::create_dir(&destination).unwrap();
+        let source = root_path.join("source.bin");
+        let payload_bytes = b"cancel-during-lock-wait-fixture";
+        fs::write(&source, payload_bytes).unwrap();
+        let source = source.canonicalize().unwrap();
+        let source_hash = format!("sha256:{:x}", Sha256::digest(payload_bytes));
+        assert!(crate::project_copy_source::remember_local_source(
+            &source,
+            &source_hash,
+        ));
+
+        let state = AppState::new();
+        let created = dispatch(
+            &state,
+            "project.create",
+            json!({"name": "source", "dir": root_path.join("source.cutproj")}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    Asset {
+                        full_file_digest: None,
+                        path: source.to_string_lossy().into_owned(),
+                        hash: source_hash,
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    actor(),
+                    None,
+                )
+                .unwrap();
+            store
+                .apply(
+                    "edit.insert",
+                    json!({"asset": "a1", "track": "v1", "at_ms": 0, "src_range_ms": [0, 100], "ripple": false}),
+                    actor(),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let plan_reply = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"destination": &destination, "name": "cancel-lock-wait"}),
+            actor(),
+        )
+        .await;
+        assert!(plan_reply.ok, "{:?}", plan_reply.error);
+        let plan = plan_reply.result.unwrap();
+
+        let (watchdog_hook, stall_tx) = transition_gate::PackageWatchdogTestHook::with_timeouts(
+            "cancel-lock-wait",
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+        )
+        .with_stall();
+        let stalled_started = watchdog_hook.stalled_started.clone();
+        let _watchdog_guard = transition_gate::install_package_watchdog_hook(watchdog_hook);
+
+        let target = destination.join("cancel-lock-wait.cutproj");
+        let lock_hook = transition_gate::PublishLockWaitHook::new(&target);
+        let entering_lock_wait = lock_hook.entering_lock_wait.clone();
+        let finished_publish = lock_hook.finished.clone();
+        let _lock_guard = transition_gate::install_publish_lock_wait_hook(lock_hook);
+
+        let create_reply = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "destination": &destination,
+                "name": "cancel-lock-wait",
+                "plan_hash": plan["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(create_reply.ok, "{:?}", create_reply.error);
+        let job_id = create_reply.result.unwrap()["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        tokio::time::timeout(Duration::from_secs(5), stalled_started.notified())
+            .await
+            .expect("package worker reached pre-copy stall");
+        let write_guard = state.project.write().await;
+        stall_tx.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), entering_lock_wait.notified())
+            .await
+            .expect("package worker reached publish project lock wait");
+
+        let terminal = wait_for_job(&state, &job_id).await;
+        assert_eq!(terminal.state, crate::jobs::JobState::Failed);
+        assert_eq!(
+            terminal.error.as_ref().map(|error| error.message.as_str()),
+            Some("portable package timed out"),
+        );
+
+        drop(write_guard);
+        tokio::time::timeout(Duration::from_secs(10), finished_publish.notified())
+            .await
+            .expect("detached package worker finished after lock release");
+
+        assert!(
+            !target.exists(),
+            "cancelled package must not publish after project lock wait"
+        );
+        wait_for_empty_dir(&destination).await;
+    }
+
+    #[tokio::test]
+    async fn cancel_during_file_package_publish_lock_wait_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let destination = root_path.join("packages");
+        fs::create_dir(&destination).unwrap();
+        let source = root_path.join("source.bin");
+        let payload_bytes = b"cancel-file-package-during-lock-wait";
+        fs::write(&source, payload_bytes).unwrap();
+        let source = source.canonicalize().unwrap();
+        let source_hash = format!("sha256:{:x}", Sha256::digest(payload_bytes));
+        assert!(crate::project_copy_source::remember_local_source(
+            &source,
+            &source_hash,
+        ));
+
+        let state = AppState::new();
+        let created = dispatch(
+            &state,
+            "project.create",
+            json!({"name": "source", "dir": root_path.join("source.cutproj")}),
+            actor(),
+        )
+        .await;
+        assert!(created.ok, "{:?}", created.error);
+        {
+            let mut guard = state.project.write().await;
+            let store = guard.as_mut().unwrap();
+            store
+                .record_import(
+                    Some("a1".into()),
+                    Asset {
+                        full_file_digest: None,
+                        path: source.to_string_lossy().into_owned(),
+                        hash: source_hash,
+                        probe: None,
+                        transcript: None,
+                        perception: None,
+                        proxy: None,
+                        filmstrip: None,
+                    },
+                    actor(),
+                    None,
+                )
+                .unwrap();
+            store
+                .apply(
+                    "edit.insert",
+                    json!({"asset": "a1", "track": "v1", "at_ms": 0, "src_range_ms": [0, 100], "ripple": false}),
+                    actor(),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let plan_reply = dispatch(
+            &state,
+            "project.package_plan",
+            json!({"format": "file", "destination": &destination, "name": "cancel-file-lock-wait"}),
+            actor(),
+        )
+        .await;
+        assert!(plan_reply.ok, "{:?}", plan_reply.error);
+        let plan = plan_reply.result.unwrap();
+
+        let (watchdog_hook, stall_tx) = transition_gate::PackageWatchdogTestHook::with_timeouts(
+            "cancel-file-lock-wait",
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+        )
+        .with_stall();
+        let stalled_started = watchdog_hook.stalled_started.clone();
+        let _watchdog_guard = transition_gate::install_package_watchdog_hook(watchdog_hook);
+
+        let target = destination.join("cancel-file-lock-wait.cutpackage");
+        let lock_hook = transition_gate::PublishLockWaitHook::new(&target);
+        let entering_lock_wait = lock_hook.entering_lock_wait.clone();
+        let finished_publish = lock_hook.finished.clone();
+        let _lock_guard = transition_gate::install_publish_lock_wait_hook(lock_hook);
+
+        let create_reply = dispatch(
+            &state,
+            "project.package_create",
+            json!({
+                "format": "file",
+                "destination": &destination,
+                "name": "cancel-file-lock-wait",
+                "plan_hash": plan["plan_hash"],
+            }),
+            actor(),
+        )
+        .await;
+        assert!(create_reply.ok, "{:?}", create_reply.error);
+        let job_id = create_reply.result.unwrap()["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        tokio::time::timeout(Duration::from_secs(5), stalled_started.notified())
+            .await
+            .expect("package worker reached pre-copy stall");
+        let write_guard = state.project.write().await;
+        stall_tx.send(()).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(10), entering_lock_wait.notified())
+            .await
+            .expect("package worker reached publish project lock wait");
+
+        let terminal = wait_for_job(&state, &job_id).await;
+        assert_eq!(terminal.state, crate::jobs::JobState::Failed);
+        assert_eq!(
+            terminal.error.as_ref().map(|error| error.message.as_str()),
+            Some("portable package timed out"),
+        );
+
+        drop(write_guard);
+        tokio::time::timeout(Duration::from_secs(10), finished_publish.notified())
+            .await
+            .expect("detached package worker finished after lock release");
+
+        assert!(
+            !target.exists(),
+            "cancelled file package must not publish after project lock wait"
+        );
+        wait_for_empty_dir(&destination).await;
+    }
 }
 
 #[cfg(test)]

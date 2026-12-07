@@ -259,7 +259,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       if (!templateRequestGuard.current.isCurrent(request)) return
       if (r.ok && r.result) setPreview(r.result)
       else if (r.ok) setError(failure('The preview did not come back. Try again.'))
-      else setError(failure(r.error?.message ?? 'The preview did not finish. Try again.', r.error?.code ?? 'failed'))
+      else setError(failureFromError(r.error, 'The preview did not finish. Try again.'))
     } catch {
       if (templateRequestGuard.current.isCurrent(request)) setError(failure('The preview did not come back. Try again.'))
     } finally {
@@ -371,7 +371,7 @@ export default function GenerateTemplatesWorkspace({ project, projectScope, play
       } else if (r.ok) {
         setError(failure('The insert did not finish. Try again.'))
       } else {
-        setError(failure(r.error?.message ?? 'The insert did not finish. Try again.', r.error?.code ?? 'failed'))
+        setError(failureFromError(r.error, 'The insert did not finish. Try again.'))
       }
     } catch {
       if (templateRequestGuard.current.isCurrent(request)) setError(failure('The insert did not finish. Try again.'))

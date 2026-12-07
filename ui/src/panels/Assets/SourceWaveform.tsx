@@ -146,11 +146,15 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
     onSeek(clamp(next, sourceMs))
   }
 
-  const status = state === 'loading'
-    ? 'Loading audio waveform…'
-    : state === 'unavailable'
-      ? 'No waveform could be drawn for this source.'
-      : 'Click to seek · Arrow keys move 1s · Shift + Arrow moves 5s'
+  const status = !isSeekable
+    ? (state === 'loading'
+      ? 'Waiting for source timing before seeking; wait for metadata to load or press Play.'
+      : 'Source timing is unavailable so seeking is disabled; press Play or check the source file.')
+    : state === 'loading'
+      ? 'Loading audio waveform… Click or use Arrow keys (Shift + Arrow 5s) to seek.'
+      : state === 'unavailable'
+        ? 'No waveform could be drawn for this source. Click or use Arrow keys (Shift + Arrow 5s) to seek.'
+        : 'Click to seek · Arrow keys move 1s · Shift + Arrow moves 5s'
 
   return (
     <section
@@ -163,7 +167,7 @@ export default function SourceWaveform({ asset, durationMs, currentMs, inMs, out
         className="source-waveform__control"
         data-cut-source-waveform-control
         role="slider"
-        tabIndex={isSeekable ? 0 : -1}
+        tabIndex={0}
         aria-label="Source waveform position"
         aria-describedby="source-waveform-help"
         aria-valuemin={0}

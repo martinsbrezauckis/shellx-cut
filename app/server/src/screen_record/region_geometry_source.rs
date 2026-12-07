@@ -49,18 +49,6 @@ impl RegionDisplayGeometry {
         })
     }
 
-    /// Rebind a picker-consumed crop to this current native geometry before
-    /// the common Start path passes it to WGC/SCK. R1 can use this after its
-    /// existing ticket topology check; the backend repeats the new guard.
-    #[allow(dead_code)] // R1 uses this when selection-only picker tickets are connected.
-    pub(super) fn bind_existing_crop(&self, crop: CaptureRegion) -> Option<CaptureRegion> {
-        let (left, top, width, height, parent_width, parent_height) = crop.native_parts();
-        if (parent_width, parent_height) != (self.pixel_width, self.pixel_height) {
-            return None;
-        }
-        self.capture_region(left, top, width, height)
-    }
-
     #[cfg(test)]
     pub(super) fn fake(
         monitor_id: &str,

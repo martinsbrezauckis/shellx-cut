@@ -188,13 +188,44 @@ pub(super) fn publish_package_manifest(
     })
 }
 
+fn artifact_file_name(path: &str) -> &str {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|part| !part.is_empty())
+        .unwrap_or("artifact");
+    if name.len() == 2 && name.as_bytes()[1] == b':' {
+        "artifact"
+    } else {
+        name
+    }
+}
+
 pub(super) fn optional_artifact_hash(path: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(path) = path else {
         return (None, None);
     };
     match cut_core::hash_file(std::path::Path::new(path)) {
         Ok(hash) => (Some(hash), None),
-        Err(error) => (None, Some(format!("{path}: {error}"))),
+        Err(error) => {
+            let file_name = artifact_file_name(path);
+            let code = if error.code.is_empty() {
+                cut_core::error_codes::IO
+            } else {
+                error.code.as_str()
+            };
+            tracing::warn!(
+                file_name,
+                code,
+                "bundle artifact hash failed; omitting path and OS detail"
+            );
+            (
+                None,
+                Some(format!(
+                    "artifact_hash_failed ({code}): Cut could not hash {file_name}."
+                )),
+            )
+        }
     }
 }
 
@@ -258,5 +289,83 @@ mod tests {
         assert_eq!(manifest["schema"], "shellx-cut/publish-package/1");
         assert_eq!(manifest["source_op_id"], "op_000007");
         assert_eq!(manifest["status"], "ready");
+    }
+
+    #[test]
+    fn failed_artifact_hash_keeps_only_file_name_with_fixed_sentence_and_code() {
+        let (_h1, err1) = optional_artifact_hash(Some("/fx205-bundle-secret-dir/nested/clip.srt"));
+        let msg1 = err1.expect("missing artifact must produce hash error");
+        assert!(msg1.contains("artifact_hash_failed"), "{msg1}");
+        assert!(msg1.contains("clip.srt"), "{msg1}");
+        for leaked in [
+            "fx205-bundle-secret-dir",
+            "nested",
+            "/",
+            "\\",
+            "os error",
+            "No such file",
+            "Could not read the media file",
+        ] {
+            assert!(!msg1.contains(leaked), "leaked `{leaked}`: {msg1}");
+        }
+
+        let (_h2, err2) = optional_artifact_hash(Some(r"C:\fx205-bundle-secret-dir\sub\thumb.jpg"));
+        let msg2 = err2.expect("missing Windows path artifact must produce hash error");
+        assert!(msg2.contains("artifact_hash_failed"), "{msg2}");
+        assert!(msg2.contains("thumb.jpg"), "{msg2}");
+        for leaked in ["C:", "fx205-bundle-secret-dir", "\\", "os error"] {
+            assert!(!msg2.contains(leaked), "leaked `{leaked}`: {msg2}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let manifest_dir = dir.path().join("exports").join("bundle_0_1000");
+        std::fs::create_dir_all(&manifest_dir).unwrap();
+        let mut entry = platform(json!(true), json!("thumb.jpg"));
+        entry["artifact_hash_failed"] = json!(msg1.clone());
+        let platforms = [entry];
+        let assessment = assess_publish_package(&platforms, None);
+        let manifest = publish_package_manifest(
+            "bundle_0_1000",
+            [0, 1000],
+            "op_000007",
+            &platforms,
+            None,
+            &assessment,
+        );
+        let manifest_path = manifest_dir.join("manifest.json");
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let on_disk = std::fs::read_to_string(&manifest_path).unwrap();
+        assert!(on_disk.contains("clip.srt"), "{on_disk}");
+        assert!(on_disk.contains("artifact_hash_failed"), "{on_disk}");
+        for leaked in ["fx205-bundle-secret-dir", "os error", "No such file"] {
+            assert!(
+                !on_disk.contains(leaked),
+                "manifest.json leaked `{leaked}`: {on_disk}"
+            );
+        }
+
+        let manager = crate::jobs::JobManager::new(crate::events::EventBus::new());
+        manager.attach_project(dir.path()).unwrap();
+        let job = manager.create("render_bundle");
+        manager.finish_with_warnings(
+            &job.job_id,
+            json!({
+                "bundle_id": "bundle_0_1000",
+                "platforms": platforms,
+                "warnings": [format!("9:16: {}", assessment.issues[0].detail)],
+            }),
+        );
+        let job_json = serde_json::to_string(&manager.get(&job.job_id).unwrap()).unwrap();
+        assert!(job_json.contains("clip.srt"), "{job_json}");
+        for leaked in ["fx205-bundle-secret-dir", "os error", "No such file"] {
+            assert!(
+                !job_json.contains(leaked),
+                "bundle job result leaked `{leaked}`: {job_json}"
+            );
+        }
     }
 }

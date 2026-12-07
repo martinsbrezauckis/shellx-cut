@@ -165,3 +165,75 @@ pub(super) fn before_package_progress_step(package_name: &str) {
         std::thread::sleep(delay);
     }
 }
+
+#[derive(Clone)]
+pub(super) struct PublishLockWaitHook {
+    target: std::path::PathBuf,
+    pub(super) entering_lock_wait: std::sync::Arc<tokio::sync::Notify>,
+    pub(super) finished: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl PublishLockWaitHook {
+    pub(super) fn new(target: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            target: target.into(),
+            entering_lock_wait: std::sync::Arc::new(tokio::sync::Notify::new()),
+            finished: std::sync::Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
+static PUBLISH_LOCK_WAIT_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, PublishLockWaitHook>>,
+> = std::sync::OnceLock::new();
+
+fn publish_lock_wait_hooks(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, PublishLockWaitHook>> {
+    PUBLISH_LOCK_WAIT_HOOKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(super) struct PublishLockWaitTestGuard {
+    target: std::path::PathBuf,
+}
+
+impl Drop for PublishLockWaitTestGuard {
+    fn drop(&mut self) {
+        publish_lock_wait_hooks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.target);
+    }
+}
+
+pub(super) fn install_publish_lock_wait_hook(
+    hook: PublishLockWaitHook,
+) -> PublishLockWaitTestGuard {
+    let target = hook.target.clone();
+    publish_lock_wait_hooks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(target.clone(), hook);
+    PublishLockWaitTestGuard { target }
+}
+
+pub(super) struct PublishLockWaitScopeGuard {
+    finished: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Drop for PublishLockWaitScopeGuard {
+    fn drop(&mut self) {
+        self.finished.notify_one();
+    }
+}
+
+pub(super) fn on_publish_lock_wait(target: &std::path::Path) -> Option<PublishLockWaitScopeGuard> {
+    let hook = publish_lock_wait_hooks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(target)
+        .cloned()?;
+    hook.entering_lock_wait.notify_one();
+    Some(PublishLockWaitScopeGuard {
+        finished: hook.finished,
+    })
+}

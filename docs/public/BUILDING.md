@@ -22,6 +22,7 @@ audio backends. On Ubuntu 24.04, install the complete workspace set with:
 sudo apt-get update
 sudo apt-get install -y \
   build-essential pkg-config clang libclang-dev \
+  libgstreamer1.0-dev \
   libasound2-dev libpipewire-0.3-dev libdbus-1-dev \
   libx11-dev libxi-dev libxtst-dev
 ```
@@ -174,7 +175,9 @@ Native/UI test environments must isolate both kinds of user data. Set
 `SHELLX_CUT_HOME` for the internal project index, global Library, and mutable
 tool preferences exercised by the tests (currently FFmpeg and transcription
 model choices), and set `SHELLX_CUT_PROJECTS_DIR` for the user-visible managed
-`.cutproj` directory. The remembered export folder is part of the first: it is
-kept in `SHELLX_CUT_HOME` (`export-folder.json`) with the project index.
+`.cutproj` directory. The remembered export folder, plugin permissions, and
+automatic-update preferences are part of the first: they are kept in
+`SHELLX_CUT_HOME` (`export-folder.json`, `plugins.json`, and
+`update-preferences.json`) with the project index.
 Using only the first variable still lets `project.list` discover projects in the
 real default projects folder.

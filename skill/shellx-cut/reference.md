@@ -1,7 +1,7 @@
 # ShellX Cut — verb reference
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
-> **v0.6.204 candidate.** Prepublication source reference (release status is recorded in the marker above). Synced to `schema/verbs.json`, which is the
+<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
+> **v0.6.205 candidate.** Prepublication source reference (release status is recorded in the marker above). Synced to `schema/verbs.json`, which is the
 > machine-readable contract for all REST, MCP, CLI, debug, and agent calls.
 > Current contract: **341 verbs across 34 domains**. If this table and the schema
 > disagree, trust the schema and update this reference in the same change.
@@ -1020,7 +1020,7 @@ endpoint identity, WAV path, or captured bytes.
 | `voiceover.tick` | `{owner_session_id, owner_capability}` | Advances the server-owned lifecycle only for the exact active caller and claim. At the boundary it sends one correlated Preview seek/playback request and begins recording only after the exact current request-id/fingerprint/epoch acknowledgement. A sealed take places atomically as one asset-plus-clip project operation and returns `placed`; only that operation is the one Undo. |
 | `voiceover.stop` | `{owner_session_id, owner_capability}` | Requests the first normal Stop only for the active owner claim and waits for finalization. A usable sealed take becomes the one placement; zero-sample or failed output creates no timeline edit. |
 | `voiceover.cancel` | `{owner_session_id, owner_capability}` | Cancel wins over later Stop/Out only for the active owner claim, removes only the private unsealed artifact after native finalization, and creates no asset, clip, or history operation. Cleanup failure remains an explicit terminal error. |
-| `voiceover.observe_playhead` | `{owner_session_id, owner_capability, request_fingerprint, bridge_epoch, playhead_ms}` | Reports Preview's observed program playhead only for the exact current Preview claim. At accepted Out, the server requests the one normal Stop; it never derives Out from a wall clock or count-in. |
+| `voiceover.observe_playhead` | `{owner_session_id, owner_capability, request_fingerprint, bridge_epoch, playhead_ms}` (also requires `request_id`) | Reports Preview's observed program playhead only for the exact current Preview claim. At accepted Out, the server requests the one normal Stop; it never derives Out from a wall clock or count-in. |
 
 ## system (environment doctor; global, no project required)
 

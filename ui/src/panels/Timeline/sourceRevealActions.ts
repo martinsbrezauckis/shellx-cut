@@ -33,7 +33,7 @@ export function sourceRevealActions({
   const revealSourceFile = () => {
     if (!sourceAssetId || sourceOffline) return
     onClose()
-    void revealRegisteredSource(sourceAssetId).then((reply) => (reply.status === 'revealed' ? publishUserActionDone(reply.message) : publishUserActionMessage(reply.message)))
+    void revealRegisteredSource(sourceAssetId).then((reply) => (reply.status === 'launch_requested' ? publishUserActionDone(reply.message) : publishUserActionMessage(reply.message)))
   }
   return { sourceAssetId, sourceOffline, revealInSurface, revealSourceFile }
 }

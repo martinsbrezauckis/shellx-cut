@@ -68,6 +68,45 @@ impl FakeHelper {
     }
 }
 
+/// Set up `project_with` with no inherited captions runtime so the background
+/// `enrich` job finishes cleanly before the test changes process-wide env vars.
+async fn project_without_sidecar(name: &str, keep_percent: usize) -> (tempfile::TempDir, AppState) {
+    let no_sidecar_dir = tempfile::tempdir().unwrap();
+    let _no_sidecar = SidecarEnv::without_python(no_sidecar_dir.path());
+    project_with(name, keep_percent).await
+}
+
+struct FfprobeEnv(Option<std::ffi::OsString>);
+
+impl FfprobeEnv {
+    fn set(path: &std::path::Path) -> Self {
+        let previous = std::env::var_os("SHELLX_CUT_FFPROBE");
+        std::env::set_var("SHELLX_CUT_FFPROBE", path);
+        cut_media::toolpath::refresh_media_tools();
+        Self(previous)
+    }
+}
+
+impl Drop for FfprobeEnv {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(value) => std::env::set_var("SHELLX_CUT_FFPROBE", value),
+            None => std::env::remove_var("SHELLX_CUT_FFPROBE"),
+        }
+        cut_media::toolpath::refresh_media_tools();
+    }
+}
+
+async fn settle_import_background_jobs(state: &AppState, job: &crate::jobs::JobRecord) {
+    if let Some(result) = job.result.as_ref() {
+        for key in ["proxy_job", "enrich_job"] {
+            if let Some(id) = result[key].as_str() {
+                wait_job(state, id, 120).await;
+            }
+        }
+    }
+}
+
 async fn call(state: &AppState, verb: &str, args: Value) -> Value {
     let reply = dispatch(state, verb, args, test_actor()).await;
     assert!(reply.ok, "{verb}: {:?}", reply.error);
@@ -118,7 +157,7 @@ async fn assert_failed_without_outside_text(state: &AppState, job_id: &str, extr
 async fn transcribe_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (_root, state) = project_with("transcribe.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("transcribe.mp4", 100).await;
     let _helper_env = helper.env();
     let asset = first_asset(&state).await;
     let started = call(&state, "media.transcribe", json!({"asset": asset})).await;
@@ -129,7 +168,7 @@ async fn transcribe_failure_carries_no_helper_text() {
 async fn perception_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (_root, state) = project_with("perception.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("perception.mp4", 100).await;
     let _helper_env = helper.env();
     let asset = first_asset(&state).await;
     let started = call(&state, "media.perception", json!({"asset": asset})).await;
@@ -140,7 +179,7 @@ async fn perception_failure_carries_no_helper_text() {
 async fn speaker_identification_runner_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (_root, state) = project_with("diarize.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("diarize.mp4", 100).await;
     let _helper_env = helper.env();
     let asset = first_asset(&state).await;
     let started = call(&state, "media.diarize", json!({"asset": asset})).await;
@@ -150,7 +189,7 @@ async fn speaker_identification_runner_failure_carries_no_helper_text() {
 #[tokio::test]
 async fn output_recheck_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
-    let (_root, state) = project_with("recheck.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("recheck.mp4", 100).await;
     let render = call(&state, "render.final", json!({"hardware": "off"})).await;
     let finished = wait_job(&state, render["job_id"].as_str().unwrap(), 180).await;
     assert_eq!(finished.state, JobState::Done, "{finished:?}");
@@ -168,7 +207,7 @@ async fn output_recheck_failure_carries_no_helper_text() {
 async fn reframe_subject_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (_root, state) = project_with("reframe.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("reframe.mp4", 100).await;
     let _helper_env = helper.env();
     let started = call(&state, "render.reframe", json!({"aspect": "9:16"})).await;
     assert_failed_without_outside_text(&state, started["job_id"].as_str().unwrap(), &[]).await;
@@ -178,7 +217,7 @@ async fn reframe_subject_failure_carries_no_helper_text() {
 async fn reframe_review_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (root, state) = project_with("qc.mp4", 100).await;
+    let (root, state) = project_without_sidecar("qc.mp4", 100).await;
     let exports = root.path().join("outcome.cutproj/exports");
     std::fs::create_dir_all(&exports).unwrap();
     std::fs::copy(
@@ -195,7 +234,7 @@ async fn reframe_review_failure_carries_no_helper_text() {
 async fn direct_contact_sheet_failure_carries_no_helper_text() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::new();
-    let (_root, state) = project_with("direct.mp4", 100).await;
+    let (_root, state) = project_without_sidecar("direct.mp4", 100).await;
     let _helper_env = helper.env();
     let started = call(&state, "render.direct", json!({})).await;
     assert_failed_without_outside_text(&state, started["job_id"].as_str().unwrap(), &[]).await;
@@ -208,6 +247,7 @@ async fn direct_contact_sheet_failure_carries_no_helper_text() {
 async fn unsaved_job_record_shows_fixed_text_and_an_error_kind() {
     let _env = lock_agent_cli_env();
     let root = tempfile::tempdir().unwrap();
+    let _no_sidecar = SidecarEnv::without_python(root.path());
     let state = AppState::new();
     call(
         &state,
@@ -232,6 +272,7 @@ async fn unsaved_job_record_shows_fixed_text_and_an_error_kind() {
         format!("{job:?}\n{list}")
     };
     std::fs::set_permissions(&jobs_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    settle_import_background_jobs(&state, &job).await;
     assert!(
         seen.contains("persistence_error"),
         "the field is shown: {seen}"
@@ -276,7 +317,7 @@ async fn a_crashed_helper_keeps_cuts_phrase_without_status_or_stderr() {
         ("media.diarize", "speaker diarization failed"),
     ] {
         let helper = FakeHelper::new();
-        let (_root, state) = project_with("crash.mp4", 100).await;
+        let (_root, state) = project_without_sidecar("crash.mp4", 100).await;
         let _helper_env = helper.env();
         let asset = first_asset(&state).await;
         let started = call(&state, verb, json!({"asset": asset})).await;
@@ -294,7 +335,7 @@ async fn a_crashed_helper_keeps_cuts_phrase_without_status_or_stderr() {
 async fn speaker_identification_exit_four_keeps_cuts_reason_and_drops_the_stderr() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::failing_with(4);
-    let (root, state) = project_with("diarize-four.mp4", 100).await;
+    let (root, state) = project_without_sidecar("diarize-four.mp4", 100).await;
     let _helper_env = helper.env();
     let asset = first_asset(&state).await;
     let started = call(&state, "media.diarize", json!({"asset": asset})).await;
@@ -329,7 +370,7 @@ async fn speaker_identification_exit_four_keeps_cuts_reason_and_drops_the_stderr
 async fn a_malformed_helper_answer_keeps_cuts_message_and_fixes_the_cause() {
     let _env = lock_agent_cli_env();
     let helper = FakeHelper::answering_with_garbage();
-    let (root, state) = project_with("garbage.mp4", 100).await;
+    let (root, state) = project_without_sidecar("garbage.mp4", 100).await;
     let _helper_env = helper.env();
     let asset = first_asset(&state).await;
     let started = call(&state, "media.perception", json!({"asset": asset})).await;
@@ -364,7 +405,7 @@ async fn a_malformed_helper_answer_keeps_cuts_message_and_fixes_the_cause() {
 #[tokio::test]
 async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() {
     let _env = lock_agent_cli_env();
-    let (root, state) = project_with("pattern%03d.mp4", 100).await;
+    let (root, state) = project_without_sidecar("pattern%03d.mp4", 100).await;
     let real = cut_media::ffmpeg::ffprobe_bin();
     let tool = root.path().join("ffprobe-shim");
     let literal = real.to_string_lossy().replace('\'', "'\\''");
@@ -377,9 +418,7 @@ async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() 
     )
     .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let previous = std::env::var_os("SHELLX_CUT_FFPROBE");
-    std::env::set_var("SHELLX_CUT_FFPROBE", &tool);
-    cut_media::toolpath::refresh_media_tools();
+    let ffprobe_env = FfprobeEnv::set(&tool);
     let reply = dispatch(
         &state,
         "render.final",
@@ -394,11 +433,7 @@ async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() 
         .unwrap_or_else(|| panic!("render.final refused: {:?}", reply.error))
         .to_string();
     let job = wait_job(&state, &job_id, 180).await;
-    match previous {
-        Some(value) => std::env::set_var("SHELLX_CUT_FFPROBE", value),
-        None => std::env::remove_var("SHELLX_CUT_FFPROBE"),
-    }
-    cut_media::toolpath::refresh_media_tools();
+    drop(ffprobe_env);
     let seen = status_and_list(&state, &job_id).await;
     assert_eq!(job.state, JobState::Failed, "{job:?}");
     let error = job.error.expect("a failed job carries its error");
@@ -436,15 +471,13 @@ async fn a_pattern_name_source_whose_literal_probe_fails_carries_no_tool_text() 
 #[tokio::test]
 async fn a_failed_import_with_a_not_installed_ffprobe_carries_no_os_spawn_words() {
     let _env = lock_agent_cli_env();
-    let (root, state) = project_with("cold-install.mp4", 100).await;
+    let (root, state) = project_without_sidecar("cold-install.mp4", 100).await;
     let second = super::render_check_outcome::make_clip(root.path(), "second.mp4", 100);
     // The up-front presence check is stubbed to pass (the resolver chose an
     // absolute location in a cold install); the selected file is not there
     // when the import job starts ffprobe.
     let absent = root.path().join(PATH_MARKER).join("ffprobe");
-    let previous = std::env::var_os("SHELLX_CUT_FFPROBE");
-    std::env::set_var("SHELLX_CUT_FFPROBE", &absent);
-    cut_media::toolpath::refresh_media_tools();
+    let ffprobe_env = FfprobeEnv::set(&absent);
     let _present = crate::media_tool_gate::test_presence::features_missing(&[]);
     let reply = dispatch(
         &state,
@@ -460,11 +493,7 @@ async fn a_failed_import_with_a_not_installed_ffprobe_carries_no_os_spawn_words(
         .unwrap_or_else(|| panic!("media.import refused: {:?}", reply.error))
         .to_string();
     let job = wait_job(&state, &job_id, 60).await;
-    match previous {
-        Some(value) => std::env::set_var("SHELLX_CUT_FFPROBE", value),
-        None => std::env::remove_var("SHELLX_CUT_FFPROBE"),
-    }
-    cut_media::toolpath::refresh_media_tools();
+    drop(ffprobe_env);
     let seen = status_and_list(&state, &job_id).await;
     assert_eq!(job.state, JobState::Failed, "{job:?}");
     let error = job.error.expect("a failed job carries its error");
@@ -499,6 +528,7 @@ async fn a_failed_import_with_a_not_installed_ffprobe_carries_no_os_spawn_words(
 async fn a_project_file_save_failure_keeps_cuts_sentence_without_path_or_os_words() {
     let _env = lock_agent_cli_env();
     let root = tempfile::tempdir().unwrap();
+    let _no_sidecar = SidecarEnv::without_python(root.path());
     let project_dir = root.path().join("fx204r6-secret").join("outcome.cutproj");
     let state = AppState::new();
     call(
@@ -516,6 +546,7 @@ async fn a_project_file_save_failure_keeps_cuts_sentence_without_path_or_os_word
     let job = wait_job(&state, &job_id, 60).await;
     let seen = status_and_list(&state, &job_id).await;
     std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    settle_import_background_jobs(&state, &job).await;
     if job.state != JobState::Failed {
         // Running with rights that ignore the folder mode: nothing to test.
         return;

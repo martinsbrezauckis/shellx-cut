@@ -2,8 +2,9 @@
 
 Companion to `craft/review-discipline.md`: each receipt check, what a failure
 means, and the concrete verb sequence that fixes it. General loop: **read the
-evidence → smallest targeted fix → re-run `verify.checks` → max 2 rounds →
-escalate with the receipt.** Never "fix" what the evidence doesn't show.
+evidence → smallest targeted fix → render again (`render.final`) and read the
+NEW `verify.checks` receipt (`verify.rerun` only re-measures existing output) →
+max 2 rounds → escalate with the receipt.** Never "fix" what the evidence doesn't show.
 
 ## cut_on_word — a cut landed inside a word
 
@@ -74,18 +75,17 @@ padding); a corrupt source region (probe vs perception disagree).
 ## silence_at_edges — dead air at head or tail
 
 **Evidence:** silent span duration at start and/or end; `details.detector`
-names the gate (silero-vad speech absence + ffmpeg silencedetect at −35 dB,
-min span 0.3s).
-**READ THE DETECTOR FIRST:** "silence" here is level/speech-gated, NOT
-"inaudible". A quiet-but-audible music bed under −35 dB at the edge (e.g. a
-−28 LUFS intro bed) still registers as silence — a fade-in tweak will NOT fix
-that check; either raise the bed above the gate at the edge, trim the edge,
-accept-with-note, or use the `silent_screen_demo` profile when silence is by
-design.
-**Fix (real dead air) — the dedicated verb:** `edit.trim_edges{}` is the
-top-and-tail fix that closes THIS check. It anchors to SPEECH (first/last spoken
-word via the transcript), trims the leading + trailing dead air with two
-ripple_deletes, and leaves `keep_pad_ms` (default 200ms) of breath each side so
+names the gate (ffmpeg `silencedetect` at −35 dB, min span 0.3s; level-only,
+Silero speech absence does not drive this verdict).
+**READ THE DETECTOR FIRST:** "silence" here is level-gated (−35 dB), NOT
+"inaudible" and NOT speech absence. A quiet-but-audible music bed or narration
+under −35 dB at the edge (e.g. a −28 LUFS intro bed) still registers as level
+silence — a fade-in tweak will NOT fix that check; either raise the level above
+the −35 dB gate at the edge, trim the edge, accept-with-note, or use the
+`silent_screen_demo` profile when silence is by design.
+**Fix (real dead air) — the separate speech-boundary trim aid:** `edit.trim_edges{}`
+anchors to SPEECH (first/last spoken word via the transcript) rather than level
+silence, trims leading + trailing dead air with two ripple_deletes, and leaves `keep_pad_ms` (default 200ms) of breath each side so
 nothing slams shut — internal pacing untouched (unlike `remove_silences`). Tune
 `keep_pad_ms`/`min_trim_ms`; silent footage is an honest no-op. (Manual path if
 you need asymmetric pads: `edit.ripple_delete{range_ms:[0, first_sound_ms−150]}`
@@ -119,7 +119,9 @@ advisory; measured checks are binding.
 
 ## Receipts to check
 
-- After ANY remediation: full `verify.checks` re-run — fixing one check can
+- After ANY remediation: render again (`render.final`) and read the NEW
+  `verify.checks` receipt (`verify.rerun` only re-measures existing output
+  without reflecting timeline edits) — fixing one check can
   break another (gain-up after edge-trim can re-expose a TP fail; closing a gap
   shifts caption coverage).
 - Two consecutive receipts for the same check still red → escalation with both

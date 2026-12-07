@@ -1,3 +1,14 @@
+# -RootOwnerOnly: the installer asks this before it copies anything (and again
+# right before the first package write). It runs only the install-root checks
+# below (canonical local path, no reparse point on the root or any ancestor,
+# owner) and stops before the ui-dist tree. A root that is definitely absent
+# (the system answers "not found") is a fresh install: the nearest existing
+# ancestor is checked instead (no reparse point on the way up, a directory, an
+# owner that is this user or a system principal). Any other lookup failure
+# (access denied, I/O error) is NOT "absent": the check fails closed. The owner
+# rule is the same code as the prune, so the early check can never be weaker
+# than the later refusal.
+param([switch]$RootOwnerOnly)
 $ErrorActionPreference = 'Stop'
 
 $raw = $env:SHELLX_CUT_INSTALL_ROOT
@@ -37,15 +48,39 @@ function Assert-RealOwned([string]$path) {
   return $item
 }
 
+# $null only when the system says the node does not exist. Test-Path also says
+# false for an access-denied node, which must never pass as "absent".
+function Get-NodeAttributes([string]$path) {
+  try { return [IO.File]::GetAttributes($path) }
+  catch [IO.FileNotFoundException] { return $null }
+  catch [IO.DirectoryNotFoundException] { return $null }
+}
 $cursor = $root
+$nearest = $null
 while ($cursor) {
-  $node = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-  if (($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Reparse ancestor: $cursor" }
+  $attributes = Get-NodeAttributes $cursor
+  if ($null -ne $attributes) {
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Reparse ancestor: $cursor" }
+    if ($null -eq $nearest) { $nearest = $cursor }
+  }
   $parent = [IO.Path]::GetDirectoryName($cursor)
   if (-not $parent -or $parent -eq $cursor) { break }
   $cursor = $parent
 }
+if ($null -eq $nearest) { throw "No part of the install root can be read: $root" }
+if (-not [string]::Equals($nearest, $root, [StringComparison]::OrdinalIgnoreCase)) {
+  if (-not $RootOwnerOnly) { throw "Install root does not exist: $root" }
+  # A fresh folder will be created inside $nearest: it must be a real directory
+  # that no other ordinary account owns.
+  $existing = Get-Item -LiteralPath $nearest -Force -ErrorAction Stop
+  if (-not $existing.PSIsContainer) { throw "Install root has a file as ancestor: $nearest" }
+  $existingOwner = (Get-Acl -LiteralPath $nearest -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  $systemOwners = @($owner, $administrators, 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+  if ($systemOwners -notcontains $existingOwner) { throw "CUT_FOREIGN_OWNER: Foreign owner: $nearest" }
+  exit 0
+}
 if (-not (Assert-RealOwned $root).PSIsContainer) { throw 'Install root is not a directory' }
+if ($RootOwnerOnly) { exit 0 }
 if (-not (Assert-RealOwned $target).PSIsContainer) { throw 'UI root is not a directory' }
 
 $files = New-Object 'System.Collections.Generic.List[object]'

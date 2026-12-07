@@ -1,4 +1,3 @@
-import { recordingInputUnavailable } from './recordingUiModel'
 import { RecordingInputHookWarning } from './RecordingInputHookWarning'
 // panels/Record — full-surface capture: Doctor → start → stop → optional polish.
 // It defaults to an open-ended F9-stoppable recording; duration choices are caps.
@@ -62,11 +61,7 @@ import type { RecordingDraftView } from '../../app/useRecordingSession'
 import { doctorAllowsPortalDisplay, normalizeRecordingPresetForStart, type RecordingPreset } from '../../app/recordingPreset'
 import { recordingDoctorArgs } from '../../app/recordingDoctorArgs'
 import { useRecordingQuality } from './useRecordingQuality'
-import {
-  fmtElapsed,
-  recordingNotice,
-  type RecordCard,
-} from './recordingUiModel'
+import { fmtElapsed, recordingInputUnavailable, recordingNotice, type RecordCard } from './recordingUiModel'
 import {
   probedAverageCadenceLabel,
   probedRecordingDurationMs,
@@ -203,7 +198,6 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   const [audio, setAudio] = useState(draftView?.audio ?? true)
   // Capture DESKTOP/SYSTEM audio (game/app sound) as a SEPARATE mixable track.
   // Defaults OFF for safety: desktop audio capture should be an explicit opt-in.
-  // Linux uses the PulseAudio-compatible monitor source.
   const [systemAudio, setSystemAudio] = useState(draftView?.systemAudio ?? false)
   const [audioProbeRunning, setAudioProbeRunning] = useState(false)
   const [micTestRunning, setMicTestRunning] = useState(false)
@@ -351,6 +345,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
   })
   selectedSceneRef.current = selectedScene
   selectSceneRef.current = selectScene
+  const recoveryRetryRef = useRef(false); recoveryRetryRef.current = sceneRecovery.state === 'error' || (sceneRecovery.state === 'checking' && recoveryRetryRef.current)
   const savedSceneAppliedRef = useRef(false)
   useEffect(() => {
     if (savedSceneAppliedRef.current) return
@@ -1049,12 +1044,7 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
         onTimerChange={selectSceneTimer}
         onTimerControl={(action) => { void controlSceneTimer(action) }}
       />
-      {sceneRecovery.state === 'error' && (
-        <div className="rec__field" data-cut-rec-scene-recovery="error" role="status">
-          <p>{recordingNotice(sceneRecovery.message)}</p>
-          <button type="button" className="rec__export-btn rec__export-btn--small" data-cut-action="record-scene-recovery-refresh" onClick={() => { void refreshSceneRecovery() }}>Check recording state</button>
-        </div>
-      )}
+      <RecordingSceneRecoveryStatus recovery={sceneRecovery} retrying={recoveryRetryRef.current} onRefresh={() => { void refreshSceneRecovery() }} />
     </>
   )
   const captureTimingControl = (
@@ -1538,4 +1528,10 @@ export default function Record({ project, onClipAdded, onOpenOutputSettings, onO
       )}
     </section>
   )
+}
+
+export function RecordingSceneRecoveryStatus({ recovery, retrying, onRefresh }: { recovery: { state: string; message: string }; retrying: boolean; onRefresh: () => void }) {
+  if (recovery.state !== 'error' && !(recovery.state === 'checking' && retrying)) return null
+  const checking = recovery.state === 'checking'
+  return <div className="rec__field" data-cut-rec-scene-recovery="error" role="status" aria-busy={checking || undefined}><p>{recordingNotice(recovery.message)}</p><Button size="sm" busy={checking} data-cut-action="record-scene-recovery-refresh" onClick={onRefresh}>Check recording state</Button></div>
 }

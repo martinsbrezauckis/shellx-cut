@@ -5,6 +5,12 @@ import { embedImages } from 'html-to-image/lib/embed-images'
 import { applyStyle } from 'html-to-image/lib/apply-style'
 import { getImageSize, nodeToDataURL } from 'html-to-image/lib/util'
 import type { Options } from 'html-to-image/lib/types'
+import {
+  appendSyntheticScrollbars,
+  applyScrollSnapshots,
+  collectScrollSnapshots,
+  releaseScrollAttributes,
+} from './captureScrollbars'
 
 let sequence = 0
 
@@ -133,13 +139,7 @@ export async function mediaSvg(
     return rect.width > 0 && rect.height > 0 && rect.right > bounds.left && rect.left < bounds.right && rect.bottom > bounds.top && rect.top < bounds.bottom
   })
   visibleContent.forEach((element, index) => element.setAttribute(contentAttribute, String(index)))
-  // These shared overlays and the Settings body contain ordinary scrolling
-  // children. DOM scroll offsets are properties and are lost in SVG markup.
-  const offsetSelector = '.ds-menu, .ds-select__list, .ds-drawer__body, .settings-body'
-  const offsets = [root, ...Array.from(root.querySelectorAll(offsetSelector))]
-    .filter((element): element is HTMLElement => element instanceof HTMLElement && element.matches(offsetSelector) && (element.scrollTop !== 0 || element.scrollLeft !== 0))
-    .map(element => ({ element, top: element.scrollTop, left: element.scrollLeft }))
-  offsets.forEach(({ element }, index) => element.setAttribute(offsetAttribute, String(index)))
+  const scrollSnapshots = collectScrollSnapshots(root, offsetAttribute)
   const scrollBackgrounds = [root, ...Array.from(root.querySelectorAll('*')).filter((element): element is HTMLElement => element instanceof HTMLElement)]
     .map(element => ({ element, image: visibleScrollBackground(element) }))
     .filter((entry): entry is { element: HTMLElement, image: ScrollBackground } => entry.image !== null)
@@ -162,7 +162,7 @@ export async function mediaSvg(
     } finally {
       for (const element of backgrounds.keys()) element.removeAttribute(attribute)
       for (const { element } of scrollBackgrounds) element.removeAttribute(scrollAttribute)
-      for (const { element } of offsets) element.removeAttribute(offsetAttribute)
+      releaseScrollAttributes(scrollSnapshots, offsetAttribute)
       for (const element of visibleContent) element.removeAttribute(contentAttribute)
     }
     if (!clone) throw new Error('the app picture could not be copied')
@@ -174,17 +174,7 @@ export async function mediaSvg(
       element.removeAttribute(contentAttribute)
       element.style.setProperty('content-visibility', 'visible')
     })
-    offsets.forEach(({ top, left }, index) => {
-      const selector = `[${offsetAttribute}="${index}"]`
-      const element = page.matches(selector) ? page : page.querySelector(selector)
-      if (!(element instanceof HTMLElement)) throw new Error('a scrolled view could not be placed in the app picture')
-      element.removeAttribute(offsetAttribute)
-      for (const child of Array.from(element.children)) {
-        if (!(child instanceof HTMLElement)) continue
-        const transform = child.style.transform
-        child.style.transform = `translate(${-left}px, ${-top}px)${transform && transform !== 'none' ? ` ${transform}` : ''}`
-      }
-    })
+    const appliedScrolls = applyScrollSnapshots(page, scrollSnapshots, offsetAttribute)
     scrollBackgrounds.forEach(({ image }, index) => {
       const selector = `[${scrollAttribute}="${index}"]`
       const element = page.matches(selector) ? page : page.querySelector(selector)
@@ -200,6 +190,7 @@ export async function mediaSvg(
         element.appendChild(overlay)
       }
     })
+    appendSyntheticScrollbars(page, appliedScrolls)
     // A preview can be replaced while the asynchronous page copy is made. Do
     // not claim that a sampled frame was placed if its video has disappeared,
     // or use a newly arrived video's unverified frame from the cloning library.

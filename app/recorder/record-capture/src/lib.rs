@@ -308,6 +308,10 @@ mod camera_session_test_support;
 mod camera_session_tests;
 #[cfg(test)]
 mod camera_session_timing_tests;
+// Bounded wait for the macOS native writer at Start; its tests are
+// platform-neutral and run everywhere.
+#[cfg(any(test, all(target_os = "macos", feature = "capture-macos")))]
+mod bounded_start;
 mod capture_clock;
 mod capture_notes;
 mod capture_output;

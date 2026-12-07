@@ -39,10 +39,11 @@ test('caption size, hex and preset colors send their selected styles through the
   })
   const address = server.resolvedUrls.local[0]
   await page.goto(new URL('/__caption_size_fixture__', address).href)
-  const input = page.locator('[data-cut-caption-size]')
+  const input = page.getByRole('spinbutton', { name: 'Size' })
   await input.waitFor({ timeout: 5_000 }).catch(async error => {
     throw new Error(`${error.message}; page=${(await page.content()).slice(0, 500)}; errors=${errors.join('; ')}`)
   })
+  assert.notEqual(await input.getAttribute('data-cut-caption-size'), null, 'named spinbutton keeps data-cut-caption-size')
   assert.equal(await page.locator('[data-cut-action="caption-color"][value="#ffffff"]').getAttribute('aria-pressed'), 'true')
   assert.equal(await page.locator('[data-cut-action="caption-color"][value="#ffe14d"]').getAttribute('aria-pressed'), 'false')
   await input.click()

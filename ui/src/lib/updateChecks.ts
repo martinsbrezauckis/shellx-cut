@@ -1,14 +1,16 @@
 // lib/updateChecks.ts — which update sentences and which automatic-check switch state a system gets.
 //
-// The truth lives in the desktop shell (app/desktop/src-tauri/src/update_state.rs, update_settings.rs):
-//   Windows and macOS: a launch check and a re-check every 6 hours, both governed by one stored preference.
-//   Linux (deb and rpm): no check at all. The shell reports `supported: false` and `status: 'unsupported'`, makes no
-//   request, and its automatic-check driver only writes one log line. The update preference file still exists and
-//   still answers `check_on_launch: true` by default there, but nothing reads it for a check, so showing it as "on"
-//   (or letting it be switched) would be untrue.
-// The interface learns the system from the same snapshot that already decides whether About draws its update buttons
-// (`supported`), so the buttons, the sentences and the switch cannot disagree. No snapshot (a browser build, or the
-// shell has not answered yet) keeps the general wording.
+// The truth lives in the desktop shell (app/desktop/src-tauri/src/update_state.rs, update_install_mode.rs,
+// update_settings.rs):
+//   Every desktop build (Windows, macOS, Linux AppImage, and Linux DEB/RPM): a launch check and a re-check every
+//   6 hours, both governed by one stored preference (`check_on_launch`).
+//   A Linux AppImage that can replace itself (writable, non-symlinked image with its runtime identity; see
+//   update_install_mode.rs) checks and installs in the app (`mode: 'in_app'`), like Windows and macOS; Linux DEB/RPM
+//   and any other AppImage check the same feed and show a notice/link to the release page (`mode: 'link_only'`,
+//   never downloads or installs).
+// The interface reads `supported` (false only when a snapshot reports no updater at all) and retains the
+// `package-manager` branch below for `supported: false` snapshots; no snapshot (a browser build, or before the shell
+// answers) keeps the general wording.
 //
 // Callers: panels/Environment/About, panels/Environment/UpdateNetworkSettings.
 

@@ -25,13 +25,18 @@ pub(crate) const MAX_RECEIPT_FOLDER_ENTRIES: usize = 100_000;
 /// Most text read from earlier receipts for one review's edit intent.
 pub(crate) const MAX_EARLIER_RECEIPTS_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Format `path` relative to `base` with `/` separators; paths outside `base`
+/// stay unmodified.
+pub(super) fn shown_relative(base: &Path, path: &Path) -> String {
+    match path.strip_prefix(base) {
+        Ok(relative) => relative.display().to_string().replace('\\', "/"),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 fn shown(receipts: &Path, path: &Path) -> String {
     let base = receipts.parent().unwrap_or(receipts);
-    path.strip_prefix(base)
-        .unwrap_or(path)
-        .display()
-        .to_string()
-        .replace('\\', "/")
+    shown_relative(base, path)
 }
 
 fn delete_or_render_again(name: &str) -> String {

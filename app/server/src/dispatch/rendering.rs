@@ -1791,7 +1791,13 @@ pub(super) fn mark_output_checks_unmeasured(
     checks: &mut [cut_core::CheckResult],
     error: &CutError,
 ) {
-    let reason = unmeasured_reason(error);
+    let mapped = if error.marker.is_some() || error.io_diagnostic.is_some() {
+        crate::jobs::outcome::for_job_result_error("", error.clone())
+    } else {
+        error.clone()
+    };
+    let reason = unmeasured_reason(&mapped);
+    let runtime_error = serde_json::to_value(&mapped).unwrap_or(Value::Null);
     // A check that does not apply to this export needs no measurement: it
     // stays "not applicable", never "unmeasured".
     for check in checks.iter_mut().filter(|check| {
@@ -1810,8 +1816,8 @@ pub(super) fn mark_output_checks_unmeasured(
             "status": "unmeasured",
             "measured": false,
             "reason": reason,
-            "suggested_action": error.suggested_action,
-            "runtime_error": error,
+            "suggested_action": mapped.suggested_action,
+            "runtime_error": runtime_error,
             "attempted_details": attempted_details,
         });
     }
@@ -2755,7 +2761,7 @@ pub(super) async fn render_final(
                     output_report: None,
                     streams: Vec::new(),
                 },
-                Some(error),
+                Some(crate::jobs::outcome::for_job_result_error(&jid, error)),
             ),
         };
         // Measure every stream of the output on its own: the container length is
@@ -2967,7 +2973,8 @@ pub(super) async fn render_final(
                     // Not measured is not a failed render: the aggregate has no
                     // verdict (null), the receipt rows say `unmeasured`.
                     result["pass"] = Value::Null;
-                    result["verification_error"] = json!(error);
+                    result["verification_error"] =
+                        crate::jobs::outcome::job_result_error_value(&jid, error.clone());
                     if cut_perception::is_captions_not_installed(&error) {
                         // The analysis tools are an optional install. With nothing
                         // measured failing, the render is finished and fine, so the
@@ -2983,7 +2990,8 @@ pub(super) async fn render_final(
                     otherwise = check_finish::Finish::Warnings;
                     result["pass"] = Value::Null;
                     result["verification_reason"] = json!(format!("The Sound check could not be measured: {}", error.message));
-                    result["verification_error"] = json!(error);
+                    result["verification_error"] =
+                        crate::jobs::outcome::job_result_error_value(&jid, error.clone());
                     let previous = result["checks_skipped"].as_str().unwrap_or_default();
                     result["checks_skipped"] = json!(if previous.is_empty() {
                         "Sound check was not measured".to_string()
@@ -2994,6 +3002,7 @@ pub(super) async fn render_final(
                 check_finish::finish(&st, &jid, kind, result);
             }
             Err(e) => {
+                let e = crate::jobs::outcome::for_job_result_error(&jid, e);
                 // The render succeeded, but even the deterministic receipt
                 // computation failed. Preserve the usable artifact as unverified;
                 // unlike the output-analysis fallback above, there is no trustworthy
@@ -3004,6 +3013,8 @@ pub(super) async fn render_final(
                     ok: true,
                     path: Some(output.path.display().to_string()),
                 });
+                let verification_error =
+                    crate::jobs::outcome::job_result_error_value(&jid, e.clone());
                 let summary = format!("{}: {}", e.code, e.message);
                 st.jobs.finish_with_warnings(
                     &jid,
@@ -3014,7 +3025,7 @@ pub(super) async fn render_final(
                         "encode": encode,
                         "verified": false,
                         "verification_status": "unmeasured",
-                        "verification_error": e,
+                        "verification_error": verification_error,
                         "checks_skipped": summary,
                     }),
                 );
@@ -3490,6 +3501,18 @@ pub(super) fn resolve_reframe_output_for_qc(dir: &Path, rid: &str) -> Result<Pat
     .with_suggested_action(suggested))
 }
 
+/// The one rule for a reframe id: trimmed, not empty, no path characters.
+/// `render.qc` applies it to its argument and the on-request check ledger
+/// applies it to a stored id, so a received file cannot carry a path.
+pub(super) fn checked_reframe_id(raw: &str) -> Option<String> {
+    let rid = raw.trim();
+    if rid.is_empty() || rid.contains('/') || rid.contains('\\') || rid.contains("..") {
+        None
+    } else {
+        Some(rid.to_string())
+    }
+}
+
 pub(super) async fn render_qc(
     state: &AppState,
     args: Value,
@@ -3503,8 +3526,7 @@ pub(super) async fn render_qc(
         rationale: Option<String>,
     }
     let a: Args = parse_args(args)?;
-    let rid = a.reframe_id.trim().to_string();
-    if rid.is_empty() || rid.contains('/') || rid.contains('\\') || rid.contains("..") {
+    let Some(rid) = checked_reframe_id(&a.reframe_id) else {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
             "render.qc needs a valid reframe_id",
@@ -3513,7 +3535,7 @@ pub(super) async fn render_qc(
         .with_suggested_action(
             "Pass the reframe_id returned by render.reframe, such as reframe_001, to render.qc.",
         ));
-    }
+    };
     let preset = a.preset.clone().unwrap_or_else(|| "talking_head".into());
     let (_project, _edl, dir, at_op) = snapshot(state).await?;
     let output = resolve_reframe_output_for_qc(&dir, &rid)?;
@@ -4170,7 +4192,10 @@ pub(super) async fn render_bundle(
                             receipt_ids.push(render_id.clone());
                             (Some(render_id.clone()), Some(r.pass), None)
                         }
-                        Err(e) => (None, None, Some(e.cause)),
+                        Err(e) => {
+                            let e = crate::jobs::outcome::for_job_result_error(&jid, e);
+                            (None, None, Some(e.cause))
+                        }
                     }
                 }
                 // Render is fine; perception sidecar absent → unverified clip.
@@ -4474,8 +4499,14 @@ pub(super) async fn render_queue(
                     // render.final refused to even start (dry_run already validated, so
                     // this is a rare race — e.g. the project closed mid-queue). Record
                     // and move on to keep the batch going.
-                    tally.fail(idx, rr.error.clone());
-                    results.push(json!({"idx": idx, "ok": false, "error": rr.error}));
+                    let mapped = rr
+                        .error
+                        .clone()
+                        .map(|e| crate::jobs::outcome::for_job_result_error(&jid, e));
+                    tally.fail(idx, mapped.clone());
+                    let error_val =
+                        mapped.map(|e| crate::jobs::outcome::job_result_error_value(&jid, e));
+                    results.push(json!({"idx": idx, "ok": false, "error": error_val}));
                     continue;
                 };
                 st.jobs.set_waiting_on(
@@ -4532,13 +4563,14 @@ pub(super) async fn render_queue(
                         results.push(row);
                     }
                     Err(e) => {
-                        tally.fail(idx, Some(e.clone()));
+                        let mapped = crate::jobs::outcome::for_job_result_error(&jid, e);
+                        tally.fail(idx, Some(mapped.clone()));
                         results.push(json!({
                             "idx": idx,
                             "job_id": render_job,
                             "render_id": render_id,
                             "ok": false,
-                            "error": e,
+                            "error": crate::jobs::outcome::job_result_error_value(&jid, mapped),
                         }));
                     }
                 }

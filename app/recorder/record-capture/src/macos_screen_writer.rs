@@ -12,6 +12,7 @@ use screencapturekit::dispatch_queue::{DispatchQoS, DispatchQueue};
 use crate::macos_segment_frames::FrameWindow;
 use crate::PauseGate;
 
+mod launch;
 mod pause;
 mod queries;
 mod rotation;

@@ -103,11 +103,6 @@ pub struct CutError {
     /// Numeric I/O diagnostics for callers that replace the wire text.
     #[serde(skip)]
     pub io_diagnostic: Option<IoDiagnostic>,
-    /// True when `cause` (or `message`) carries raw outside text (such as
-    /// subprocess stderr or OS/join text) that fixed-text boundaries must
-    /// replace by provenance regardless of wording.
-    #[serde(skip)]
-    pub outside_detail: bool,
     /// What this error is, for callers that act on it. Callers match this,
     /// never the wording of `message` or `cause`. It never leaves the process.
     #[serde(skip)]
@@ -205,7 +200,6 @@ impl CutError {
             suggested_action: None,
             requirement: None,
             io_diagnostic: None,
-            outside_detail: false,
             marker: None,
         }
     }
@@ -271,12 +265,19 @@ impl CutError {
         self
     }
 
-    /// Mark that this error's text carries raw outside detail (such as
-    /// subprocess stderr or OS/join text) so fixed-text boundaries replace it
-    /// by provenance.
-    pub fn with_outside_detail(mut self) -> Self {
-        self.outside_detail = true;
-        self
+    /// True when this error's internal marker indicates outside text or a file
+    /// path that fixed-text boundaries must replace by provenance.
+    pub fn carries_outside_text(&self) -> bool {
+        matches!(
+            self.marker,
+            Some(
+                ErrorMarker::OutsideText
+                    | ErrorMarker::OutsideCause
+                    | ErrorMarker::PathInText(_)
+                    | ErrorMarker::PathInTextOutsideCause(_)
+                    | ErrorMarker::FilePathInCause(_)
+            )
+        )
     }
 
     /// Shorthand for a capability declared by a compatibility surface but absent
@@ -376,15 +377,13 @@ impl From<std::io::Error> for CutError {
                     CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
                         .with_suggested_action("Try again; report the failure if it continues.");
                 error.io_diagnostic = Some(diagnostic);
-                error.outside_detail = true;
-                return error;
+                return error.with_outside_cause();
             }
         };
         let mut error = CutError::new(codes::IO, "File operation failed", format!("{kind}: {e}"))
             .with_suggested_action(action);
         error.io_diagnostic = Some(diagnostic);
-        error.outside_detail = true;
-        error
+        error.with_outside_cause()
     }
 }
 
@@ -397,7 +396,6 @@ impl From<serde_json::Error> for CutError {
             "The project data or request could not be read",
             e.to_string(),
         )
-        .with_outside_detail()
         .with_outside_cause()
         .with_suggested_action("Check the request data, or restore an earlier project copy if the project file is damaged.")
     }
@@ -580,5 +578,13 @@ mod marker_tests {
         );
         let back: CutError = serde_json::from_str(&json).unwrap();
         assert_eq!(back.marker, None);
+    }
+
+    #[test]
+    fn io_and_json_conversions_set_outside_cause_marker() {
+        let io_err = CutError::from(std::io::Error::other("raw os detail"));
+        assert_eq!(io_err.marker, Some(ErrorMarker::OutsideCause));
+        let json_err = CutError::from(serde_json::from_str::<serde_json::Value>("{").unwrap_err());
+        assert_eq!(json_err.marker, Some(ErrorMarker::OutsideCause));
     }
 }

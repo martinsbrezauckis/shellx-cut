@@ -1,8 +1,7 @@
 import InspectorSection from '../../components/inspector/InspectorSection'
 import { AvailabilityGroup, useControl, useOwnControl } from '../../lib/availability'
 import { Button } from '../../ds/controls'
-import { textTraits } from '../../ds/base'
-import { Select } from '../../ds/inputs'
+import { Select, TextField } from '../../ds/inputs'
 import type { Project } from '../../lib/client'
 import {
   ADJ_LOOKS,
@@ -177,12 +176,10 @@ export function VideoColorBody({
 
         <div className="insp__group-title insp__group-title--sub">Saved looks</div>
         <div className="insp__row" data-cut-inspector-gallery>
-          <input
-            className="insp__text insp__text--grow"
+          <TextField
+            label="Look name"
+            inline
             data-cut-grade-save-name
-            type="text"
-            {...textTraits()}
-            placeholder="Look name"
             value={color.saveName}
             onChange={(event) => color.setSaveName(event.currentTarget.value)}
           />

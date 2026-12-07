@@ -59,11 +59,11 @@ pub(super) async fn project_with(name: &str, keep_percent: usize) -> (tempfile::
     )
     .await;
     assert_eq!(job.state, JobState::Done, "{job:?}");
-    let proxy = job.result.unwrap()["proxy_job"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let result = job.result.unwrap();
+    let proxy = result["proxy_job"].as_str().unwrap().to_string();
+    let enrich = result["enrich_job"].as_str().unwrap().to_string();
     wait_job(&state, &proxy, 120).await;
+    wait_job(&state, &enrich, 120).await;
     (root, state)
 }
 

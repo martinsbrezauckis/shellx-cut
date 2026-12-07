@@ -43,8 +43,9 @@ everywhere — brand consistency is a style-ref, not 40 per-cue tweaks.
   shadow/outline so contrast holds on every frame, not the average frame.
 - **Size**: 42px+ at 1080p; for 9:16 vertical, bigger (the phone is further from
   the eye than you think) — 4–5% of frame height.
-- **Color highlights** (the social "karaoke" style — current-word emphasis) are
-  outside the current caption contract; one clean style beats an unreliable animated one.
+- **Word-by-word ("karaoke") emphasis** ships in two distinct ways:
+  - **Transcript-timed word animation** (burned in): `captions.kinetic{"per_word":true, "replace_static":true}` reads word timestamps from the timeline transcript through the EDL (no caption track required first) and places an animated title overlay.
+  - **ASS karaoke sidecar** (portable file): `export.ass{"karaoke":true}` writes a styled `.ass` file with word-level `\k` fill and a dimmed `SecondaryColour`, estimating word durations proportionally inside each caption cue.
 
 ## Placement and safe zones
 

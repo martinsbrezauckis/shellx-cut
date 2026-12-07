@@ -25,6 +25,8 @@ use record_core::{
 };
 
 #[cfg(test)]
+mod cursor_merge_tests;
+#[cfg(test)]
 mod cursor_tests;
 
 /// Tunables for the auto-edit heuristics. Defaults are a sensible demo feel.
@@ -297,26 +299,80 @@ fn cursor_with_validated_clicks(events: &EventTrack, window: usize) -> Vec<Curso
     if cursor.is_empty() {
         return cursor;
     }
-    for click in events.clicks.iter().filter(|click| {
-        click.down
-            && matches!(
-                click.position_quality,
-                ClickPositionQuality::Exact | ClickPositionQuality::Held
-            )
-    }) {
-        let sample = CursorSample {
+
+    let mut clicks: Vec<CursorSample> = events
+        .clicks
+        .iter()
+        .filter(|click| {
+            click.down
+                && matches!(
+                    click.position_quality,
+                    ClickPositionQuality::Exact | ClickPositionQuality::Held
+                )
+        })
+        .map(|click| CursorSample {
             t_ms: click.t_ms,
             x: click.x,
             y: click.y,
-        };
-        let after_equal = cursor.partition_point(|point| point.t_ms <= click.t_ms);
-        if after_equal > 0 && cursor[after_equal - 1].t_ms == click.t_ms {
-            cursor[after_equal - 1] = sample;
+        })
+        .collect();
+    if clicks.is_empty() {
+        return cursor;
+    }
+
+    // Stable sort keeps equal-timestamp clicks in original iteration order so
+    // collapsing to the last entry matches sequential overwrites.
+    clicks.sort_by_key(|click| click.t_ms);
+    let mut write = 0usize;
+    for read in 0..clicks.len() {
+        if write > 0 && clicks[write - 1].t_ms == clicks[read].t_ms {
+            clicks[write - 1] = clicks[read];
         } else {
-            cursor.insert(after_equal, sample);
+            clicks[write] = clicks[read];
+            write += 1;
         }
     }
-    cursor
+    clicks.truncate(write);
+
+    // `smooth_cursor` preserves `t_ms` order, so valid tracks arrive sorted.
+    // If a crafted track supplies out-of-order cursor samples, sort stably
+    // rather than falling back to quadratic insertions.
+    if !cursor.windows(2).all(|pair| pair[0].t_ms <= pair[1].t_ms) {
+        cursor.sort_by_key(|sample| sample.t_ms);
+    }
+
+    let mut merged = Vec::with_capacity(cursor.len() + clicks.len());
+    let mut ci = 0usize;
+    let mut ki = 0usize;
+    while ci < cursor.len() && ki < clicks.len() {
+        let c = cursor[ci];
+        let k = clicks[ki];
+        if c.t_ms < k.t_ms {
+            merged.push(c);
+            ci += 1;
+        } else if c.t_ms == k.t_ms {
+            if ci + 1 < cursor.len() && cursor[ci + 1].t_ms == k.t_ms {
+                // Keep earlier duplicate-timestamp cursor samples; the click
+                // replaces only the final cursor sample at this timestamp.
+                merged.push(c);
+                ci += 1;
+            } else {
+                merged.push(k);
+                ci += 1;
+                ki += 1;
+            }
+        } else {
+            merged.push(k);
+            ki += 1;
+        }
+    }
+    if ci < cursor.len() {
+        merged.extend_from_slice(&cursor[ci..]);
+    }
+    if ki < clicks.len() {
+        merged.extend_from_slice(&clicks[ki..]);
+    }
+    merged
 }
 
 /// Click-downs → ripple highlight effects, in fraction-of-frame coordinates.

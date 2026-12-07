@@ -319,8 +319,7 @@ impl Capture for MacCapture {
             .as_ref()
             .map(|stage| stage.path())
             .unwrap_or(std::path::Path::new(&path));
-        let native = NativeSegment::new(segment_path, requested_w, requested_h, fps)
-            .map_err(|e| cap_err("create screen writer", e))?;
+        let native = NativeSegment::start(segment_path, requested_w, requested_h, fps)?;
         let writer = match pause_gate.clone() {
             Some(gate) => ScreenWriter::with_pause_gate(native, Some(gate)),
             None => ScreenWriter::new(native),

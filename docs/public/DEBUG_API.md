@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.204 prepublication source (release status is recorded in the marker above).
+This reference describes the Debug API in v0.6.205 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -638,8 +638,12 @@ refusals of `ui.keymap` and `ui.update` carry `cause` and `suggested_action`:
   update server for the latest release, and needs the app window
   (`window:"desktop"`). The reply's `update` holds `current`, `checked`,
   `checked_at`, `next_check_after`, `checking`, `offered_version`,
-  `check_on_launch` (`false` on Linux, where the app makes no update checks and
-  the preference cannot be set), `sentence` and `install`. `check` is rate-limited to one
+  `check_on_launch` (the stored automatic-check preference on every desktop OS;
+  on Linux, an AppImage that can replace itself (a writable, non-symlinked
+  image with its runtime identity) checks and installs in-app, while DEB/RPM
+  installs and any other AppImage check and show a notice/link to the release
+  page without downloading or installing; `update.mode` reports which),
+  `sentence` and `install`. `check` is rate-limited to one
   completed agent check per 60 seconds; `next_check_after` is the Unix time in
   milliseconds when another can run, or `null`. Nothing here downloads or
   installs an update: changing Settings > Storage & privacy > Check for app

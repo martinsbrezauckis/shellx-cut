@@ -88,6 +88,65 @@ pub(super) use chat_conversations::{
     agent_chat_get, agent_chat_list, agent_chat_migrate, agent_chat_patch,
 };
 
+fn no_kinetic_cues_error(per_word: bool) -> CutError {
+    CutError::new(
+        error_codes::NOT_FOUND,
+        if per_word {
+            "no transcribed words in range"
+        } else {
+            "no caption cues in range"
+        },
+        if per_word {
+            "the selected range contains no transcribed words"
+        } else {
+            "the selected range contains no caption cues"
+        },
+    )
+    .with_suggested_action(if per_word {
+        "Transcribe the footage or widen range_ms to include transcribed words."
+    } else {
+        "Generate captions or widen range_ms to include caption cues."
+    })
+}
+
+fn validate_kinetic_cues<'a>(
+    cues: impl Iterator<Item = (u64, u64, &'a str)>,
+    font_px: f64,
+) -> Result<(u64, u64, u64), CutError> {
+    let mut count = 0usize;
+    let mut total_chars = 0usize;
+    let mut min_cs = u64::MAX;
+    let mut max_ce = 0u64;
+    let mut spans = Vec::new();
+    for (cs, ce, text) in cues {
+        count += 1;
+        cut_media::title::validate_layer_count(count)?;
+        let len = cut_media::title::validate_text_chars_with_limit(
+            text,
+            cut_media::title::MAX_TITLE_TEXT_CHARS,
+        )?;
+        total_chars = total_chars.saturating_add(len);
+        cut_media::title::validate_total_text_chars_with_limit(
+            total_chars,
+            cut_media::title::MAX_TITLE_TOTAL_TEXT_CHARS,
+        )?;
+        min_cs = min_cs.min(cs);
+        max_ce = max_ce.max(ce);
+        spans.push((cs, ce));
+    }
+    if count == 0 {
+        return Ok((0, 0, 1));
+    }
+    cut_media::title::validate_font_px(font_px)?;
+    let dur = max_ce.saturating_sub(min_cs).max(1);
+    cut_media::title::validate_kinetic_spans_visible(
+        &spans,
+        dur,
+        &cut_media::title::TitleLimits::STRICT,
+    )?;
+    Ok((min_cs, max_ce, dur))
+}
+
 /// captions.kinetic — ANIMATED, transcript-synced captions: each caption line
 /// pops in (fade + scale) and fades out in sync with speech, rendered as a
 /// native title overlay (the motion-graphics counterpart to captions.generate's
@@ -149,17 +208,38 @@ pub(super) async fn captions_kinetic(
 
     // Read geometry + the cues to animate. PER-WORD: harvest word-level timeline
     // cues from the transcript (one cue per spoken word). PER-LINE (default):
-    // read the cap1 caption-line cues. Both feed the SAME kinetic() builder (one
-    // layer per cue, each visible only in its window → word-by-word reveal).
-    let (w, h, fps, mut cues) = if a.per_word {
-        let words = harvest_timeline_words(state).await?;
+    // read the cap1 caption-line cues without cloning strings until counts,
+    // per-cue lengths, total text budget, and overlap limits pass.
+    let (w, h, fps, mut cues, t0, t1, dur) = if a.per_word {
+        let mut words = captions::harvest_timeline_words_bounded(state, a.range_ms, true).await?;
         let (width, height, fps) = {
             let guard = state.project.read().await;
             let store = guard.as_ref().ok_or_else(no_project)?;
             let s = &store.project.settings;
             (s.width, s.height, s.fps)
         };
-        (width, height, fps, words)
+        if let Some([r0, r1]) = a.range_ms {
+            words.retain(|(cs, ce, _)| *ce > r0 && *cs < r1);
+        }
+        if words.is_empty() {
+            let asset_ids: Vec<String> = {
+                let guard = state.project.read().await;
+                let store = guard.as_ref().ok_or_else(no_project)?;
+                store.project.assets.keys().cloned().collect()
+            };
+            let (transcribed, _) =
+                super::transcript_load::assets_with_transcript(state, &asset_ids).await?;
+            if transcribed.is_empty() && !asset_ids.is_empty() {
+                return Err(super::transcript_load::no_transcript_reason(None));
+            }
+            return Err(no_kinetic_cues_error(true));
+        }
+        let font_px = a.font_px.unwrap_or(height as f64 * 0.075);
+        let (t0, t1, dur) = validate_kinetic_cues(
+            words.iter().map(|(cs, ce, text)| (*cs, *ce, text.as_str())),
+            font_px,
+        )?;
+        (width, height, fps, words, t0, t1, dur)
     } else {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
@@ -176,57 +256,38 @@ pub(super) async fn captions_kinetic(
                     "kinetic captions need an existing caption track, and this project has none",
                 ).with_suggested_action("Run captions.generate first, or pass per_word:true to animate transcript words.")
             })?;
+        let in_range = |cc: &cut_core::CaptionClip| {
+            a.range_ms
+                .is_none_or(|[r0, r1]| cc.range_ms[1] > r0 && cc.range_ms[0] < r1)
+        };
+        let font_px = a.font_px.unwrap_or(s.height as f64 * 0.05);
+        let mut has_any = false;
+        let (t0, t1, dur) = validate_kinetic_cues(
+            cap.clips.iter().filter_map(|c| match c {
+                cut_core::Clip::Caption(cc) if in_range(cc) => {
+                    has_any = true;
+                    Some((cc.range_ms[0], cc.range_ms[1], cc.text.as_str()))
+                }
+                _ => None,
+            }),
+            font_px,
+        )?;
+        if !has_any {
+            return Err(no_kinetic_cues_error(false));
+        }
         let cues: Vec<(u64, u64, String)> = cap
             .clips
             .iter()
             .filter_map(|c| match c {
-                cut_core::Clip::Caption(cc) => {
+                cut_core::Clip::Caption(cc) if in_range(cc) => {
                     Some((cc.range_ms[0], cc.range_ms[1], cc.text.clone()))
                 }
                 _ => None,
             })
             .collect();
-        (s.width, s.height, s.fps, cues)
+        (s.width, s.height, s.fps, cues, t0, t1, dur)
     };
-    if let Some([r0, r1]) = a.range_ms {
-        cues.retain(|(cs, ce, _)| *ce > r0 && *cs < r1);
-    }
-    if cues.is_empty() && a.per_word {
-        let asset_ids: Vec<String> = {
-            let guard = state.project.read().await;
-            let store = guard.as_ref().ok_or_else(no_project)?;
-            store.project.assets.keys().cloned().collect()
-        };
-        let (transcribed, _) =
-            super::transcript_load::assets_with_transcript(state, &asset_ids).await?;
-        if transcribed.is_empty() && !asset_ids.is_empty() {
-            return Err(super::transcript_load::no_transcript_reason(None));
-        }
-    }
-    if cues.is_empty() {
-        return Err(CutError::new(
-            error_codes::NOT_FOUND,
-            if a.per_word {
-                "no transcribed words in range"
-            } else {
-                "no caption cues in range"
-            },
-            if a.per_word {
-                "the selected range contains no transcribed words"
-            } else {
-                "the selected range contains no caption cues"
-            },
-        )
-        .with_suggested_action(if a.per_word {
-            "Transcribe the footage or widen range_ms to include transcribed words."
-        } else {
-            "Generate captions or widen range_ms to include caption cues."
-        }));
-    }
     cues.sort_by_key(|(cs, _, _)| *cs);
-    let t0 = cues.first().unwrap().0;
-    let t1 = cues.iter().map(|(_, ce, _)| *ce).max().unwrap();
-    let dur = (t1 - t0).max(1);
     let fps_u = (fps.round() as i64).max(1) as u32;
     // Single words read larger than lines — bump the default font in per-word mode
     // (a caller-supplied font_px still wins).
@@ -238,13 +299,14 @@ pub(super) async fn captions_kinetic(
         .iter()
         .map(|(cs, ce, text)| {
             (
-                (*cs - t0) as f64 / dur as f64,
-                (*ce - t0) as f64 / dur as f64,
+                cs.saturating_sub(t0) as f64 / dur as f64,
+                ce.saturating_sub(t0) as f64 / dur as f64,
                 text.clone(),
             )
         })
         .collect();
     let spec = cut_media::title::kinetic(&norm, w, h, fps_u, dur, &color, font_px, pos_y);
+    cut_media::title::validate_spec_for_cut(&spec)?;
     let group_id = if a.replace_static {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;

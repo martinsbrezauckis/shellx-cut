@@ -250,7 +250,12 @@ fn source_revision_then_publish(
     if cancel.is_cancelled() {
         return Err(cancelled());
     }
+    #[cfg(test)]
+    let _publish_lock_guard = transition_gate::on_publish_lock_wait(target);
     let guard = state.project.blocking_read();
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
     let store = guard.as_ref().ok_or_else(|| {
         CutError::new(
             error_codes::CONFLICT,

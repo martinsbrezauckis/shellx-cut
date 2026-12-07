@@ -91,7 +91,6 @@ pub(crate) fn path_free_error(error: &CutError) -> CutError {
         suggested_action: Some(action.into()),
         requirement: error.requirement.clone(),
         io_diagnostic: None,
-        outside_detail: false,
         marker: None,
     }
 }

@@ -410,6 +410,38 @@ pub(super) async fn verify_delivery(state: &AppState, args: Value) -> Result<Ver
     Ok(VerbResult::ok(result))
 }
 
+/// The one-line advice for a measured source loudness, built only from the
+/// numbers. A ledger loaded from disk is rebuilt through this too, so text
+/// stored in a received file is never shown. Empty when the numbers it needs
+/// are missing.
+pub(super) fn loudness_recommendation(
+    target: f64,
+    integrated_lufs: Option<f64>,
+    true_peak_dbtp: Option<f64>,
+    within: bool,
+    tp_ok: bool,
+) -> String {
+    let Some(integrated) = integrated_lufs.filter(|v| v.is_finite()) else {
+        return String::new();
+    };
+    if within && tp_ok {
+        format!("ok — {integrated:.1} LUFS is within 1 LU of the {target:.0} target")
+    } else if !within {
+        let gap = integrated - target; // negative = quieter than target
+        let dir = if gap < 0.0 { "quieter" } else { "louder" };
+        format!(
+            "render.final {{normalize_loudness: {target:.0}}} — source is {:.1} LU {dir} than the target",
+            gap.abs()
+        )
+    } else if let Some(tp) = true_peak_dbtp.filter(|v| v.is_finite()) {
+        format!(
+            "true peak {tp:.1} dBTP exceeds -1 dBTP — render.final {{normalize_loudness: {target:.0}}} (loudnorm targets -1.5 dBTP before encoding)"
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// verify.loudness{asset, target_lufs?=-14} — integrated-loudness RECEIPT for one
 /// audio-bearing asset: integrated LUFS, true peak (dBTP), LRA, gating threshold,
 /// the gap to `target_lufs`, and a one-line recommendation. The MEASURE half of the
@@ -470,28 +502,12 @@ pub(super) async fn verify_loudness(state: &AppState, args: Value) -> Result<Ver
     // True peak should sit at or below -1 dBTP for safe delivery (no inter-sample
     // clipping after lossy encode). NaN (unmeasurable) → treat as a non-blocking ok.
     let tp_ok = !(m.true_peak_dbtp.is_finite() && m.true_peak_dbtp > -1.0);
-    let recommendation = if within && tp_ok {
-        format!(
-            "ok — {:.1} LUFS is within 1 LU of the {target:.0} target",
-            m.integrated_lufs
-        )
-    } else if !within {
-        let dir = if gap < 0.0 { "quieter" } else { "louder" };
-        format!(
-            "render.final {{normalize_loudness: {target:.0}}} — source is {:.1} LU {dir} than the target",
-            gap.abs()
-        )
-    } else {
-        format!(
-            "true peak {:.1} dBTP exceeds -1 dBTP — render.final {{normalize_loudness: {target:.0}}} (loudnorm targets -1.5 dBTP before encoding)",
-            m.true_peak_dbtp
-        )
-    };
     let integrated_r = (m.integrated_lufs * 100.0).round() / 100.0;
     let tp_r = m
         .true_peak_dbtp
         .is_finite()
         .then(|| (m.true_peak_dbtp * 100.0).round() / 100.0);
+    let recommendation = loudness_recommendation(target, Some(integrated_r), tp_r, within, tp_ok);
     on_request_cache::record_source_loudness(
         &project_dir,
         on_request_cache::SourceLoudnessEntry {

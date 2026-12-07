@@ -205,7 +205,7 @@ impl JobManager {
                     error = %error,
                     "failed to persist queued job"
                 );
-                rec.persistence_error = Some(error.to_string());
+                rec.persistence_error = Some(super::persistence::plain_persistence_notice(&error));
             }
         }
         if let Some(project_dir) = inner
@@ -234,7 +234,10 @@ impl JobManager {
                 cut_core::error_codes::CONFLICT,
                 "retry requires an attached project job store",
                 "no project job history is attached to this session",
-            ).with_suggested_action("Open the project that owns this job with project.open, then call jobs.retry again.")
+            )
+            .with_suggested_action(
+                "Open the project that owns this job, then try retrying it again.",
+            )
         })?;
 
         inner.next_seq += 1;
@@ -264,9 +267,12 @@ impl JobManager {
         persist(&dir.join(format!("{}.json", child.job_id)), &child).map_err(|error| {
             CutError::new(
                 cut_core::error_codes::IO,
-                format!("could not persist retry job '{}': {error}", child.job_id),
-                format!("the retry job could not be saved in project job history: {error}"),
-            ).with_suggested_action("Check free space and write access for the open project, then call jobs.retry again.")
+                format!("Could not save retry job '{}'", child.job_id),
+                error.cause,
+            )
+            .with_suggested_action(error.suggested_action.unwrap_or_else(|| {
+                "Check free space and write access for the open project, then try retrying the job again.".into()
+            }))
         })?;
         if let Some(project_dir) = dir.parent() {
             super::interrupted::note_started(project_dir, &child.job_id, &child.kind);
@@ -280,7 +286,8 @@ impl JobManager {
             source.updated_ts = cut_core::OpRecord::now_ts();
             if let Some(dir) = persist_dir {
                 if let Err(error) = persist(&dir.join(format!("{}.json", source.job_id)), source) {
-                    source.persistence_error = Some(error.to_string());
+                    source.persistence_error =
+                        Some(super::persistence::plain_persistence_notice(&error));
                 }
             }
         }
@@ -304,7 +311,7 @@ impl JobManager {
                 cut_core::error_codes::NOT_FOUND,
                 format!("job '{source_job_id}' was not found"),
                 "the job id is absent from the current project's job history",
-            ).with_suggested_action("Call jobs.list for the open project and pass an eligible failed screen_record.export or verify.rerun job_id to jobs.retry.")
+            ).with_suggested_action("Choose an eligible failed recording export or output check from the open project's job list, then retry it.")
         })?;
         let retry = source.retry.as_ref().ok_or_else(|| {
             CutError::new(
@@ -338,14 +345,14 @@ impl JobManager {
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' has a retry descriptor for another job owner"),
                 "the saved retry details belong to a different kind of job",
-            ).with_suggested_action("Start a new screen_record.export or verify.rerun from the original settings instead of calling jobs.retry on this job."));
+            ).with_suggested_action("Start a new recording export or output check from the original settings instead of retrying this job."));
         }
         if retry.attempt == u32::MAX {
             return Err(CutError::new(
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' reached the maximum retry attempt"),
                 "this job's retry count reached the supported limit",
-            ).with_suggested_action("Start a new screen_record.export or verify.rerun from the original settings instead of retrying this job again."));
+            ).with_suggested_action("Start a new recording export or output check from the original settings instead of retrying this job again."));
         }
         if inner.jobs.values().any(|record| {
             record
@@ -358,7 +365,7 @@ impl JobManager {
                 cut_core::error_codes::CONFLICT,
                 format!("job '{source_job_id}' already has a retry child"),
                 "a retry was already started for this job",
-            ).with_suggested_action("Call jobs.status for the retry child shown by jobs.list, and wait for it instead of creating another retry."));
+            ).with_suggested_action("Wait for the retry that was already started to finish instead of starting another one."));
         }
         Ok(source)
     }
@@ -587,5 +594,45 @@ mod tests {
             retry.reason.as_deref(),
             Some("retry descriptor does not match this job owner")
         );
+    }
+
+    #[test]
+    fn retry_refusals_use_plain_next_steps_without_command_names() {
+        let mgr = JobManager::new(EventBus::new());
+        let missing = mgr.retry_candidate("missing").unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        mgr.attach_project(dir.path()).unwrap();
+        let parent = mgr.create_with_retry(
+            "screen_record_export",
+            Some(JobRetry::screen_record_export(
+                ScreenRecordExportRetryDescriptor {
+                    project_revision: "op_000001".into(),
+                    source: "source.mp4".into(),
+                    plan: "plan.json".into(),
+                    format: ScreenRecordExportRetryFormat::Mp4,
+                    inputs: Vec::new(),
+                    system_audio_offset_ms: 0,
+                },
+            )),
+        );
+        mgr.fail(
+            &parent.job_id,
+            CutError::new("job_failed", "fixture failure", "fixture"),
+        );
+        let _child = mgr.admit_retry(&parent.job_id).unwrap();
+        let dup = mgr.retry_candidate(&parent.job_id).unwrap_err();
+        for error in [missing, dup] {
+            let action = error.suggested_action.unwrap_or_default();
+            for cmd in [
+                "jobs.list",
+                "jobs.status",
+                "jobs.retry",
+                "project.open",
+                "screen_record.export",
+                "verify.rerun",
+            ] {
+                assert!(!action.contains(cmd), "retry refusal named {cmd}: {action}");
+            }
+        }
     }
 }

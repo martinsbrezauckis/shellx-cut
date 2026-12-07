@@ -952,6 +952,11 @@ fn onnx_warm_model_id(selected: Option<&str>) -> Option<&str> {
 /// Upstream retains sm_75/80/86/90/100/120 but dropped sm_70 (Volta).
 const TORCH_CU132_INDEX: &str = "https://download.pytorch.org/whl/cu132";
 
+// PyTorch's cu132 index replaces PyPI during the torch install and serves only
+// filelock <= 4.2.4 (30 advisories published 2026-12-04). Upgrade to the clean
+// PyPI release right after the torch step on non-macOS hosts.
+const PREMIUM_FILELOCK_PIN: &str = "filelock==4.3.3";
+
 /// Admission uses the pinned wheel's measured flags, not names/marketing years.
 /// The installed-wheel proof must match these facts when the pins are reviewed.
 const PREMIUM_CUDA_ARCHS: &str = "sm_75 sm_80 sm_86 sm_90 sm_100 sm_120";
@@ -1122,15 +1127,14 @@ pub fn setup_matanyone(
             "installing PyTorch (CUDA, ~3 GB — this can take a few minutes)"
         },
     );
-    let torch_args = premium_torch_install_args(vpy, macos);
-    run_streaming(
-        &uv,
-        &torch_args,
-        "uv pip install torch",
-        progress,
-        0.22,
-        0.55,
-    )?;
+    for (index, step_args) in premium_torch_install_steps(vpy, macos).iter().enumerate() {
+        let (label, band_lo, band_hi) = if index == 0 {
+            ("uv pip install torch", 0.22, 0.55)
+        } else {
+            ("uv pip install filelock", 0.55, 0.56)
+        };
+        run_streaming(&uv, step_args, label, progress, band_lo, band_hi)?;
+    }
 
     // ---- 5. curated inference deps -------------------------------------------
     progress(0.56, "installing MatAnyone2 dependencies");
@@ -1235,6 +1239,22 @@ fn premium_torch_install_args(venv_python: &str, macos: bool) -> Vec<&str> {
         args.extend(["--index-url", TORCH_CU132_INDEX]);
     }
     args
+}
+
+/// Ordered `uv` steps for installing PyTorch and, on non-macOS, replacing the
+/// cu132 index's `filelock` from the default PyPI index.
+fn premium_torch_install_steps(venv_python: &str, macos: bool) -> Vec<Vec<&str>> {
+    let mut steps = vec![premium_torch_install_args(venv_python, macos)];
+    if !macos {
+        steps.push(vec![
+            "pip",
+            "install",
+            "--python",
+            venv_python,
+            PREMIUM_FILELOCK_PIN,
+        ]);
+    }
+    steps
 }
 
 /// Interpret the exact stdout emitted by the final premium-runtime probe.
@@ -2209,6 +2229,164 @@ mod tests {
                 args.windows(2)
                     .any(|pair| pair == ["--index-url", TORCH_CU132_INDEX]),
                 "{target} must retain the reviewed CUDA wheel source"
+            );
+        }
+    }
+
+    #[test]
+    fn premium_install_sequence_upgrades_filelock_only_off_macos() {
+        let macos_steps = premium_torch_install_steps("/venv/bin/python", true);
+        assert_eq!(macos_steps.len(), 1);
+        assert_eq!(
+            macos_steps[0],
+            premium_torch_install_args("/venv/bin/python", true)
+        );
+        assert!(!macos_steps[0].contains(&PREMIUM_FILELOCK_PIN));
+
+        for target in ["windows", "linux"] {
+            let steps = premium_torch_install_steps("/venv/bin/python", false);
+            assert_eq!(steps.len(), 2, "{target} must run filelock after torch");
+            assert_eq!(
+                steps[0],
+                premium_torch_install_args("/venv/bin/python", false),
+                "{target} torch step must come first"
+            );
+            assert_eq!(
+                steps[1],
+                vec![
+                    "pip",
+                    "install",
+                    "--python",
+                    "/venv/bin/python",
+                    "filelock==4.3.3",
+                ],
+                "{target} must install pinned filelock==4.3.3 after torch"
+            );
+            assert!(
+                !steps[1].contains(&"--index-url") && !steps[1].contains(&TORCH_CU132_INDEX),
+                "{target} filelock step must use the default PyPI index"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_matanyone_upgrades_filelock_from_default_index_after_torch_on_non_macos() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "CUT_SETUP_MATANYONE_FILELOCK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "perception_setup::tests::setup_matanyone_upgrades_filelock_from_default_index_after_torch_on_non_macos",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "child test failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let bin = root.path().join("bin");
+        let pip_log = root.path().join("pip.log");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+
+        let python = bin.join("fake-python");
+        std::fs::write(
+            &python,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then\n\
+               echo 'Python 3.12.7'\n\
+               exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"-c\" ] && [ \"$#\" -ge 4 ]; then\n\
+               mkdir -p \"$4\"\n\
+             fi\n\
+             exit 0\n",
+        )
+        .unwrap();
+
+        let uv = bin.join("uv");
+        std::fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                   --version) echo 'uv 0.0.0-fake' ;;\n\
+                   python) echo '{python}' ;;\n\
+                   venv) mkdir -p \"$2/bin\"; cp '{python}' \"$2/bin/python\" ;;\n\
+                   pip)\n\
+                     printf '%s\\n' \"$*\" >> '{pip_log}'\n\
+                     case \" $* \" in\n\
+                       *\" -e \"*) exit 1 ;;\n\
+                     esac\n\
+                     ;;\n\
+                 esac\n",
+                python = python.display(),
+                pip_log = pip_log.display(),
+            ),
+        )
+        .unwrap();
+
+        for file in [&python, &uv] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_DATA_HOME", &home);
+        std::env::set_var(ENV_UV, &uv);
+
+        let progress = |_: f32, _: &str| {};
+        let cancellation = JobCancellation::test_active();
+        let _ = setup_matanyone(&progress, &cancellation);
+
+        let logged = std::fs::read_to_string(&pip_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert!(
+            lines.len() >= 2,
+            "expected at least torch + deps pip steps, got:\n{logged}"
+        );
+        assert!(
+            lines[0].contains("torch==2.15.0") && lines[0].contains("torchvision==0.29.2"),
+            "first pip step must install torch/torchvision: {:?}",
+            lines[0]
+        );
+        if cfg!(target_os = "macos") {
+            assert!(
+                !lines[0].contains("--index-url"),
+                "macOS torch step must use default PyPI index: {:?}",
+                lines[0]
+            );
+            assert!(
+                !lines[1].contains("filelock=="),
+                "macOS must not add an extra filelock step: {:?}",
+                lines[1]
+            );
+        } else {
+            assert!(
+                lines[0].contains(&format!("--index-url {TORCH_CU132_INDEX}")),
+                "non-macOS torch step must use cu132 index: {:?}",
+                lines[0]
+            );
+            assert!(
+                lines[1].contains("filelock==4.3.3"),
+                "non-macOS must install pinned filelock==4.3.3 right after torch: {:?}",
+                lines[1]
+            );
+            assert!(
+                !lines[1].contains("--index-url"),
+                "filelock upgrade must use default PyPI index (no --index-url): {:?}",
+                lines[1]
             );
         }
     }

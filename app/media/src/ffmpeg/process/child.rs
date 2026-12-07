@@ -282,7 +282,6 @@ pub(super) fn spawn_error(context: &str, error: impl std::fmt::Display) -> CutEr
         format!("{context} failed"),
         error.to_string(),
     )
-    .with_outside_detail()
     .with_outside_cause()
     .with_suggested_action("Check the reported error and try the task again.")
 }
@@ -298,7 +297,6 @@ pub(super) fn exit_error(status: ExitStatus, stderr: &[u8]) -> CutError {
         "ffmpeg exited with an error",
         format!("The media task ended with {status}: {tail}"),
     )
-    .with_outside_detail()
     .with_outside_cause()
     .with_suggested_action("Check the source media and try the task again; if it still fails, report the details shown.")
 }
@@ -343,6 +341,6 @@ mod unit_tests {
         let before = error.clone();
         attach_cleanup_failure(&error, &io::Error::other("forced reaper start failure"));
         assert_eq!(error, before);
-        assert!(!error.outside_detail && error.marker.is_none());
+        assert!(!error.carries_outside_text() && error.marker.is_none());
     }
 }

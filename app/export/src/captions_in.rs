@@ -155,7 +155,7 @@ fn parse_ts(tok: &str) -> Option<u64> {
 /// Strip angle-bracket tags (`<v Bob>`, `<c.yellow>`, inline `<00:00:01.000>`)
 /// from a subtitle text line, keeping the visible characters.
 ///
-/// L1 fix: only strip a WELL-FORMED `<…>` (a `<` with a matching `>` ahead). A
+/// Only strip a WELL-FORMED `<…>` (a `<` with a matching `>` ahead). A
 /// bare `<` used as a less-than — common in SRT dialogue like `5 < 3` — has no
 /// closing `>` and is kept LITERAL. The old depth-counter ate everything after
 /// any `<`, silently dropping the rest of such a line.
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn strip_tags_keeps_bare_less_than() {
-        // L1 fix: a bare `<` (less-than) with no closing `>` is LITERAL, not a tag.
+        // Unmatched `<` (less-than) with no closing `>` remains literal, not a tag.
         assert_eq!(strip_tags("5 < 3 ok"), "5 < 3 ok");
         assert_eq!(strip_tags("if a<b then c"), "if a<b then c");
         // well-formed tags still stripped.

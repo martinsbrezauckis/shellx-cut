@@ -28,6 +28,21 @@
 //! produce the same bytes. (Font availability is host-dependent — a missing
 //! custom family falls back to the configured default so text still renders.)
 
+#[path = "title_limits.rs"]
+mod limits;
+#[path = "title_prepared.rs"]
+mod prepared;
+use limits::parse_hex_color;
+pub use limits::{
+    title_error_to_cut_error, validate_font_px, validate_font_px_with_limit,
+    validate_kinetic_spans_visible, validate_layer_count, validate_layer_count_with_limit,
+    validate_spec_for_cut, validate_spec_for_cut_with_limits, validate_template_inputs_with_limits,
+    validate_text_chars, validate_text_chars_with_limit, validate_total_text_chars_with_limit,
+    TitleLimitError, TitleLimits, MAX_TITLE_FONT_PX, MAX_TITLE_LAYERS, MAX_TITLE_SHAPING_WORK,
+    MAX_TITLE_TEXT_CHARS, MAX_TITLE_TOTAL_TEXT_CHARS, MAX_TITLE_VISIBLE_LAYERS_PER_FRAME,
+};
+pub use prepared::PreparedTitle;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -241,6 +256,9 @@ pub enum TitleError {
     /// tiny-skia could not allocate the target pixmap (e.g. 0-sized canvas).
     #[error("failed to allocate {0}x{1} pixmap")]
     PixmapAlloc(u32, u32),
+    /// A safety ceiling on text length, font size, or layer count was exceeded.
+    #[error("{0}")]
+    Limit(#[from] limits::TitleLimitError),
 }
 
 // ---------------------------------------------------------------------------
@@ -282,44 +300,25 @@ pub fn frame_count(spec: &TitleSpec) -> u32 {
 ///
 /// The returned bytes are row-major, top-left origin, R,G,B,A per pixel.
 pub fn render_frame(spec: &TitleSpec, frame_idx: u32) -> Result<Vec<u8>, TitleError> {
-    validate(spec)?;
-
-    let total = frame_count(spec);
-    // Clamp overshoot to the last frame instead of erroring (per contract).
-    let idx = frame_idx.min(total.saturating_sub(1));
-
-    // Frame → milliseconds → normalized time over the title duration.
-    // t_ms uses u128 so frame_idx*1000 cannot overflow for any u32 frame.
-    let t_ms = (idx as u128) * 1000 / (spec.fps as u128);
-    let tnorm = ((t_ms as f64) / (spec.duration_ms as f64)).clamp(0.0, 1.0);
-
-    let svg = build_svg(spec, tnorm)?;
-    rasterize(spec.width, spec.height, &svg)
+    PreparedTitle::new(spec)?.render_frame(frame_idx)
 }
 
 /// Render a single frame directly to a PNG file. This uses the same
 /// spec-validation, timing, SVG emission, font database, and resvg rasterizer as
 /// [`render_frame`]; only the final sink differs.
 pub fn render_frame_png(spec: &TitleSpec, frame_idx: u32, out: &Path) -> Result<(), TitleError> {
-    validate(spec)?;
-
-    let total = frame_count(spec);
-    let idx = frame_idx.min(total.saturating_sub(1));
-    let t_ms = (idx as u128) * 1000 / (spec.fps as u128);
-    let tnorm = ((t_ms as f64) / (spec.duration_ms as f64)).clamp(0.0, 1.0);
-
-    let svg = build_svg(spec, tnorm)?;
-    rasterize_png(spec.width, spec.height, &svg, out)
+    PreparedTitle::new(spec)?.render_frame_png(frame_idx, out)
 }
 
 /// Convenience: render every frame of the title in order. Returns a `Vec` of
-/// per-frame RGBA8 buffers (each `width*height*4` long). Fails fast on the
-/// first error (validation errors surface on frame 0).
+/// per-frame RGBA8 buffers (each `width*height*4` long). Validates once via
+/// [`PreparedTitle`] so layer text and limits are not rescanned per frame.
 pub fn render_all_frames(spec: &TitleSpec) -> Result<Vec<Vec<u8>>, TitleError> {
+    let prepared = PreparedTitle::new(spec)?;
     let total = frame_count(spec);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(total as usize);
     for i in 0..total {
-        out.push(render_frame(spec, i)?);
+        out.push(prepared.render_frame(i)?);
     }
     Ok(out)
 }
@@ -768,30 +767,33 @@ pub fn kinetic(
         .map(|(a0, b0, text)| {
             let a = a0.clamp(0.0, 1.0);
             let b = b0.clamp(a, 1.0);
-            let pin = (a + pop).min(b); // fully visible by here
-            let fout = (b - pop).max(pin); // start fading here
-                                           // Candidate keyframes; pushed only when strictly after the previous t
-                                           // (collapses pop/hold for very short cues; validate() requires
-                                           // ascending — and we keep it strict to avoid 0/0 interpolation).
-            let cand: [(f64, f64, f64); 6] = [
-                (0.0, 0.0, 0.85),
-                (a, 0.0, 0.85),
-                (pin, 1.0, 1.0),
-                (fout, 1.0, 1.0),
-                (b, 0.0, 1.0),
-                (1.0, 0.0, 1.0),
-            ];
+            let span = b - a;
             let mut kf: Vec<Keyframe> = Vec::new();
-            for (t, op, sc) in cand {
-                let t = t.clamp(0.0, 1.0);
-                if kf.last().is_none_or(|k| t > k.t + 1e-9) {
-                    kf.push(Keyframe {
-                        t,
-                        opacity: op,
-                        tx: 0.0,
-                        ty: 0.0,
-                        scale: sc,
-                    });
+            if span > 4e-9 {
+                let cue_pop = pop.min(span * 0.25);
+                let pin = a + cue_pop; // fully visible by here
+                let fout = (b - cue_pop).max(pin); // start fading here
+                                                   // Candidate keyframes; pushed only when strictly after the previous t
+                                                   // so short cues always close back to opacity 0.0 at `b`.
+                let cand: [(f64, f64, f64); 6] = [
+                    (0.0, 0.0, 0.85),
+                    (a, 0.0, 0.85),
+                    (pin, 1.0, 1.0),
+                    (fout, 1.0, 1.0),
+                    (b, 0.0, 1.0),
+                    (1.0, 0.0, 1.0),
+                ];
+                for (t, op, sc) in cand {
+                    let t = t.clamp(0.0, 1.0);
+                    if kf.last().is_none_or(|k| t > k.t + 1e-9) {
+                        kf.push(Keyframe {
+                            t,
+                            opacity: op,
+                            tx: 0.0,
+                            ty: 0.0,
+                            scale: sc,
+                        });
+                    }
                 }
             }
             if kf.is_empty() {
@@ -1789,24 +1791,27 @@ pub fn build_shape(
 // Validation
 // ---------------------------------------------------------------------------
 
-/// Validate structural invariants once, up front, so rasterization never has to
-/// handle a malformed spec. Color validity is checked here too (every color in
-/// every layer) so a bad hex never reaches the SVG string.
-fn validate(spec: &TitleSpec) -> Result<(), TitleError> {
+/// Validate structural invariants and [`TitleLimits::STRICT`] once, up front.
+pub fn validate(spec: &TitleSpec) -> Result<(), TitleError> {
+    validate_with_limits(spec, &TitleLimits::STRICT)
+}
+
+/// Validate structural invariants and `limits` once, up front, so rasterization
+/// never has to handle a malformed or oversized spec.
+pub fn validate_with_limits(spec: &TitleSpec, limits: &TitleLimits) -> Result<(), TitleError> {
     if spec.width == 0 || spec.height == 0 {
         return Err(TitleError::InvalidSpec(
             "width and height must be greater than zero".into(),
         ));
     }
-    if spec.layers.is_empty() {
-        return Err(TitleError::NoLayers);
-    }
+    limits::validate_layers_len(spec.layers.len(), limits)?;
     if spec.fps == 0 {
         return Err(TitleError::ZeroFps);
     }
     if spec.duration_ms == 0 {
         return Err(TitleError::ZeroDuration);
     }
+    let mut total_text_chars: usize = 0;
     for (i, layer) in spec.layers.iter().enumerate() {
         for (name, value) in [
             ("x", layer.x),
@@ -1868,12 +1873,14 @@ fn validate(spec: &TitleSpec) -> Result<(), TitleError> {
             }
         }
         match &layer.content {
-            LayerContent::Text { color, font_px, .. } => {
-                if !font_px.is_finite() || *font_px <= 0.0 {
-                    return Err(TitleError::InvalidSpec(format!(
-                        "layer {i} font_px must be greater than zero"
-                    )));
-                }
+            LayerContent::Text {
+                text,
+                color,
+                font_px,
+                ..
+            } => {
+                let len = limits::validate_text_layer(i, text, *font_px, limits)?;
+                total_text_chars = total_text_chars.saturating_add(len);
                 parse_hex_color(color)?;
             }
             LayerContent::Rect { color, .. } => {
@@ -1893,34 +1900,8 @@ fn validate(spec: &TitleSpec) -> Result<(), TitleError> {
             }
         }
     }
+    limits::validate_total_and_visible(total_text_chars, spec, limits)?;
     Ok(())
-}
-
-/// Parse a strict `#RRGGBB` color into (r,g,b). Anything else → [`TitleError::BadColor`].
-/// Returned for both validation and (defensively) at emit time.
-fn parse_hex_color(s: &str) -> Result<(u8, u8, u8), TitleError> {
-    let bytes = s.as_bytes();
-    if bytes.len() != 7 || bytes[0] != b'#' {
-        return Err(TitleError::BadColor(s.to_string()));
-    }
-    let hex = |a: u8, b: u8| -> Option<u8> {
-        let h = |c: u8| -> Option<u8> {
-            match c {
-                b'0'..=b'9' => Some(c - b'0'),
-                b'a'..=b'f' => Some(c - b'a' + 10),
-                b'A'..=b'F' => Some(c - b'A' + 10),
-                _ => None,
-            }
-        };
-        Some(h(a)? * 16 + h(b)?)
-    };
-    let r = hex(bytes[1], bytes[2]);
-    let g = hex(bytes[3], bytes[4]);
-    let b = hex(bytes[5], bytes[6]);
-    match (r, g, b) {
-        (Some(r), Some(g), Some(b)) => Ok((r, g, b)),
-        _ => Err(TitleError::BadColor(s.to_string())),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2038,6 +2019,7 @@ fn xml_escape(s: &str) -> String {
 /// shape. `fill: None` → `fill="none"` (outline only); a `stroke` with
 /// `stroke_px <= 0` is omitted. Colors are re-parsed defensively (validate()
 /// already checked them) so a bad hex errors instead of emitting broken SVG.
+#[cfg(test)]
 fn paint_attrs(
     fill: &Option<String>,
     fill_op: f64,
@@ -2073,6 +2055,7 @@ fn paint_attrs(
 /// a `<text>`. The scale is applied about the layer-box centre by translating
 /// to the centre, scaling, then translating back — so scaling grows/shrinks in
 /// place rather than from the origin.
+#[cfg(test)]
 fn build_svg(spec: &TitleSpec, tnorm: f64) -> Result<String, TitleError> {
     let (w, h) = (spec.width as f64, spec.height as f64);
     let mut svg = String::new();
@@ -2083,6 +2066,11 @@ fn build_svg(spec: &TitleSpec, tnorm: f64) -> Result<String, TitleError> {
 
     for layer in &spec.layers {
         let st = interpolate(layer, spec, tnorm);
+        let opacity = st.opacity.clamp(0.0, 1.0);
+        // Cull fully-transparent layers before formatting SVG transform strings.
+        if opacity < 1e-3 {
+            continue;
+        }
         // Layer box in canvas pixels.
         let bx = layer.x * w;
         let by = layer.y * h;
@@ -2102,17 +2090,6 @@ fn build_svg(spec: &TitleSpec, tnorm: f64) -> Result<String, TitleError> {
             ncx = -cx,
             ncy = -cy,
         );
-        let opacity = st.opacity.clamp(0.0, 1.0);
-        // Cull fully-transparent layers. An opacity≈0 layer draws nothing, but
-        // resvg still parses + lays out its text/rect every frame. A per-word
-        // kinetic title has ONE layer per spoken word (e.g. 115) yet only ~1-2
-        // are visible at any instant — culling the rest turns a ~115-element SVG
-        // per frame into a ~2-element one (the per-word render was minutes →
-        // seconds; caught. Output is byte-identical: the skipped
-        // layer is invisible. Threshold well below 8-bit quantization (1/255).
-        if opacity < 1e-3 {
-            continue;
-        }
         svg.push_str(&format!(
             "<g transform=\"{transform}\" opacity=\"{opacity:.4}\">"
         ));
@@ -3372,3 +3349,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "title_limit_tests.rs"]
+mod limit_tests;

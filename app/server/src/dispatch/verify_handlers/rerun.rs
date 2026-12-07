@@ -86,7 +86,7 @@ pub(crate) async fn retry_verify_rerun(
             format!("no job '{source_job_id}'"),
             "this job id is absent from the current jobs list",
         )
-        .with_suggested_action("Call jobs.list and choose the verify.rerun job you want to retry.")
+        .with_suggested_action("Choose the failed output check from the job list and retry it.")
     })?;
     if record.kind != "verify-rerun" {
         return Err(retry_conflict(

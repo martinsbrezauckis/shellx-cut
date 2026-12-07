@@ -33,7 +33,6 @@ pub(super) fn hardware_failure_error(status: ExitStatus, stderr: &[u8]) -> Optio
             "ffmpeg exited with an error",
             format!("{own}\n...\n{tail}"),
         )
-        .with_outside_detail()
         .with_outside_cause()
         .with_suggested_action(
             "Try exporting with software encoding or free graphics memory and try again.",

@@ -25,7 +25,7 @@ pub(super) async fn jobs_status(state: &AppState, args: Value) -> Result<VerbRes
             format!("no job '{}'", a.job_id),
             "the job id is absent from this run's job list",
         )
-        .with_suggested_action("call jobs.list to see all jobs of this run")),
+        .with_suggested_action("Check the job list to see all jobs from this session.")),
     }
 }
 
@@ -78,7 +78,7 @@ pub(super) async fn jobs_cancel(state: &AppState, args: Value) -> Result<VerbRes
                 format!("no job '{}'", a.job_id),
                 "the requested job is not in the current job list",
             )
-            .with_suggested_action("Call jobs.list and pass an existing job id."));
+            .with_suggested_action("Check the job list for an active job and try again."));
         }
     };
     if record.kind == "screen_record_stop"
@@ -105,7 +105,9 @@ pub(super) async fn jobs_cancel(state: &AppState, args: Value) -> Result<VerbRes
             format!("job '{}' is not active", a.job_id),
             "this job has already finished or belongs to another server run",
         )
-        .with_suggested_action("call jobs.status to inspect the current state"));
+        .with_suggested_action(
+            "Check the job's status in the job list to see whether it already finished.",
+        ));
     }
     if let Some(result) = state
         .jobs
@@ -162,7 +164,7 @@ pub(super) async fn jobs_retry(state: &AppState, args: Value) -> Result<VerbResu
             error_codes::CONFLICT,
             format!("job '{}' has no retry implementation", a.job_id),
             "this job kind has no saved retry instructions",
-        ).with_suggested_action("Call jobs.list for an eligible failed screen_record.export or verify.rerun job before calling jobs.retry.")),
+        ).with_suggested_action("Choose an eligible failed recording export or output check from the job list, then retry it.")),
     }
 }
 
@@ -223,5 +225,27 @@ mod tests {
         let retry = value["retry"].as_object().unwrap();
         assert!(retry.contains_key("eligible"));
         assert!(!retry.contains_key("descriptor"));
+    }
+
+    #[tokio::test]
+    async fn job_handler_refusals_use_plain_next_steps_without_command_names() {
+        let state = crate::state::AppState::new();
+        let err1 = super::jobs_status(&state, serde_json::json!({"job_id": "missing"}))
+            .await
+            .unwrap_err();
+        let err2 = super::jobs_cancel(&state, serde_json::json!({"job_id": "missing"}))
+            .await
+            .unwrap_err();
+        let done = state.jobs.create("render");
+        state.jobs.finish(&done.job_id, serde_json::json!({}));
+        let err3 = super::jobs_cancel(&state, serde_json::json!({"job_id": done.job_id}))
+            .await
+            .unwrap_err();
+        for error in [err1, err2, err3] {
+            let action = error.suggested_action.unwrap_or_default();
+            for cmd in ["jobs.list", "jobs.status", "jobs.cancel", "jobs.retry"] {
+                assert!(!action.contains(cmd), "refusal named {cmd}: {action}");
+            }
+        }
     }
 }

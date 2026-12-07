@@ -83,14 +83,33 @@ pub(super) fn current_state() -> PermissionState {
 }
 
 pub(super) fn set_enabled(name: &str, enabled: bool) -> io::Result<SetEnabled> {
+    if let Some(home) = custom_cut_home() {
+        crate::userdata::create_private_state_home_at(&home)?;
+    }
     let path = state_path()
         .ok_or_else(|| io::Error::other("cannot resolve ShellX Cut app-data directory"))?;
     set_enabled_at(&path, name, enabled)
 }
 
+fn custom_cut_home() -> Option<PathBuf> {
+    std::env::var_os("SHELLX_CUT_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
 fn state_path() -> Option<PathBuf> {
+    state_path_with(custom_cut_home(), cut_perception::appdata_sidecar_dir())
+}
+
+pub(super) fn state_path_with(
+    cut_home: Option<PathBuf>,
+    appdata_sidecar: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(home) = cut_home {
+        return Some(home.join("plugins.json"));
+    }
     // Beside the perception app-data dir (one ShellX Cut app-data root).
-    cut_perception::appdata_sidecar_dir().and_then(|p| p.parent().map(|d| d.join("plugins.json")))
+    appdata_sidecar.and_then(|p| p.parent().map(|d| d.join("plugins.json")))
 }
 
 pub(super) fn read_state_at(path: &Path) -> PermissionState {

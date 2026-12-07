@@ -150,18 +150,21 @@ function loadTempImage(img: HTMLImageElement, url: string): Promise<void> {
   })
 }
 
-async function rasterizeRootToCanvas(
+async function rasterizeElementToCanvas(
   root: HTMLElement,
   skipped: Set<Element>,
   frames: Map<HTMLVideoElement | HTMLImageElement, string>,
   backgrounds?: Map<Element, string>,
+  size?: { width: number, height: number, backgroundColor?: string },
 ): Promise<HTMLCanvasElement> {
+  const backgroundColor = size?.backgroundColor ?? '#0a0a0a'
   // Keep data: SVGs origin-clean; blob: foreignObject pictures taint canvases.
   // Decode in a short-lived same-origin document: WebKit otherwise retains the
   // SVG's foreignObject document in the editor after the Image source is cleared.
   const svgDataUrl = await mediaSvg(root, frames, {
     pixelRatio: 1,
-    backgroundColor: '#0a0a0a', // --bg; SVG rasterization defaults transparent
+    ...(size ? { width: size.width, height: size.height } : {}),
+    ...(backgroundColor !== 'transparent' ? { backgroundColor } : {}), // --bg; SVG rasterization defaults transparent
     // html-to-image keeps every fetched resource in a module-level cache keyed
     // by URL WITHOUT its query string. Project-scoped media URLs differ only
     // by `?p=<project scope>` (asset ids such as a1 repeat between projects),
@@ -198,15 +201,17 @@ async function rasterizeRootToCanvas(
     } else img = new Image()
     await loadTempImage(img, svgDataUrl)
     const rect = root.getBoundingClientRect()
-    const w = Math.max(1, Math.round(img.naturalWidth || rect.width))
-    const h = Math.max(1, Math.round(img.naturalHeight || rect.height))
+    const w = Math.max(1, Math.round(size?.width || img.naturalWidth || rect.width))
+    const h = Math.max(1, Math.round(size?.height || img.naturalHeight || rect.height))
     canvas = document.createElement('canvas')
     canvas.width = w
     canvas.height = h
     const ctx = canvas.getContext('2d')
     if (ctx) {
-      ctx.fillStyle = '#0a0a0a'
-      ctx.fillRect(0, 0, w, h)
+      if (backgroundColor !== 'transparent') {
+        ctx.fillStyle = backgroundColor
+        ctx.fillRect(0, 0, w, h)
+      }
       ctx.drawImage(img, 0, 0, w, h)
     }
     return canvas
@@ -224,13 +229,74 @@ async function rasterizeRootToCanvas(
   }
 }
 
+function appRootSize(appRoot: HTMLElement): { width: number, height: number } {
+  const style = getComputedStyle(appRoot)
+  const border = (value: string) => Number.parseFloat(value) || 0
+  return {
+    width: Math.max(1, Math.floor(appRoot.clientWidth + border(style.borderLeftWidth) + border(style.borderRightWidth))),
+    height: Math.max(1, Math.floor(appRoot.clientHeight + border(style.borderTopWidth) + border(style.borderBottomWidth))),
+  }
+}
+
+async function rasterizeRootToCanvas(
+  appRoot: HTMLElement,
+  layers: HTMLElement | null,
+  skipped: Set<Element>,
+  frames: Map<HTMLVideoElement | HTMLImageElement, string>,
+  backgrounds?: Map<Element, string>,
+): Promise<HTMLCanvasElement> {
+  if (!layers?.childElementCount) {
+    return await rasterizeElementToCanvas(appRoot, skipped, frames, backgrounds)
+  }
+  // Rasterize #root and the floating layer separately so native scrollbars
+  // inside #root cannot paint over fixed drawers or menus in the same SVG.
+  const size = appRootSize(appRoot)
+  const appRect = appRoot.getBoundingClientRect()
+  const layerSize = {
+    width: Math.max(1, Math.round((typeof window !== 'undefined' ? window.innerWidth : 0) || size.width)),
+    height: Math.max(1, Math.round((typeof window !== 'undefined' ? window.innerHeight : 0) || size.height)),
+    backgroundColor: 'transparent',
+  }
+  const scoped = <K extends Element, V>(el: HTMLElement, map: Map<K, V>): Map<K, V> =>
+    new Map(Array.from(map.entries()).filter(([k]) => el.contains(k)))
+  const baseCanvas = await rasterizeElementToCanvas(
+    appRoot,
+    skipped,
+    scoped(appRoot, frames),
+    backgrounds ? scoped(appRoot, backgrounds) : undefined,
+    size,
+  )
+  let layerCanvas: HTMLCanvasElement | null = null
+  try {
+    layerCanvas = await rasterizeElementToCanvas(
+      layers,
+      skipped,
+      scoped(layers, frames),
+      backgrounds ? scoped(layers, backgrounds) : undefined,
+      layerSize,
+    )
+    const ctx = baseCanvas.getContext('2d')
+    if (!ctx) {
+      throw new CaptureError('canvas-context', 'the app picture could not be prepared; try again')
+    }
+    ctx.drawImage(layerCanvas, Math.round(-appRect.left), Math.round(-appRect.top))
+    return baseCanvas
+  } catch (error) {
+    baseCanvas.width = 0; baseCanvas.height = 0
+    throw error
+  } finally {
+    if (layerCanvas) { layerCanvas.width = 0; layerCanvas.height = 0 }
+  }
+}
+
 export async function captureApp(): Promise<CaptureResult> {
   const appRoot = document.getElementById('root')
   if (!appRoot) throw new CaptureError('root-missing', 'app root #root not found')
   // Floating menus and drawers live beside the app root. Include their shared
   // layer when it has content, so the page picture does not silently omit it.
-  const layers = document.querySelector('[data-ds-layer-root]')
-  const root = layers?.childElementCount ? document.body : appRoot
+  const layers = document.querySelector<HTMLElement>('[data-ds-layer-root]')
+  const layerRoot = layers?.childElementCount ? layers : null
+  const root = layerRoot ? document.body : appRoot
   const notes: string[] = []
 
   // Snapshot visible decoded media at its natural size. The detached copy
@@ -315,7 +381,7 @@ export async function captureApp(): Promise<CaptureResult> {
   // rethrow structured so the verb error names the stage + failing resource.
   let canvas: HTMLCanvasElement
   try {
-    canvas = await rasterizeRootToCanvas(root, skipped, frames)
+    canvas = await rasterizeRootToCanvas(appRoot, layerRoot, skipped, frames)
   } catch (err) {
     throw new CaptureError('dom-rasterize', captureFailureDetail(err))
   }
@@ -323,7 +389,7 @@ export async function captureApp(): Promise<CaptureResult> {
   try {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new CaptureError('canvas-context', '2d context unavailable on capture canvas')
-    const rootRect = root.getBoundingClientRect()
+    const rootRect = appRoot.getBoundingClientRect()
     const covers = new OpaqueMediaCovers(backgroundDeadlineAt)
 
     // CSS background images (the media-bin thumbnail, the timeline filmstrip) go
@@ -340,7 +406,7 @@ export async function captureApp(): Promise<CaptureResult> {
       })
       notes.push(...backgroundNotes(report))
       if (repaired.size) {
-        const redrawn = await rasterizeRootToCanvas(root, skipped, frames, repaired)
+        const redrawn = await rasterizeRootToCanvas(appRoot, layerRoot, skipped, frames, repaired)
         canvas.width = 0; canvas.height = 0
         canvas = redrawn
       }
@@ -381,36 +447,6 @@ export async function captureApp(): Promise<CaptureResult> {
       // Never make the stronger claim when either outcome is possible.
       for (let i = notes.length - 1; i >= 0; i--) if (notes[i].startsWith('composited live <video>')) notes.splice(i, 1)
       notes.push('The preview frame could not be verified in this picture; it may be black or missing. Use render.frame to inspect the composed frame.')
-    }
-
-    if (root !== appRoot) {
-      // The floating layer is outside #root, so the body can include scrollbar
-      // pixels that the ordinary app-root picture excludes. Crop without scaling
-      // to keep the same coordinate space as the normal page picture.
-      const style = getComputedStyle(appRoot)
-      const border = (value: string) => Number.parseFloat(value) || 0
-      const width = Math.floor(appRoot.clientWidth + border(style.borderLeftWidth) + border(style.borderRightWidth))
-      const height = Math.floor(appRoot.clientHeight + border(style.borderTopWidth) + border(style.borderBottomWidth))
-      const rect = appRoot.getBoundingClientRect()
-      const x = Math.round(rect.left - rootRect.left), y = Math.round(rect.top - rootRect.top)
-      if (width <= 0 || height <= 0 || x < 0 || y < 0 || x + width > canvas.width || y + height > canvas.height) {
-        canvas.width = 0; canvas.height = 0
-        throw new CaptureError('canvas-context', 'the app view changed size; try the picture again')
-      }
-      const cropped = document.createElement('canvas')
-      cropped.width = width; cropped.height = height
-      try {
-        const cropContext = cropped.getContext('2d')
-        if (!cropContext) {
-          throw new CaptureError('canvas-context', 'the app picture could not be prepared; try again')
-        }
-        cropContext.drawImage(canvas, x, y, width, height, 0, 0, width, height)
-      } catch (error) {
-        cropped.width = 0; cropped.height = 0
-        throw error
-      }
-      canvas.width = 0; canvas.height = 0
-      canvas = cropped
     }
 
     // Stage 'png-encode': toDataURL throws SecurityError when the canvas was

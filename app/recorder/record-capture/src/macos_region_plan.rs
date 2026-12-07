@@ -1,4 +1,4 @@
-//! Private macOS region-capture geometry for a future ScreenCaptureKit consumer.
+//! Private macOS region-capture geometry for the live ScreenCaptureKit consumer (`macos_region_capture`).
 //!
 //! The picker and server keep their selection state private. This module only
 //! turns an already-validated native crop into the two backend facts that need
@@ -10,13 +10,13 @@ use crate::{
     surface_coordinates::CaptureSurface,
 };
 
-/// Private display-only input accepted by the future native coordinator.
+/// Display-only input accepted by the ScreenCaptureKit region setup (`macos_region_capture`).
 ///
 /// Region capture has no window form. Rejecting a supplied window here keeps
 /// the unsupported combination out of ScreenCaptureKit configuration and out
 /// of the capture lifecycle before it can acquire output state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Constructed only when the still-private selection consumer is wired.
+#[allow(dead_code)] // Variants are constructed in `macos_region_capture` and unit tests; retained for non-macOS test builds.
 pub(crate) enum MacosRegionRequestError {
     InvalidMonitorIdentity,
     WindowRegionUnsupported,
@@ -28,7 +28,7 @@ pub(crate) struct MacosRegionCaptureRequest {
 }
 
 impl MacosRegionCaptureRequest {
-    #[allow(dead_code)] // Private selection wiring is deliberately gated on native proof.
+    #[allow(dead_code)] // Called by `macos_region_capture` under `capture-macos`; retained on non-macOS test builds.
     pub(crate) fn new(
         monitor_id: String,
         crop: NativePixelCrop,

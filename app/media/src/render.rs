@@ -759,6 +759,14 @@ pub fn prepare_stabilization(
 /// come from the pure resvg `title::render_frame`; we stream them as raw RGBA
 /// through one temp file into ffmpeg (one input, no PNG round-trip).
 pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Result<(), CutError> {
+    encode_title_overlay_with_limits(spec, out, &crate::title::TitleLimits::STRICT)
+}
+
+pub fn encode_title_overlay_with_limits(
+    spec: &crate::title::TitleSpec,
+    out: &Path,
+    limits: &crate::title::TitleLimits,
+) -> Result<(), CutError> {
     use std::io::Write as _;
     let parent = out.parent().ok_or_else(|| {
         CutError::new(
@@ -772,6 +780,8 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
     })?;
     require_plain_internal_dir(parent)?;
     plain_internal_file_exists(out)?;
+    let prepared = crate::title::PreparedTitle::new_with_limits(spec, limits)
+        .map_err(crate::title::title_error_to_cut_error)?;
     let n = crate::title::frame_count(spec);
     // Backstop against a pathological spec (the verb layer caps duration at 10 min,
     // but ANY caller that builds a TitleSpec directly is bounded here too): each
@@ -798,7 +808,7 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                 "A temporary title file could not be created",
                 e.to_string(),
             )
-            .with_outside_detail()
+            .with_outside_cause()
             .with_suggested_action(
                 "Check access and free space in the temporary folder, then try again.",
             )
@@ -806,25 +816,16 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
     {
         let mut w = std::io::BufWriter::new(raw.as_file());
         for i in 0..n {
-            let frame = crate::title::render_frame(spec, i).map_err(|e| {
-                CutError::new(
-                    error_codes::FFMPEG,
-                    "A title frame could not be created",
-                    e.to_string(),
-                )
-                .with_outside_detail()
-                .with_outside_cause()
-                .with_suggested_action(
-                    "Try the title again; if it still fails, report this message.",
-                )
-            })?;
+            let frame = prepared
+                .render_frame(i)
+                .map_err(crate::title::title_error_to_cut_error)?;
             w.write_all(&frame).map_err(|e| {
                 CutError::new(
                     error_codes::IO,
                     "A title frame could not be saved",
                     e.to_string(),
                 )
-                .with_outside_detail()
+                .with_outside_cause()
                 .with_suggested_action(
                     "Check access and free space in the temporary folder, then try again.",
                 )
@@ -836,7 +837,7 @@ pub fn encode_title_overlay(spec: &crate::title::TitleSpec, out: &Path) -> Resul
                 "The title could not be saved",
                 e.to_string(),
             )
-            .with_outside_detail()
+            .with_outside_cause()
             .with_suggested_action(
                 "Check access and free space in the temporary folder, then try again.",
             )

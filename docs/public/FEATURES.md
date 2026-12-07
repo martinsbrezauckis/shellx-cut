@@ -1,6 +1,6 @@
 # ShellX Cut Feature Inventory
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
 
 This feature view is bundled with installed ShellX Cut builds for users and
 agents discovering the application on a new machine.
@@ -9,9 +9,13 @@ For the exact machine-readable contract, use `schema/verbs.json`. For agent
 workflow details and full verb arguments, use `skill/shellx-cut/SKILL.md` and
 `skill/shellx-cut/reference.md`.
 
-## v0.6.204 candidate
+## v0.6.205 candidate
 
-Prepublication feature list for 0.6.204 (see the release-truth marker above).
+Prepublication feature list for 0.6.205 (see the release-truth marker above).
+
+## v0.6.204 published
+
+This section records the published v0.6.204 release.
 
 ## v0.6.203 published
 
@@ -398,6 +402,11 @@ route to the same surface registry.
 - Selection and reuse: marquee rubber-band selection on empty lanes
   (Shift-additive) and paste-attributes (Ctrl/Cmd+Alt+V) copying grade, speed,
   effects, and more between clips through a checkbox dialog.
+- Fit to fill gap: when an adjacent gap sits beside a selected footage clip,
+  right-click the clip and choose **Source > Fit to fill gap…** to pick
+  another registered asset in the project and speed-adjust it (`0.25×–4.0×`) to
+  fill the gap in place without moving downstream clips (API: `edit.fit_to_fill`
+  in [`skill/shellx-cut/reference.md`](../../skill/shellx-cut/reference.md#edit)).
 - Non-destructive audio muting: clip mute ranges glued to SOURCE time (they
   survive trims, slips, and splits), word-level mute/unmute from the
   Transcript panel, and per-track mute/solo.

@@ -257,7 +257,7 @@ fn capture_dir_for_source(project_dir: &Path, source: &Path) -> Result<Option<Pa
             "The recording folder could not be accessed.",
         )
         .with_suggested_action(
-            "Check access to the project folder, then call screen_record.export again.",
+            "Check access to the project folder, then try exporting the recording again.",
         )
     })?;
     Ok((capture_dir.parent() == Some(cache_dir.as_path())).then(|| capture_dir.to_path_buf()))

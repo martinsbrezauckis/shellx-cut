@@ -229,7 +229,7 @@ pub(super) async fn poll_sub_job(
                         format!("recipe sub-job {job_id} failed"),
                         "the recipe step failed without further details",
                     )
-                    .with_suggested_action(format!("Call jobs.list to inspect job {job_id}, then retry the recipe if the problem is resolved."))
+                    .with_suggested_action(format!("Inspect job {job_id} in the job list, then retry the recipe once the problem is resolved."))
                 }));
             }
             _ => {
@@ -243,7 +243,7 @@ pub(super) async fn poll_sub_job(
                         ),
                     )
                     .with_suggested_action(format!(
-                        "Call jobs.list to check job {job_id} before retrying the recipe."
+                        "Check job {job_id} in the job list before retrying the recipe."
                     )));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;

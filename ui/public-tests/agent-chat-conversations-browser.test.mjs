@@ -224,10 +224,21 @@ test('Chat tab migrates local history, shows live agent-started conversations, s
     await list.waitFor({ timeout: 5_000 })
     assert.ok(migratedCalls >= 1, 'legacy localStorage history must migrate via agent.chat_migrate on first read')
     await page.waitForFunction(() => document.querySelector('[data-cut-chat-conversation-list]')?.textContent?.includes('Legacy trim request'))
+    assert.equal((await list.locator('[data-cut-chat-new]').textContent())?.trim(), 'New chat', 'ConversationList uses "New chat"')
+    const unreadableItem = list.getByRole('listitem').filter({ hasText: 'Future version chat' })
+    assert.equal(await unreadableItem.count(), 1, 'unreadable row is a listitem')
+    const unreadableButton = unreadableItem.getByRole('button', { name: /Future version chat/ })
+    assert.equal(await unreadableButton.count(), 1, 'listitem contains a named button')
     assert.ok(
-      (await list.textContent())?.includes('Saved in a newer format (version 99)'),
-      'unreadable conversation shows short plain reason',
+      ((await unreadableItem.textContent()) ?? '').includes('Saved in a newer format (version 99)'),
+      'unreadable conversation shows short plain reason inside listitem',
     )
+    const legacyButton = list.getByRole('listitem').getByRole('button', { name: /Legacy trim request/ })
+    assert.equal(await legacyButton.count(), 1, 'migrated row is a listitem containing a named button')
+    await legacyButton.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await page.locator('[data-cut-chat-conversation^="chat_migrated_"]').first().getAttribute('aria-current'), 'true', 'Enter selects the focused conversation button')
+    await page.waitForFunction(() => document.querySelector('[data-cut-chat-log]')?.textContent?.includes('Legacy trim request'))
 
     const sent = JSON.stringify(migrateBodies[0] ?? {})
     assert.ok(sent.includes('Legacy trim request') && sent.includes('Trimmed opening clip.'), `both legacy turns reach the project record: ${sent}`)
@@ -239,7 +250,7 @@ test('Chat tab migrates local history, shows live agent-started conversations, s
     assert.ok(local.kept.length > 2, 'the project is marked as kept in the project after the copy')
 
     // An unreadable conversation opens to its short reason; it cannot be continued.
-    await page.locator('[data-cut-chat-conversation="chat_unknown_99"]').click()
+    await unreadableButton.click()
     await page.locator('[data-cut-chat-unreadable-detail]').waitFor({ timeout: 5_000 })
     assert.ok(((await page.locator('[data-cut-chat-unreadable-detail]').textContent()) ?? '').includes('Saved in a newer format (version 99)'))
     // The box is read-only (not disabled) and Send says why it waits (WP20 greying).
@@ -247,7 +258,9 @@ test('Chat tab migrates local history, shows live agent-started conversations, s
     assert.equal(await page.locator('[data-cut-action="chat-send"]').getAttribute('aria-disabled'), 'true')
     assert.equal(await page.locator('[data-cut-action="chat-send"]').getAttribute('data-cut-availability-rule'), 'transcript.chat-unreadable')
     // Its one button leaves the unreadable conversation and starts a new one.
-    await page.locator('[data-cut-chat-unreadable-detail] [data-cut-chat-new]').click()
+    const unreadableNewChat = page.locator('[data-cut-chat-unreadable-detail] [data-cut-chat-new]')
+    assert.equal((await unreadableNewChat.textContent())?.trim(), 'New chat', 'unreadable branch uses "New chat"')
+    await unreadableNewChat.click()
     await page.locator('[data-cut-chat-unreadable-detail]').waitFor({ state: 'detached', timeout: 5_000 })
     assert.equal(await page.locator('[data-cut-chat-conversation="chat_unknown_99"]').getAttribute('aria-current'), null, 'the unreadable conversation is no longer the open one')
 

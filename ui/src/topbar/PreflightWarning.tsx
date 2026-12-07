@@ -164,7 +164,7 @@ export function PreflightWarningContent(props: PreflightWarningProps) {
       </div>
       <div className="tb-pregate-actions">
         <>
-          <Button data-cut-pregate-cancel onClick={onCancel}>Cancel</Button>
+          <Button variant="quiet" data-cut-pregate-cancel onClick={onCancel}>Cancel</Button>
           <Button
             data-cut-pregate-guide
             data-cut-pregate-guide-feature={guideFeature}

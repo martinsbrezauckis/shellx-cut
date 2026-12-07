@@ -1,4 +1,4 @@
-//! Saved examples are shared with the UI lane; keep Rust's serde wire identical.
+//! Fixtures are shared with the UI saved examples; keep Rust's serde wire identical.
 use cut_core::export_checks::{export_check_catalog, ExportChecks};
 use cut_core::RenderReceipt;
 use serde_json::Value;

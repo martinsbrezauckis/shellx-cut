@@ -555,5 +555,8 @@ fn render_loop_timeout_with_cleanup_failure_keeps_cuts_own_cause_and_code() {
         error.cause, "ffmpeg render: the operation-wide deadline elapsed",
         "{error:?}"
     );
-    assert!(!error.outside_detail && error.marker.is_none(), "{error:?}");
+    assert!(
+        !error.carries_outside_text() && error.marker.is_none(),
+        "{error:?}"
+    );
 }

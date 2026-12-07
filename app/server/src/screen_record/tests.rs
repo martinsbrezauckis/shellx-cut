@@ -818,3 +818,61 @@ fn record_err_and_no_recording_keep_distinct_causes_and_never_leak_native_text()
             .contains("/private/"));
     }
 }
+
+#[test]
+fn autoedit_merges_unsorted_and_duplicate_timestamp_clicks_linearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let track = dir.path().join("events.json");
+    let plan = screen_record_cache_dir(dir.path())
+        .unwrap()
+        .join("plan.json");
+    std::fs::write(
+        &track,
+        serde_json::to_vec(&json!({
+            "duration_ms": 4000,
+            "screen_w": 1920,
+            "screen_h": 1080,
+            "cursor": [
+                {"t_ms": 100, "x": 10.0, "y": 10.0},
+                {"t_ms": 400, "x": 20.0, "y": 20.0},
+                {"t_ms": 400, "x": 21.0, "y": 21.0},
+                {"t_ms": 700, "x": 30.0, "y": 30.0}
+            ],
+            "clicks": [
+                {"t_ms": 750, "x": 350.0, "y": 350.0, "button": "left", "down": true},
+                {"t_ms": 400, "x": 201.0, "y": 201.0, "button": "left", "down": true, "position_quality": "exact"},
+                {"t_ms": 400, "x": 202.0, "y": 202.0, "button": "left", "down": true, "position_quality": "held"},
+                {"t_ms": 400, "x": 999.0, "y": 999.0, "button": "left", "down": true, "position_quality": "approximate"},
+                {"t_ms": 50, "x": 50.0, "y": 50.0, "button": "left", "down": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let cfg = parse_autoedit_config(None).unwrap();
+    autoedit(&track, &plan, &cfg).unwrap();
+
+    let written: Value = serde_json::from_slice(&std::fs::read(&plan).unwrap()).unwrap();
+    let smoothed = written["cursor"]["smoothed"].as_array().unwrap();
+    let coords: Vec<(u64, f64, f64)> = smoothed
+        .iter()
+        .map(|s| {
+            (
+                s["t_ms"].as_u64().unwrap(),
+                s["x"].as_f64().unwrap(),
+                s["y"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            (50, 50.0, 50.0),
+            (100, 10.0, 10.0),
+            (400, 20.0, 20.0),
+            (400, 202.0, 202.0),
+            (700, 30.0, 30.0),
+            (750, 350.0, 350.0),
+        ]
+    );
+}

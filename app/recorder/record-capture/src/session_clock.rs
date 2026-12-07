@@ -1,8 +1,8 @@
-//! A pure logical capture-session clock for future pause and resume control.
+//! Pure logical capture-session clock used for pause and resume control.
 //!
 //! [`crate::CaptureClock`] remains the production backend origin. This type has no
-//! worker, media, or input ownership: it only provides a deterministic logical
-//! timebase and explicit control-state transitions for a future coordinator.
+//! worker, media, or input ownership: [`crate::PauseStreamCoordinator`] drives its
+//! deterministic logical timebase and state transitions through `PauseGate`.
 
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -30,7 +30,7 @@ impl SessionPhase {
 
 /// One coordinator control edge for [`LogicalSessionClock`].
 ///
-/// Pause and resume each have an acknowledgement edge so a future recorder can
+/// Pause and resume each have an acknowledgement edge so the coordinator can
 /// stop timestamp issuance before its media workers have all observed the change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTransition {
@@ -221,8 +221,9 @@ impl LogicalSessionClock {
 
     /// Whether the active-duration budget has been consumed.
     ///
-    /// This deliberately does not stop a session. A future coordinator owns the
-    /// worker shutdown edge and should apply `Stop` after observing this result.
+    /// This deliberately does not stop a session. [`crate::PauseStreamCoordinator`]
+    /// and the server's session owner observe this result, stop native workers, and
+    /// apply `Stop`.
     pub fn active_duration_exhausted_at(&self, at: Instant) -> bool {
         self.active_duration_budget
             .map(|budget| self.logical_elapsed_at(at) >= budget)

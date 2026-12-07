@@ -4,7 +4,7 @@ import { Button } from '../../ds/controls'
 import { Disclosure } from '../../ds/containers'
 import { Notice } from '../../ds/feedback'
 import { useDismissOnOutside } from './useDismissOnOutside'
-import { recordingNotice, recordingCardNotice, recordCardLabel, recordingInputAdvice, recordingInputUnavailable, type RecordCard } from './recordingUiModel'
+import { recordingNotice, recordingCardNotice, recordCardLabel, recordingInputUnavailable, type RecordCard } from './recordingUiModel'
 import { RECORDING_FRAME_RATE_MIN } from './recordingFrameRate'
 import type { ScreenCheck } from './recordDoctorRead'
 
@@ -155,7 +155,6 @@ export function RecordingReadinessSummary({ cards, videoEncoder, ready, startAll
         <Notice tone="warning" className="rec__source-note" data-cut-rec-input-unavailable>
           Show keystrokes, click highlights and click-based automatic zoom are unavailable. Scroll and input activity data will also be absent.
           {' '}You can start a plain recording with screen and sound. Turn off Show keystrokes if it was selected.
-          {' '}{recordingInputAdvice(inputUnavailable)}
         </Notice>
       )}
       <div ref={wrapRef} className="rec__readiness-wrap" onKeyDown={closeChecksOnEscape}>

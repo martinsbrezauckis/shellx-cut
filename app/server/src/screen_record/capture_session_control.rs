@@ -61,6 +61,7 @@ struct CaptureSessionState {
     camera_notice: OnceLock<&'static str>,
     late_sound: Mutex<late_sound::LateSoundState>,
     late_sound_terminal_at: OnceLock<Instant>,
+    capture_finished: AtomicBool,
     native_launch: Mutex<NativeLaunch>,
     timeline: Mutex<CaptureSceneTimeline>,
     terminal_scene_error: Mutex<Option<PrivateSceneCoordinatorError>>,
@@ -185,6 +186,7 @@ impl CaptureSessionControl {
                 camera_notice: OnceLock::new(),
                 late_sound: Mutex::new(late_sound::LateSoundState::default()),
                 late_sound_terminal_at: OnceLock::new(),
+                capture_finished: AtomicBool::new(false),
                 native_launch: Mutex::new(NativeLaunch::Pending),
                 timeline: Mutex::new(CaptureSceneTimeline {
                     coordinator,
@@ -331,39 +333,66 @@ impl CaptureSessionControl {
         at: Instant,
         media_duration_ms: u64,
     ) -> Result<(), PrivateSceneCoordinatorError> {
-        // A user Stop has already fixed this instant (first writer wins). A
-        // take that ended by itself is observed only after the backend wrote
-        // its files; the late microphone and system sound must end where the
-        // media did, or the microphone file is padded with silence for the
-        // whole finalization time.
-        let (gate_closed_at, logical_elapsed_ms) = {
-            let timeline = self.timeline();
-            (
-                timeline.coordinator.pause_gate().closed_at(),
-                timeline.coordinator.status_at(at).logical_elapsed_ms,
-            )
+        // Prevent a concurrent user Stop from latching a late wall-clock sound
+        // cutoff while this caller closes capture and waits for the timeline.
+        self.state.capture_finished.store(true, Ordering::Release);
+        // Snapshot any earlier pause/stop close edge before closing the gate
+        // below, because `close_terminal_and_stop_at(..., at)` records `at` as
+        // `closed_at` when the gate was still open.
+        let prior_gate_closed_at = self
+            .state
+            .pause_gate
+            .get()
+            .and_then(|gate| gate.closed_at());
+        // Close physical capture and stop late-sound devices immediately so
+        // stalled journal storage never delays native device release.
+        self.close_physical_capture(at, false);
+        #[cfg(test)]
+        self.pause_terminal_after_stop();
+        let terminal_scene = {
+            let mut timeline = self.timeline();
+            let gate_closed_at = prior_gate_closed_at.or_else(|| {
+                self.state
+                    .pause_closer
+                    .get()
+                    .is_none()
+                    .then(|| timeline.coordinator.pause_gate().closed_at())
+                    .flatten()
+            });
+            let logical_elapsed_ms = timeline.coordinator.status_at(at).logical_elapsed_ms;
+            let active_run_start = timeline
+                .coordinator
+                .pause_gate()
+                .last_recording_started_at();
+            // A user Stop has already fixed this instant (first writer wins). A
+            // take that ended by itself is observed only after the backend wrote
+            // its files; the late microphone and system sound must end where the
+            // media did, or the microphone file is padded with silence for the
+            // whole finalization time.
+            self.stop_late_sound(not_before_active_run(
+                natural_end_instant(at, gate_closed_at, logical_elapsed_ms, media_duration_ms),
+                active_run_start,
+            ));
+            self.finalize_timeline_at(&mut timeline, at, Some(media_duration_ms))
         };
-        self.stop_late_sound(natural_end_instant(
-            at,
-            gate_closed_at,
-            logical_elapsed_ms,
-            media_duration_ms,
-        ));
-        self.terminalize_at(at, Some(media_duration_ms))
+        if let Err(error) = terminal_scene {
+            self.remember_terminal_scene_error(error);
+        }
+        self.terminal_scene_result()
     }
 
-    fn terminalize_at(
-        &self,
-        at: Instant,
-        recording_scene_media_duration_ms: Option<u64>,
-    ) -> Result<(), PrivateSceneCoordinatorError> {
+    fn close_physical_capture(&self, at: Instant, stop_late_sound_at_boundary: bool) {
         // Readiness is an admission fact, not a historical artifact claim. Close
         // it before exposing the physical Stop signal so a callback racing Stop
         // cannot make a terminal capture ready again.
         self.state.active_preview.terminate();
         self.state.readiness.mark_terminal();
         self.state.audio_meters.mark_terminal();
-        self.stop_late_sound(at);
+        if stop_late_sound_at_boundary {
+            self.stop_late_sound(at);
+        } else {
+            self.stop_late_sound_devices();
+        }
         // Linearize the native handoff first. A worker that has
         // not yet handed off to its native backend must observe `Stopped` and
         // publish the ordinary terminal failure instead of starting devices
@@ -380,115 +409,21 @@ impl CaptureSessionControl {
             // enable_pause refuse any later attachment to this reservation.
             self.state.stop.store(true, Ordering::Release);
         }
+    }
+
+    fn terminalize_at(
+        &self,
+        at: Instant,
+        recording_scene_media_duration_ms: Option<u64>,
+    ) -> Result<(), PrivateSceneCoordinatorError> {
+        let stop_sound_at_boundary = recording_scene_media_duration_ms.is_none()
+            && !self.state.capture_finished.load(Ordering::Acquire);
+        self.close_physical_capture(at, stop_sound_at_boundary);
         #[cfg(test)]
         self.pause_terminal_after_stop();
         let terminal_scene = {
             let mut timeline = self.timeline();
-            // A backend can validly open its clock and return before the
-            // detached observer is scheduled. Consume that already-open owner
-            // clock while this lifecycle lock is held, before Stop wakes the
-            // observer, so TimerStart/TimerEnd and the one projection remain a
-            // single terminal transaction.
-            let observed_clock_start = timeline
-                .backend_clock
-                .as_ref()
-                .and_then(CaptureClock::started_at);
-            if timeline
-                .started_at
-                .is_some_and(|started_at| started_at > at)
-                || observed_clock_start.is_some_and(|started_at| started_at > at)
-            {
-                // Keep the ordinary lifecycle terminal even though this origin
-                // is ineligible for private-scene admission. In particular, do
-                // not derive a clamped zero-length TimerEnd from a source that
-                // opened after the caller's Stop boundary.
-                let _ = timeline.coordinator.stop_at(at);
-                Err(PrivateSceneCoordinatorError::from_detail(
-                    "backend capture clock opened after the terminal Stop boundary".into(),
-                ))
-            } else {
-                let admitted_start = observed_clock_start
-                    .map(|started_at| self.admit_backend_start(&mut timeline, started_at))
-                    .transpose();
-                if let Err(error) = admitted_start {
-                    Err(error)
-                } else {
-                    let private_logical_media_time_ms =
-                        timeline.coordinator.status_at(at).logical_elapsed_ms;
-                    // Retain the first physical Stop fact across later artifact
-                    // finalization. A fast Pause close can precede its generation.
-                    let first_stop_at = *timeline.terminal_stop_at.get_or_insert(at);
-                    let stopped_now = timeline.coordinator.stop_at(at).changed();
-                    if !timeline.scene_started {
-                        Ok(())
-                    } else if let Some(scenes) = timeline.scenes.as_mut() {
-                        if !stopped_now {
-                            Ok(())
-                        } else {
-                            let projection = scenes
-                                .finish_at(private_logical_media_time_ms)
-                                .and_then(|_| {
-                                    scenes.completed_projection_at(private_logical_media_time_ms)
-                                });
-                            if let Ok(projection) = projection.as_ref() {
-                                timeline.completed_scene = Some(projection.clone());
-                            }
-                            projection.map(|_| ())
-                        }
-                    } else if timeline.recording_scenes.is_some() {
-                        if timeline.completed_recording_scene.is_some() {
-                            Ok(())
-                        } else if let Some(logical_media_time_ms) =
-                            recording_scene_media_duration_ms
-                        {
-                            let observed_duration_ms = if timeline
-                                .coordinator
-                                .status_at(at)
-                                .latest_generation
-                                .is_some()
-                                || timeline
-                                    .coordinator
-                                    .pause_gate()
-                                    .closed_at()
-                                    .is_some_and(|closed_at| closed_at < first_stop_at)
-                            {
-                                private_logical_media_time_ms
-                            } else {
-                                // Preserve ordinary no-pause encoder shutdown tolerance.
-                                capture_clock_ms(&timeline, at)?
-                            };
-                            if logical_media_time_ms > observed_duration_ms {
-                                Err(PrivateSceneCoordinatorError::from_detail(format!(
-                                    "the backend media duration exceeds the shared recorded-time stop boundary ({logical_media_time_ms} ms versus {observed_duration_ms} ms)",
-                                )))
-                            } else {
-                                let scenes = timeline
-                                    .recording_scenes
-                                    .as_mut()
-                                    .expect("checked public scene engine is present");
-                                let projection = scenes
-                                    .finish_at(logical_media_time_ms)
-                                    .and_then(|_| {
-                                        scenes.completed_projection_at(logical_media_time_ms)
-                                    })
-                                    .map_err(recording_scene_error);
-                                if let Ok(projection) = projection.as_ref() {
-                                    timeline.completed_recording_scene = Some(projection.clone());
-                                }
-                                projection.map(|_| ())
-                            }
-                        } else {
-                            // `screen_record.stop` owns the physical stop boundary,
-                            // but only the backend can report the final EventTrack
-                            // duration. Do not journal a later wall-clock TimerEnd
-                            // that cannot be embedded in the resulting EditPlan.
-                            Ok(())
-                        }
-                    } else {
-                        Ok(())
-                    }
-                }
-            }
+            self.finalize_timeline_at(&mut timeline, at, recording_scene_media_duration_ms)
         };
         if let Err(error) = terminal_scene {
             self.remember_terminal_scene_error(error);
@@ -496,7 +431,106 @@ impl CaptureSessionControl {
         self.terminal_scene_result()
     }
 
-    #[cfg(all(test, unix))]
+    fn finalize_timeline_at(
+        &self,
+        timeline: &mut CaptureSceneTimeline,
+        at: Instant,
+        recording_scene_media_duration_ms: Option<u64>,
+    ) -> Result<(), PrivateSceneCoordinatorError> {
+        // A backend can validly open its clock and return before the
+        // detached observer is scheduled. Consume that already-open owner
+        // clock while this lifecycle lock is held, before Stop wakes the
+        // observer, so TimerStart/TimerEnd and the one projection remain a
+        // single terminal transaction.
+        let observed_clock_start = timeline
+            .backend_clock
+            .as_ref()
+            .and_then(CaptureClock::started_at);
+        if timeline
+            .started_at
+            .is_some_and(|started_at| started_at > at)
+            || observed_clock_start.is_some_and(|started_at| started_at > at)
+        {
+            // Keep the ordinary lifecycle terminal even though this origin
+            // is ineligible for private-scene admission. In particular, do
+            // not derive a clamped zero-length TimerEnd from a source that
+            // opened after the caller's Stop boundary.
+            let _ = timeline.coordinator.stop_at(at);
+            return Err(PrivateSceneCoordinatorError::from_detail(
+                "backend capture clock opened after the terminal Stop boundary".into(),
+            ));
+        }
+        if let Some(started_at) = observed_clock_start {
+            self.admit_backend_start(timeline, started_at)?;
+        }
+        let private_logical_media_time_ms = timeline.coordinator.status_at(at).logical_elapsed_ms;
+        // Retain the first physical Stop fact across later artifact
+        // finalization. A fast Pause close can precede its generation.
+        let first_stop_at = *timeline.terminal_stop_at.get_or_insert(at);
+        let stopped_now = timeline.coordinator.stop_at(at).changed();
+        if !timeline.scene_started {
+            Ok(())
+        } else if let Some(scenes) = timeline.scenes.as_mut() {
+            if !stopped_now {
+                Ok(())
+            } else {
+                let projection = scenes
+                    .finish_at(private_logical_media_time_ms)
+                    .and_then(|_| scenes.completed_projection_at(private_logical_media_time_ms));
+                if let Ok(projection) = projection.as_ref() {
+                    timeline.completed_scene = Some(projection.clone());
+                }
+                projection.map(|_| ())
+            }
+        } else if timeline.recording_scenes.is_some() {
+            if timeline.completed_recording_scene.is_some() {
+                return Ok(());
+            }
+            let Some(logical_media_time_ms) = recording_scene_media_duration_ms else {
+                // `screen_record.stop` owns the physical stop boundary,
+                // but only the backend can report the final EventTrack
+                // duration. Do not journal a later wall-clock TimerEnd
+                // that cannot be embedded in the resulting EditPlan.
+                return Ok(());
+            };
+            let observed_duration_ms = if timeline
+                .coordinator
+                .status_at(at)
+                .latest_generation
+                .is_some()
+                || timeline
+                    .coordinator
+                    .pause_gate()
+                    .closed_at()
+                    .is_some_and(|closed_at| closed_at < first_stop_at)
+            {
+                private_logical_media_time_ms
+            } else {
+                // Preserve ordinary no-pause encoder shutdown tolerance.
+                capture_clock_ms(timeline, at)?
+            };
+            if logical_media_time_ms > observed_duration_ms {
+                Err(PrivateSceneCoordinatorError::from_detail(format!(
+                    "the backend media duration exceeds the shared recorded-time stop boundary ({logical_media_time_ms} ms versus {observed_duration_ms} ms)",
+                )))
+            } else if let Some(scenes) = timeline.recording_scenes.as_mut() {
+                let projection = scenes
+                    .finish_at(logical_media_time_ms)
+                    .and_then(|_| scenes.completed_projection_at(logical_media_time_ms))
+                    .map_err(recording_scene_error);
+                if let Ok(projection) = projection.as_ref() {
+                    timeline.completed_recording_scene = Some(projection.clone());
+                }
+                projection.map(|_| ())
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn terminalize_at_for_test(
         &self,
         at: Instant,
@@ -504,7 +538,7 @@ impl CaptureSessionControl {
         self.terminalize_at(at, None)
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn terminalize_after_capture_at_for_test(
         &self,
         at: Instant,
@@ -1026,25 +1060,32 @@ fn recording_scene_error(
 ///
 /// A natural deadline is only observed after the backend has finished writing
 /// its files, which can take several seconds. `at` is that late observation.
-/// Two facts tell how late it is:
-/// - the native backend seals the pause gate at its deadline, and the gate
-///   keeps that close edge (`gate_closed_at`): the answer, when it is there;
-/// - otherwise the pause-aware logical clock kept counting active time over
-///   the same stretch, so its surplus over the backend's own media duration
-///   is how late `at` is. Time spent paused is in neither figure.
+/// The native backend also closes the pause gate only when its capture
+/// function returns, which on Linux is 0.2-0.3 s after the picture was cut at
+/// the set length. So the close edge (`gate_closed_at`), when there is one,
+/// replaces `at` as the observation, and what is left over is measured by the
+/// pause-aware logical clock: it counted active time up to that observation,
+/// so its surplus over the backend's own media duration is how late the
+/// observation is. Time spent paused is in neither figure.
 /// A media duration at or beyond the logical clock (encoder tolerance, or a
-/// clock that never started) leaves `at` alone.
+/// clock that never started) leaves the observation alone.
 fn natural_end_instant(
     at: Instant,
     gate_closed_at: Option<Instant>,
     logical_elapsed_ms: u64,
     media_duration_ms: u64,
 ) -> Instant {
-    if let Some(closed_at) = gate_closed_at.filter(|closed_at| *closed_at <= at) {
-        return closed_at;
-    }
+    let observed = gate_closed_at
+        .filter(|closed_at| *closed_at <= at)
+        .unwrap_or(at);
     let late = Duration::from_millis(logical_elapsed_ms.saturating_sub(media_duration_ms));
-    at.checked_sub(late).unwrap_or(at)
+    observed.checked_sub(late).unwrap_or(observed)
+}
+
+/// A take resumed within `late` of its end must not lose picture-time sound:
+/// the end never moves before the start of the active run it ended in.
+fn not_before_active_run(end: Instant, active_run_start: Option<Instant>) -> Instant {
+    active_run_start.map_or(end, |start| end.max(start))
 }
 
 #[cfg(test)]
@@ -1483,6 +1524,35 @@ mod tests {
         );
     }
 
+    /// Linux Wayland, measured on a real desktop: the backend closes the gate
+    /// when its capture function returns, 0.2-0.3 s after the picture was cut
+    /// at the set length. The logical clock frozen at that close therefore
+    /// reads 6 263 ms for a 6 000 ms picture; the sound has to end at the
+    /// picture's end, not at the close.
+    #[test]
+    fn a_gate_closed_after_the_set_length_still_ends_sound_at_the_media_end() {
+        use crate::screen_record::capture_session_control::natural_end_instant;
+        let at = Instant::now();
+        let closed = at - Duration::from_millis(3_100);
+        assert_eq!(
+            natural_end_instant(at, Some(closed), 6_263, 6_000),
+            closed - Duration::from_millis(263)
+        );
+        // Open-ended Stop: the logical clock and the media agree, no change.
+        assert_eq!(natural_end_instant(at, Some(closed), 7_637, 7_637), closed);
+    }
+
+    #[test]
+    fn a_take_resumed_just_before_its_end_keeps_the_sound_of_its_last_run() {
+        use crate::screen_record::capture_session_control::not_before_active_run;
+        let run_start = Instant::now();
+        let early = run_start - Duration::from_millis(90);
+        let later = run_start + Duration::from_millis(400);
+        assert_eq!(not_before_active_run(early, Some(run_start)), run_start);
+        assert_eq!(not_before_active_run(later, Some(run_start)), later);
+        assert_eq!(not_before_active_run(early, None), early);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_deadline_that_closed_the_gate_stops_late_sound_at_that_close_not_at_file_finalization() {
@@ -1808,5 +1878,360 @@ mod tests {
                 elapsed_ms: 100,
             }
         );
+    }
+
+    #[test]
+    fn terminalize_after_capture_at_closes_physical_capture_promptly_and_lands_after_3s_timeline_hold(
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        std::fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("timeline-lock-3s-hold").unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            true,
+            false,
+            false,
+            &project,
+            "timeline-lock-3s-hold",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        control.enable_pause(false).unwrap();
+        let clock = CaptureClock::new().with_pause_gate(control.pause_gate());
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock);
+        control.backend_started_at(origin);
+        let mic = super::super::switchable_microphone::SwitchableMicrophoneCapture::new_for_test(
+            project.clone(),
+            origin,
+            control.pause_gate(),
+        );
+        control.install_microphone_for_test(mic.clone());
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_control = control.clone();
+        let holder = std::thread::spawn(move || {
+            let held = holder_control
+                .state
+                .timeline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let control_for_thread = control.clone();
+        let hold_start = Instant::now();
+        let late_return_at = origin + Duration::from_millis(9_000);
+        let waiter = std::thread::spawn(move || {
+            let result =
+                control_for_thread.terminalize_after_capture_at_for_test(late_return_at, 5_000);
+            let _ = tx.send(result);
+        });
+
+        let close_deadline = Instant::now() + Duration::from_secs(1);
+        while !(control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.pause_gate().is_paused()
+            && control.readiness_status().terminal
+            && control.audio_meters_status(false).microphone.state == "stopped"
+            && mic.is_terminal_for_test())
+            && Instant::now() < close_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let closed_while_held = control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.pause_gate().is_paused()
+            && control.readiness_status().terminal
+            && control.audio_meters_status(false).microphone.state == "stopped"
+            && mic.is_terminal_for_test()
+            && !control.claim_native_launch();
+        let late_sound_unset_while_held = control.state.late_sound_terminal_at.get().is_none()
+            && mic.terminal_at_ms_for_test() == u64::MAX;
+
+        let remaining_hold = Duration::from_secs(3).saturating_sub(hold_start.elapsed());
+        if !remaining_hold.is_zero() {
+            std::thread::sleep(remaining_hold);
+        }
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminalize_after_capture_at must finish after timeline lock release");
+        waiter.join().unwrap();
+
+        assert!(
+            closed_while_held,
+            "physical capture (gate, stop signal, readiness, native launch) must close promptly before timeline lock release"
+        );
+        assert!(
+            late_sound_unset_while_held,
+            "late sound terminal timestamp must wait for natural media end instead of latching late return time"
+        );
+        assert!(
+            result.is_ok(),
+            "held timeline lock must not fail a completed take: {result:?}"
+        );
+        assert!(control.terminal_scene_result().is_ok());
+        assert_eq!(
+            control.state.late_sound_terminal_at.get(),
+            Some(&(origin + Duration::from_millis(5_000)))
+        );
+        assert_eq!(mic.terminal_at_ms_for_test(), 5_000);
+        let projection = control
+            .completed_recording_scene_projection()
+            .unwrap()
+            .unwrap();
+        assert_eq!(projection.logical_media_time_ms(), 5_000);
+    }
+
+    #[test]
+    fn terminalize_after_capture_at_with_gate_close_edge_lands_after_3s_timeline_hold() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        std::fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("timeline-lock-3s-gate-edge")
+            .unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            &project,
+            "timeline-lock-3s-gate-edge",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        control.enable_pause(false).unwrap();
+        let clock = CaptureClock::new().with_pause_gate(control.pause_gate());
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock.clone());
+        control.backend_started_at(origin);
+        let gate_deadline = origin + Duration::from_millis(5_000);
+        let backend_stop = std::sync::atomic::AtomicBool::new(false);
+        clock.stop_capture_at(&backend_stop, gate_deadline);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_control = control.clone();
+        let holder = std::thread::spawn(move || {
+            let held = holder_control
+                .state
+                .timeline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let control_for_thread = control.clone();
+        let hold_start = Instant::now();
+        let waiter = std::thread::spawn(move || {
+            let result = control_for_thread.terminalize_after_capture_at_for_test(
+                origin + Duration::from_millis(9_000),
+                5_000,
+            );
+            let _ = tx.send(result);
+        });
+
+        let close_deadline = Instant::now() + Duration::from_secs(1);
+        while !(control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.readiness_status().terminal)
+            && Instant::now() < close_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let closed_while_held = control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.readiness_status().terminal;
+
+        let remaining_hold = Duration::from_secs(3).saturating_sub(hold_start.elapsed());
+        if !remaining_hold.is_zero() {
+            std::thread::sleep(remaining_hold);
+        }
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminalize_after_capture_at must finish after timeline lock release");
+        waiter.join().unwrap();
+
+        assert!(closed_while_held);
+        assert!(result.is_ok(), "unexpected error: {result:?}");
+        assert!(control.terminal_scene_result().is_ok());
+        assert_eq!(
+            control.state.late_sound_terminal_at.get(),
+            Some(&gate_deadline)
+        );
+        let projection = control
+            .completed_recording_scene_projection()
+            .unwrap()
+            .unwrap();
+        assert_eq!(projection.logical_media_time_ms(), 5_000);
+    }
+
+    #[test]
+    fn terminalize_at_closes_physical_capture_promptly_and_lands_after_3s_timeline_hold() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        std::fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("timeline-lock-3s-stop").unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            &project,
+            "timeline-lock-3s-stop",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        control.enable_pause(false).unwrap();
+        let clock = CaptureClock::new().with_pause_gate(control.pause_gate());
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock);
+        control.backend_started_at(origin);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_control = control.clone();
+        let holder = std::thread::spawn(move || {
+            let held = holder_control
+                .state
+                .timeline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let control_for_thread = control.clone();
+        let hold_start = Instant::now();
+        let stop_at = origin + Duration::from_millis(5_000);
+        let waiter = std::thread::spawn(move || {
+            let result = control_for_thread.terminalize_at_for_test(stop_at);
+            let _ = tx.send(result);
+        });
+
+        let close_deadline = Instant::now() + Duration::from_secs(1);
+        while !(control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.readiness_status().terminal)
+            && Instant::now() < close_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let closed_while_held = control.stop_requested()
+            && control.pause_gate().is_terminal()
+            && control.readiness_status().terminal;
+
+        let remaining_hold = Duration::from_secs(3).saturating_sub(hold_start.elapsed());
+        if !remaining_hold.is_zero() {
+            std::thread::sleep(remaining_hold);
+        }
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminalize_at must finish after timeline lock release");
+        waiter.join().unwrap();
+
+        assert!(closed_while_held);
+        assert!(result.is_ok(), "unexpected stop error: {result:?}");
+        assert!(control.terminal_scene_result().is_ok());
+        assert_eq!(control.state.late_sound_terminal_at.get(), Some(&stop_at));
+
+        control
+            .terminalize_after_capture_at_for_test(origin + Duration::from_millis(9_000), 5_000)
+            .unwrap();
+        let projection = control
+            .completed_recording_scene_projection()
+            .unwrap()
+            .unwrap();
+        assert_eq!(projection.logical_media_time_ms(), 5_000);
+    }
+
+    #[test]
+    fn terminalize_after_capture_at_succeeds_after_brief_timeline_lock_contention() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project.cutproj");
+        std::fs::create_dir(&project).unwrap();
+        let root = record_recovery::CaptureRoot::for_project(&project).unwrap();
+        root.create_capture_dir("timeline-lock-brief").unwrap();
+        let control = CaptureSessionControl::new_recording_scenes_live(
+            None,
+            false,
+            false,
+            false,
+            &project,
+            "timeline-lock-brief",
+            record_capture::RecordingSceneConfig::default_screen()
+                .accepted_snapshot()
+                .unwrap(),
+            false,
+        )
+        .unwrap();
+        control.enable_pause(false).unwrap();
+        let clock = CaptureClock::new().with_pause_gate(control.pause_gate());
+        let origin = clock.start();
+        control.bind_backend_clock_for_test(clock);
+        control.backend_started_at(origin);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder_control = control.clone();
+        let holder = std::thread::spawn(move || {
+            let held = holder_control
+                .state
+                .timeline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+
+        control
+            .terminalize_after_capture_at_for_test(origin + Duration::from_millis(9_000), 5_000)
+            .unwrap();
+        holder.join().unwrap();
+
+        assert_eq!(
+            control.state.late_sound_terminal_at.get(),
+            Some(&(origin + Duration::from_millis(5_000)))
+        );
+        let projection = control
+            .completed_recording_scene_projection()
+            .unwrap()
+            .unwrap();
+        assert_eq!(projection.logical_media_time_ms(), 5_000);
     }
 }

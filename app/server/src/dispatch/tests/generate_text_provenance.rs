@@ -738,7 +738,7 @@ fn delegated_outside_detail_errors_are_replaced_by_origin_keeping_code() {
         "ffmpeg exited with exit status: 1",
         marker,
     )
-    .with_outside_detail();
+    .with_outside_text();
     let mapped = crate::generate_handlers::sanitize_delegated_generate_error(error);
     assert_fixed_text(
         "delegated ffmpeg outside_detail",
@@ -746,6 +746,59 @@ fn delegated_outside_detail_errors_are_replaced_by_origin_keeping_code() {
         &[marker],
     );
     assert_eq!(mapped.code, error_codes::FFMPEG);
+}
+
+#[test]
+fn outside_cause_marker_is_sanitized_in_generate_replies_without_path_syntax() {
+    let marker = "benign looking stderr words only";
+    let error = cut_core::CutError::new(error_codes::FFMPEG, "ffmpeg exited with an error", marker)
+        .with_outside_cause();
+    let mapped = crate::generate_handlers::sanitize_delegated_generate_error(error);
+    assert_fixed_text(
+        "delegated ffmpeg outside_cause",
+        &serde_json::to_value(&mapped).unwrap(),
+        &[marker],
+    );
+    assert_eq!(mapped.code, error_codes::FFMPEG);
+}
+
+#[tokio::test]
+async fn title_write_errors_from_title_shape_are_sanitized_for_failed_jobs() {
+    let root = tempfile::tempdir().unwrap();
+    let project_dir = root.path().join("title-write.cutproj");
+    let state = AppState::new();
+    let created = dispatch(
+        &state,
+        "project.create",
+        json!({"name": "title-write", "dir": project_dir}),
+        test_actor(),
+    )
+    .await;
+    assert!(created.ok, "{:?}", created.error);
+    // Block titles/ directory creation with a regular file so title_shape's
+    // render_title_asset hits its OS error path.
+    std::fs::write(project_dir.join("titles"), b"not a directory").unwrap();
+    let reply = dispatch(
+        &state,
+        "title.add",
+        json!({"text": "Hello", "range_ms": [0, 1000]}),
+        test_actor(),
+    )
+    .await;
+    assert!(!reply.ok, "title.add must fail when titles/ is a file");
+    let raw_err = reply.error.unwrap();
+    assert_eq!(
+        raw_err.message, "could not prepare title files",
+        "{raw_err:?}"
+    );
+    let job = state.jobs.create("title_remake");
+    state.jobs.fail(&job.job_id, raw_err);
+    let recorded = state.jobs.get(&job.job_id).unwrap().error.unwrap();
+    let seen = serde_json::to_string(&recorded).unwrap();
+    assert!(
+        !seen.contains("os error") && !seen.contains("title-write.cutproj"),
+        "failed job leaked title write OS/path detail: {seen}"
+    );
 }
 
 /// A timeout or stall whose cleanup failed, and a missing tool whose spawn

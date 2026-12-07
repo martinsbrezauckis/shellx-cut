@@ -17,13 +17,13 @@ pub(crate) async fn retry_screen_record_export(
             "the requested job id has no saved job record",
         )
         .with_suggested_action(
-            "Call jobs.list, choose a failed screen_record.export job marked eligible for retry, then pass its job_id to jobs.retry.",
+            "Choose an eligible failed recording export from the job list and retry it.",
         )
     })?;
     if record.kind != "screen_record_export" {
         return Err(retry_conflict(
-            "this job is not a screen_record.export job",
-            "Call jobs.list and choose a failed screen_record.export job eligible for retry.",
+            "this job is not a recording export job",
+            "Choose an eligible failed recording export from the job list and retry it.",
         ));
     }
     let descriptor = match record.retry.and_then(|retry| retry.descriptor) {
@@ -31,7 +31,7 @@ pub(crate) async fn retry_screen_record_export(
         _ => {
             return Err(retry_conflict(
                 "this export used an explicit Save As path or predates retry support",
-                "Start a new screen_record.export with the desired settings.",
+                "Start a new recording export with the desired settings.",
             ))
         }
     };
@@ -39,7 +39,7 @@ pub(crate) async fn retry_screen_record_export(
     if revision != descriptor.project_revision {
         return Err(retry_conflict(
             "the project changed since the failed export",
-            "Start a new screen_record.export with the current project.",
+            "Start a new recording export from the current project.",
         ));
     }
     let format = export_format_from_descriptor(&descriptor.format);
@@ -58,7 +58,7 @@ pub(crate) async fn retry_screen_record_export(
     if !staged.matches_descriptor(&descriptor) {
         return Err(retry_conflict(
             "recording source, edit plan, or capture-audio inputs changed since the failed export",
-            "Start a new screen_record.export with the current recording files.",
+            "Start a new recording export from the current recording files.",
         ));
     }
     let mut prepared = allocate_export(
@@ -101,13 +101,13 @@ fn admit_retry_at_revision(
     let guard = state.project.try_read().map_err(|_| {
         retry_conflict(
             "the project was busy while the export inputs were checked",
-            "Wait for the current project change to finish, then call jobs.retry again.",
+            "Wait for the current project change to finish, then retry the export.",
         )
     })?;
     let store = guard.as_ref().ok_or_else(|| {
         retry_conflict(
             "no project is open for this retry",
-            "Open the project used for the export, then call jobs.retry again.",
+            "Open the project used for the export, then retry it.",
         )
     })?;
     let operations = store.log.read_all()?;
@@ -118,7 +118,7 @@ fn admit_retry_at_revision(
     if store.dir != project_dir || current_revision != expected_revision {
         return Err(retry_conflict(
             "the project changed while the export inputs were checked",
-            "Start a new screen_record.export with the current project.",
+            "Start a new recording export from the current project.",
         ));
     }
     state.jobs.admit_retry(source_job_id)

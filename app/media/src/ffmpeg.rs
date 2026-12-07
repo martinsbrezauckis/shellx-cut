@@ -745,7 +745,6 @@ fn run_normalized_ffmpeg(normalized_args: &[String]) -> Result<(), CutError> {
                 format!("ffmpeg exited with {}: {tail}", out.status)
             },
         )
-        .with_outside_detail()
         .with_outside_cause()
         .with_suggested_action("Check the source file and the video tool in Settings > Video tool, then retry the export or preview that stopped."));
     }

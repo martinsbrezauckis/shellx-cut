@@ -132,4 +132,110 @@ fn an_isolated_engine_keeps_the_export_folder_in_its_own_state_home() {
     assert_eq!(none["result"]["dir"], serde_json::Value::Null, "{none}");
 }
 
+#[test]
+fn a_persistence_failure_reports_an_error_and_keeps_the_prior_choice() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, home, data) = (
+        root.path().join("state"),
+        root.path().join("home"),
+        root.path().join("data"),
+    );
+    for dir in [&state, &home, &data] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    for dir in [&first, &second] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let first = first.canonicalize().unwrap();
+    let second = second.canonicalize().unwrap();
+
+    // 1. No prior choice: block export-folder.json by making it a non-empty directory.
+    let saved = state.join("export-folder.json");
+    fs::create_dir(&saved).unwrap();
+    fs::write(saved.join("blocker"), b"busy").unwrap();
+    {
+        let engine = start(&state, &home, &data);
+        let set_err = verb(
+            &engine,
+            "project.set_output_dir",
+            &format!(r#"{{"dir":{}}}"#, serde_json::json!(first)),
+        );
+        assert_eq!(
+            set_err["ok"], false,
+            "expected error when save fails: {set_err}"
+        );
+        let status = verb(&engine, "project.get_output_dir", "{}");
+        assert_eq!(
+            status["result"]["dir"],
+            serde_json::Value::Null,
+            "in-memory choice must remain unset: {status}"
+        );
+    }
+    {
+        let again = start(&state, &home, &data);
+        let status = verb(&again, "project.get_output_dir", "{}");
+        assert_eq!(status["result"]["dir"], serde_json::Value::Null, "{status}");
+    }
+    fs::remove_dir_all(&saved).unwrap();
+
+    // 2. Prior choice exists: persist `first`, then lock both the file and state dir.
+    {
+        let engine = start(&state, &home, &data);
+        let set_ok = verb(
+            &engine,
+            "project.set_output_dir",
+            &format!(r#"{{"dir":{}}}"#, serde_json::json!(first)),
+        );
+        assert_eq!(set_ok["ok"], true, "{set_ok}");
+        assert!(saved.is_file());
+
+        fs::set_permissions(&saved, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let change_err = verb(
+            &engine,
+            "project.set_output_dir",
+            &format!(r#"{{"dir":{}}}"#, serde_json::json!(second)),
+        );
+        assert_eq!(
+            change_err["ok"], false,
+            "expected error when overwriting saved folder fails: {change_err}"
+        );
+        let after_change = verb(&engine, "project.get_output_dir", "{}");
+        assert_eq!(
+            after_change["result"]["dir"],
+            serde_json::json!(first),
+            "in-memory choice must keep prior folder: {after_change}"
+        );
+
+        let clear_err = verb(&engine, "project.set_output_dir", "{}");
+        assert_eq!(
+            clear_err["ok"], false,
+            "expected error when clearing saved folder fails: {clear_err}"
+        );
+        let after_clear = verb(&engine, "project.get_output_dir", "{}");
+        assert_eq!(
+            after_clear["result"]["dir"],
+            serde_json::json!(first),
+            "in-memory choice must keep prior folder after failed clear: {after_clear}"
+        );
+    }
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&saved, fs::Permissions::from_mode(0o600)).unwrap();
+    {
+        let again = start(&state, &home, &data);
+        let status = verb(&again, "project.get_output_dir", "{}");
+        assert_eq!(
+            status["result"]["dir"],
+            serde_json::json!(first),
+            "restart readback must match prior choice: {status}"
+        );
+    }
+}
+
 cut_core::isolate_test_process!();

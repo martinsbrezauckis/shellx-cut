@@ -63,20 +63,6 @@ pub(crate) fn capture_system_audio_artifact_with_pause_gate(
     capture_system_audio_artifact_inner(out, duration_ms, stop, capture_started, meter, gate)
 }
 
-#[allow(
-    dead_code,
-    reason = "legacy no-gate capture entrypoint remains available per platform"
-)]
-pub(crate) fn capture_system_audio_artifact(
-    out: &Path,
-    duration_ms: Option<u64>,
-    stop: Arc<AtomicBool>,
-    capture_started: Instant,
-    meter: Option<Arc<record_capture::RollingAudioLevel>>,
-) -> Result<(), CutError> {
-    capture_system_audio_artifact_inner(out, duration_ms, stop, capture_started, meter, None)
-}
-
 fn capture_system_audio_artifact_inner(
     out: &Path,
     duration_ms: Option<u64>,

@@ -186,8 +186,14 @@ export default function TemplatePanel({
             </div>
 
             {error && (
-              <Notice tone="error" live="assertive" data-cut-generate-template-error data-cut-error-code={error.code}>
-                {error.message}
+              <Notice
+                tone="error"
+                live="assertive"
+                title={error.detail ? error.message : undefined}
+                data-cut-generate-template-error
+                data-cut-error-code={error.code}
+              >
+                {error.detail ?? error.message}
               </Notice>
             )}
             {preview && (

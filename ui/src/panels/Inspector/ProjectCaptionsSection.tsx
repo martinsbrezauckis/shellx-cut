@@ -284,7 +284,8 @@ export default function ProjectCaptionsSection({ project, playheadMs, onSeek }: 
           style={{ maxWidth: 96 }} value={capColorDraft}
           onChange={(e) => setCaptionColor(e.target.value)}
           onBlur={() => setCapColorDraft(capColor)} />
-        <label className="insp__inline">
+        <label className="insp__inline" style={{ gap: 'var(--space-1_5)' }}>
+          <span className="ds-field__label">Size</span>
           <input type="number" className="insp__num" data-cut-caption-size {...textTraits()} min={12} max={200} step={2}
             value={capSizeDraft}
             onChange={(e) => setCapSizeDraft(e.target.value)}

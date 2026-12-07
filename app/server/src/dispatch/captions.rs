@@ -250,7 +250,30 @@ pub(super) fn reflow_cues(
 pub(crate) async fn harvest_timeline_words(
     state: &AppState,
 ) -> Result<Vec<(u64, u64, String)>, CutError> {
+    harvest_timeline_words_bounded(state, None, false).await
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test probe: how many word placements were cloned by the harvester on this thread.
+    pub(crate) static HARVEST_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `harvest_timeline_words` with an optional title budget for the per-word kinetic
+/// route. With `title_budget` set, placements outside `range_ms` are skipped before
+/// they are counted, and the harvest refuses with the fixed title-limit messages
+/// (10,000 cues, 16,000 scalars per word, 200,000 scalars in total) as soon as the
+/// next placement would exceed them, so at most `limit + 1` words are ever cloned
+/// no matter how large the transcript receipt is. Duplicate placements (same span
+/// on two audio tracks) count before the final dedup: the budget is deliberately
+/// conservative. The timeline map is built once, not once per word.
+pub(crate) async fn harvest_timeline_words_bounded(
+    state: &AppState,
+    range_ms: Option<[u64; 2]>,
+    title_budget: bool,
+) -> Result<Vec<(u64, u64, String)>, CutError> {
     let mut words: Vec<(u64, u64, String)> = Vec::new();
+    let mut total_chars = 0usize;
     let (asset_ids, transcript_ignores): (Vec<String>, Vec<cut_core::TranscriptIgnore>) = {
         let guard = state.project.read().await;
         let store = guard.as_ref().ok_or_else(no_project)?;
@@ -278,22 +301,40 @@ pub(crate) async fn harvest_timeline_words(
             })
             .map(|tr| tr.id.clone())
             .collect();
+        let edl = cut_core::edl_from_project(&store.project);
         for w in &t.words {
             if speech_text::transcript_word_ignored(&transcript_ignores, id, w.idx) {
                 continue;
             }
             let src = [w.start_ms, w.end_ms];
             let ranges: Vec<[u64; 2]> = if audio_tracks.is_empty() {
-                speech_text::source_to_timeline(&store.project, id, src, None)
+                speech_text::source_to_timeline_in_edl(&edl, id, src, None)
             } else {
                 audio_tracks
                     .iter()
                     .flat_map(|tid| {
-                        speech_text::source_to_timeline(&store.project, id, src, Some(tid))
+                        speech_text::source_to_timeline_in_edl(&edl, id, src, Some(tid))
                     })
                     .collect()
             };
             for r in ranges {
+                if title_budget {
+                    if range_ms.is_some_and(|[r0, r1]| !(r[1] > r0 && r[0] < r1)) {
+                        continue;
+                    }
+                    cut_media::title::validate_layer_count(words.len() + 1)?;
+                    let len = cut_media::title::validate_text_chars_with_limit(
+                        &w.word,
+                        cut_media::title::MAX_TITLE_TEXT_CHARS,
+                    )?;
+                    total_chars = total_chars.saturating_add(len);
+                    cut_media::title::validate_total_text_chars_with_limit(
+                        total_chars,
+                        cut_media::title::MAX_TITLE_TOTAL_TEXT_CHARS,
+                    )?;
+                }
+                #[cfg(test)]
+                HARVEST_CLONES.with(|c| c.set(c.get() + 1));
                 words.push((r[0], r[1], w.word.clone()));
             }
         }

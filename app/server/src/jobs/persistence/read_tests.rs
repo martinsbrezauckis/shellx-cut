@@ -176,3 +176,229 @@ fn busy_reads_share_one_retry_sleep_budget() {
     assert_eq!(attempts, 4);
     assert_eq!(budget, Duration::ZERO);
 }
+
+#[test]
+fn legacy_failed_records_and_result_warnings_are_remapped_on_read() {
+    let project = tempfile::tempdir().unwrap();
+    let jobs = project.path().join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+
+    let mut r1 = record("job_001", JobState::Failed);
+    r1.error = Some(cut_core::CutError::new(
+        cut_core::error_codes::FFMPEG,
+        "ffprobe failed on /secret/dir/clip.mp4",
+        "moov atom not found (os error 2)",
+    ));
+    r1.persistence_error = Some(
+        "io: could not persist job 'job_001' (cause: job record write failed: Sharing violation (os error 32))".into(),
+    );
+
+    let mut r2 = record("job_002", JobState::Failed);
+    r2.error = Some(cut_core::CutError::new(
+        cut_core::error_codes::IO,
+        "Could not save the project file '/secret/dir/project.json'",
+        "Permission denied (os error 13)",
+    ));
+
+    let mut r3 = record("job_003", JobState::Failed);
+    r3.error = Some(cut_core::CutError::new(
+        cut_core::error_codes::UNREADABLE_MEDIA,
+        "clip.mp4 cannot be used",
+        "/secret/dir/clip.mp4: invalid data found",
+    ));
+
+    let mut r4 = record("job_004", JobState::Done);
+    r4.result = Some(serde_json::json!({
+        "warnings": [
+            "transcribe: perception sidecar failed (/secret/dir/audio.wav (os error 2))",
+            "delivery 1: failed on C:\\Users\\secret\\out.mp4"
+        ],
+        "failures": [
+            "delivery 1: failed on C:\\Users\\secret\\out.mp4"
+        ],
+        "jobs": [
+            {
+                "idx": 0,
+                "ok": false,
+                "error": {
+                    "code": "io",
+                    "message": "failed on C:\\Users\\secret\\out.mp4",
+                    "cause": "Access is denied. (os error 5)"
+                }
+            }
+        ],
+        "verification_error": {
+            "code": "sidecar",
+            "message": "failed to run perception sidecar",
+            "cause": "/secret/python: No such file or directory (os error 2)"
+        },
+        "verification_reason": "not measured, because failed on /secret/dir/out.mp4",
+        "checks_skipped": "output-dependent checks not measured, because /secret/dir/out.mp4"
+    }));
+
+    for r in [&r1, &r2, &r3, &r4] {
+        std::fs::write(
+            jobs.join(format!("{}.json", r.job_id)),
+            serde_json::to_vec(r).unwrap(),
+        )
+        .unwrap();
+    }
+
+    let recovered = recover(project.path()).unwrap();
+    assert_eq!(recovered.records.len(), 4);
+    let seen = serde_json::to_string(&recovered.records).unwrap();
+    for needle in [
+        "/secret/dir",
+        "/secret/python",
+        "C:\\\\Users\\\\secret",
+        "os error",
+        "Sharing violation",
+        "Permission denied",
+        "Access is denied",
+        "moov atom not found",
+    ] {
+        assert!(
+            !seen.contains(needle),
+            "legacy record read leaked `{needle}`: {seen}"
+        );
+    }
+    let rec3 = recovered
+        .records
+        .iter()
+        .find(|r| r.job_id == "job_003")
+        .unwrap();
+    assert_eq!(
+        rec3.error.as_ref().unwrap().message,
+        "clip.mp4 cannot be used"
+    );
+    assert!(
+        rec3.error.as_ref().unwrap().cause.starts_with("the file:"),
+        "{:?}",
+        rec3.error
+    );
+}
+
+#[test]
+fn malformed_nested_error_objects_in_legacy_records_are_replaced_with_fixed_text() {
+    let project = tempfile::tempdir().unwrap();
+    let jobs = project.path().join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+
+    let mut rec = record("job_011", JobState::Done);
+    rec.result = Some(serde_json::json!({
+        "jobs": [
+            {
+                "idx": 0,
+                "ok": false,
+                "error": {
+                    "code": "io",
+                    "extra": "arbitrary malformed queue token /secret/queue"
+                }
+            }
+        ],
+        "verification_error": {
+            "code": "sidecar",
+            "message": "arbitrary malformed verification token /secret/verify",
+            "cause": 42
+        },
+        "checks": [
+            {
+                "name": "lufs",
+                "pass": false,
+                "details": {
+                    "status": "unmeasured",
+                    "runtime_error": {
+                        "code": "ffmpeg",
+                        "message": ["arbitrary malformed runtime token /secret/check"]
+                    }
+                }
+            }
+        ]
+    }));
+
+    std::fs::write(jobs.join("job_011.json"), serde_json::to_vec(&rec).unwrap()).unwrap();
+
+    let recovered = recover(project.path()).unwrap();
+    assert_eq!(recovered.records.len(), 1);
+    let seen = serde_json::to_string(&recovered.records[0]).unwrap();
+    for needle in [
+        "arbitrary malformed",
+        "/secret/queue",
+        "/secret/verify",
+        "/secret/check",
+    ] {
+        assert!(
+            !seen.contains(needle),
+            "malformed nested error object leaked `{needle}`: {seen}"
+        );
+    }
+    let result = recovered.records[0].result.as_ref().unwrap();
+    assert_eq!(result["verification_error"]["code"], "sidecar");
+    assert!(result["verification_error"]["message"]
+        .as_str()
+        .is_some_and(|m| !m.is_empty()));
+    assert_eq!(result["jobs"][0]["error"]["code"], "io");
+    assert_eq!(
+        result["checks"][0]["details"]["runtime_error"]["code"],
+        "ffmpeg"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_live_busy_job_record_write_explains_in_plain_words() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = crate::jobs::JobManager::new(crate::events::EventBus::new());
+    mgr.attach_project(dir.path()).unwrap();
+    let job = mgr.create("render");
+    let path = dir.path().join("jobs").join(format!("{}.json", job.job_id));
+    let wide_path = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // Hold open without FILE_SHARE_DELETE so live update replacement fails
+    // on Windows with ERROR_ACCESS_DENIED (os error 5).
+    let handle = unsafe {
+        CreateFileW(
+            wide_path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(handle, INVALID_HANDLE_VALUE);
+    mgr.progress(&job.job_id, 0.5, Some("encoding".into()));
+    unsafe { CloseHandle(handle) };
+
+    let message = mgr
+        .get(&job.job_id)
+        .unwrap()
+        .persistence_error
+        .expect("blocked live write must record persistence_error");
+    assert!(
+        message.contains("Cut could not write the job record because access was denied"),
+        "expected plain access-denied explanation for Windows error 5, got: {message}"
+    );
+    assert!(
+        message.contains("Check the folder can be written, or pick another project folder"),
+        "expected folder next step for Windows error 5, got: {message}"
+    );
+    assert!(
+        !message.to_ascii_lowercase().contains("another program"),
+        "Windows error 5 must not claim another program holds the file: {message}"
+    );
+    assert!(
+        !message.contains("os error") && !message.contains("(PermissionDenied)"),
+        "persistence_error leaked technical jargon: {message}"
+    );
+}

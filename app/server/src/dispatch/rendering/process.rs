@@ -16,7 +16,7 @@ pub(super) fn autopilot_wait_timeout(render_job: &str) -> CutError {
         "job_wait_ended",
         format!("Auto-fix stopped waiting; export {render_job} may still be running"),
         format!("Auto-fix stopped waiting after 180 seconds without canceling export job {render_job}."),
-    ).with_suggested_action(format!("Check jobs.status for {render_job}; wait for it to finish or call jobs.cancel with job_id {render_job} before starting Auto-fix again."))
+    ).with_suggested_action(format!("Wait for export {render_job} to finish, or stop it from the status bar before starting Auto-fix again."))
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);

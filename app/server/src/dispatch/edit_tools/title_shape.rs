@@ -139,7 +139,7 @@ async fn render_title_asset(
     let titles_dir = dir.join("titles");
     std::fs::create_dir_all(&titles_dir).map_err(|e| {
         CutError::new(error_codes::IO, "could not prepare title files", e.to_string())
-            .with_outside_detail()
+            .with_outside_cause()
             .with_suggested_action("Restore write access to this project's titles folder, then retry the title, shape, or kinetic caption request.")
     })?;
     // A process-unique pending name (the final file is content-addressed by hash,
@@ -158,7 +158,6 @@ async fn render_title_asset(
         .await
         .map_err(|e| {
             CutError::new(error_codes::FFMPEG, "could not render the title or shape", e.to_string())
-                .with_outside_detail()
                 .with_outside_cause()
                 .with_suggested_action("Keep the project open and retry the same title, shape, or kinetic caption request once; contact support with this project if it fails again.")
         })??;
@@ -173,7 +172,7 @@ async fn render_title_asset(
     if mov_path != tmp_mov {
         std::fs::rename(&tmp_mov, &mov_path).map_err(|e| {
             CutError::new(error_codes::IO, "could not save the finished title or shape", e.to_string())
-                .with_outside_detail()
+                .with_outside_cause()
                 .with_suggested_action("Restore write access and free space in this project's titles folder, then retry the title, shape, or kinetic caption request.")
         })?;
     }
@@ -324,7 +323,7 @@ pub(super) async fn place_title_overlay(
 /// real use, and the cap is duration-only (fps-independent) so the check is cheap
 /// and clear. The bound applies to both title and shape overlays.
 const MAX_OVERLAY_MS: u64 = 10 * 60 * 1000;
-fn reject_overlay_too_long(range_ms: [u64; 2]) -> Result<(), CutError> {
+pub(super) fn reject_overlay_too_long(range_ms: [u64; 2]) -> Result<(), CutError> {
     let dur = range_ms[1].saturating_sub(range_ms[0]);
     if dur > MAX_OVERLAY_MS {
         return Err(CutError::new(
@@ -436,12 +435,40 @@ pub(crate) struct TitleArgs {
 /// title's overlay). Resolves the preset/free/template defaults, validates
 /// template + colors, and applies the optional animation override. Assumes the
 /// range has already been validated (end > start, not absurdly long).
+fn validate_text_arg_before_metadata(args: &Value, field: &str) -> Result<(), CutError> {
+    if let Some(text) = args.get(field).and_then(Value::as_str) {
+        cut_media::title::validate_text_chars(text)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn build_title_spec(
     a: &TitleArgs,
     w: u32,
     h: u32,
     fps: f64,
 ) -> Result<cut_media::title::TitleSpec, CutError> {
+    build_title_spec_with_limits(a, w, h, fps, &cut_media::title::TitleLimits::STRICT)
+}
+
+pub(crate) fn build_title_spec_with_limits(
+    a: &TitleArgs,
+    w: u32,
+    h: u32,
+    fps: f64,
+    limits: &cut_media::title::TitleLimits,
+) -> Result<cut_media::title::TitleSpec, CutError> {
+    if a.range_ms[1] <= a.range_ms[0] {
+        return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            "range_ms must be non-empty (end > start)",
+            format!(
+                "range_ms starts at {} and ends at {}",
+                a.range_ms[0], a.range_ms[1]
+            ),
+        )
+        .with_suggested_action("Pass range_ms with an end later than its start."));
+    }
     let preset = a.preset.as_deref().unwrap_or("lower_third").to_string();
     let color = a.color.as_deref().unwrap_or("#FFFFFF").to_string();
     let duration_ms = a.range_ms[1] - a.range_ms[0];
@@ -461,6 +488,8 @@ pub(crate) fn build_title_spec(
     } else {
         h as f64 * 0.06
     });
+    cut_media::title::validate_text_chars_with_limit(&a.text, limits.max_text_chars)?;
+    cut_media::title::validate_font_px_with_limit(font_px, limits.max_font_px)?;
     let bg = a.bg.unwrap_or(if free.is_some() {
         false
     } else {
@@ -499,6 +528,7 @@ pub(crate) fn build_title_spec(
             )
             .with_suggested_action("Pass accent as #RRGGBB to title.add or title.update."));
         }
+        cut_media::title::validate_template_inputs_with_limits(tpl, &a.text, limits)?;
         cut_media::title::build_template(
             tpl,
             &a.text,
@@ -593,6 +623,7 @@ pub(crate) fn build_title_spec(
             }
         }
     }
+    cut_media::title::validate_spec_for_cut_with_limits(&spec, limits)?;
     Ok(spec)
 }
 
@@ -601,6 +632,7 @@ pub(in crate::dispatch) async fn title_add(
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
+    validate_text_arg_before_metadata(&args, "text")?;
     overlay_metadata::validate_overlay_metadata_args(&args, "title.add")?;
     let a: TitleArgs = parse_args(args.clone())?;
     if a.range_ms[1] <= a.range_ms[0] {
@@ -834,6 +866,7 @@ pub(in crate::dispatch) async fn title_update(
         emphasis: Option<String>,
         rationale: Option<String>,
     }
+    validate_text_arg_before_metadata(&args, "text")?;
     overlay_metadata::validate_overlay_metadata_args(&args, "title.update")?;
     let a: Args = parse_args(args.clone())?;
 
@@ -1018,6 +1051,27 @@ pub(crate) fn build_shape_spec(
     h_px: u32,
     fps: f64,
 ) -> Result<cut_media::title::TitleSpec, CutError> {
+    build_shape_spec_with_limits(a, w_px, h_px, fps, &cut_media::title::TitleLimits::STRICT)
+}
+
+pub(crate) fn build_shape_spec_with_limits(
+    a: &ShapeArgs,
+    w_px: u32,
+    h_px: u32,
+    fps: f64,
+    limits: &cut_media::title::TitleLimits,
+) -> Result<cut_media::title::TitleSpec, CutError> {
+    if a.range_ms[1] <= a.range_ms[0] {
+        return Err(CutError::new(
+            error_codes::INVALID_ARGS,
+            "range_ms must be non-empty (end > start)",
+            format!(
+                "range_ms starts at {} and ends at {}",
+                a.range_ms[0], a.range_ms[1]
+            ),
+        )
+        .with_suggested_action("Pass range_ms with an end later than its start."));
+    }
     if !cut_media::title::SHAPE_KINDS.contains(&a.shape.as_str()) {
         return Err(CutError::new(
             error_codes::INVALID_ARGS,
@@ -1047,6 +1101,11 @@ pub(crate) fn build_shape_spec(
             }
         }
     }
+    if let Some(text) = &a.text {
+        cut_media::title::validate_text_chars_with_limit(text, limits.max_text_chars)?;
+    }
+    let font_px = a.font_px.unwrap_or(h_px as f64 * 0.05);
+    cut_media::title::validate_font_px_with_limit(font_px, limits.max_font_px)?;
     let duration_ms = a.range_ms[1] - a.range_ms[0];
     let fps_u = (fps.round() as i64).max(1) as u32;
 
@@ -1096,7 +1155,7 @@ pub(crate) fn build_shape_spec(
         head_px: a.head_px.unwrap_or(0.0),
         text: a.text.clone(),
         text_color: a.color.clone().unwrap_or_else(|| "#FFFFFF".to_string()),
-        font_px: a.font_px.unwrap_or(h_px as f64 * 0.05),
+        font_px,
     };
     let mut spec = cut_media::title::build_shape(
         &a.shape,
@@ -1134,6 +1193,7 @@ pub(crate) fn build_shape_spec(
             layer.keyframes = kf.clone();
         }
     }
+    cut_media::title::validate_spec_for_cut_with_limits(&spec, limits)?;
     Ok(spec)
 }
 
@@ -1142,6 +1202,7 @@ pub(in crate::dispatch) async fn edit_add_shape(
     args: Value,
     actor: Actor,
 ) -> Result<VerbResult, CutError> {
+    validate_text_arg_before_metadata(&args, "text")?;
     overlay_metadata::validate_overlay_metadata_args(&args, "edit.add_shape")?;
     let a: ShapeArgs = parse_args(args.clone())?;
     if a.range_ms[1] <= a.range_ms[0] {
@@ -1340,6 +1401,7 @@ pub(in crate::dispatch) async fn shape_update(
         y2: Option<f64>,
         rationale: Option<String>,
     }
+    validate_text_arg_before_metadata(&args, "label")?;
     overlay_metadata::validate_overlay_metadata_args(&args, "shape.update")?;
     let a: Args = parse_args(args.clone())?;
 

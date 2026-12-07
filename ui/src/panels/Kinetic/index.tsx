@@ -34,6 +34,7 @@ import { Select } from '../../ds/inputs'
 import { Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
+import { userVerbFailureMessage } from '../../lib/userActionFeedback'
 import { closeThenOpenSurface } from '../toolpanel/openSurface'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
@@ -284,7 +285,11 @@ export default function KineticDrawer({ project, onClose }: KineticDrawerProps) 
         document.dispatchEvent(new CustomEvent('cut:show-composed'))
       } else {
         const missing = noTranscriptKind(r.error)
-        setErr(missing ? noTranscriptSentence(missing) : failureSentence('captions'))
+        setErr(
+          missing
+            ? noTranscriptSentence(missing)
+            : (userVerbFailureMessage(r, failureSentence('captions')) ?? failureSentence('captions')),
+        )
       }
     } catch {
       setErr(NO_ANSWER)

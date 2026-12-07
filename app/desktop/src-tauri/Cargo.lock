@@ -693,7 +693,7 @@ checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
 
 [[package]]
 name = "cut-native-runtime-context"
-version = "0.6.204"
+version = "0.6.205"
 dependencies = [
  "serde",
  "serde_json",
@@ -3436,9 +3436,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3575,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "shellx-cut"
-version = "0.6.204"
+version = "0.6.205"
 dependencies = [
  "base64 0.22.1",
  "cairo-rs",

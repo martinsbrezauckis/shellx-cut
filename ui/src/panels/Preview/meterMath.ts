@@ -35,12 +35,6 @@ export function blockLevels(samples: Float32Array | number[]): {
   }
 }
 
-/** Map a dBFS value to a 0..100% fill against the FLOOR_DB..0 dB scale. */
-export function dbToPct(db: number): number {
-  if (!isFinite(db)) return 0
-  return Math.max(0, Math.min(100, ((db - FLOOR_DB) / (0 - FLOOR_DB)) * 100))
-}
-
 /**
  * Per-track meter level (v2b): RMS + true-peak over a short window of a decoded
  * stem buffer, at timeline time `tMs`. Used by the mixer's per-track meters, which

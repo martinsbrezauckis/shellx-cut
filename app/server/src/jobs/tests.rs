@@ -703,3 +703,47 @@ async fn with_limit_shares_slots_with_spawn_limited_jobs() {
         .expect("direct task should not panic");
     assert_eq!(value, 42);
 }
+
+#[test]
+fn live_persistence_error_uses_plain_words_instead_of_debug_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = JobManager::new(EventBus::new());
+    mgr.attach_project(dir.path()).unwrap();
+    let created = mgr.create("render");
+    let jobs_path = dir.path().join("jobs");
+    std::fs::remove_dir_all(&jobs_path).unwrap();
+    std::fs::write(&jobs_path, b"not a directory").unwrap();
+
+    mgr.progress(&created.job_id, 0.25, Some("blocked".into()));
+    let message = mgr
+        .get(&created.job_id)
+        .unwrap()
+        .persistence_error
+        .expect("live persistence failure must be exposed");
+    for jargon in [
+        "could not persist",
+        "io:",
+        "(cause:",
+        "os error",
+        "not a directory",
+    ] {
+        assert!(
+            !message.contains(jargon),
+            "persistence_error contained technical jargon `{jargon}`: {message}"
+        );
+    }
+    if cfg!(windows) {
+        for kind in [
+            "(PermissionDenied)",
+            "(NotFound)",
+            "(Other)",
+            "(Uncategorized)",
+            "(AlreadyExists)",
+        ] {
+            assert!(
+                !message.contains(kind),
+                "Windows persistence_error leaked Rust ErrorKind `{kind}`: {message}"
+            );
+        }
+    }
+}

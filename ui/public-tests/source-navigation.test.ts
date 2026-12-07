@@ -15,7 +15,10 @@ try {
         core: {
           invoke: async (command: string, args?: Record<string, unknown>) => {
             invokes.push({ command, args })
-            return { status: 'revealed', message: 'Revealed the registered source file in File Explorer' }
+            return {
+              status: 'launch_requested',
+              message: 'File manager launch requested for the registered source file in File Explorer.',
+            }
           },
         },
         event: { listen: async () => () => {} },
@@ -23,12 +26,33 @@ try {
     },
   })
   assert.deepEqual(await revealRegisteredSource(' asset-registered '), {
-    status: 'revealed', message: 'Revealed the registered source file in File Explorer',
+    status: 'launch_requested',
+    message: 'File manager launch requested for the registered source file in File Explorer.',
   })
   assert.deepEqual(invokes, [{
     command: 'reveal_registered_source',
     args: { assetId: 'asset-registered' },
   }], 'the renderer sends only the registered asset identity')
+
+  Object.defineProperty(host, 'window', {
+    configurable: true,
+    value: {
+      __TAURI__: {
+        core: {
+          invoke: async () => ({
+            status: 'revealed',
+            message: 'Revealed the registered source file in File Explorer',
+          }),
+        },
+        event: { listen: async () => () => {} },
+      },
+    },
+  })
+  assert.equal(
+    (await revealRegisteredSource('asset-registered')).status,
+    'refused',
+    'outdated revealed status must be rejected in favor of launch_requested',
+  )
 
   Object.defineProperty(host, 'window', { configurable: true, value: {} })
   const browser = await revealRegisteredSource('asset-registered')

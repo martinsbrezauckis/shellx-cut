@@ -23,6 +23,7 @@ import { ColorField, NumberField, Select, TextField } from '../../ds/inputs'
 import { Notice } from '../../ds/feedback'
 import { AvailabilityGroup, useControl } from '../../lib/availability'
 import { callVerb, type Project } from '../../lib/client'
+import { userVerbFailureMessage } from '../../lib/userActionFeedback'
 import { closeThenOpenSurface } from '../toolpanel/openSurface'
 import { emptyFor } from '../toolpanel/emptyFor'
 import { failureSentence, NO_ANSWER } from '../toolpanel/toolText'
@@ -139,7 +140,7 @@ export default function ShapeDrawer({ project, defaultInMs, onClose }: ShapeDraw
       }
       const r = await callVerb('edit.add_shape', args as never)
       if (r.ok) { setResult(r.result as ShapeResult); document.dispatchEvent(new CustomEvent('cut:show-composed')) }
-      else setErr(failureSentence('shape'))
+      else setErr(userVerbFailureMessage(r, failureSentence('shape')) ?? failureSentence('shape'))
     } catch { setErr(NO_ANSWER) }
     finally { setBusy(false) }
   }

@@ -13,7 +13,7 @@ use std::process::Command;
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SourceRevealReply {
-    Revealed { message: String },
+    LaunchRequested { message: String },
     Refused { message: String },
 }
 
@@ -68,12 +68,20 @@ fn require_regular_file(path: &Path) -> Result<(), SourceRevealReply> {
 #[cfg(target_os = "linux")]
 const REVEAL_REFUSED: &str = "The desktop file manager could not reveal the registered source; \
     revealing needs xdg-open (package xdg-utils: sudo apt install xdg-utils, or sudo dnf install xdg-utils)";
-#[cfg(not(target_os = "linux"))]
-const REVEAL_REFUSED: &str = "The desktop file manager could not reveal the registered source";
+#[cfg(windows)]
+const REVEAL_REFUSED: &str = "The desktop file manager could not reveal the registered source; \
+    open the file's folder directly in File Explorer";
+#[cfg(target_os = "macos")]
+const REVEAL_REFUSED: &str = "The desktop file manager could not reveal the registered source; \
+    open the file's folder directly in Finder";
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+const REVEAL_REFUSED: &str = "The desktop file manager could not reveal the registered source; \
+    open the file's folder in your system file manager";
 
 /// Ask the platform's file manager to show the resolved file. A successful
-/// spawn means the OS accepted the hand-off, not that every desktop environment
-/// provides an observable selected-row state (Linux file managers vary there).
+/// spawn means the OS accepted the hand-off, not that the file manager opened
+/// or selected a row (Explorer can also exit 1 on success, and Linux file
+/// managers vary on row preselection).
 pub fn reveal_registered_source(project: &Value, asset_id: &str) -> SourceRevealReply {
     let path = match registered_source_path(project, asset_id) {
         Ok(path) => path,
@@ -85,7 +93,7 @@ pub fn reveal_registered_source(project: &Value, asset_id: &str) -> SourceReveal
 
     let result = reveal_in_file_manager(&path);
     match result {
-        Ok(message) => SourceRevealReply::Revealed {
+        Ok(message) => SourceRevealReply::LaunchRequested {
             message: message.to_string(),
         },
         Err(()) => SourceRevealReply::refused(REVEAL_REFUSED),
@@ -95,7 +103,7 @@ pub fn reveal_registered_source(project: &Value, asset_id: &str) -> SourceReveal
 #[cfg(windows)]
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
     crate::spawn_gate::spawn(Command::new("explorer.exe").args(windows_reveal_args(path)))
-        .map(|_| "Revealed the registered source file in File Explorer")
+        .map(|_| "File manager launch requested for the registered source file in File Explorer.")
         .map_err(|_| ())
 }
 
@@ -112,7 +120,7 @@ fn windows_reveal_args(path: &Path) -> Vec<std::ffi::OsString> {
 #[cfg(target_os = "macos")]
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
     crate::spawn_gate::spawn(Command::new("open").arg("-R").arg(path))
-        .map(|_| "Revealed the registered source file in Finder")
+        .map(|_| "File manager launch requested for the registered source file in Finder.")
         .map_err(|_| ())
 }
 
@@ -120,7 +128,7 @@ fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
 fn reveal_in_file_manager(path: &Path) -> Result<&'static str, ()> {
     let parent = path.parent().ok_or(())?;
     crate::spawn_gate::spawn(Command::new("xdg-open").arg(parent))
-        .map(|_| "Opened the registered source folder; this Linux file manager may not preselect the file")
+        .map(|_| "File manager launch requested for the registered source folder; this Linux file manager may not preselect the file.")
         .map_err(|_| ())
 }
 
@@ -177,13 +185,15 @@ mod tests {
     #[test]
     fn reply_serializes_as_the_documented_tauri_invoke_shape() {
         assert_eq!(
-            serde_json::to_value(SourceRevealReply::Revealed {
-                message: "Revealed the registered source file in File Explorer".to_string(),
+            serde_json::to_value(SourceRevealReply::LaunchRequested {
+                message:
+                    "File manager launch requested for the registered source file in File Explorer."
+                        .to_string(),
             })
             .unwrap(),
             serde_json::json!({
-                "status": "revealed",
-                "message": "Revealed the registered source file in File Explorer",
+                "status": "launch_requested",
+                "message": "File manager launch requested for the registered source file in File Explorer.",
             }),
         );
         assert_eq!(
@@ -203,5 +213,122 @@ mod tests {
                 path.as_os_str().to_owned(),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_manager_start_only_reports_launch_requested() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const FIXTURE: &str = "CUT_SOURCE_REVEAL_OPENER_FIXTURE";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            let dir = PathBuf::from(dir);
+            let source = dir.join("registered.mp4");
+            let project = serde_json::json!({
+                "assets": {
+                    "asset-registered": { "path": source },
+                }
+            });
+            let reply = reveal_registered_source(&project, "asset-registered");
+            let json = serde_json::to_value(&reply).unwrap();
+            assert_eq!(json["status"], "launch_requested", "reply={json}");
+            let message = json["message"].as_str().unwrap_or("");
+            assert!(
+                message.contains("File manager launch requested"),
+                "expected launch-requested wording, got: {message}"
+            );
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "shellx-cut-source-reveal-opener-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("registered.mp4");
+        fs::write(&source, b"fixture").unwrap();
+        #[cfg(target_os = "macos")]
+        let opener_name = "open";
+        #[cfg(not(target_os = "macos"))]
+        let opener_name = "xdg-open";
+        let opener = dir.join(opener_name);
+        fs::write(&opener, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "source_reveal::tests::file_manager_start_only_reports_launch_requested",
+            ])
+            .env(FIXTURE, &dir)
+            .env("PATH", &dir)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_manager_launch_failure_refuses_with_next_action() {
+        const FIXTURE: &str = "CUT_SOURCE_REVEAL_MISSING_OPENER_FIXTURE";
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            let dir = PathBuf::from(dir);
+            let source = dir.join("registered.mp4");
+            let project = serde_json::json!({
+                "assets": {
+                    "asset-registered": { "path": source },
+                }
+            });
+            let reply = reveal_registered_source(&project, "asset-registered");
+            assert_eq!(reply, SourceRevealReply::refused(REVEAL_REFUSED));
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "shellx-cut-source-reveal-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("registered.mp4");
+        fs::write(&source, b"fixture").unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "source_reveal::tests::file_manager_launch_failure_refuses_with_next_action",
+            ])
+            .env(FIXTURE, &dir)
+            .env("PATH", &dir)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn launch_failure_refusal_keeps_a_next_action() {
+        #[cfg(target_os = "linux")]
+        assert!(REVEAL_REFUSED.contains("xdg-open") && REVEAL_REFUSED.contains("xdg-utils"));
+        #[cfg(windows)]
+        assert!(REVEAL_REFUSED.contains("File Explorer"));
+        #[cfg(target_os = "macos")]
+        assert!(REVEAL_REFUSED.contains("Finder"));
     }
 }

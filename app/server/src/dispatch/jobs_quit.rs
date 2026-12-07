@@ -194,7 +194,7 @@ pub(super) async fn jobs_interrupted(
             error_codes::IO,
             "could not read interrupted work",
             error.to_string(),
-        ).with_suggested_action("check jobs.list for current jobs, then restart Cut and call jobs.interrupted; if it still fails, report the error")
+        ).with_suggested_action("Check current background tasks, then restart Cut and open Health & Recovery; if it still fails, report the error.")
     })?;
     let items: Vec<Value> = notes
         .into_iter()

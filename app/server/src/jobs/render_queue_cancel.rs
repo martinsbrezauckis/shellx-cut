@@ -84,7 +84,7 @@ pub(super) fn cancel_pending(
         ),
     )
     .with_suggested_action(
-        "wait a few seconds and call jobs.cancel again (it reports the job stopped once the step has ended), or read jobs.status",
+        "Wait a few seconds and try stopping it again, or check its progress until the current step finishes.",
     )
 }
 
@@ -114,7 +114,15 @@ mod tests {
         assert!(error.cause.contains("20 s"), "{}", error.cause);
         assert!(!error.cause.contains("blocking worker"), "{}", error.cause);
         let action = error.suggested_action.expect("a next step");
-        assert!(action.contains("jobs.cancel again"), "{action}");
+        assert!(action.contains("try stopping it again"), "{action}");
+    }
+
+    #[test]
+    fn a_cancel_that_needs_longer_avoids_command_names_in_next_step() {
+        let error = cancel_pending("job-1", Duration::from_millis(20_000), None);
+        let action = error.suggested_action.expect("a next step");
+        assert!(!action.contains("jobs.cancel"), "{action}");
+        assert!(!action.contains("jobs.status"), "{action}");
     }
 
     #[test]

@@ -11,6 +11,9 @@ use super::{camera_join, optional_plain_file_in_dir, plain_existing_file_under_d
 
 mod camera_timing;
 pub(crate) use camera_timing::verified_camera_end;
+mod sound;
+pub(crate) use sound::finish_sound_for_completed_take;
+use sound::resolve_sound;
 
 const RETRY_CAPTURE_ACTION: &str =
     "discard the incomplete capture or retry recording before requesting screen_record.stop";
@@ -95,44 +98,8 @@ pub(crate) fn resolve_stop_artifacts(
             Ok::<_, CutError>(path.display().to_string())
         })
         .transpose()?;
-    // A declared audio path is authoritative and must be a contained plain file.
-    let mic = match audio_raw {
-        Some(raw) => Some(plain_existing_file_under_dir(
-            capture_dir,
-            &capture_candidate(capture_dir, raw),
-            "capture audio",
-            RETRY_CAPTURE_ACTION,
-        )?),
-        None => optional_plain_file_in_dir(
-            capture_dir,
-            "mic.wav",
-            "capture microphone audio",
-            RETRY_CAPTURE_ACTION,
-        )?,
-    };
-    let mic = if pauses.is_some() {
-        super::paused_audio::original_mic_input(capture_dir, &source_video, mic)?
-    } else {
-        mic
-    };
-    let system = optional_plain_file_in_dir(
-        capture_dir,
-        "system.wav",
-        "capture system audio",
-        RETRY_CAPTURE_ACTION,
-    )?;
-    let system_timing_path = optional_plain_file_in_dir(
-        capture_dir,
-        crate::screen_record::system_audio::SYSTEM_AUDIO_TIMING_FILE,
-        "capture system-audio timing",
-        RETRY_CAPTURE_ACTION,
-    )?;
-    let (mic, system, system_timing_path) = match pauses.as_ref() {
-        Some(pauses) => {
-            super::paused_audio::materialize(capture_dir, pauses, mic, system, system_timing_path)?
-        }
-        None => (mic, system, system_timing_path),
-    };
+    let (mic, system, system_timing_path) =
+        resolve_sound(capture_dir, &source_video, pauses.as_ref(), audio_raw)?;
 
     Ok(StopArtifacts {
         source_video,

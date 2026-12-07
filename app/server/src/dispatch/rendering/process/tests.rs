@@ -17,7 +17,11 @@ fn autopilot_timeout_names_the_running_export_and_how_to_stop_it() {
     assert!(error.message.contains("still be running"));
     assert!(error.cause.contains("job_123"));
     let action = error.suggested_action.unwrap();
-    assert!(action.contains("jobs.cancel"));
+    assert!(action.contains("stop it"), "{action}");
+    assert!(
+        !action.contains("jobs.cancel") && !action.contains("jobs.status"),
+        "{action}"
+    );
     assert!(action.contains("job_123"));
 }
 

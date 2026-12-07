@@ -55,48 +55,52 @@ export function ConversationList({
             const selected = conv.id === activeConversationId
             const originLabel = formatOriginLabel(conv.origin)
             return (
-              <button
+              <div
                 key={conv.id}
-                type="button"
                 role="listitem"
-                className={`chat-convos__item${selected ? ' is-selected' : ''}${!conv.readable ? ' is-unreadable' : ''}`}
-                aria-current={selected ? 'true' : undefined}
-                data-cut-chat-conversation={conv.id}
-                data-cut-chat-conversation-origin={conv.origin}
-                onClick={() => onSelect(conv.id)}
+                style={{ display: 'flex', flexDirection: 'column' }}
               >
-                <div className="chat-convos__row-top">
-                  <span className="chat-convos__item-title">{conv.title}</span>
-                  {conv.running && (
-                    <span
-                      className="chat-convos__badge chat-convos__badge--running"
-                      data-cut-chat-conversation-running
-                    >
-                      <Loader2 size={10} className="chat__spin" />
-                      Running
-                    </span>
-                  )}
-                </div>
-                {(originLabel || !conv.readable) && (
-                  <div className="chat-convos__row-meta">
-                    {originLabel && (
-                      <span className="chat-convos__badge chat-convos__badge--agent">
-                        <Bot size={10} strokeWidth={1.75} />
-                        {originLabel}
-                      </span>
-                    )}
-                    {!conv.readable && (
+                <button
+                  type="button"
+                  className={`chat-convos__item ds-focusable ds-focusable--inset${selected ? ' is-selected' : ''}${!conv.readable ? ' is-unreadable' : ''}`}
+                  aria-current={selected ? 'true' : undefined}
+                  data-cut-chat-conversation={conv.id}
+                  data-cut-chat-conversation-origin={conv.origin}
+                  onClick={() => onSelect(conv.id)}
+                >
+                  <div className="chat-convos__row-top">
+                    <span className="chat-convos__item-title">{conv.title}</span>
+                    {conv.running && (
                       <span
-                        className="chat-convos__reason"
-                        data-cut-chat-conversation-unreadable
+                        className="chat-convos__badge chat-convos__badge--running"
+                        data-cut-chat-conversation-running
                       >
-                        <AlertTriangle size={10} strokeWidth={1.75} />
-                        {conv.unreadable_reason || 'This conversation cannot be displayed.'}
+                        <Loader2 size={10} className="chat__spin" aria-hidden="true" />
+                        Running
                       </span>
                     )}
                   </div>
-                )}
-              </button>
+                  {(originLabel || !conv.readable) && (
+                    <div className="chat-convos__row-meta">
+                      {originLabel && (
+                        <span className="chat-convos__badge chat-convos__badge--agent">
+                          <Bot size={10} strokeWidth={1.75} aria-hidden="true" />
+                          {originLabel}
+                        </span>
+                      )}
+                      {!conv.readable && (
+                        <span
+                          className="chat-convos__reason"
+                          data-cut-chat-conversation-unreadable
+                        >
+                          <AlertTriangle size={10} strokeWidth={1.75} aria-hidden="true" />
+                          {conv.unreadable_reason || 'This conversation cannot be displayed.'}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </button>
+              </div>
             )
           })}
           {note && (

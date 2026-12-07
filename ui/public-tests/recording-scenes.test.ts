@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
+import { register } from 'node:module'
 import { renderToStaticMarkup } from 'react-dom/server'
+register('./lib/css-module-loader.mjs', import.meta.url)
+const recordModule = await import('../src/panels/Record/index') as {
+  RecordingSceneRecoveryStatus?: React.ComponentType<{ recovery: { state: string; message: string }; retrying: boolean; onRefresh: () => void }>
+}
 import { RecordingVideoTimerControl } from '../src/panels/Record/RecordingVideoTimerControl'
 import {
   RECORDING_SCENE_PRESETS,
@@ -197,5 +202,39 @@ for (const action of ['pause', 'resume', 'reset', 'restart', 'end']) {
 assert.match(hook, /screen_record\.recovery_status/, 'recovery state uses the existing read-only recorder inventory')
 assert.match(client, /'screen_record\.scene_activate': RecordingSceneActivateArgs/, 'the shared UI client carries the narrow proposed activation interface')
 assert.match(client, /'screen_record\.scene_timer': RecordingSceneTimerArgs/, 'the shared UI client carries bounded live timer actions')
+
+assert.equal(typeof recordModule.RecordingSceneRecoveryStatus, 'function', 'Record exports RecordingSceneRecoveryStatus')
+const RecoveryStatus = recordModule.RecordingSceneRecoveryStatus!
+const errHtml = renderToStaticMarkup(createElement(RecoveryStatus, {
+  recovery: { state: 'error', message: 'Recovery check did not complete. Check again before relying on it.' },
+  retrying: false,
+  onRefresh: () => {},
+}))
+assert.match(errHtml, /data-cut-rec-scene-recovery="error"[^>]*role="status"/)
+const errBtn = errHtml.match(/<button[^>]*data-cut-action="record-scene-recovery-refresh"[^>]*>/)?.[0] ?? ''
+assert.match(errBtn, /class="[^"]*ds-btn\b/)
+assert.match(errHtml, /Check recording state/)
+assert.doesNotMatch(errHtml, /aria-busy="true"/)
+const checkingRetryHtml = renderToStaticMarkup(createElement(RecoveryStatus, {
+  recovery: { state: 'checking', message: 'Checking recording recovery…' },
+  retrying: true,
+  onRefresh: () => {},
+}))
+assert.match(checkingRetryHtml, /data-cut-rec-scene-recovery="error"[^>]*role="status"[^>]*aria-busy="true"/)
+assert.match(checkingRetryHtml, /Checking recording recovery…/)
+const busyBtn = checkingRetryHtml.match(/<button[^>]*data-cut-action="record-scene-recovery-refresh"[^>]*>/)?.[0] ?? ''
+assert.match(busyBtn, /class="[^"]*ds-btn\b/)
+assert.match(busyBtn, /aria-busy="true"/)
+assert.match(checkingRetryHtml, /ds-spinner.*Check recording state/)
+assert.equal(renderToStaticMarkup(createElement(RecoveryStatus, {
+  recovery: { state: 'checking', message: 'Checking recording recovery…' },
+  retrying: false,
+  onRefresh: () => {},
+})), '', 'initial background check does not render the retry panel')
+assert.equal(renderToStaticMarkup(createElement(RecoveryStatus, {
+  recovery: { state: 'clear', message: 'No interrupted recordings are reported for this project.' },
+  retrying: false,
+  onRefresh: () => {},
+})), '')
 
 console.log('PASS recording scenes UI contract, tagged layouts, numeric revisions, timer truth, and recovery states')

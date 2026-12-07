@@ -16,6 +16,7 @@ pub(super) fn redact_result(name: &str, result: &mut VerbResult) {
     }
     if let Some(error) = &mut result.error {
         if let Some(io) = error.io_diagnostic.take() {
+            error.marker = None;
             if let Some(op_id) = &io.journal_op_id {
                 tracing::warn!(op_id = %op_id, kind = ?io.kind, native_code = ?io.native_code, "Could not save timeline edit");
                 error.message = "The timeline edit could not be saved.".into();

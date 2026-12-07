@@ -13,6 +13,9 @@ mod read_retry;
 mod retry;
 mod sequence;
 mod sweep;
+mod write_error;
+
+pub(crate) use write_error::plain_persistence_notice;
 
 use super::{outcome::restart_interrupted, JobRecord};
 use cut_core::CutError;
@@ -185,6 +188,8 @@ fn recover_with_read(
             history.set_aside(&dir, &path, &filename, "duplicate job record id")?;
             continue;
         }
+        let mut record = record;
+        super::outcome::remap_saved_job_record(&mut record);
         records.push(record);
     }
 
@@ -297,28 +302,17 @@ pub(super) fn persist(path: &Path, record: &JobRecord) -> Result<(), CutError> {
     let json = serde_json::to_string_pretty(record).map_err(|_error| {
         CutError::new(
             cut_core::error::codes::IO,
-            format!("could not save job '{}'", record.job_id),
+            format!("Could not save job '{}'", record.job_id),
             // Fixed words only: the serializer's own text never enters a job record.
-            "the job record could not be converted to text",
+            "The job record could not be converted to text.",
         )
         .with_suggested_action(format!(
             "Report the failure to save job {} and include its id.",
             record.job_id
         ))
     })?;
-    write_atomically(path, json.as_bytes()).map_err(|error| {
-        CutError::new(
-            cut_core::error::codes::IO,
-            format!("could not persist job '{}'", record.job_id),
-            // The error KIND is a fixed word; the operating system's own text
-            // and the path never enter `JobRecord::persistence_error`, which
-            // jobs.status and jobs.list return.
-            format!("the job record could not be written ({:?})", error.kind()),
-        )
-        .with_suggested_action(
-            "Check disk space and write access to the project folder, then try again.",
-        )
-    })
+    write_atomically(path, json.as_bytes())
+        .map_err(|error| write_error::persist_write_error(&record.job_id, &error, cfg!(windows)))
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {

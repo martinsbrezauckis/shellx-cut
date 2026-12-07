@@ -255,7 +255,7 @@ fn manifest_error(error: record_recovery::ManifestError) -> RecordError {
     )
 }
 
-fn create_capture(
+pub(super) fn create_capture(
     project_dir: &Path,
     capture_id: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -277,7 +277,7 @@ fn create_capture(
     (capture_dir, project)
 }
 
-async fn wait_for(path: &Path) {
+pub(super) async fn wait_for(path: &Path) {
     // Failure sealing runs `ffmpeg` on published checkpoints before writing
     // `capture.terminal.json`; slow guests under full-suite load need the same
     // 30s bound as `wait_for_capture_release` rather than 2s.
@@ -290,7 +290,7 @@ async fn wait_for(path: &Path) {
     .expect("capture worker did not publish its terminal projection");
 }
 
-async fn wait_for_capture_release(capture_id: &str) {
+pub(super) async fn wait_for_capture_release(capture_id: &str) {
     tokio::time::timeout(Duration::from_secs(30), async {
         while crate::screen_record::stop_capture(capture_id) {
             tokio::time::sleep(Duration::from_millis(10)).await;

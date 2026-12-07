@@ -5,7 +5,10 @@
 
 use super::title_movie_path::{title_movie, TitleMovie};
 use super::title_remake::{not_drawn, overlay_name, MissingOverlay};
-use super::title_shape::{recover_shape_args, recover_title_args};
+use super::title_shape::{
+    build_shape_spec_with_limits, build_title_spec_with_limits, recover_shape_args,
+    recover_title_args, reject_overlay_too_long,
+};
 use super::*;
 use std::path::{Path, PathBuf};
 
@@ -130,11 +133,34 @@ pub(super) fn resolve_spec(
                     "add the title again",
                 )
             })?;
+            reject_overlay_too_long(parsed.range_ms).map_err(|e| {
+                not_drawn(
+                    &name,
+                    &e.message,
+                    e.suggested_action
+                        .as_deref()
+                        .unwrap_or("add the title again"),
+                )
+            })?;
             let duration = parsed.range_ms[1].saturating_sub(parsed.range_ms[0]);
             (
                 name.clone(),
-                build_title_spec(&parsed, w, h, fps)
-                    .map_err(|e| not_drawn(&name, &e.message, "add the title again"))?,
+                build_title_spec_with_limits(
+                    &parsed,
+                    w,
+                    h,
+                    fps,
+                    &cut_media::title::TitleLimits::LEGACY_REMAKE,
+                )
+                .map_err(|e| {
+                    not_drawn(
+                        &name,
+                        &e.message,
+                        e.suggested_action
+                            .as_deref()
+                            .unwrap_or("add the title again"),
+                    )
+                })?,
                 duration,
             )
         }
@@ -148,11 +174,34 @@ pub(super) fn resolve_spec(
                         "add the shape again",
                     )
                 })?;
+                reject_overlay_too_long(parsed.range_ms).map_err(|e| {
+                    not_drawn(
+                        &name,
+                        &e.message,
+                        e.suggested_action
+                            .as_deref()
+                            .unwrap_or("add the shape again"),
+                    )
+                })?;
                 let duration = parsed.range_ms[1].saturating_sub(parsed.range_ms[0]);
                 (
                     name.clone(),
-                    build_shape_spec(&parsed, w, h, fps)
-                        .map_err(|e| not_drawn(&name, &e.message, "add the shape again"))?,
+                    build_shape_spec_with_limits(
+                        &parsed,
+                        w,
+                        h,
+                        fps,
+                        &cut_media::title::TitleLimits::LEGACY_REMAKE,
+                    )
+                    .map_err(|e| {
+                        not_drawn(
+                            &name,
+                            &e.message,
+                            e.suggested_action
+                                .as_deref()
+                                .unwrap_or("add the shape again"),
+                        )
+                    })?,
                     duration,
                 )
             }

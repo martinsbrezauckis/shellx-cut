@@ -121,6 +121,28 @@ impl SwitchableMicrophoneCapture {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn new_for_test(dir: PathBuf, origin: Instant, gate: PauseGate) -> Arc<Self> {
+        Arc::new(Self {
+            dir,
+            origin,
+            gate,
+            terminal: AtomicBool::new(false),
+            terminal_at_ms: AtomicU64::new(u64::MAX),
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_terminal_for_test(&self) -> bool {
+        self.terminal.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn terminal_at_ms_for_test(&self) -> u64 {
+        self.terminal_at_ms.load(Ordering::Acquire)
+    }
+
     pub(super) fn start(
         dir: PathBuf,
         origin: Instant,
@@ -325,6 +347,15 @@ impl SwitchableMicrophoneCapture {
         self.stop_at(Instant::now());
     }
 
+    pub(super) fn stop_device_without_terminal_timestamp(&self) {
+        self.terminal.store(true, Ordering::Release);
+        if let Ok(state) = self.state.try_lock() {
+            if let Some(current) = state.current.as_ref() {
+                current.owner.stop();
+            }
+        }
+    }
+
     pub(super) fn stop_at(&self, at: Instant) {
         let at_ms = at
             .checked_duration_since(self.origin)
@@ -336,12 +367,7 @@ impl SwitchableMicrophoneCapture {
             Ordering::AcqRel,
             Ordering::Acquire,
         );
-        self.terminal.store(true, Ordering::Release);
-        if let Ok(state) = self.state.try_lock() {
-            if let Some(current) = state.current.as_ref() {
-                current.owner.stop();
-            }
-        }
+        self.stop_device_without_terminal_timestamp();
     }
 
     fn bounded_end_ms(&self) -> u64 {

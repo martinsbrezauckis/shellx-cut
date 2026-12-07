@@ -525,8 +525,10 @@ pub(crate) async fn generate_preview(
             template.id
         ))
     })?
-    .map_err(|_| {
-        CutError::new(
+    .map_err(|err| match err {
+        cut_media::title::TitleError::SvgParse(_)
+        | cut_media::title::TitleError::PngWrite(_)
+        | cut_media::title::TitleError::PixmapAlloc(_, _) => CutError::new(
             error_codes::FFMPEG,
             "Could not render the preview",
             "The preview renderer could not write the preview frame.",
@@ -534,7 +536,8 @@ pub(crate) async fn generate_preview(
         .with_suggested_action(format!(
             "Check the template settings and try again; report template {} if it continues.",
             template.id
-        ))
+        )),
+        other => cut_media::title::title_error_to_cut_error(other),
     })?;
 
     let mut result = json!({
@@ -642,7 +645,7 @@ fn has_outside_or_path_detail(text: &str) -> bool {
 /// step, word for word.
 fn is_media_tool_setup_action(error: &CutError, action: &str) -> bool {
     error.code == error_codes::TOOL_MISSING
-        && !error.outside_detail
+        && !error.carries_outside_text()
         && error.io_diagnostic.is_none()
         && action == cut_media::tool_setup::ffmpeg_setup_action()
 }
@@ -663,7 +666,7 @@ pub(crate) fn sanitize_delegated_generate_error(error: CutError) -> CutError {
     // provenance, so its text is replaced whatever it looks like. The text
     // screen below only covers Cut-written errors that interpolated a path.
     let dirty = error.io_diagnostic.is_some()
-        || error.outside_detail
+        || error.carries_outside_text()
         || has_outside_or_path_detail(&error.message)
         || has_outside_or_path_detail(&error.cause)
         || error.suggested_action.as_deref().is_some_and(|action| {

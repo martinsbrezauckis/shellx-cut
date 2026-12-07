@@ -19,9 +19,7 @@ impl JobManager {
                 "job requires an attached project job store",
                 "no project job history is attached to this session",
             )
-            .with_suggested_action(
-                "Open the intended project with project.open, then start the job again.",
-            )
+            .with_suggested_action("Open the intended project, then start the job again.")
         })?;
         let rec = Self::next_queued_record(&mut inner, kind, None);
         if let Err(error) = persist(&dir.join(format!("{}.json", rec.job_id)), &rec) {
@@ -32,10 +30,12 @@ impl JobManager {
             );
             return Err(CutError::new(
                 error_codes::IO,
-                format!("could not durably admit {kind} job"),
-                error.to_string(),
+                format!("Could not start {kind} job"),
+                error.cause,
             )
-            .with_suggested_action("resolve project job storage and retry; no work was started"));
+            .with_suggested_action(error.suggested_action.unwrap_or_else(|| {
+                "Check free space and write access to the project folder and try again; no work was started.".into()
+            })));
         }
         inner.jobs.insert(rec.job_id.clone(), rec.clone());
         Ok(rec)

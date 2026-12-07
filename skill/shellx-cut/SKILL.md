@@ -89,8 +89,8 @@ no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.204; published=0.6.203 -->
-> **Engine v0.6.204 candidate.** Prepublication source guide (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
+> **Engine v0.6.205 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **341 verbs across 34 domains** under the public verb contract.

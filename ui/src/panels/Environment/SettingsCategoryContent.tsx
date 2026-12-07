@@ -165,7 +165,7 @@ export default function SettingsCategoryContent({
       )
     case 'agent-control':
       return (
-        <Section id={active} eyebrow="Local control" title="Agent control" description="Connect a local MCP client or agent through the Debug API without a second authority layer.">
+        <Section id={active} eyebrow="Local control" title="Agent control" description="Connect an assistant to work with your open project. Use a local MCP client or the Debug API without a second authority layer.">
           <AgentControl report={report} />
         </Section>
       )
