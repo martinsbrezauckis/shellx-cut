@@ -19,6 +19,8 @@ use record_recovery::{CheckpointFacts, ManifestOwner, MediaFacts, PrivateStaging
 use crate::windows_wgc_timing::WgcTimingRecorder;
 use crate::CheckpointConfig;
 
+#[cfg(any(all(test, unix), all(target_os = "macos", feature = "capture-macos")))]
+mod macos;
 pub(crate) mod pause;
 #[cfg(any(
     test,
@@ -147,36 +149,6 @@ impl Checkpoints {
         } else {
             media
         };
-        self.owner
-            .publish(sequence, staging, facts, media)
-            .map_err(|e| error(&e.to_string()))
-    }
-
-    /// Publish the closed macOS writer's container facts without a full decode.
-    /// Capture already feeds the next private writer. Constant-rate preparation
-    /// performs decoding in the background, retaining the existing recovery and
-    /// held-picture checks for a segment that cannot be decoded.
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "capture-macos")),
-        allow(dead_code)
-    )]
-    pub(crate) fn publish_without_decode(
-        &mut self,
-        sequence: u64,
-        staging: &Path,
-        facts: CheckpointFacts,
-    ) -> Result<record_recovery::Checkpoint> {
-        let ffprobe = std::env::var("SHELLX_RECORD_FFPROBE").unwrap_or_else(|_| "ffprobe".into());
-        if !record_recovery::is_plain_regular_file(staging).map_err(|e| error(&e.to_string()))? {
-            return Err(error(
-                "native checkpoint result is not a local regular file",
-            ));
-        }
-        let media = record_recovery::probe_media_without_decode(&ffprobe, staging)
-            .map_err(|e| error(&e.to_string()))?;
-        if media.has_audio {
-            return Err(error("native checkpoint unexpectedly carries audio"));
-        }
         self.owner
             .publish(sequence, staging, facts, media)
             .map_err(|e| error(&e.to_string()))

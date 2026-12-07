@@ -162,3 +162,27 @@ fn publication_without_decode_keeps_container_facts_and_refuses_embedded_sound()
         .publish_without_decode(sequence, &second, facts(500, 900))
         .is_err());
 }
+
+#[test]
+fn publication_without_decode_refuses_multiple_video_streams() {
+    let root = tempdir().unwrap();
+    let single = root.path().join("single.mp4");
+    red_then_blue(&single);
+    let mut checkpoints = open(root.path());
+    let (sequence, staging) = checkpoints.begin(0).unwrap();
+    assert!(Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&single)
+        .args(["-map", "0:v:0", "-map", "0:v:0", "-c", "copy"])
+        .arg(&staging)
+        .status()
+        .unwrap()
+        .success());
+    assert!(checkpoints
+        .publish_without_decode(sequence, &staging, facts(0, 400))
+        .is_err());
+    assert!(staging.is_file());
+    let manifest = record_recovery::read_manifest(root.path()).unwrap();
+    assert!(manifest.has_open_segment());
+    assert!(manifest.checkpoints.is_empty());
+}
