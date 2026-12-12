@@ -128,6 +128,8 @@ pub struct AppState {
     pub frame_render_limiter: Arc<Semaphore>,
     /// Changes whenever the current project is removed for a transition.
     pub(crate) frame_project_generation: Arc<AtomicU64>,
+    #[cfg(test)]
+    pub(crate) frame_timeout_override: Option<std::time::Duration>,
     /// Volatile picture verdicts and a non-queuing gate for one check pass.
     pub(crate) picture_checks: Arc<crate::picture_checks::PictureChecks>,
     /// Bounded cache of source-media verification verdicts keyed by canonical path,
@@ -234,6 +236,8 @@ impl AppState {
             frame_cache: Arc::new(FrameCache::new(FRAME_CACHE_CAP, FRAME_CACHE_BYTE_CAP)),
             frame_render_limiter: Arc::new(Semaphore::new(FRAME_RENDER_CONCURRENCY)),
             frame_project_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            frame_timeout_override: None,
             picture_checks: Arc::new(crate::picture_checks::PictureChecks::default()),
             source_media_cache: Arc::new(SourceMediaCache::default()),
             source_stream_limiter: Arc::new(Semaphore::new(SOURCE_STREAM_CONCURRENCY)),

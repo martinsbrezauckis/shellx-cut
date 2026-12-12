@@ -118,7 +118,12 @@ fn run_main() -> anyhow::Result<()> {
     if let Some(home) = userdata::shellx_cut_home() {
         userdata::create_private_state_home_at(&home)?;
     }
-    engine_lifeline::begin(matches!(&cli.command, Command::Serve { .. }));
+    let writer = matches!(&cli.command, Command::Serve { .. })
+        .then(desktop_port::claim_home)
+        .transpose()?;
+    if let Some(lock) = &writer {
+        engine_lifeline::begin(lock);
+    }
     screen_record::initialize_private_foreground_region_bridge(matches!(
         &cli.command,
         Command::Serve {
@@ -241,11 +246,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             let router = http::build_router(state.clone(), dist);
             let (listener, bound) = desktop_port::bind(&addr).await?;
-            state.set_addr(&bound).await;
+            let public = desktop_port::public_addr().unwrap_or_else(|| bound.clone());
+            state.set_addr(&public).await;
             let shutdown = server_shutdown::wait_for_server_shutdown(state.clone());
-            httpc::write_discovery(&bound);
+            httpc::publish_listener(&public, &bound);
             desktop_port::report_bound(&bound, httpc::instance_id());
-            tracing::info!("cutd listening on http://{bound}/ (POST /api/verb/{{name}})");
+            tracing::info!("cutd listening on http://{public}/ (POST /api/verb/{{name}})");
             let startup_doctor = startup_tasks::spawn_post_ui_doctor(state.clone());
             drop(output_paths::spawn_folder_watch(state.events.clone()));
             // An export a kill or power cut stopped left its staging files in
@@ -253,7 +259,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let _interrupted_cleanup =
                 tokio::task::spawn_blocking(jobs::interrupted::interrupted_after_cleanup);
             let csp_timer = csp_diagnostic::start_timer();
-            let result = axum::serve(listener, router)
+            let service = router.into_make_service_with_connect_info::<http::EngineEndpoint>();
+            let result = axum::serve(listener, service)
                 .with_graceful_shutdown(shutdown)
                 .await;
             csp_timer.abort();
@@ -268,41 +275,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             project,
             standalone,
         } => {
-            // the single-state-holder contract: one state holder. Proxy when the server runs;
-            // standalone (own project) only with the explicit flag AND no
-            // running server.
-            let located = httpc::locate();
-            if let httpc::Located::Mismatch(mismatch) = &located {
-                let error = mismatch.to_error();
-                tracing::warn!(
-                    "{} ({}); {}",
-                    error.message,
-                    error.cause,
-                    error.suggested_action.as_deref().unwrap_or("")
-                );
-            }
-            let server_up = matches!(located, httpc::Located::Engine(_));
-            let mode = match (server_up, standalone) {
-                (true, true) => {
-                    anyhow::bail!(
-                        "--standalone refused: a cutd server is already running on {} — \
-                         connect through it (drop --standalone)",
-                        httpc::SERVER_ADDR
-                    );
+            // The default proxy serves stdio immediately, even before Cut
+            // starts. Each tools/call opens its own proved connection.
+            let mode = if standalone {
+                if let Some(addr) = httpc::locate() {
+                    anyhow::bail!("--standalone refused: Cut is already running at {addr}. Drop --standalone to connect to it.");
                 }
-                (true, false) => mcp::McpMode::Proxy,
-                (false, true) => mcp::McpMode::Standalone,
-                (false, false) => {
-                    // No server yet: still proxy-mode — each tools/call
-                    // re-probes, returning an actionable envelope until
-                    // `cutd serve` starts. (Agents can start it and retry.)
-                    tracing::warn!(
-                        "no cutd server on {} — verbs will error until it starts (or rerun with --standalone)",
-                        httpc::SERVER_ADDR
-                    );
-                    mcp::McpMode::Proxy
-                }
+                mcp::McpMode::Standalone
+            } else {
+                mcp::McpMode::Proxy
             };
+            let _writer = (mode == mcp::McpMode::Standalone)
+                .then(desktop_port::claim_home)
+                .transpose()?;
             let state = AppState::new();
             if mode == mcp::McpMode::Standalone {
                 open_if_given(&state, project).await?;
@@ -322,35 +307,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     .map_err(|e| anyhow::anyhow!("args is not valid JSON: {e}"))?,
                 None => serde_json::json!({}),
             };
-            // Same one-state-holder rule as MCP by default: when a server is
-            // running, the CLI passes the verb through it. `--standalone` is
-            // the explicit testing escape hatch for isolated harnesses that
-            // need their own project/env while a desktop server is open.
-            let located = httpc::locate();
-            let result_json =
-                if let (false, httpc::Located::Mismatch(mismatch)) = (standalone, &located) {
-                    // Something answers where the engine should be but is not this
-                    // engine. Do not fall back to a private state silently, and send
-                    // nothing to it: say what is wrong and what to do.
-                    serde_json::json!({"ok": false, "error": mismatch.to_error()})
-                } else if !standalone && matches!(located, httpc::Located::Engine(_)) {
-                    if project.is_some() {
-                        tracing::warn!("--project ignored — verb proxied to the running server");
-                    }
-                    httpc::post_verb(&name, &args)
-                        .unwrap_or_else(|e| serde_json::json!({"ok": false, "error": e}))
-                } else {
-                    let state = AppState::new();
-                    state.doctor_cache.disable_background_enrichment();
-                    open_if_given(&state, project).await?;
-                    let actor = Actor {
-                        kind: ActorKind::Agent,
-                        name: "cli".into(),
-                        via: "cli".into(),
-                        request: None,
-                    };
-                    serde_json::to_value(dispatch::dispatch(&state, &name, args, actor).await)?
+            // Only explicit standalone commands open their own state.
+            // A proxy failure must never turn into a local edit.
+            let result_json = if !standalone {
+                if project.is_some() {
+                    tracing::warn!("--project ignored — verb proxied to the running server");
+                }
+                httpc::post_verb(&name, &args)
+                    .unwrap_or_else(|e| serde_json::json!({"ok": false, "error": e}))
+            } else {
+                let _writer = desktop_port::claim_home()?;
+                let state = AppState::new();
+                state.doctor_cache.disable_background_enrichment();
+                open_if_given(&state, project).await?;
+                let actor = Actor {
+                    kind: ActorKind::Agent,
+                    name: "cli".into(),
+                    via: "cli".into(),
+                    request: None,
                 };
+                serde_json::to_value(dispatch::dispatch(&state, &name, args, actor).await)?
+            };
             println!("{}", serde_json::to_string_pretty(&result_json)?);
             // Nonzero exit on verb failure so shell scripts can `set -e`.
             if !result_json

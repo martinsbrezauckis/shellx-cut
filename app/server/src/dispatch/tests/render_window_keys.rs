@@ -111,7 +111,9 @@ async fn keys_case() {
             }
         }
         let root = tempfile::tempdir().unwrap();
-        let state = AppState::new();
+        let mut state = AppState::new();
+        // The large software-rendered fixture shares CPU with the rest of the test suite.
+        state.frame_timeout_override = Some(std::time::Duration::from_secs(180));
         let project = root.path().join("keys.cutproj");
         call(
             &state,

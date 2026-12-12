@@ -33,6 +33,10 @@ pub(crate) fn project_config(
 ) -> String {
     let environment = serde_json::Map::from_iter([
         (
+            "SHELLX_CUT_HOME".into(),
+            serde_json::Value::String(crate::httpc::chat_discovery_home()),
+        ),
+        (
             "CUTD_PROXY_ADDR".into(),
             serde_json::Value::String(proxy_addr.into()),
         ),

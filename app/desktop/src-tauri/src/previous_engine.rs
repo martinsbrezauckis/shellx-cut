@@ -25,15 +25,8 @@ impl Drop for Waiting {
 
 /// True means that a previous desktop engine was waited for, or exited
 /// during the probe: select again, never navigate to that old origin.
-pub(crate) fn wait_if_orphaned(addr: &str, raw: &str) -> Result<bool, String> {
-    // Only the same engine that wrote this home's discovery record may supply
-    // process facts. Version coherence is checked by the normal adopt path.
-    let version = crate::update_identity::engine_version_from_http(raw)?;
-    crate::update_identity::require_coherent_versions(env!("CARGO_PKG_VERSION"), &version)?;
-    crate::update_identity::require_same_instance(
-        crate::engine_stop::recorded_instance_for(addr).as_deref(),
-        crate::update_identity::engine_instance_from_http(raw).as_deref(),
-    )?;
+/// Callers must pass only a response already verified by `engine_adoption`.
+pub(crate) fn wait_if_orphaned(raw: &str) -> Result<bool, String> {
     let body = raw
         .split_once("\r\n\r\n")
         .map(|(_, body)| body)
@@ -269,16 +262,13 @@ mod tests {
     }
     #[test]
     fn another_desktop_is_not_adopted_or_stopped() {
-        let reason = wait_if_orphaned(
-            "127.0.0.1:9",
-            &discovery(serde_json::json!(std::process::id())),
-        )
-        .unwrap_err();
+        let reason =
+            wait_if_orphaned(&discovery(serde_json::json!(std::process::id()))).unwrap_err();
         assert!(reason.contains("already owns the running engine"));
     }
     #[test]
     fn malformed_parent_identity_fails_closed() {
-        assert!(wait_if_orphaned("127.0.0.1:9", &discovery(serde_json::json!("unknown"))).is_err());
+        assert!(wait_if_orphaned(&discovery(serde_json::json!("unknown"))).is_err());
     }
     #[test]
     fn current_process_is_observable_and_has_not_exited() {

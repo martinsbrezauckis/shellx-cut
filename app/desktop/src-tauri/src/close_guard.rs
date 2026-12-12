@@ -476,16 +476,19 @@ pub(crate) fn update_ask(work: &Work) -> Option<UpdateAsk> {
     }
 }
 
-/// Before an update stops this shell's engine: true when nothing runs or the
-/// person chose to stop it. Later is the safe side of every question.
-pub(crate) fn update_may_stop_engine(app: &AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let Some(addr) = owned_engine_addr(app) else {
-        return true;
-    };
+/// Check before each handoff. The updater pauses its progress only if a
+/// question actually needs to be shown.
+pub(crate) fn update_question(app: &AppHandle) -> Option<UpdateAsk> {
+    let addr = owned_engine_addr(app)?;
     if owned_engine_exited(app) {
-        return true;
+        return None;
     }
+    update_ask(&work_at(&addr, Duration::from_secs(5)))
+}
+
+/// Later is the safe side of every question.
+pub(crate) fn confirm_update(app: &AppHandle, question: UpdateAsk) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let ask = |title: &str, text: String, yes: &str| {
         app.dialog()
             .message(text)
@@ -497,9 +500,8 @@ pub(crate) fn update_may_stop_engine(app: &AppHandle) -> bool {
             ))
             .blocking_show()
     };
-    match update_ask(&work_at(&addr, Duration::from_secs(5))) {
-        None => true,
-        Some(UpdateAsk::StopRecordingFirst) => {
+    match question {
+        UpdateAsk::StopRecordingFirst => {
             app.dialog()
                 .message("A recording is running. Stop it first so it is saved, then install the update.")
                 .title("Recording in progress")
@@ -507,12 +509,12 @@ pub(crate) fn update_may_stop_engine(app: &AppHandle) -> bool {
                 .blocking_show();
             false
         }
-        Some(UpdateAsk::StopWork(jobs)) => ask(
+        UpdateAsk::StopWork(jobs) => ask(
             "Work is still running",
             format!("Still running: {jobs}.\n\nInstalling the update now stops it; the stopped work is lost. Install later to let it finish."),
             "Install and stop it",
         ),
-        Some(UpdateAsk::NotKnown) => ask(
+        UpdateAsk::NotKnown => ask(
             crate::quit_question::UNKNOWN_TITLE,
             "ShellX Cut could not find out whether work is still running: its engine did not answer.\n\nInstall the update anyway? Work that is running, such as an export, would be stopped and lost.".to_string(),
             "Install anyway",

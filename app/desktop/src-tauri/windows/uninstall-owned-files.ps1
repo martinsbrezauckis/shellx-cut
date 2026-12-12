@@ -11,7 +11,8 @@
 #
 # Always removed (downloads and run files, in the install folder and in the
 # per-user data folder %LOCALAPPDATA%\ShellX Cut when that is a different one,
-# plus the engine startup log shellx-cut-engine.log in the current user's temporary folder,
+# plus shellx-cut-engine.log and its .1 backup in the data folder and
+# the legacy engine log in the current user's temporary folder,
 # only when that folder has no link above it and the log is a plain file the user owns):
 #   tools (FFmpeg, uv), perception\.venv, perception\python, perception\uv-cache,
 #   perception\models, matte\matanyone, matte\rvm.onnx, work, engine.addr,
@@ -103,14 +104,15 @@ function Remove-Owned([string]$root, [string]$relative) {
   if ($failed -eq 0) { Write-Line ('Removed: ' + $path) } else { Write-Line ('Partly removed (' + $failed + ' items in use or protected): ' + $path) }
 }
 
-# True when the file or folder at $path is owned by the user running this script
-# (compared by account id). An owner that cannot be read counts as not owned.
-function Test-OwnedByCurrentUser([string]$path) {
+# Only the account SID qualifies for a legacy file in a temporary folder.
+# The current data folder keeps its elevated default-owner handling.
+function Test-OwnedByCurrentUser([string]$path, [switch]$AccountOnly) {
   try {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier])
     if (-not $owner) { return $false }
-    return [bool](($id.User -and $owner.Equals($id.User)) -or ($id.Owner -and $owner.Equals($id.Owner)))
+    if ($id.User -and $owner.Equals($id.User)) { return $true }
+    return [bool](-not $AccountOnly -and $id.Owner -and $owner.Equals($id.Owner))
   } catch { return $false }
 }
 
@@ -154,8 +156,20 @@ foreach ($root in $roots) {
   foreach ($relative in $owned) { Remove-Owned $root $relative }
 }
 
-# The desktop shell writes the engine's stderr startup log to the current
-# user's temporary folder; remove only that log file on every uninstall. The
+function Remove-EngineLog([string]$root, [string]$name, [switch]$AccountOnly) {
+  $log = Join-Path $root $name
+  if (-not (Test-Path -LiteralPath $log -PathType Leaf)) { return }
+  if (Test-Link $log) { Write-Line ('Kept (the log is a link): ' + $log); return }
+  if (-not (Test-OwnedByCurrentUser $log -AccountOnly:$AccountOnly)) { Write-Line ('Kept (not created by this user): ' + $log); return }
+  Remove-Owned $root $name
+}
+
+if ($dataRoot -and (Test-NoLinkAbove $dataRoot)) {
+  Remove-EngineLog $dataRoot 'shellx-cut-engine.log'
+  Remove-EngineLog $dataRoot 'shellx-cut-engine.log.1'
+}
+
+# Earlier versions stored one engine log in the temporary folder. The
 # folder must be the user's own (GetTempPath, or TEMP/TMP when they are that
 # same folder or a folder this user owns), no folder above it may be a link,
 # and the log itself must be a plain file this user owns. Anything that cannot
@@ -172,11 +186,7 @@ foreach ($candidate in @($userTemp, $env:TEMP, $env:TMP)) {
   $tempRoots += $tempRoot
 }
 foreach ($tempRoot in $tempRoots) {
-  $log = Join-Path $tempRoot 'shellx-cut-engine.log'
-  if (-not (Test-Path -LiteralPath $log)) { continue }
-  if (Test-Link $log) { Write-Line ('Kept (the log is a link): ' + $log); continue }
-  if (-not (Test-OwnedByCurrentUser $log)) { Write-Line ('Kept (not created by this user): ' + $log); continue }
-  Remove-Owned $tempRoot 'shellx-cut-engine.log'
+  Remove-EngineLog $tempRoot 'shellx-cut-engine.log' -AccountOnly
 }
 
 if (-not $deleteData) {

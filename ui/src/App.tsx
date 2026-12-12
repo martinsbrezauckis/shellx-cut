@@ -79,6 +79,7 @@ import { useAppKeyboardController } from './app/useAppKeyboardController'
 import { useAppSurfaceEvents } from './app/useAppSurfaceEvents'
 import { useUiCommandController } from './app/useUiCommandController'
 import { useUiStatePublisher } from './app/useUiStatePublisher'
+import { UpdateStateProvider } from './app/UpdateStateContext'
 import { createCutAppRootMountReporter } from './app/startupReadiness'
 import { preferredProjectLeftTab, shouldReturnToProjectsAfterResync } from './app/model'
 import { maySelectDemoClip, useManualFrontendBridge } from './manual/useManualFrontendBridge'
@@ -112,6 +113,10 @@ const StartWizard = lazy(() =>
 )
 
 export default function App() {
+  return <UpdateStateProvider><Editor /></UpdateStateProvider>
+}
+
+function Editor() {
   // F6 and Shift+F6 move between the panels (once, here).
   useRegionCycling()
   // The manual shell already owns the documentation rail around its embedded

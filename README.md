@@ -10,8 +10,8 @@ checks, sampled-frame review, transcript timing, loudness, silence, and delivery
 facts. ShellX Cut makes the edit itself a verifiable object instead of treating
 AI output as an opaque final file.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
-> **STATUS — v0.6.205 candidate.** Prepublication source (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
+> **STATUS — v0.6.206 candidate.** Prepublication source (release status is recorded in the marker above).
 > The public contract is 341 verbs across 34
 > domains. The schema-generated REST and MCP surfaces share one registry,
 > typed UI bindings are checked by `scripts/verbargs-sync.sh`, and the full
@@ -61,7 +61,7 @@ PNG, JPEG, WebP, and TIFF, subject to your installed FFmpeg's codec support.
 Imported HLS and concat playlists are rejected because they can reference
 other files. Cut's internally generated render segment lists remain supported.
 
-> **Installing:** v0.6.204 is the current published installer/package from the
+> **Installing:** v0.6.205 is the current published installer/package from the
 > GitHub release. Users already on 0.6.107 can use the
 > in-app update when it is offered. Versions older than 0.6.107 must install
 > 0.6.107 manually before using the in-app update.
@@ -344,6 +344,22 @@ exposing the Debug API beyond loopback or enabling unattended agent control.
 The brokered Agent Chat routes are distinct from the machine-wide local
 REST/MCP trust boundary; their review and revert controls do not constitute an
 operating-system sandbox.
+
+### Desktop engine log
+
+If the bundled engine fails to start or an update fails its identity check,
+look for `shellx-cut-engine.log` in your account's folder.
+
+| System | Folder |
+| --- | --- |
+| Linux | `$XDG_STATE_HOME/shellx-cut` or `~/.local/state/shellx-cut` if the variable is unset or relative |
+| macOS | `~/Library/Logs/ShellX Cut` |
+| Windows | `%LOCALAPPDATA%\ShellX Cut` |
+
+An explicit `SHELLX_CUT_HOME` selects that existing absolute folder instead.
+When the log exceeds 4 MiB, the next engine launch keeps it as
+`shellx-cut-engine.log.1`, replacing the previous backup. Cut can run without
+a log. Review it for private file paths before sharing any lines.
 
 ## Architecture
 

@@ -24,6 +24,4 @@ export const settingsGreyRules: readonly GreyRule[] = [
   { id: 'settings.keymap-no-style', state: 'not-now', sentence: 'Choose a shortcut style first.' },
   { id: 'settings.keymap-no-profile', state: 'not-now', sentence: 'Paste a shortcut profile first.' },
   // wp18b end
-  // release 0.6.200: Linux packages are updated outside the app
-  { id: 'settings.updates-by-package-manager', state: 'not-now', sentence: 'Linux updates come as deb or rpm packages.' },
 ]

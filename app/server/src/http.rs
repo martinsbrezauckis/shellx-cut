@@ -3447,11 +3447,47 @@ async fn get_verbs(State(state): State<AppState>) -> Response {
     Json(state.registry.public_json().clone()).into_response()
 }
 
+#[derive(serde::Deserialize, Default)]
+struct AgentInfoQuery {
+    challenge: Option<String>,
+    transport: Option<String>,
+}
+
+// Only the kernel's endpoint on this accepted connection can be signed.
+// The public REST address and the request's Host can both name another port.
+#[derive(Clone, Copy)]
+pub(crate) struct EngineEndpoint(Option<std::net::SocketAddr>);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for EngineEndpoint {
+    fn connect_info(stream: axum::serve::IncomingStream<'_>) -> Self {
+        Self(stream.local_addr().ok())
+    }
+}
+
 /// GET /api/agent — concise discovery payload for a fresh-machine coding agent.
 /// The live API is already self-describing via /api/verbs; this endpoint tells an
 /// agent where the bundled ShellX Cut skill/reference docs live in an installed
 /// desktop package, without needing the source repo.
-async fn get_agent_info(State(state): State<AppState>) -> Response {
+async fn get_agent_info(
+    State(state): State<AppState>,
+    Query(query): Query<AgentInfoQuery>,
+    endpoint: Option<axum::extract::ConnectInfo<EngineEndpoint>>,
+) -> Response {
+    let proof = endpoint
+        .and_then(|axum::extract::ConnectInfo(EngineEndpoint(addr))| addr)
+        .zip(query.challenge.as_deref())
+        .and_then(|(local, nonce)| crate::httpc::adoption_proof(&local.to_string(), nonce));
+    if query.transport.as_deref() == Some("1") {
+        return Json(serde_json::json!({
+            "product": crate::httpc::PRODUCT_NAME, "version": env!("CARGO_PKG_VERSION"),
+            "instance": crate::httpc::instance_id(), "adoption_proof": proof,
+        }))
+        .into_response();
+    }
+    agent_info(state, proof).await
+}
+
+async fn agent_info(state: AppState, adoption_proof: Option<String>) -> Response {
     const APPIMAGE_STANDALONE_UNAVAILABLE_REASON: &str = "the AppImage starts only the proxy (`<AppImage> mcp`); standalone needs a .deb/.rpm install or the engine binary";
     let docs_available = agent_docs_root()
         .map(|p| p.join("skill/shellx-cut/SKILL.md").is_file())
@@ -3476,7 +3512,7 @@ async fn get_agent_info(State(state): State<AppState>) -> Response {
         })
     };
     let addr = state.addr.read().await.clone();
-    Json(serde_json::json!({
+    let mut payload = serde_json::json!({
         "schema": "shellx-cut/agent-docs/2",
         "product": crate::httpc::PRODUCT_NAME,
         "version": env!("CARGO_PKG_VERSION"),
@@ -3538,8 +3574,16 @@ async fn get_agent_info(State(state): State<AppState>) -> Response {
             "system.mcp_test",
             "system.doctor"
         ]
-    }))
-    .into_response()
+    });
+    if let Some(proof) = adoption_proof {
+        if let Some(map) = payload.as_object_mut() {
+            map.insert(
+                "adoption_proof".to_string(),
+                serde_json::Value::String(proof),
+            );
+        }
+    }
+    Json(payload).into_response()
 }
 
 /// GET /api/agent-doc/*path — serve only the packaged agent docs bundle. The

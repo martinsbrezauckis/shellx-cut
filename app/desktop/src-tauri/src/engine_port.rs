@@ -100,7 +100,7 @@ pub(crate) fn read_bound_report(
     reader: std::io::PipeReader,
     child: &mut Child,
     deadline: Instant,
-    log_path: Option<&Path>,
+    startup_log: Option<(&Path, u64)>,
     log_location: &str,
 ) -> Result<BoundReport, String> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -115,7 +115,7 @@ pub(crate) fn read_bound_report(
             Ok(Ok(buf)) => break buf,
             Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => break Vec::new(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(err) = check_child_exit(child, log_path, log_location) {
+                if let Some(err) = check_child_exit(child, startup_log, log_location) {
                     let _ = handle.join();
                     return Err(err);
                 }
@@ -139,7 +139,7 @@ pub(crate) fn read_bound_report(
         // exiting child to finish tearing down so we surface its exit status.
         let exit_wait = Instant::now() + Duration::from_millis(250);
         loop {
-            if let Some(err) = check_child_exit(child, log_path, log_location) {
+            if let Some(err) = check_child_exit(child, startup_log, log_location) {
                 return Err(err);
             }
             if Instant::now() >= exit_wait {
@@ -177,16 +177,19 @@ pub(crate) fn read_bound_report(
 
 fn check_child_exit(
     child: &mut Child,
-    log_path: Option<&Path>,
+    startup_log: Option<(&Path, u64)>,
     log_location: &str,
 ) -> Option<String> {
     let Ok(Some(status)) = child.try_wait() else {
         return None;
     };
+    if status.code() == Some(76) {
+        return Some(crate::ENGINE_HOME_BUSY.into());
+    }
     if status.code() == Some(75) {
         return Some(crate::ENGINE_PORT_COLLISION.to_string());
     }
-    let loader = crate::missing_library_line(log_path)
+    let loader = crate::missing_library_line(startup_log)
         .map(|line| format!(": {line}"))
         .unwrap_or_default();
     Some(format!(

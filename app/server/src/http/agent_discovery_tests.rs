@@ -61,7 +61,11 @@ fn child_emit_agent_info() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let response = rt.block_on(get_agent_info(State(AppState::new())));
+    let response = rt.block_on(get_agent_info(
+        State(AppState::new()),
+        Query(AgentInfoQuery::default()),
+        None,
+    ));
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let bytes = rt
         .block_on(axum::body::to_bytes(response.into_body(), 64 * 1024))

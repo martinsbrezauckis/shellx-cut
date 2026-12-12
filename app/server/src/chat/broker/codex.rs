@@ -31,13 +31,14 @@ pub(crate) fn args(
         "mcp_servers.cutd.args=[\"mcp\"]".into(),
         "-c".into(),
         format!(
-            "mcp_servers.cutd.env={{CUTD_PROXY_ADDR={},CUTD_PROXY_ACTOR={},{}={},{}={}}}",
+            "mcp_servers.cutd.env={{CUTD_PROXY_ADDR={},CUTD_PROXY_ACTOR={},{}={},{}={},SHELLX_CUT_HOME={}}}",
             toml_str(proxy_addr),
             toml_str(proxy_actor),
             crate::chat::capabilities::RESTRICTED_MCP_MARKER,
             toml_str(crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE),
             crate::chat::grant_channel::LOCATOR_ENV,
             toml_str(grant_channel),
+            serde_json::to_string(&crate::httpc::chat_discovery_home()).unwrap_or_default(),
         ),
     ];
     if let Some(model) = model.filter(|model| !model.is_empty()) {

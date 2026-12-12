@@ -53,8 +53,8 @@ const NOT_CALLABLE_LABEL: &str = "Internal recording link. Direct calls are unav
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpMode {
     /// PROXY every verb to the running `cutd serve` — the default; the server
-    /// owns the project. Uses httpc live discovery first and falls back to
-    /// 127.0.0.1:6161 when discovery is missing or stale.
+    /// owns the project. Each call re-reads this home’s discovery record and
+    /// verifies a fresh proof before sending any command.
     Proxy,
     /// Local in-process dispatch — ONLY legal when no server runs and the
     /// user passed --standalone (this process opens its own project).

@@ -1,5 +1,5 @@
-import { getShellUpdateState, onDesktopVisibility, onShellUpdateState } from '../lib/tauri'
-import type { ShellUpdateState } from '../lib/updateState'
+import { onDesktopVisibility } from '../lib/tauri'
+import { useUpdateState } from './UpdateStateContext'
 import { useOutputFolderStatus } from '../lib/useOutputFolder'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { LayoutState } from '../layout/useLayout'
@@ -68,7 +68,7 @@ export const UI_DOM_MUTATION_OBSERVER_OPTIONS: MutationObserverInit = {
 export function useUiStatePublisher(args: UiStatePublisherArgs) {
   const revision = useRef(0)
   const [keymapRevision, setKeymapRevision] = useState(0)
-  const [updateSnapshot, setUpdateSnapshot] = useState<ShellUpdateState | null>(null)
+  const { snapshot: updateSnapshot } = useUpdateState()
   const nativeDialogs = useSyncExternalStore(subscribeNativeDialogs, getOpenNativeDialogs)
   const notices = useSyncExternalStore(subscribeUiNotices, getUiNotices)
   const controls = useSyncExternalStore(subscribeControlEntries, getControlEntries)
@@ -98,13 +98,6 @@ export function useUiStatePublisher(args: UiStatePublisherArgs) {
       publishVisibility()
     })
     return () => { document.removeEventListener('visibilitychange', publishVisibility); stopNative() }
-  }, [])
-
-  useEffect(() => {
-    let live = true, received = false
-    const off = onShellUpdateState((snapshot) => { received = true; if (live) setUpdateSnapshot(snapshot) })
-    void getShellUpdateState().then((snapshot) => { if (live && !received) setUpdateSnapshot(snapshot) })
-    return () => { live = false; off() }
   }, [])
 
   useEffect(() => {

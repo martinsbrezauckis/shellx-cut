@@ -130,8 +130,78 @@ pub(crate) fn exit_after(result: anyhow::Result<()>) {
         eprintln!("Error: {error:?}");
         std::process::exit(if error.is::<DesktopPortCollision>() {
             75
+        } else if error.is::<HomeBusy>() {
+            76
         } else {
             1
         });
     }
+}
+
+#[derive(Debug)]
+struct HomeBusy;
+
+impl std::fmt::Display for HomeBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Close any other copy of Cut and retry opening this data folder.")
+    }
+}
+
+impl std::error::Error for HomeBusy {}
+
+/// The desktop owns the advertised socket. Only the private port-report
+/// channel can opt a child into using a separate transport behind it.
+pub(crate) fn public_addr() -> Option<String> {
+    REPORT_PIPE.get()?.lock().ok()?.as_ref()?;
+    let addr = std::env::var("SHELLX_CUT_DESKTOP_PUBLIC_ADDR").ok()?;
+    let socket = addr.parse::<std::net::SocketAddrV4>().ok()?;
+    (*socket.ip() == std::net::Ipv4Addr::LOCALHOST && socket.port() != 0).then_some(addr)
+}
+
+/// Only a successful exclusive lock acquisition creates this guard.
+pub(crate) struct HomeLock {
+    _file: std::fs::File,
+}
+
+/// Keep this handle through runtime teardown. Never unlink the lock file:
+/// another process could otherwise lock a different inode in the same home.
+pub(crate) fn claim_home() -> anyhow::Result<HomeLock> {
+    let home = crate::userdata::shellx_cut_home()
+        .ok_or_else(|| anyhow::anyhow!("Cut needs a data folder."))?;
+    crate::userdata::create_private_state_home_at(&home)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let file = options.open(home.join("engine.lock"))?;
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("Cut could not lock its data folder.");
+    }
+    match file.try_lock() {
+        Ok(()) => (),
+        Err(std::fs::TryLockError::WouldBlock) => return Err(HomeBusy.into()),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    // A listener at a recorded address says nothing about who holds
+    // this home. Only the local run identity can identify a legacy writer.
+    let lock = HomeLock { _file: file };
+    if crate::engine_lifeline::previous_engine_active(&lock) {
+        return Err(HomeBusy.into());
+    }
+    Ok(lock)
 }

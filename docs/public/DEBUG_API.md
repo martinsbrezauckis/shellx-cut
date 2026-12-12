@@ -1,12 +1,12 @@
 # The debug API — REST, WebSocket, and MCP
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
+<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
 
 Role: the single-page operator reference for driving ShellX Cut from outside
 the UI — every endpoint, the security model, and MCP client setup. The verb
 catalog itself lives in `schema/verbs.json` (contract) and
 `skill/shellx-cut/reference.md` (the per-verb guide).
-This reference describes the Debug API in v0.6.205 prepublication source (release status is recorded in the marker above).
+This reference describes the Debug API in v0.6.206 prepublication source (release status is recorded in the marker above).
 
 For `ui.screenshot`, read the returned notes: if the preview frame cannot be verified in the picture, use `render.frame` to inspect the composed frame.
 
@@ -40,45 +40,24 @@ folder) keeps it off unless `=1` is set, so tests stay deterministic.
 `system.doctor`'s `ffmpeg` card reports the build in `details.resolved` and the
 reason in `details.selection` (`reason`, `automatic`, `found`, `text`). At equal hardware capability the build with more listed caption, stabilization, color, HEVC, VP9 and AV1 features wins, then the earlier search result. Ten-bit support does not affect this choice. If the pinned download is installed but a different build is selected, `details.download_would_not_change_selection` is true, `details.installed_download` names it, and the requirement points to changing the selection; an environment pin must be removed first.
 
-**Port discovery:** on startup `cutd` writes its bound address to
-`engine.addr` in the app-data dir and removes it on graceful shutdown: closing
-the window or quitting the app, a termination signal (SIGTERM, Ctrl-C) sent to
-`cutd`, and the desktop app ending in any way (an engine the app started shuts
-itself down when the app is gone). On macOS and Linux the app asks its engine to
-stop and waits up to 3 seconds before it ends it; on Windows it ends the engine
-at once and removes the file itself. A close or quit during a recording first
-saves the recording (see the recording section). A forced kill of `cutd` itself, or a power
-loss, cannot run that cleanup and leaves the file behind. Clients (MCP proxy,
-CLI, the desktop shell when it adopts a running engine) read this file first and
-otherwise fall back to `127.0.0.1:6161`; when nothing answers they report `no
-cutd server at <addr>` and name `engine.addr` when it points at an address where
-nothing listens. The file is rewritten the next time an engine starts.
+**Port discovery**
 
-**Who answers is checked before anything is sent.** `engine.addr` holds two
-lines: the bound address, then `instance=<id>`, a random value the engine picks
-when it starts. Before a client sends a verb (project paths and content) it
-asks `GET /api/agent` and accepts the peer only when the answer names the
-product `ShellX Cut`, the same version as the client, and, when the file has an
-instance line, the same `instance` value. A different program on that port, a
-different version, or an older engine that reused the port is refused: nothing
-but that identity request is sent, and the client says which check failed. For a
-leftover `engine.addr` whose address another program now uses, the right action
-is to open ShellX Cut (its engine rewrites the file when it starts); delete the
-file only if you are not going to run ShellX Cut. With another program on
-`127.0.0.1:6161` and no `engine.addr`, open ShellX Cut: its engine then takes a
-free port and writes the file. `cutd verb` reports the refusal as its result
-instead of silently working on a private state; `--standalone` stays the
-explicit way to do that.
+Cut publishes its REST address and an `instance=<id>` line
+in `engine.addr` at startup. A normal shutdown removes the file. A crash can
+leave it behind. If the usual port is busy, Cut chooses a free loopback port.
+For direct REST calls, use **Settings > Agent control > Copy REST route**.
 
-Compatibility: a file written by an older engine holds the address alone. A new
-client reads it and checks product and version only. An older client reading a
-new file cannot parse the two-line content, so it ignores the file and probes
-`127.0.0.1:6161` only; an engine on another port is then not found until the
-client is updated (the client and engine ship in the same `cutd`, so this means
-an old `cutd` kept somewhere else). A new client with an older engine of a
-different version refuses it with a version message, as the desktop shell
-already did. `/api/agent` is on the same loopback-only listener as every other
-route: `cutd` still refuses to bind a non-loopback address.
+`cutd mcp` and `cutd verb` use live discovery to verify the engine on each call.
+If the record is missing, stale or cannot be verified, they send no command.
+Open Cut and retry. MCP can start before Cut and checks again on the next call.
+If the engine version differs, close the older engine and open the updated Cut.
+
+The clients connect directly to the listener in Cut's private record and
+request a fresh proof from `GET /api/agent`. They check the proof against the
+connected address and instance before sending a command on that connection.
+The desktop may advertise a different address for REST. The engine's public
+name, version and instance alone cannot authorize a command.
+`--standalone` selects local execution explicitly.
 
 | OS | discovery file |
 |---|---|
@@ -496,6 +475,13 @@ opening the app again brings that window forward, and a `.cutproj` path given
 on the command line opens in it; a launch with its own `SHELLX_CUT_HOME` is
 separate.
 
+For startup errors, check `shellx-cut-engine.log` under
+`$XDG_STATE_HOME/shellx-cut` (Linux, default `~/.local/state/shellx-cut`),
+`~/Library/Logs/ShellX Cut` (macOS), or `%LOCALAPPDATA%\ShellX Cut` (Windows).
+An isolated launch uses `SHELLX_CUT_HOME` directly. The desktop app looks for
+a missing-library message only in the last 64 KiB written during this launch.
+After a restart, an update rejection may be in `shellx-cut-engine.log.1`.
+
 Job-owned external workers (translation local/CLI, dubbing, diarization,
 Generate and draft adapters, judge review, Motion CLI commands, Agent Chat,
 generated-media providers, and Motion artifact validation) share an
@@ -555,6 +541,11 @@ leaves all other plugins disabled until separately approved.
 ## Confirmed UI control
 
 With the app window open, `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` and `ui.focus_window` require the app window.
+
+On desktop, `ui.state.update` reports `offered_version`, `checking`, `installing`
+and a fixed `error` sentence or null. While the update refusal waits for Retry
+or Not now, `installing` is false and `error` explains why nothing was installed.
+Retry clears the error and starts another attempt. Not now keeps the error visible.
 
 `ui.open`, `ui.playhead`, `ui.select`, `ui.highlight`, and `ui.preview` are correlated
 request/response operations, not fire-and-forget notifications. Success means

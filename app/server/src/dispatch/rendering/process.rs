@@ -52,15 +52,11 @@ pub(in crate::dispatch) async fn run_frame<T: Send + 'static>(
     let _cancel_on_drop = CancelOnDrop(abandoned.clone());
     let shutdown = state.server_shutdown_probe();
     let result_generation = generation.clone();
+    let timeout = FOREGROUND_FRAME_TIMEOUT;
+    #[cfg(test)]
+    let timeout = state.frame_timeout_override.unwrap_or(timeout);
     let result = super::run_blocking(what, move || {
-        run_frame_with_control(
-            shutdown,
-            abandoned,
-            generation,
-            expected,
-            FOREGROUND_FRAME_TIMEOUT,
-            render,
-        )
+        run_frame_with_control(shutdown, abandoned, generation, expected, timeout, render)
     })
     .await;
     if result_generation.load(Ordering::Acquire) != expected {

@@ -89,8 +89,8 @@ no license acceptance flag is needed). Example: "FFmpeg is missing. It has a
 separate license: GNU GPL version 3 (https://www.gnu.org/licenses/gpl-3.0.html).";
 call `system.fetch_tool {"tool":"ffmpeg"}`.
 
-<!-- shellx-cut-release-truth: candidate; version=0.6.205; published=0.6.204 -->
-> **Engine v0.6.205 candidate.** Prepublication source guide (release status is recorded in the marker above).
+<!-- shellx-cut-release-truth: candidate; version=0.6.206; published=0.6.205 -->
+> **Engine v0.6.206 candidate.** Prepublication source guide (release status is recorded in the marker above).
 > Synced to the contract (`schema/verbs.json` — the single
 > machine-readable source of truth; if this guide and that file disagree, trust
 > the file): **341 verbs across 34 domains** under the public verb contract.
@@ -810,6 +810,13 @@ not unrestricted freeform compositing.
 
 ## Connect
 
+For a desktop startup failure, check `shellx-cut-engine.log` under
+`$XDG_STATE_HOME/shellx-cut` (Linux, default `~/.local/state/shellx-cut`),
+`~/Library/Logs/ShellX Cut` (macOS), or `%LOCALAPPDATA%\ShellX Cut` (Windows).
+An isolated launch uses the existing `SHELLX_CUT_HOME` folder directly.
+After a restart, check `shellx-cut-engine.log.1` for the previous update
+failure. Keep personal paths out of reports.
+
 ```bash
 cutd serve --project ~/edits/demo.cutproj --headless   # background server, default 127.0.0.1:6161
 # port taken / running several instances: --addr 127.0.0.1:<port> (loopback only)
@@ -819,7 +826,7 @@ Three equivalent channels (same verbs, same JSON args — see reference.md):
 
 | Channel | How |
 |---|---|
-| REST | `POST http://127.0.0.1:6161/api/verb/{name}` body = args JSON; if the installed app had to use another loopback port, use the URL reported by `engine_status` / `/api/agent` |
+| REST | `POST http://127.0.0.1:6161/api/verb/{name}` body = args JSON; if the installed app had to use another loopback port, use **Settings > Agent control > Copy REST route** to get the live URL |
 | MCP | `cutd mcp` (stdio; or `"<path to ShellX-Cut.AppImage>" mcp` on a Linux AppImage install) — PROXIES the running serve via live discovery when the app is not on 6161; tools generated from `schema/verbs.json`, dots→underscores |
 | CLI | `cutd verb <name> '<json>'` — quick tests; uses the same live discovery as MCP |
 
@@ -872,10 +879,12 @@ the final proof of protocol negotiation, ping, all 341 tools, and same-engine
 resolution. Client-specific configuration commands never change Cut's verb or
 argument contract.
 
-`6161` is the normal fixed port. When another local process already owns it,
-`cutd serve` writes the actual loopback address to the engine discovery file;
-`cutd mcp` and `cutd verb` use that live address and fall back to 6161 only when
-the discovery file is missing or stale.
+`6161` is the normal fixed port. When another program uses that port,
+Cut shows a notice and uses a free loopback port. In Settings > Agent control,
+choose **Copy REST route** to get the current address.
+`cutd mcp` and `cutd verb` verify the engine before each call. If discovery
+is missing or verification fails, they send no command. Open Cut and retry.
+MCP can stay running while you open Cut.
 
 Fresh installed apps expose their bundled operator docs at `GET /api/agent`.
 That discovery response also carries the exact packaged executable and a
@@ -2062,6 +2071,11 @@ marked ruler span or selected clips and plays it back with full audio — the
   remains available as `render.preview {at_ms, duration_ms?}` for a fast low-res clip.
 
 With the app window open, these `ui.*` verbs act on and describe the app window; each relayed reply’s `window` says which window answered (`ui.state` uses `state_window`). Without it, the newest browser window answers. `ui.update` and `ui.focus_window` require the app window.
+
+On desktop, `ui.state.update` reports `offered_version`, `checking`, `installing`
+and a fixed `error` sentence or null. While the update refusal waits for Retry
+or Not now, `installing` is false and `error` explains why nothing was installed.
+Retry clears the error and starts another attempt. Not now keeps the error visible.
 
 - `ui.screenshot {}` — the connected UI client returns a PNG of the app. On
   Windows and Linux the desktop app can capture its painted view; otherwise the page

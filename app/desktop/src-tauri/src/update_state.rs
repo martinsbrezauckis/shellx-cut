@@ -52,13 +52,12 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use minisign_verify::PublicKey;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
 
 use crate::update_install_mode::InstallMode;
+#[cfg(desktop)]
+use crate::update_retry::{verified_download_with_retry, AttemptFailure, VerifiedUpdate};
 
 /// How often the periodic re-check runs while the app stays open. Chosen so a
 /// long editing session learns about a new release the same day without
@@ -178,6 +177,11 @@ impl Snapshot {
     pub(crate) fn apply_outcome(&mut self, outcome: CheckOutcome, now_ms: u64) {
         self.checked_at = Some(now_ms);
         self.checking = false;
+        // A retry can continue only with the same confirmed offer. Never
+        // publish the replacement version as already being installed.
+        if !matches!(&outcome, CheckOutcome::Available(v) if Some(v) == self.version.as_ref()) {
+            self.installing = false;
+        }
         match outcome {
             CheckOutcome::Available(version) => {
                 self.status = Status::Available;
@@ -217,12 +221,15 @@ impl Snapshot {
     }
 }
 
+const IDENTITY_REJECTION_MESSAGE: &str = "The downloaded update did not match its signed release record, so nothing was installed. This can happen for a few minutes right after a new version is published.";
+
 fn safe_update_error(message: &str) -> &str {
     match message {
         "Could not reach the update server."
         | "The update server answer could not be read."
         | "The update signature could not be checked."
-        | "The update could not be checked for an unknown reason." => message,
+        | "The update could not be checked for an unknown reason."
+        | IDENTITY_REJECTION_MESSAGE => message,
         _ => "The update could not be checked for an unknown reason.",
     }
 }
@@ -320,109 +327,13 @@ pub(crate) struct UpdateService {
     agent_check: Mutex<AgentCheckGate>,
     #[cfg(desktop)]
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
+    #[cfg(desktop)]
+    operation: tokio::sync::Mutex<()>,
 }
 
 /// True where the installed app reads the release feed (every desktop build;
 /// whether it may also install is [`InstallMode`]).
 pub(crate) const PLATFORM_SUPPORTED: bool = cfg!(desktop);
-
-const ARTIFACT_IDENTITY_SCHEMA: &str = "shellx-cut/updater-artifact-identity@1";
-
-/// An updater package's version cannot be inferred safely from its filename or
-/// URL: release metadata is not part of Tauri's package-byte signature. The
-/// release builder therefore signs this canonical record with the same updater
-/// key. This is intentionally platform-neutral: it binds the identity before
-/// either NSIS or the macOS archive replacement code sees the bytes.
-fn updater_artifact_identity_claim(
-    raw_json: &serde_json::Value,
-    version: &str,
-    platform: &str,
-    bytes: &[u8],
-) -> Result<(String, String), String> {
-    let record = raw_json
-        .get("shellx_cut_artifact_identities")
-        .and_then(|identities| {
-            (identities.get("schema").and_then(serde_json::Value::as_str)
-                == Some(ARTIFACT_IDENTITY_SCHEMA))
-            .then_some(identities)
-        })
-        .and_then(|identities| identities.get("platforms"))
-        .and_then(|platforms| platforms.get(platform))
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            format!("update to {version} has no signed artifact identity for {platform}")
-        })?;
-    let identity_version = record
-        .get("version")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| format!("update to {version} has an invalid artifact identity version"))?;
-    if identity_version != version {
-        return Err(format!(
-            "update metadata advertises {version}, but its signed artifact identity is {identity_version}"
-        ));
-    }
-    let identity_sha256 = record
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| format!("update to {version} has no artifact identity SHA-256"))?;
-    let actual_sha256 = format!("{:x}", Sha256::digest(bytes));
-    if identity_sha256 != actual_sha256 {
-        return Err(format!(
-            "update to {version} bytes do not match their signed artifact identity"
-        ));
-    }
-    let signature = record
-        .get("signature")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("update to {version} has no artifact identity signature"))?;
-    Ok((
-        format!(
-            "{ARTIFACT_IDENTITY_SCHEMA}\nversion={version}\nplatform={platform}\nsha256={actual_sha256}\n"
-        ),
-        signature.to_string(),
-    ))
-}
-
-fn updater_public_key() -> Result<PublicKey, String> {
-    // This is the same runtime trust key passed to the updater plugin. Do not
-    // read the bundle configuration here: a deliberate future key-transition
-    // release can keep a build-time key distinct from the key an installed
-    // bridge app accepts.
-    let encoded = crate::updater_key_transition::UPDATER_PUBLIC_KEY;
-    let text = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .map_err(|error| format!("decode configured updater public key failed: {error}"))?;
-    let text = String::from_utf8(text)
-        .map_err(|error| format!("configured updater public key is not UTF-8: {error}"))?;
-    PublicKey::decode(&text)
-        .map_err(|error| format!("parse configured updater public key failed: {error}"))
-}
-
-/// Requires a second signature which binds the release's advertised version,
-/// selected platform, and raw package bytes. `Update::download` has already
-/// verified the ordinary package signature when this runs; neither signature
-/// alone is sufficient for a release-writer-without-signing-key replay.
-fn verify_update_artifact_identity(
-    update: &tauri_plugin_updater::Update,
-    bytes: &[u8],
-) -> Result<(), String> {
-    // `Update::target` is the updater's OS selector (e.g. `windows`), while
-    // static latest.json keys include the architecture (e.g.
-    // `windows-x86_64`). Use the plugin's public target helper, which is the
-    // same platform key it resolves from the static manifest.
-    let platform = tauri_plugin_updater::target()
-        .ok_or_else(|| "this updater platform has no supported identity key".to_string())?;
-    let (identity, encoded_signature) =
-        updater_artifact_identity_claim(&update.raw_json, &update.version, &platform, bytes)?;
-    let signature = crate::updater_signature::parse_tauri_updater_signature(
-        &encoded_signature,
-        "update artifact identity signature",
-    )?;
-    updater_public_key()?
-        .verify(identity.as_bytes(), &signature, true)
-        .map_err(|error| format!("update artifact identity signature verification failed: {error}"))
-}
 
 impl UpdateService {
     pub(crate) fn new(current_version: String) -> Self {
@@ -435,6 +346,8 @@ impl UpdateService {
             agent_check: Mutex::new(AgentCheckGate::default()),
             #[cfg(desktop)]
             pending: Mutex::new(None),
+            #[cfg(desktop)]
+            operation: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -484,10 +397,11 @@ pub(crate) async fn update_check_now(
             return Ok(result);
         }
         #[cfg(desktop)]
-        let snapshot = perform_check(&app).await;
+        let (snapshot, completed) = perform_check(&app).await;
         #[cfg(not(desktop))]
         let snapshot = state.snapshot.lock().unwrap().clone();
-        let completed = snapshot.supported && !snapshot.checking;
+        #[cfg(not(desktop))]
+        let completed = false;
         state
             .agent_check
             .lock()
@@ -500,7 +414,7 @@ pub(crate) async fn update_check_now(
     }
     #[cfg(desktop)]
     {
-        Ok(perform_check(&app).await.to_json())
+        Ok(perform_check(&app).await.0.to_json())
     }
     #[cfg(not(desktop))]
     {
@@ -579,16 +493,18 @@ fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater
 /// `Update` handle on success, folds the outcome into the snapshot, and
 /// broadcasts every transition. Returns the post-check snapshot.
 #[cfg(desktop)]
-async fn perform_check(app: &tauri::AppHandle) -> Snapshot {
+async fn perform_check(app: &tauri::AppHandle) -> (Snapshot, bool) {
     let state = app.state::<UpdateService>();
-    // Coalesce: if a check is already in flight, report current state instead
-    // of stacking a second network request.
-    {
-        let snap = state.snapshot.lock().unwrap();
-        if snap.checking {
-            return snap.clone();
-        }
-    }
+    let Ok(_check) = state.operation.try_lock() else {
+        return (state.snapshot.lock().unwrap().clone(), false);
+    };
+    (check_feed(app, &state).await, true)
+}
+
+/// The caller holds the updater operation lock, so the pending handle and the
+/// snapshot cannot be replaced by a concurrent background or manual check.
+#[cfg(desktop)]
+async fn check_feed(app: &tauri::AppHandle, state: &UpdateService) -> Snapshot {
     state.update_and_broadcast(app, |snap| snap.checking = true);
 
     let outcome = match build_updater(app) {
@@ -625,55 +541,48 @@ async fn perform_check(app: &tauri::AppHandle) -> Snapshot {
     result.expect("update_and_broadcast runs the closure")
 }
 
-/// The install flow behind `update_install_now`. Native confirm first (the
-/// only blocking dialog in the whole update path — it answers an explicit
-/// button click, never a startup ambush), then the signature-verified
-/// download+install, then restart.
+/// Discard the previous offer and run a network check using the normal updater.
+#[cfg(desktop)]
+async fn fresh_offer(
+    app: &tauri::AppHandle,
+    state: &UpdateService,
+) -> Option<tauri_plugin_updater::Update> {
+    state.pending.lock().unwrap().take();
+    check_feed(app, state).await;
+    state.pending.lock().unwrap().clone()
+}
+
+/// Native confirm, authenticate the update, install and restart.
 #[cfg(desktop)]
 async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, String> {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-    // Scoped reads: no Mutex guard may live across an await (Send + deadlock).
-    let (already_installing, pending, mode) = {
-        let state = app.state::<UpdateService>();
-        let (installing, mode) = {
-            let snap = state.snapshot.lock().unwrap();
-            (snap.installing, snap.mode)
-        };
-        let pending = state.pending.lock().unwrap().clone();
-        (installing, pending, mode)
-    };
-    // A package-manager install (Linux DEB/RPM) never downloads or installs
-    // anything itself: refused here, before any network request or file write.
+    let state = app.state::<UpdateService>();
+    let mode = state.snapshot.lock().unwrap().mode;
+    // A package-manager install must never download or install anything.
     if let Some(refusal) = install_refusal(mode) {
         return Ok(refusal);
     }
-    if already_installing {
-        return Ok(json!({ "ok": false, "error": "an install is already running" }));
-    }
-    // Use the pending handle from the check that surfaced the button; if it is
-    // somehow gone (e.g. state cleared), re-check rather than failing blind.
+    let Ok(_install) = state.operation.try_lock() else {
+        return Ok(json!({ "ok": false, "error": "an update operation is already running" }));
+    };
+    // Use the offer connected to the button. If there is no cached handle,
+    // find an offer before showing the native version confirmation.
+    let pending = state.pending.lock().unwrap().clone();
     let update = match pending {
         Some(update) => update,
         None => {
-            let snap = perform_check(app).await;
-            let retry = {
-                let state = app.state::<UpdateService>();
-                let retry = state.pending.lock().unwrap().clone();
-                retry
+            let snap = check_feed(app, &state).await;
+            let pending = state.pending.lock().unwrap().clone();
+            let Some(update) = pending else {
+                return Ok(json!({
+                    "ok": false,
+                    "error": snap.error.unwrap_or_else(|| "no update is available to install".into()),
+                }));
             };
-            match retry {
-                Some(update) => update,
-                None => {
-                    return Ok(json!({
-                        "ok": false,
-                        "error": snap.error.unwrap_or_else(|| "no update is available to install".into()),
-                    }))
-                }
-            }
+            update
         }
     };
-    let state = app.state::<UpdateService>();
 
     let version = update.version.clone();
     let current = update.current_version.clone();
@@ -702,63 +611,107 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
     }
     // The update stops the engine (Windows, before the installer) or restarts
     // the app: running work is stopped only when the person says so.
-    if !crate::close_guard::update_may_stop_engine(app) {
+    if crate::close_guard::update_question(app)
+        .is_some_and(|q| !crate::close_guard::confirm_update(app, q))
+    {
         return Ok(json!({ "ok": false, "cancelled": true, "reason": "work is running" }));
     }
 
-    state.update_and_broadcast(app, |snap| {
-        snap.installing = true;
-        snap.error = None;
-    });
-    // Download and verify the signature while the editor remains usable. Only
-    // after those bytes are trusted do we quiesce the owned engine and hand
-    // them to the platform installer. On Windows the updater plugin exits via
-    // `std::process::exit`, so normal Tauri Exit events never get a chance to
-    // reap `cutd.exe`, which would leave a mixed-version runtime behind.
-    let bytes = match update.download(|_chunk, _total| {}, || {}).await {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            let message = format!(
-                "Update to {version} could not be downloaded. {}",
-                download_error_sentence(&e)
-            );
-            eprintln!("[shellx-cut] updater: {message}");
-            state.update_and_broadcast(app, |snap| {
-                snap.installing = false;
-                snap.error = Some(message.clone());
-            });
-            let _ = app
-                .dialog()
-                .message(&message)
-                .title("Update failed")
-                .blocking_show();
-            return Ok(json!({ "ok": false, "error": message }));
+    let mut pending = Some(update);
+    let broadcast = |change: fn(&mut Snapshot)| state.update_and_broadcast(app, change);
+    broadcast(start_install);
+    let verified = loop {
+        let verified = verified_download_with_retry(
+            &version,
+            pending.take(),
+            |update: &tauri_plugin_updater::Update| &update.version,
+            || fresh_offer(app, state.inner()),
+            |update| async move {
+                #[cfg(target_os = "linux")]
+                if let Some(message) = appimage_system_refusal(&update) {
+                    return Err(AttemptFailure::System(message));
+                }
+
+                // Tauri authenticates the package. Cut binds those same bytes to
+                // the signed release identity before the installer can see them.
+                let bytes = match update.download(|_chunk, _total| {}, || {}).await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        eprintln!("[shellx-cut] updater: {}", download_error_sentence(&error));
+                        return Err(AttemptFailure::Download(error));
+                    }
+                };
+                crate::update_artifact::verify(&update, &bytes)
+                    .map_err(|_| AttemptFailure::Identity)?;
+                Ok(VerifiedUpdate { update, bytes })
+            },
+        )
+        .await;
+        match verified {
+            Ok(Some(verified)) => break verified,
+            Ok(None) => {
+                // The refresh replaced or removed the offer, or could not read
+                // the feed. Keep the state published by that check.
+                return Ok(json!({ "ok": false, "cancelled": true }));
+            }
+            Err(AttemptFailure::Download(error)) => {
+                let message = format!(
+                    "Update to {version} could not be downloaded. {}",
+                    download_error_sentence(&error)
+                );
+                return Ok(install_error(app, &state, message));
+            }
+            #[cfg(target_os = "linux")]
+            Err(AttemptFailure::System(message)) => {
+                state.update_and_broadcast(app, |snap| {
+                    snap.installing = false;
+                    snap.error = Some(message.clone());
+                });
+                return Ok(json!({ "ok": false, "error": message }));
+            }
+            Err(AttemptFailure::Identity) => {
+                state.pending.lock().unwrap().take();
+                let retry = ask_during_install(fresh_identity_snapshot_error, broadcast, || {
+                    app.dialog()
+                        .message(IDENTITY_REJECTION_MESSAGE)
+                        .title("Update not installed")
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCancelCustom(
+                            "Retry".into(),
+                            "Not now".into(),
+                        ))
+                        .blocking_show()
+                });
+                if !retry {
+                    // The native dialog already presented this error and the person
+                    // chose Not now. Keep the editor snapshot and suppress its toast.
+                    return Ok(
+                        json!({ "ok": false, "cancelled": true, "error": IDENTITY_REJECTION_MESSAGE }),
+                    );
+                }
+                // Only a new explicit Retry click reaches another round. The
+                // confirmed version is retained and pending is empty.
+            }
         }
     };
-
-    // `download` above authenticates the raw package bytes. Bind those exact
-    // bytes to the separately advertised release version before stopping the
-    // Windows sidecar or giving either platform installer a chance to replace
-    // the app. A copied old package + its valid old signature therefore fails
-    // closed even when a release writer lies in unsigned latest.json.
-    if let Err(error) = verify_update_artifact_identity(&update, &bytes) {
-        // The detail (which identity field failed) goes to the log; the person
-        // gets one fixed sentence.
-        eprintln!("[shellx-cut] updater: update to {version} rejected: {error}");
-        let message = format!(
-            "Update to {version} was rejected: the downloaded file does not match its signed release record. Nothing was installed."
-        );
-        state.update_and_broadcast(app, |snap| {
-            snap.installing = false;
-            snap.error = Some(message.clone());
-        });
-        let _ = app
-            .dialog()
-            .message(&message)
-            .title("Update rejected")
-            .blocking_show();
-        return Ok(json!({ "ok": false, "error": message }));
-    }
+    let Some(VerifiedUpdate {
+        update: verified_update,
+        bytes,
+    }) = verified.authorize_install(|| {
+        let Some(question) = crate::close_guard::update_question(app) else {
+            return true;
+        };
+        ask_during_install(pause_install, broadcast, || {
+            crate::close_guard::confirm_update(app, question)
+        })
+    })
+    else {
+        return Ok(json!({ "ok": false, "cancelled": true, "reason": "work is running" }));
+    };
+    #[cfg(not(target_os = "linux"))]
+    let update = verified_update;
+    #[cfg(target_os = "linux")]
+    drop(verified_update);
 
     #[cfg(windows)]
     let engine_was_stopped = match crate::update_handoff::stop_owned_engine_for_update(app) {
@@ -827,6 +780,59 @@ async fn install_pending(app: &tauri::AppHandle) -> Result<serde_json::Value, St
     // which also releases the single-instance name; the image's AppRun drops
     // what still points into the old mount (scripts/lib/appimage-host-stack.sh).
     app.restart();
+}
+
+#[cfg(desktop)]
+fn start_install(snap: &mut Snapshot) {
+    snap.installing = true;
+    snap.error = None;
+}
+
+#[cfg(desktop)]
+fn pause_install(snap: &mut Snapshot) {
+    snap.installing = false;
+}
+
+/// The command stays pending while the native question blocks, but the
+/// install does not. Leave the paused snapshot visible on decline.
+#[cfg(desktop)]
+fn ask_during_install(
+    pause: fn(&mut Snapshot),
+    mut broadcast: impl FnMut(fn(&mut Snapshot)),
+    ask: impl FnOnce() -> bool,
+) -> bool {
+    broadcast(pause);
+    if !ask() {
+        return false;
+    }
+    broadcast(start_install);
+    true
+}
+
+#[cfg(desktop)]
+fn fresh_identity_snapshot_error(snap: &mut Snapshot) {
+    snap.installing = false;
+    snap.error = Some(IDENTITY_REJECTION_MESSAGE.into());
+}
+
+#[cfg(desktop)]
+fn install_error(
+    app: &tauri::AppHandle,
+    state: &UpdateService,
+    message: String,
+) -> serde_json::Value {
+    use tauri_plugin_dialog::DialogExt;
+
+    state.update_and_broadcast(app, |snap| {
+        snap.installing = false;
+        snap.error = Some(message.clone());
+    });
+    let _ = app
+        .dialog()
+        .message(&message)
+        .title("Update failed")
+        .blocking_show();
+    json!({ "ok": false, "error": message })
 }
 
 /// The sentence for an install that failed. On Linux the old image is still whole
@@ -920,27 +926,6 @@ mod tests {
         assert_eq!(drawn("Install & restart"), "Install  restart");
     }
 
-    fn artifact_identity_release(
-        advertised_version: &str,
-        identity_version: &str,
-        platform: &str,
-        bytes: &[u8],
-    ) -> serde_json::Value {
-        json!({
-            "version": advertised_version,
-            "shellx_cut_artifact_identities": {
-                "schema": ARTIFACT_IDENTITY_SCHEMA,
-                "platforms": {
-                    platform: {
-                        "version": identity_version,
-                        "sha256": format!("{:x}", Sha256::digest(bytes)),
-                        "signature": "fixture-signature",
-                    }
-                }
-            }
-        })
-    }
-
     #[test]
     fn snapshot_never_publishes_untrusted_error_details() {
         let mut snap = fresh();
@@ -968,8 +953,8 @@ mod tests {
     #[cfg(desktop)]
     #[test]
     fn a_failed_download_says_a_fixed_sentence_without_the_updater_text() {
-        // Same arm as `Error::Minisign` (a tampered file); the updater links its
-        // own minisign-verify version, so the test builds the sibling variant.
+        // Same arm as `Error::Minisign` (a tampered file); building that variant needs a
+        // minisign-verify error value, so the test builds the simpler sibling variant.
         let tampered = tauri_plugin_updater::Error::SignatureUtf8("PRIVATE_MARKER".into());
         assert_eq!(
             download_error_sentence(&tampered),
@@ -1128,57 +1113,6 @@ mod tests {
     #[test]
     fn the_periodic_cadence_is_six_hours() {
         assert_eq!(AUTO_CHECK_INTERVAL, Duration::from_secs(21_600));
-    }
-
-    #[test]
-    fn artifact_identity_rejects_an_old_signed_package_advertised_as_newer() {
-        // RED regression for CUT-UPDATER-VERSION-BYTES-001: a release writer
-        // can reuse old package bytes and their valid package signature under
-        // a higher `latest.json` version. The second, signed identity must
-        // reject the version mismatch before either native installer runs.
-        let bytes = b"officially signed 0.6.105 package bytes";
-        let release = artifact_identity_release("0.6.109", "0.6.105", "windows-x86_64", bytes);
-        assert!(matches!(
-            updater_artifact_identity_claim(&release, "0.6.109", "windows-x86_64", bytes),
-            Err(error) if error.contains("metadata advertises 0.6.109, but its signed artifact identity is 0.6.105")
-        ));
-    }
-
-    #[test]
-    fn artifact_identity_accepts_matching_version_platform_and_bytes() {
-        let bytes = b"officially signed 0.6.109 package bytes";
-        let release = artifact_identity_release("0.6.109", "0.6.109", "darwin-aarch64", bytes);
-        let (identity, signature) =
-            updater_artifact_identity_claim(&release, "0.6.109", "darwin-aarch64", bytes)
-                .expect("matching identity claim");
-        assert_eq!(signature, "fixture-signature");
-        assert_eq!(
-            identity,
-            format!(
-                "{ARTIFACT_IDENTITY_SCHEMA}\nversion=0.6.109\nplatform=darwin-aarch64\nsha256={:x}\n",
-                Sha256::digest(bytes),
-            )
-        );
-    }
-
-    #[test]
-    fn artifact_identity_rejects_substituted_bytes_even_with_matching_version() {
-        let release =
-            artifact_identity_release("0.6.109", "0.6.109", "windows-x86_64", b"signed bytes");
-        assert!(matches!(
-            updater_artifact_identity_claim(
-                &release,
-                "0.6.109",
-                "windows-x86_64",
-                b"substituted bytes",
-            ),
-            Err(error) if error.contains("bytes do not match their signed artifact identity")
-        ));
-    }
-
-    #[test]
-    fn artifact_identity_uses_the_runtime_updater_public_key() {
-        updater_public_key().expect("runtime updater public key must parse as Minisign");
     }
 
     #[test]

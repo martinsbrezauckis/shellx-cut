@@ -148,7 +148,7 @@ export interface UiStateResult {
   ui_clients: number
   state_window: 'desktop' | 'browser'
   state_revision: number
-  update?: { offered_version: string | null; checking: boolean } | null
+  update?: { offered_version: string | null; checking: boolean; installing?: boolean; error?: string | null } | null
   keymap?: { active_profile: null; changed_count: number }
   theme?: 'dark' | 'light'
   playhead_ms: number

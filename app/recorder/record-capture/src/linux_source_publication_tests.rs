@@ -114,7 +114,7 @@ fn stalled_normalization_keeps_raw_media_and_receipts() {
     let pid_path = root.path().join("child-pid");
     let finished = root.path().join("child-finished");
     fs::write(&stalling_tool, format!(
-        "#!/bin/sh\nfor arg in \"$@\"; do last=\"$arg\"; done\nprintf '%s' \"$$\" > {}\nprintf partial > \"$last\"\nsleep 3\nprintf done > {}\nexec {} \"$@\"\n",
+        "#!/bin/sh\nfor arg in \"$@\"; do last=\"$arg\"; done\nprintf '%s' \"$$\" > {}\nprintf partial > \"$last\"\nsleep 15\nprintf done > {}\nexec {} \"$@\"\n",
         shell_quote(&pid_path), shell_quote(&finished), shell_quote(Path::new(&ffmpeg)),
     )).unwrap();
     fs::set_permissions(&stalling_tool, fs::Permissions::from_mode(0o755)).unwrap();
@@ -126,7 +126,8 @@ fn stalled_normalization_keeps_raw_media_and_receipts() {
         30,
         (stalling_tool.to_str().unwrap(), &ffprobe),
         None,
-        Duration::from_millis(500),
+        // Give the child time to start even when the test runner is busy.
+        Duration::from_secs(5),
     );
     assert!(
         result.is_err(),

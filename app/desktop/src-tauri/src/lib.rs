@@ -30,12 +30,12 @@
 // PORT POLICY (debug-surface friendliness)
 //   The engine's documented home is 127.0.0.1:6161 (httpc::SERVER_ADDR —
 //   `cutd mcp` proxies there by default). On launch:
-//     1. If a cutd already answers on 6161 (e.g. a dev `cutd serve`), REUSE it:
-//        navigate the webview there, spawn nothing, kill nothing on exit.
+//     1. If a standalone cutd proves ownership using this home’s private record:
+//        use it through a shell-owned listener, spawn nothing, kill nothing on exit.
 //        engine_status reports mode "external".
-//     2. Else if 6161 is free, spawn the bundled cutd there — MCP proxy and
+//     2. Else if 6161 is free, serve the bundled cutd there — MCP proxy and
 //        every documented agent flow work out of the box.
-//     3. Else (6161 held by a non-cutd process) pick an OS-chosen free port
+//     3. Else (6161 held by any unproved process) pick an OS-chosen free port
 //        and report the real URL via engine_status — honest, never silent.
 //   A child that loses the selected port reports the collision, so the shell
 //   picks again a bounded number of times and reports a next step if needed.
@@ -90,8 +90,10 @@ use tauri::Emitter;
 mod about_links;
 mod close_guard;
 mod desktop_identity_pipe;
+mod editor_origin;
 mod editor_session;
 use editor_session::{DesktopRelayIdentity, OwnedEngineIdentity};
+mod engine_adoption;
 mod engine_port;
 mod engine_stop;
 mod engine_watch;
@@ -120,9 +122,12 @@ mod spawn_gate;
 mod tools;
 mod ui_navigation;
 mod update_appimage;
+mod update_artifact;
 mod update_handoff;
 mod update_identity;
 mod update_install_mode;
+#[cfg(desktop)]
+mod update_retry;
 mod update_settings;
 mod update_state;
 #[cfg(desktop)]
@@ -235,30 +240,11 @@ fn webview2_data_directory(
     Ok(root.join("ShellX Cut WebView Tests").join(token))
 }
 
-fn engine_log_path(
-    cut_home: Option<&std::ffi::OsStr>,
-    temp_root: &std::path::Path,
-) -> Option<PathBuf> {
-    if let Some(home) = cut_home.filter(|home| !home.is_empty()) {
-        let root = PathBuf::from(home);
-        return (root.is_absolute() && root.is_dir()).then(|| root.join("shellx-cut-engine.log"));
-    }
-    Some(temp_root.join("shellx-cut-engine.log"))
-}
-
-/// The dynamic loader's "error while loading shared libraries" line from the
-/// engine log, when the engine could not start because a system library is
-/// missing. The loader writes it before any engine code runs, so without this
-/// the window only says that the engine exited. Only that one line is returned.
-fn missing_library_line(log_path: Option<&std::path::Path>) -> Option<String> {
-    let bytes = std::fs::read(log_path?).ok()?;
-    let tail = &bytes[bytes.len().saturating_sub(64 * 1024)..];
-    String::from_utf8_lossy(tail)
-        .lines()
-        .rev()
-        .find(|line| line.contains("error while loading shared libraries"))
-        .map(|line| line.trim().chars().take(300).collect())
-}
+mod engine_log;
+use engine_log::{
+    desktop_engine_log_path, missing_library_line, open_engine_log_for_append,
+    open_engine_log_for_launch,
+};
 
 /// Handle to the spawned cutd child, kept in Tauri managed state so we can
 /// kill it on app exit. `None` when reusing an external server (mode
@@ -615,21 +601,68 @@ fn reveal_registered_source_blocking(
     source_reveal::reveal_registered_source(project, &asset_id)
 }
 
+const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Minimal blocking loopback HTTP/1.1 GET — the same no-dependency pattern as
-/// cutd's own httpc.rs (Connection: close, read to EOF; axum honors it).
-/// Returns the raw response (headers + body) or Err on connect/io failure.
+/// cutd's own httpc.rs (Connection: close, read to EOF; axum honors it), with
+/// an overall deadline and response byte cap so a slow-drip or unbounded
+/// listener cannot hold startup.
+/// Returns the raw response (headers + body) or Err on connect/io/limit failure.
 fn http_get(addr: &str, path: &str, timeout: Duration) -> Result<String, String> {
+    http_get_with_options(
+        addr,
+        path,
+        timeout,
+        TcpStream::set_write_timeout,
+        TcpStream::set_read_timeout,
+    )
+}
+
+fn http_get_with_options(
+    addr: &str,
+    path: &str,
+    timeout: Duration,
+    set_write: impl Fn(&TcpStream, Option<Duration>) -> std::io::Result<()>,
+    set_read: impl Fn(&TcpStream, Option<Duration>) -> std::io::Result<()>,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
     let sock_addr: std::net::SocketAddr =
         addr.parse().map_err(|e| format!("bad addr {addr}: {e}"))?;
     let mut stream = TcpStream::connect_timeout(&sock_addr, timeout).map_err(|e| e.to_string())?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    if stream.peer_addr().map_err(|e| e.to_string())? != sock_addr {
+        return Err("Cut could not verify its engine connection.".into());
+    }
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| "HTTP GET timed out".to_string())?;
+    set_write(&stream, Some(remaining.max(Duration::from_millis(1)))).map_err(|e| e.to_string())?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(req.as_bytes())
         .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| "HTTP GET timed out".to_string())?;
+        // Never pass a sub-millisecond Duration on Windows where 0ms means infinite.
+        set_read(&stream, Some(remaining.max(Duration::from_millis(1))))
+            .map_err(|e| e.to_string())?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
+                    return Err("HTTP response exceeded size limit".to_string());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -690,6 +723,7 @@ fn probe_cutd(addr: &str) -> CutdProbe {
     }
 }
 
+#[cfg(test)]
 fn child_answers_at(addr: &str, pid: u32, expected_instance: &str) -> engine_port::ChildProbe {
     let Ok(raw) = http_get(addr, "/api/agent", Duration::from_millis(1500)) else {
         return engine_port::ChildProbe::NotYet;
@@ -700,20 +734,6 @@ fn child_answers_at(addr: &str, pid: u32, expected_instance: &str) -> engine_por
         expected_instance,
         env!("CARGO_PKG_VERSION"),
     )
-}
-
-fn coherent_cutd_version(addr: &str) -> Result<String, String> {
-    let raw = http_get(addr, "/api/agent", Duration::from_millis(1500))
-        .map_err(|e| format!("engine identity unavailable: {e}"))?;
-    // Product name first (another program on the port is never adopted), then
-    // the version rule, then the instance engine.addr records for this address.
-    let engine_version = update_identity::engine_version_from_http(&raw)?;
-    update_identity::require_coherent_versions(env!("CARGO_PKG_VERSION"), &engine_version)?;
-    update_identity::require_same_instance(
-        engine_stop::recorded_instance_for(addr).as_deref(),
-        update_identity::engine_instance_from_http(&raw).as_deref(),
-    )?;
-    Ok(engine_version)
 }
 
 fn http_status(raw: &str) -> Option<u16> {
@@ -764,19 +784,23 @@ fn cutd_program() -> PathBuf {
 /// Decide where the engine should live. See PORT POLICY in the header.
 /// Returns `(addr, reuse)`: `reuse == true` means a cutd is ALREADY serving
 /// there and we must not spawn (nor later kill) anything. When `reuse == false`,
-/// the shell avoids bind-and-drop port guesses and lets cutd bind directly
-/// (falling back to `127.0.0.1:0` if the default port is occupied).
+/// the shell reserves the chosen public socket through the lifetime of the
+/// capability. Only proved upstream connections receive requests.
 fn pick_engine_addr_for(default_addr: &str) -> Result<(String, bool), String> {
     loop {
         match probe_cutd(default_addr) {
-            CutdProbe::Cutd => {
-                let raw = http_get(default_addr, "/api/agent", Duration::from_millis(1500))
-                    .map_err(|_| ENGINE_HANDOVER_BUSY.to_string())?;
-                if previous_engine::wait_if_orphaned(default_addr, &raw)? {
-                    continue;
+            CutdProbe::Cutd => match engine_adoption::verify_external_engine(default_addr) {
+                engine_adoption::AdoptionVerdict::Verified { raw, .. } => {
+                    if previous_engine::wait_if_orphaned(&raw)? {
+                        continue;
+                    }
+                    return Ok((default_addr.to_string(), true));
                 }
-                return Ok((default_addr.to_string(), true));
-            }
+                engine_adoption::AdoptionVerdict::Rejected(reason) => return Err(reason),
+                engine_adoption::AdoptionVerdict::Unverified => {
+                    return Ok(("127.0.0.1:0".into(), false))
+                }
+            },
             CutdProbe::OtherHttp => return Ok(("127.0.0.1:0".to_string(), false)),
             // Nothing answered HTTP. A socket may still hold the port (it can
             // reset the probe): never hand a busy port to the engine as the
@@ -792,29 +816,34 @@ fn pick_engine_addr_for(default_addr: &str) -> Result<(String, bool), String> {
 }
 
 fn pick_engine_addr() -> Result<(String, bool), String> {
-    // Check this home's engine even when a busy default port put it elsewhere.
-    // Recording shutdown keeps the listener until the take has been saved.
+    if let Some(addr) = editor_origin::pinned_address() {
+        // Restart never adopts a different process or releases the old grant.
+        return Ok((addr, false));
+    }
     if let Some(recorded) = engine_stop::recorded_addr() {
         validated_engine_origin(&format!("http://{recorded}/"))?;
-        match probe_cutd(&recorded) {
-            CutdProbe::Cutd => return pick_engine_addr_for(&recorded),
-            // A non-Cut HTTP server now holds this stale recorded port; fall through to choose a port.
-            CutdProbe::OtherHttp => {}
-            CutdProbe::Unreachable => {
-                if engine_port::addr_is_busy_without_listening(&recorded) {
-                    return Err(ENGINE_HANDOVER_BUSY.into());
+        // A stopped shell no longer has a public socket. Its child may
+        // still be saving. Only the private transport can prove that fact.
+        if engine_adoption::read_adoption_record(&recorded)
+            .is_some_and(|record| record.upstream != recorded)
+        {
+            match engine_adoption::verify_external_engine(&recorded) {
+                engine_adoption::AdoptionVerdict::Verified { raw, .. } => {
+                    previous_engine::wait_if_orphaned(&raw)?;
                 }
+                engine_adoption::AdoptionVerdict::Rejected(reason) => return Err(reason),
+                engine_adoption::AdoptionVerdict::Unverified => {}
+            }
+        } else {
+            let (selected, reuse) = pick_engine_addr_for(&recorded)?;
+            if reuse || recorded == ENGINE_DEFAULT_ADDR {
+                return Ok((selected, reuse));
             }
         }
     }
-    // An explicit SHELLX_CUT_HOME is an isolated state home: it adopts an engine
-    // on the default port only when its own engine.addr names that engine, never
-    // the person's installed engine that happens to hold the port.
-    let isolated = std::env::var_os("SHELLX_CUT_HOME").is_some_and(|home| !home.is_empty());
-    if isolated && engine_stop::recorded_addr().as_deref() != Some(ENGINE_DEFAULT_ADDR) {
-        return Ok((ENGINE_DEFAULT_ADDR.to_string(), false));
-    }
-    pick_engine_addr_for(ENGINE_DEFAULT_ADDR)
+    // Binding the shell socket is authoritative, even if a port was taken
+    // between selection and launch. No record means there is nothing to adopt.
+    Ok((ENGINE_DEFAULT_ADDR.to_owned(), false))
 }
 
 /// `(child, url, ui_present, engine_version, foreground_region_bridge)`.
@@ -845,9 +874,26 @@ static START_PORT_HOOK_ENABLED: std::sync::atomic::AtomicBool =
 #[cfg(test)]
 static START_PORT_HOOK_LISTENER: Mutex<Option<TcpListener>> = Mutex::new(None);
 
+const ENGINE_HOME_BUSY: &str = "Close any other copy of Cut and retry opening this data folder.";
 const ENGINE_PORT_COLLISION: &str = "desktop engine port collision";
 const ENGINE_HANDOVER_BUSY: &str = "previous desktop engine is changing state";
 const ENGINE_PORT_ATTEMPTS: usize = 4;
+
+fn port_notice(url: &str, owned: bool) -> Option<&'static str> {
+    (owned && url != "http://127.0.0.1:6161/").then_some(editor_origin::NOTICE)
+}
+
+fn retry_busy_home<T>(
+    mut start: impl FnMut() -> Result<T, String>,
+    mut retry: impl FnMut() -> bool,
+) -> Result<T, String> {
+    loop {
+        match start() {
+            Err(message) if message == ENGINE_HOME_BUSY && retry() => continue,
+            result => return result,
+        }
+    }
+}
 
 fn retry_engine_start_with_budget<T>(
     budget: Duration,
@@ -920,13 +966,13 @@ fn spawn_engine_once(
             "engine unavailable: pinned executable bundle rejected: {reason}"
         ));
     }
-    let (mut addr, reuse) = pick_engine_addr()?;
-    let mut url = format!("http://{addr}/");
+    let (addr, reuse) = pick_engine_addr()?;
     if reuse {
-        let engine_version = coherent_cutd_version(&addr)?;
         let ui_present = cutd_serves_ui(&addr);
+        let (engine_version, record) = engine_adoption::pin(&addr, None)?;
+        let url = editor_origin::install(editor_origin::reserve("127.0.0.1:0")?, record)?;
         eprintln!(
-            "[shellx-cut] reusing external cutd v{engine_version} at {url} (ui: {ui_present})"
+            "[shellx-cut] reusing external cutd v{engine_version} at {addr} (ui: {ui_present})"
         );
         return Ok((None, url, ui_present, engine_version, None));
     }
@@ -945,6 +991,11 @@ fn spawn_engine_once(
         return Err(reason);
     }
 
+    let listener = editor_origin::reserve(&addr)?;
+    let addr = listener
+        .local_addr()
+        .map_err(|_| "Cut could not open the editor connection.")?
+        .to_string();
     let program = cutd_program();
     // ui-dist ships as a Tauri resource (bundle.resources). When it is
     // missing (broken package) we still start the engine — API-first,
@@ -966,24 +1017,25 @@ fn spawn_engine_once(
     let mut foreground_region_bridge: Option<foreground_region_bridge::ForegroundRegionBridge> =
         None;
 
-    // cutd logs (tracing) go to stderr; capture them to a temp file so a
-    // startup failure on the INSTALLED app (no console) stays inspectable:
-    // Runner's SHELLX_CUT_HOME is attempt-owned even when Windows TEMP is the
-    // interactive user's directory. Best-effort — Stdio::null() if unavailable.
-    let log_path = engine_log_path(
-        std::env::var_os("SHELLX_CUT_HOME").as_deref(),
-        &std::env::temp_dir(),
-    );
+    // Capture cutd stderr in the user's private log or the explicit attempt
+    // home. Run without a log if the checked open fails.
+    let log_path = desktop_engine_log_path();
+    // Both cutd and the updater append so a successful retry and restart
+    // preserve the rejection that preceded them.
     let log_file = log_path
+        .as_deref()
+        .and_then(|path| open_engine_log_for_launch(path).ok());
+    let startup_log = log_file
         .as_ref()
-        .and_then(|path| std::fs::File::create(path).ok());
-    let log_location = log_path
-        .as_ref()
-        .map(|path| path.display().to_string())
+        .and_then(|file| file.metadata().ok())
+        .and_then(|metadata| log_path.as_deref().map(|path| (path, metadata.len())));
+    let log_location = startup_log
+        .map(|(path, _)| path.display().to_string())
         .unwrap_or_else(|| "stderr log unavailable".into());
 
     let mut cmd = Command::new(&program);
-    cmd.arg("serve").arg("--addr").arg(&addr);
+    cmd.arg("serve").arg("--addr").arg("127.0.0.1:0");
+    cmd.env("SHELLX_CUT_DESKTOP_PUBLIC_ADDR", &addr);
     cmd.env("SHELLX_CUT_DESKTOP_PORT_RETRY", "1");
     cmd.env("SHELLX_CUT_DESKTOP_PORT_FALLBACK", "1");
     cmd.env_remove("SHELLX_CUT_DESKTOP_RELAY_IDENTITY");
@@ -1092,18 +1144,21 @@ fn spawn_engine_once(
         port_reader,
         &mut child,
         deadline,
-        log_path.as_deref(),
+        startup_log,
         &log_location,
     )?;
-    addr = bound_report.addr;
-    url = format!("http://{addr}/");
-    if let Some(bridge) = foreground_region_bridge.as_mut() {
-        bridge.addr = addr.clone();
-    }
     loop {
-        match child_answers_at(&addr, child.id(), &bound_report.instance) {
-            engine_port::ChildProbe::Ready(engine_version) => {
-                engine_stop::remember_owned_addr(&addr);
+        match engine_adoption::pin(&addr, Some((&bound_report, child.id()))) {
+            Ok((engine_version, record)) => {
+                let url = match editor_origin::install(listener, record) {
+                    Ok(url) => url,
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                };
+                engine_stop::remember_owned_engine(&addr, &bound_report.instance);
                 eprintln!(
                     "[shellx-cut] engine v{engine_version} ready at {url} (ui: {ui_present})"
                 );
@@ -1115,19 +1170,19 @@ fn spawn_engine_once(
                     foreground_region_bridge,
                 ));
             }
-            engine_port::ChildProbe::Rejected(reason) => {
+            Err(reason) if reason == ENGINE_HANDOVER_BUSY => {}
+            Err(reason) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("engine unavailable: {reason}"));
+                return Err(reason);
             }
-            engine_port::ChildProbe::NotYet => {}
         }
         // Child died (port race lost, bad args, AV kill…)? Report honestly.
         if let Ok(Some(status)) = child.try_wait() {
             if status.code() == Some(75) {
                 return Err(ENGINE_PORT_COLLISION.to_string());
             }
-            let loader = missing_library_line(log_path.as_deref())
+            let loader = missing_library_line(startup_log)
                 .map(|line| format!(": {line}"))
                 .unwrap_or_default();
             return Err(format!(
@@ -1224,6 +1279,9 @@ fn grant_engine_origin_capability(
     url: &str,
     allow_foreground_region: bool,
 ) -> Result<(), String> {
+    if !editor_origin::owns(url) {
+        return Err("Cut could not verify the editor window.".into());
+    }
     let origin = validated_engine_origin(url)?;
     let capability = tauri::ipc::CapabilityBuilder::new("engine-remote-selected")
         .local(false)
@@ -1522,6 +1580,7 @@ pub fn run() {
             windows_quit::request_window_close,
         ])
         .setup(move |app| {
+            engine_log::legacy::cleanup();
             // macOS: the menu's Quit, Cmd+Q, Dock Quit, an Apple Event quit and
             // logout ask the close guard first, as closing the window does.
             #[cfg(target_os = "macos")]
@@ -1602,13 +1661,16 @@ pub fn run() {
             let controller_placement = controller_placement.map(str::to_owned);
             let startup = std::thread::Builder::new().name("engine-startup".into()).spawn(move || {
                 let app = startup_app;
-                match spawn_engine(
-                    &resource_dir,
-                    &tool_res,
-                    portal_parent_window.as_deref(),
-                    controller_placement.as_deref(),
-                    &desktop_identity,
-                ) {
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+                let start = || spawn_engine(
+                    &resource_dir, &tool_res, portal_parent_window.as_deref(),
+                    controller_placement.as_deref(), &desktop_identity,
+                );
+                let result = retry_busy_home(start, || {
+                    app.dialog().message(ENGINE_HOME_BUSY).title("ShellX Cut")
+                        .buttons(MessageDialogButtons::OkCustom("Retry".into())).blocking_show()
+                });
+                match result {
                     Ok((mut child, url, ui, engine_version, foreground_region_bridge)) => {
                         let mode = if child.is_some() {
                             "spawned"
@@ -1616,11 +1678,24 @@ pub fn run() {
                             "external"
                         };
                         let allow_foreground_region = foreground_region_bridge.is_some();
-                        let capability = if ui {
-                            grant_engine_origin_capability(&app, &url, allow_foreground_region)
+                        let pre_grant_check = if let Some(owned) = child.as_mut() {
+                            match owned.try_wait() {
+                                Ok(None) => Ok(()),
+                                Ok(Some(status)) => Err(format!(
+                                    "engine unavailable: cutd exited before window navigation ({status})"
+                                )),
+                                Err(error) => Err(format!("engine unavailable: {error}")),
+                            }
                         } else {
                             Ok(())
-                        }.and_then(|_| {
+                        };
+                        let capability = pre_grant_check.and_then(|()| {
+                            if ui {
+                                grant_engine_origin_capability(&app, &url, allow_foreground_region)
+                            } else {
+                                Ok(())
+                            }
+                        }).and_then(|_| {
                             if mode == "spawned" && ui {
                                 let index = resource_dir.join("ui-dist/index.html");
                                 ui_navigation::navigation_url(&url, &index, false).map(Some)
@@ -1630,6 +1705,9 @@ pub fn run() {
                         });
                         match capability {
                             Ok(owned_page) => {
+                                if let Some(notice) = port_notice(&url, child.is_some()) {
+                                    app.dialog().message(notice).title("ShellX Cut").show(|_| {});
+                                }
                                 let child_id = child.as_ref().map(Child::id);
                                 *app.state::<EngineProcess>().0.lock().unwrap() = child;
                                 *app.state::<ForegroundRegionBridgeState>().0.lock().unwrap() =
@@ -2024,20 +2102,72 @@ mod tests {
     }
 
     #[test]
-    fn engine_log_uses_attempt_home_before_user_temp() {
+    fn engine_log_uses_attempt_home_without_a_default_folder() {
         let attempt_home = std::env::current_dir().unwrap();
-        let user_temp = attempt_home.join("different-user-temp");
         assert_eq!(
-            engine_log_path(Some(attempt_home.as_os_str()), &user_temp),
+            engine_log::engine_log_path(Some(attempt_home.as_os_str()), None),
             Some(attempt_home.join("shellx-cut-engine.log"))
         );
         assert_eq!(
-            engine_log_path(None, &user_temp),
-            Some(user_temp.join("shellx-cut-engine.log"))
-        );
-        assert_eq!(
-            engine_log_path(Some(std::ffi::OsStr::new("relative-home")), &user_temp),
+            engine_log::engine_log_path(
+                Some(std::ffi::OsStr::new("relative-home")),
+                Some(attempt_home)
+            ),
             None
+        );
+    }
+
+    #[test]
+    fn round_two_engine_start_rotates_only_an_oversized_log() {
+        let path = std::env::temp_dir().join(format!("cut-log-cap-{}", std::process::id()));
+        let mut file = open_engine_log_for_launch(&path).unwrap();
+        writeln!(file, "existing rejection").unwrap();
+        drop(file);
+        let resize = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        resize.set_len(4 * 1024 * 1024).unwrap();
+
+        let file = open_engine_log_for_launch(&path).unwrap();
+        drop(file);
+        assert!(std::fs::read(&path)
+            .unwrap()
+            .starts_with(b"existing rejection"));
+        resize.set_len(4 * 1024 * 1024 + 1).unwrap();
+        drop(resize);
+
+        let mut file = open_engine_log_for_launch(&path).unwrap();
+        writeln!(file, "current launch").unwrap();
+        drop(file);
+        let contents = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path.with_extension("log.1")).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            contents.len(),
+            b"current launch\n".len(),
+            "old log exceeded 4 MiB"
+        );
+        assert_eq!(contents, b"current launch\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn round_two_engine_log_cap_never_truncates_a_symlink_target() {
+        let dir = std::env::temp_dir().join(format!("cut-log-link-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("other-file");
+        std::fs::File::create(&target)
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+        let path = dir.join("engine.log");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let refused = open_engine_log_for_launch(&path).is_err();
+        let len = std::fs::metadata(&target).unwrap().len();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(len, 4 * 1024 * 1024 + 1);
+        assert!(
+            refused,
+            "the engine log must be opened without following links"
         );
     }
 
@@ -2046,17 +2176,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cut-loader-line-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("engine.log");
-        std::fs::write(
-            &log,
-            "noise\n/usr/bin/cutd: error while loading shared libraries: libasound.so.2: cannot open shared object file: No such file or directory\n",
+        open_engine_log_for_launch(&log).unwrap().write_all(
+            b"noise\n/usr/bin/cutd: error while loading shared libraries: libasound.so.2: cannot open shared object file: No such file or directory\n",
         )
         .unwrap();
         assert_eq!(
-            missing_library_line(Some(&log)).as_deref(),
+            missing_library_line(Some((&log, 0))).as_deref(),
             Some("/usr/bin/cutd: error while loading shared libraries: libasound.so.2: cannot open shared object file: No such file or directory")
         );
-        std::fs::write(&log, "ordinary startup failure\n").unwrap();
-        assert_eq!(missing_library_line(Some(&log)), None);
+        let previous_end = std::fs::metadata(&log).unwrap().len();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(file, "ordinary startup failure").unwrap();
+        drop(file);
+        assert_eq!(missing_library_line(Some((&log, previous_end))), None);
         assert_eq!(missing_library_line(None), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2176,6 +2308,13 @@ mod tests {
         assert!(home.is_dir());
         let lookup = tools::ToolLookup::isolated(&home);
         let tools = ToolResolution::detect_with_lookup(&home, &home, &lookup);
+        let dist = home.join("ui-dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(
+            dist.join("index.html"),
+            r#"<!doctype html><div id="root">ShellX Cut</div>"#,
+        )
+        .unwrap();
         START_PORT_HOOK_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
         let (child, url, _, _, _) = spawn_engine(&home, &tools, None, None, &"a".repeat(64))
             .expect("the real child must retry and start");
@@ -2183,10 +2322,24 @@ mod tests {
         let held = START_PORT_HOOK_LISTENER.lock().unwrap().take().unwrap();
         let taken = format!("http://{}/", held.local_addr().unwrap());
         let other_port = url != taken;
+        let editor = validated_engine_origin(&url).unwrap();
+        let addr = editor.trim_start_matches("http://");
+        let page = cutd_serves_ui(addr);
+        let identity = http_get(addr, "/api/agent", Duration::from_secs(5));
         let alive = child.try_wait().unwrap().is_none();
         let _ = child.kill();
         let _ = child.wait();
         assert!(other_port, "the retry must choose another port");
+        assert!(editor_origin::owns(&url) && !editor_origin::owns(&taken));
+        assert!(port_notice(&url, true).is_some());
+        assert!(
+            page,
+            "the editor must be served through the verified stream"
+        );
+        assert_eq!(
+            update_identity::identity_json(&identity.unwrap()).unwrap()["runtime"]["addr"],
+            addr
+        );
         assert!(alive, "the owned child must be alive after retry");
     }
 
@@ -2326,6 +2479,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn http_get_enforces_overall_deadline_on_slow_drip_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n");
+                for _ in 0..30 {
+                    if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    if stream.write_all(b"x").is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        let started = Instant::now();
+        let result = http_get(&addr, "/api/agent", Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        thread.join().unwrap();
+        assert!(
+            result.is_err(),
+            "slow-drip listener must time out at the overall deadline"
+        );
+        assert!(
+            elapsed < Duration::from_millis(900),
+            "slow-drip listener held http_get too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn http_get_enforces_response_byte_cap() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let thread = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let chunk = vec![b'a'; 64 * 1024];
+                for _ in 0..160 {
+                    if stream.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let result = http_get(&addr, "/api/verbs", Duration::from_secs(5));
+        thread.join().unwrap();
+        assert!(
+            result.is_err(),
+            "unbounded response stream (>8 MiB) must be refused by byte cap"
+        );
     }
 }
 

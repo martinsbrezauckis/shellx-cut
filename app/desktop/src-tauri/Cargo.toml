@@ -13,7 +13,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 [package]
 name = "shellx-cut"
-version = "0.6.205"
+version = "0.6.206"
 default-run = "shellx-cut"
 edition = "2021"
 description = "ShellX Cut — agent-native video editor, wrapped as a native Tauri 2 desktop app. The shell spawns the bundled cutd engine on loopback and points the webview at it."
@@ -54,14 +54,14 @@ tauri-plugin-single-instance = "=2.4.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-minisign-verify = "0.2.5"
+minisign-verify = "0.3.0"
 sha2 = "0.10"
 getrandom = "0.3"
 cut-native-runtime-context = { path = "../../native-runtime-context" }
 # Timer for the 6-hourly periodic update re-check (update_state.rs). Tauri's
 # async runtime IS tokio, but the tauri crate does not enable tokio's "time"
 # feature — declare it explicitly (features are additive; no second runtime).
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "net", "io-util"] }
 
 # Auto-updater (desktop only). The CHECK + install run in the Rust shell (NOT the
 # engine-served remote-origin UI, which Tauri denies plugin IPC) → the native
@@ -92,7 +92,8 @@ cairo-rs = "=0.18.5"
 png = "=0.17.16"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }
+socket2 = "0.6"
+windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
 # These versions already belong to the desktop dependency graph. The shell
 # needs direct access to the web view callback, in-memory stream and PNG codec.
 webview2-com = "=0.39.1"

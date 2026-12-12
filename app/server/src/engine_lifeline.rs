@@ -32,7 +32,7 @@ const LIFELINE_ARG: &str = "__lifeline";
 const GRACE: Duration = Duration::from_secs(2);
 
 mod runs;
-pub(crate) use runs::stop_dead_runs;
+pub(crate) use runs::{previous_engine_active, stop_dead_runs};
 
 #[cfg(unix)]
 #[path = "engine_lifeline/scan_unix.rs"]
@@ -77,10 +77,7 @@ pub(crate) fn run_if_requested() {
 
 /// Mark this run and make sure its helpers die with it. Call once, first
 /// thing in `serve`, before any thread or child exists.
-pub(crate) fn begin(serving: bool) {
-    if !serving {
-        return;
-    }
+pub(crate) fn begin(lock: &crate::desktop_port::HomeLock) {
     // Which desktop shell this engine follows is decided now, before anything
     // can be slow (see desktop_parent).
     crate::desktop_parent::capture();
@@ -96,7 +93,7 @@ pub(crate) fn begin(serving: bool) {
         .collect();
     // SAFETY: called before the Tokio runtime or any other thread starts.
     std::env::set_var(ENV_ENGINE_RUN, &mark);
-    runs::record(&mark, &identity);
+    runs::record(lock, &mark, &identity);
     if let Err(error) = arm() {
         eprintln!("[cutd] helpers may outlive a killed engine: {error}");
     }

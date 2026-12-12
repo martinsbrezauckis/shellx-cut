@@ -43,7 +43,7 @@ pub(crate) fn project_config(
     grant_channel: &str,
 ) -> String {
     format!(
-        "[mcp_servers.cutd]\ncommand = {}\nargs = [\"mcp\"]\nenabled = true\n\n[mcp_servers.cutd.env]\nCUTD_PROXY_ADDR = {}\nCUTD_PROXY_ACTOR = {}\n{} = {}\n{} = {}\n",
+        "[mcp_servers.cutd]\ncommand = {}\nargs = [\"mcp\"]\nenabled = true\n\n[mcp_servers.cutd.env]\nCUTD_PROXY_ADDR = {}\nCUTD_PROXY_ACTOR = {}\n{} = {}\n{} = {}\nSHELLX_CUT_HOME = {}\n",
         toml_str(cutd_exe),
         toml_str(proxy_addr),
         toml_str(proxy_actor),
@@ -51,6 +51,7 @@ pub(crate) fn project_config(
         toml_str(crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE),
         crate::chat::grant_channel::LOCATOR_ENV,
         toml_str(grant_channel),
+            serde_json::to_string(&crate::httpc::chat_discovery_home()).unwrap_or_default(),
     )
 }
 

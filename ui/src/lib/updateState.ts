@@ -94,6 +94,7 @@ const SAFE_UPDATE_ERRORS = new Set([
   'The update server answer could not be read.',
   'The update signature could not be checked.',
   'The update could not be checked for an unknown reason.',
+  'The downloaded update did not match its signed release record, so nothing was installed. This can happen for a few minutes right after a new version is published.',
 ])
 
 export function safeUpdateError(error: string | null | undefined): string {
@@ -105,8 +106,8 @@ export type UpdateStatusTone = 'muted' | 'ok' | 'action' | 'error'
 
 /**
  * One honest status sentence per state for Settings > About. Failure states
- * name what failed using bounded sentences; Linux explains its packaging instead of
- * showing dead controls.
+ * name what failed using bounded sentences; a build without an updater says so instead
+ * of showing dead controls.
  */
 export function describeUpdateStatus(state: ShellUpdateState | null): { tone: UpdateStatusTone; text: string } {
   if (!state) return { tone: 'muted', text: 'Reading update status…' }

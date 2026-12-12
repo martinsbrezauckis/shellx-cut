@@ -225,7 +225,10 @@ fn parent_process() {
     fs::rename(root.join("engine.pid.tmp"), root.join("engine.pid")).unwrap();
     loop {
         if root.join("stop-request").exists() {
-            engine_stop::remember_owned_addr(&addr);
+            let inst = record(&root)
+                .map(|s| instance(&s).to_string())
+                .unwrap_or_default();
+            engine_stop::remember_owned_engine(&addr, &inst);
             engine_stop::stop_and_tidy(engine.0.as_mut().unwrap());
             break;
         }
@@ -353,22 +356,35 @@ fn killed_engine_record_is_replaced_by_new_instance() {
         .env("SHELLX_CUT_HOME", root.path())
         .env_remove("CUTD_PROXY_ADDR")
         .env_remove("SHELLX_CUT_PARENT_PID")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("start discovery client");
     let mut client = ChildGuard(Some(client));
+    // A prestarted proxy does no discovery until the first call.
+    let call = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"project_list","arguments":{}}});
+    writeln!(client.0.as_mut().unwrap().stdin.take().unwrap(), "{call}").unwrap();
     wait_for("discovery client to exit", LIMIT, || {
         client.0.as_mut().unwrap().try_wait().unwrap().is_some()
     });
     let client = client.0.take().unwrap().wait_with_output().unwrap();
-    let diagnostic = String::from_utf8_lossy(&client.stderr);
-    assert!(
-        diagnostic.contains("no cutd server"),
-        "client did not report the dead engine: {diagnostic}"
+    let reply: serde_json::Value = serde_json::from_slice(&client.stdout).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["message"],
+        "Cut's engine is not open or could not prove it is Cut. Open Cut and retry."
     );
     drop(parent);
+    // Keep an unrelated listener on a stale recorded address. The dead
+    // run cannot reserve the home, even with an instance in engine.addr.
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stale = old.replacen(&addr, &other.local_addr().unwrap().to_string(), 1);
+    fs::write(root.path().join("engine.addr"), stale).unwrap();
+    let proof = root.path().join("engine.adoption");
+    if proof.exists() {
+        fs::remove_file(proof).unwrap();
+    }
     let next_addr = free_addr();
     let next = start(root.path(), &next_addr, false);
     let new = record(root.path()).unwrap();

@@ -1,5 +1,20 @@
 This changelog records release notes for ShellX Cut. For older versions, see the [GitHub releases page](https://github.com/martinsbrezauckis/shellx-cut/releases).
 
+## 0.6.206 - 2026-12-12
+
+**Install and update**
+
+- From this version on, if a downloaded update does not match its signed release record, Cut checks the release again and retries once by itself; if it still does not match, it says so in plain words and offers Retry. Nothing that fails a check is ever installed.
+- The update status in the top bar, About and Settings now comes from one place, so all three always show the same, newest state.
+- When an update was not installed and Cut asks whether to Retry, About and the top bar now show the reason and Install & restart instead of a spinning “Installing…”. Connected agents can read the same state.
+
+**Security**
+
+- When Cut starts, it now uses an engine that is already running only if that engine proves it is Cut's own. Before, another program on the computer that answered on Cut's usual local port could be taken for Cut's engine. If that port is busy, Cut now runs on another local port and tells you once; Agent control shows the address for connected agents.
+- The `cutd` command line and the MCP connector for agents now send commands only to an engine that proves it is Cut's own, and no longer hang when something else answers on Cut's port. A connector started before Cut reaches Cut as soon as Cut is open.
+- Only one Cut engine can use a data folder at a time. A second one stops and asks you to close the other copy of Cut and retry.
+- The engine log is now kept in your account's private folder that only you can read (Linux: `~/.local/state/shellx-cut`, macOS: `~/Library/Logs/ShellX Cut`, Windows: `%LOCALAPPDATA%\ShellX Cut`) instead of the shared temporary folder, where on Linux other users of the computer could read it. If you choose your own data folder with `SHELLX_CUT_HOME`, the log is kept there instead, so keep that folder private. Cut removes its own old log from the temporary folder. When the log grows past 4 MiB, the next start keeps it as a backup instead of cutting it, so the last update error stays readable.
+
 ## 0.6.205 - 2026-12-07
 
 **Easier**
@@ -15,6 +30,8 @@ This changelog records release notes for ShellX Cut. For older versions, see the
 **Recording**
 
 - On macOS, starting a recording stops waiting after a short limit if the system video writer fails to start and gives a clear message with next steps instead of hanging.
+- On macOS, Resume no longer sometimes stops with “The selected screen source could not restart”: Cut retries the still picture it takes on Resume within the same time limit, and uses the resumed stream's own frame when one has already arrived.
+- On macOS, a recording whose saved part contains a frame the system marked as discarded now finishes and is saved, instead of ending with “The recording could not be completed”. Takes that already failed this way in earlier versions are not recovered yet.
 - Finishing a recording closes the capture and sound devices right away before waiting for the timeline, so a slow timeline step no longer holds your microphone or capture device busy and the sound ends where the recording ends.
 - A recording with a set length that finishes on its own (such as when started by an agent) now writes its pause-free microphone and system-sound files just like Stop does, and its sound file ends cleanly at the picture end (including on Linux).
 - On the Record page, the Check recording state button stays visible while checking, and the readiness summary keeps the plain-recording hint visible while tucking terminal steps under Details.

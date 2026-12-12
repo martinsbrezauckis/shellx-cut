@@ -84,5 +84,35 @@ pub(crate) fn secure_existing_state_home_with(
             return Err("state home permissions cannot be set");
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        if !clear_macos_extended_acl(folder.as_raw_fd()) {
+            return Err("state home ACL cannot be cleared");
+        }
+    }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn clear_macos_extended_acl(fd: libc::c_int) -> bool {
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+    extern "C" {
+        fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+        fn acl_set_fd_np(
+            fd: libc::c_int,
+            acl: *mut libc::c_void,
+            acl_type: libc::c_int,
+        ) -> libc::c_int;
+        fn acl_free(obj_p: *mut libc::c_void) -> libc::c_int;
+    }
+    let empty = unsafe { acl_init(0) };
+    if empty.is_null() {
+        return false;
+    }
+    let rc = unsafe { acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) };
+    unsafe {
+        acl_free(empty);
+    }
+    rc == 0
 }

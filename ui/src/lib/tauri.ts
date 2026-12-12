@@ -437,22 +437,22 @@ export async function installUpdateNow(): Promise<UpdateInstallReply | null> {
  * core:event:allow-listen). Invalid payloads are dropped, not surfaced.
  * Returns an unsubscribe fn; a no-op outside Tauri.
  */
-export function onShellUpdateState(cb: (state: ShellUpdateState) => void): () => void {
+export function onShellUpdateState(cb: (state: ShellUpdateState) => void, ready: () => void): () => void {
   const t = tauri()
   if (!t) return () => {}
   let off: (() => void) | null = null
   let cancelled = false
   t.event
     .listen('cut:update-state', (event) => {
-      if (validShellUpdateState(event.payload)) cb(event.payload)
+      if (!cancelled && validShellUpdateState(event.payload)) cb(event.payload)
     })
     .then((unlisten) => {
       // Unsubscribed before the listener registered ⇒ drop it immediately
       // (mirrors onRecordHotkey — avoids a leaked listener across re-subscribes).
       if (cancelled) unlisten()
       else off = unlisten
-    })
-    .catch(() => {})
+    }, () => { /* An initial read still works if listening fails. */ })
+    .then(() => { if (!cancelled) ready() })
   return () => {
     cancelled = true
     off?.()

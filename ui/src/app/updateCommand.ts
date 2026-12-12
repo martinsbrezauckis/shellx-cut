@@ -26,7 +26,7 @@ export async function handleUpdateCommand(args: Record<string, unknown>, api: Up
   if (!snapshot || !preference) return unavailable()
   if (Object.keys(args).some((key) => !['operation', ...UI_RELAY_ARGUMENT_KEYS].includes(key))) return invalid()
   if (operation === 'check' && snapshot.installing) return { ok: false as const, message: describeUpdateStatus(snapshot).text, suggested_action: 'Wait for the update to finish, then check again.' }
-  if (operation === 'check' && !snapshot.supported) return { ok: false as const, message: describeUpdateStatus(snapshot).text, suggested_action: 'Update ShellX Cut using your Linux package manager.' }
+  if (operation === 'check' && !snapshot.supported) return { ok: false as const, message: describeUpdateStatus(snapshot).text, suggested_action: 'Open the ShellX Cut release page to get a newer version.' }
   let state = snapshot
   let changed = false
   const joinedCheck = operation === 'check' && checkInFlight

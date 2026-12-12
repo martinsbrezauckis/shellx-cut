@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "cut-connection-auth"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "core-foundation-sys",
  "fs2",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "cut-core"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "chrono",
  "serde",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "cut-export"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "roxmltree 0.20.0",
  "serde",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "cut-media"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "cut-core",
  "fontdb",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "cut-native-runtime-context"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "serde",
  "serde_json",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "cut-perception"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "cut-core",
  "cut-media",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "record-capture"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "ashpd",
  "cc",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "record-core"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "serde",
  "serde_json",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "record-engine"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "record-core",
  "serde",
@@ -2837,7 +2837,7 @@ dependencies = [
 
 [[package]]
 name = "record-recovery"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "cut-media",
  "getrandom 0.2.17",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "record-render"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "cut-media",
  "libc",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.6.205"
+version = "0.6.206"
 dependencies = [
  "anyhow",
  "axum",

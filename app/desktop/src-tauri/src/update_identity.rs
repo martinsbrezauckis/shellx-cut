@@ -25,7 +25,7 @@ fn response_body(raw: &str) -> Result<&str, String> {
 /// engine address is another program and is never adopted.
 const PRODUCT_NAME: &str = "ShellX Cut";
 
-fn identity_json(raw: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn identity_json(raw: &str) -> Result<serde_json::Value, String> {
     let value: serde_json::Value = serde_json::from_str(response_body(raw)?)
         .map_err(|e| format!("engine identity response was not valid JSON: {e}"))?;
     if value.get("product").and_then(serde_json::Value::as_str) != Some(PRODUCT_NAME) {
@@ -48,20 +48,15 @@ pub(crate) fn engine_instance_from_http(raw: &str) -> Option<String> {
 }
 
 /// The instance the engine wrote into `engine.addr` must be the one that answers
-/// at that address. When the file records an instance the peer must report
-/// exactly it; only a file without an instance line skips the comparison.
+/// at that address. Both the recorded and reported instances must be present
+/// and equal; missing records never bypass the check.
 pub(crate) fn require_same_instance(
     recorded: Option<&str>,
     reported: Option<&str>,
 ) -> Result<(), String> {
     match (recorded, reported) {
-        // engine.addr has no instance line (written by an older engine): there
-        // is nothing to compare, and only product and version were checked.
-        (None, _) => Ok(()),
-        (Some(recorded), Some(reported)) if recorded == reported => Ok(()),
-        // The file names an instance: the peer must report exactly that value.
-        // A peer that reports none (another program, or an older engine) fails.
-        (Some(_), _) => Err(
+        (Some(recorded), Some(reported)) if !recorded.is_empty() && recorded == reported => Ok(()),
+        _ => Err(
             "engine.addr was written by a different ShellX Cut engine than the one answering at that address (an earlier engine instance left the file behind, or the program there does not report an instance). Close every ShellX Cut window, end any process named cutd, then open ShellX Cut again; if it still fails, delete the stale engine.addr file"
                 .to_string(),
         ),
@@ -123,8 +118,10 @@ mod tests {
         let raw = "HTTP/1.1 200 OK\r\n\r\n{\"product\":\"ShellX Cut\",\"version\":\"0.6.106\",\"instance\":\"abc\"}";
         assert_eq!(engine_instance_from_http(raw).as_deref(), Some("abc"));
         assert!(require_same_instance(Some("abc"), Some("abc")).is_ok());
-        assert!(require_same_instance(None, Some("abc")).is_ok());
-        assert!(require_same_instance(None, None).is_ok());
+        // Missing or empty recorded/reported instances must fail closed.
+        assert!(require_same_instance(None, Some("abc")).is_err());
+        assert!(require_same_instance(None, None).is_err());
+        assert!(require_same_instance(Some(""), Some("")).is_err());
         // The file records an instance: a peer that omits it is refused.
         assert!(require_same_instance(Some("abc"), None).is_err());
         let error = require_same_instance(Some("abc"), Some("zzz")).unwrap_err();

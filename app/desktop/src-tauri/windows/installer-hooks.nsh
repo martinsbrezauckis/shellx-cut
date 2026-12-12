@@ -191,7 +191,8 @@ shellx_cut_ui_prune_done:
 ; (tools), the captions Python and its environment and cache
 ; (perception\python, perception\.venv, perception\uv-cache), speech models,
 ; the premium background-removal environment and model, the work folder,
-; engine.addr, tools-doctor.json and the temporary folder's shellx-cut-engine.log.
+; engine.addr, tools-doctor.json and the engine logs in %LOCALAPPDATA%\ShellX Cut.
+; Older versions wrote shellx-cut-engine.log to the temporary folder.
 ; uninstall-owned-files.ps1 lists them and removes them; with "Delete the application data" ticked it also removes the
 ; settings, the project list, the remembered export folder, local import/relink choices, and local connection policy.
 ; Projects, Library copies and recordings stay, and so does Microsoft's Visual C++ runtime: it belongs to Windows.

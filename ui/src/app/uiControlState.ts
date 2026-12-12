@@ -1,7 +1,7 @@
 import { safeSystemTextOrNull } from '../lib/safeSystemText'
 import { readUiRecordingRegionState, type UiRecordingRegionState } from './uiRecordingRegionState'
 import { recordHotkeyProblem, type RecordHotkeyProblem } from '../lib/recordHotkeyProblem'
-import type { ShellUpdateState } from '../lib/updateState'
+import { safeUpdateError, type ShellUpdateState } from '../lib/updateState'
 import { KEY_ACTIONS, getBinding } from '../lib/keymap'
 import { exportFolderState, type ExportFolderState, type OutputFolderStatus } from '../lib/outputFolderStatus'
 import { runningLines } from './quitQuestionModel'
@@ -64,7 +64,7 @@ export interface UiObservableState {
   window_covered?: boolean
   /** Additive v2 field; older clients may omit it. */
   theme: 'dark' | 'light'
-  update?: { offered_version: string | null; checking: boolean } | null
+  update?: { offered_version: string | null; checking: boolean; installing: boolean; error: string | null } | null
   keymap: { active_profile: null; changed_count: number }
   active_workspace: LayoutState['workspaceMode']
   left: { collapsed: boolean; active_tab: LayoutState['leftTab']; find_surface: LayoutState['findSurface']; generate_tab: GenerateWorkspaceTab }
@@ -210,7 +210,12 @@ export function createUiObservableState(source: UiStateSource): UiObservableStat
     state_revision: source.revision,
     window_visible: typeof document === 'undefined' || document.visibilityState === 'visible',
     theme: source.dom.theme,
-    update: source.updateSnapshot ? { offered_version: source.updateSnapshot.status === 'available' ? safeSystemTextOrNull(source.updateSnapshot.version, 64) : null, checking: source.updateSnapshot.checking } : null,
+    update: source.updateSnapshot ? {
+      offered_version: source.updateSnapshot.status === 'available' ? safeSystemTextOrNull(source.updateSnapshot.version, 64) : null,
+      checking: source.updateSnapshot.checking,
+      installing: source.updateSnapshot.installing,
+      error: source.updateSnapshot.error ? safeUpdateError(source.updateSnapshot.error) : null,
+    } : null,
     keymap: { active_profile: null, changed_count: KEY_ACTIONS.filter((action) => getBinding(action.id) !== action.def).length },
     active_workspace: source.layout.workspaceMode,
     left: {

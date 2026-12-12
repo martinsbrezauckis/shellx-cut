@@ -292,6 +292,7 @@ fn codex_args_keep_native_policy_and_add_cut_mcp() {
         .any(|arg| arg.contains("mcp_servers.cutd.command=\"C:\\\\Program Files")));
     assert!(args.iter().any(|arg| {
         arg.contains("CUTD_PROXY_ADDR=\"127.0.0.1:6161\"")
+            && arg.contains("SHELLX_CUT_HOME=")
             && arg.contains("CUTD_PROXY_ACTOR=\"agent:turn:agent.chat\"")
             && arg.contains("SHELLX_CUT_AGENT_CONTAINED=\"1\"")
             && arg.contains("SHELLX_CUT_CHAT_GRANT_CHANNEL=\"fixture-channel\"")

@@ -112,6 +112,7 @@ pub fn mcp_config(
     serde_json::json!({
         "mcpServers": {
             "cutd": { "type": "stdio", "command": cutd_exe, "args": ["mcp"], "env": {
+                "SHELLX_CUT_HOME": crate::httpc::chat_discovery_home(),
                 "CUTD_PROXY_ADDR": proxy_addr,
                 "CUTD_PROXY_ACTOR": proxy_actor,
                 "SHELLX_CUT_AGENT_CONTAINED": crate::chat::capabilities::RESTRICTED_MCP_MARKER_VALUE,

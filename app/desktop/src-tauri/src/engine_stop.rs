@@ -12,19 +12,31 @@ use crate::windows_identity_pipe::Child;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Child;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// How long a polite stop gets before the engine is killed.
 const GRACE: Duration = Duration::from_secs(3);
 
-/// The address the engine this shell started listens on, kept so its discovery
-/// file can be recognised as ours later. An engine the shell merely adopted is
-/// never recorded and never touched.
-static OWNED_ADDR: OnceLock<String> = OnceLock::new();
+#[derive(Clone)]
+struct OwnedEngine {
+    addr: String,
+    instance: String,
+}
 
-pub(crate) fn remember_owned_addr(addr: &str) {
-    let _ = OWNED_ADDR.set(addr.to_string());
+/// The address and instance of the engine this shell started, kept so its
+/// discovery files can be recognised as ours later (never removing a newer
+/// engine's records on the same port). An engine the shell merely adopted is
+/// never recorded and never touched.
+static OWNED_ENGINE: Mutex<Option<OwnedEngine>> = Mutex::new(None);
+
+pub(crate) fn remember_owned_engine(addr: &str, instance: &str) {
+    if let Ok(mut slot) = OWNED_ENGINE.lock() {
+        *slot = Some(OwnedEngine {
+            addr: addr.to_string(),
+            instance: instance.to_string(),
+        });
+    }
 }
 
 /// Where the engine writes its address: the isolated state directory when one is
@@ -55,7 +67,7 @@ fn discovery_path_for(
     )
 }
 
-fn discovery_path() -> Option<PathBuf> {
+pub(crate) fn discovery_path() -> Option<PathBuf> {
     discovery_path_for(
         std::env::var_os("SHELLX_CUT_HOME").as_deref(),
         crate::tools::appdata_tools_dir().and_then(|tools| tools.parent().map(Path::to_path_buf)),
@@ -89,11 +101,18 @@ pub(crate) fn recorded_instance_for(addr: &str) -> Option<String> {
     (recorded_addr == addr).then_some(instance).flatten()
 }
 
-/// Remove `path` only when it still holds `addr`: a file that names another
-/// address belongs to an engine this shell did not start.
-fn remove_discovery_if_ours(path: &Path, addr: &str) -> bool {
+/// Remove `path` only when it still holds both `addr` and `instance`: a file
+/// that names another address or engine generation belongs to a newer engine.
+fn remove_discovery_if_ours(path: &Path, addr: &str, instance: &str) -> bool {
+    if instance.is_empty() {
+        return false;
+    }
     match std::fs::read_to_string(path) {
-        Ok(text) if parse_record(&text).is_some_and(|(recorded, _)| recorded == addr) => {
+        Ok(text)
+            if parse_record(&text).is_some_and(|(recorded, recorded_instance)| {
+                recorded == addr && recorded_instance.as_deref() == Some(instance)
+            }) =>
+        {
             std::fs::remove_file(path).is_ok()
         }
         _ => false,
@@ -129,10 +148,35 @@ fn stop_child(child: &mut Child, grace: Duration) -> bool {
     false
 }
 
-/// Remove the discovery file when it still names the engine this shell started.
+/// Remove `engine.adoption` alongside `engine.addr` when it still names both
+/// `addr` and `instance`.
+fn remove_adoption_if_ours(discovery_path: &Path, addr: &str, instance: &str) -> bool {
+    if instance.is_empty() {
+        return false;
+    }
+    let adoption = discovery_path.with_file_name("engine.adoption");
+    let matches = std::fs::symlink_metadata(&adoption)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        && std::fs::read_to_string(&adoption)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|v| {
+                v.get("addr").and_then(|a| a.as_str()) == Some(addr)
+                    && v.get("instance").and_then(|i| i.as_str()) == Some(instance)
+            });
+    matches && std::fs::remove_file(adoption).is_ok()
+}
+
+pub(crate) fn tidy_discovery_for(path: &Path, addr: &str, instance: &str) {
+    remove_discovery_if_ours(path, addr, instance);
+    remove_adoption_if_ours(path, addr, instance);
+}
+
+/// Remove the discovery files when they still name the exact engine this shell started.
 pub(crate) fn tidy_discovery() {
-    if let (Some(path), Some(addr)) = (discovery_path(), OWNED_ADDR.get()) {
-        remove_discovery_if_ours(&path, addr);
+    let owned = OWNED_ENGINE.lock().ok().and_then(|slot| slot.clone());
+    if let (Some(path), Some(owned)) = (discovery_path(), owned) {
+        tidy_discovery_for(&path, &owned.addr, &owned.instance);
     }
 }
 
@@ -179,17 +223,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("shellx-engine-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("engine.addr");
+        let adoption = dir.join("engine.adoption");
+        // Without a matching instance, an older or newer engine's file is left alone.
         std::fs::write(&path, "127.0.0.1:6161\n").unwrap();
-        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:7000"));
-        assert!(path.exists(), "another engine's address must be left alone");
-        assert!(remove_discovery_if_ours(&path, "127.0.0.1:6161"));
-        assert!(!path.exists());
-        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:6161"));
-        // The file the engine writes now has an instance line after the address.
+        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:6161", "abc123"));
+        assert!(path.exists(), "a record without our instance must stay");
+        // Different address or different instance on the same port must stay.
         std::fs::write(&path, "127.0.0.1:6161\ninstance=abc123\n").unwrap();
-        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:7000"));
-        assert!(remove_discovery_if_ours(&path, "127.0.0.1:6161"));
-        assert!(!path.exists());
+        std::fs::write(
+            &adoption,
+            r#"{"addr":"127.0.0.1:6161","instance":"abc123","secret":"00"}"#,
+        )
+        .unwrap();
+        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:7000", "abc123"));
+        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:6161", "other"));
+        assert!(!remove_adoption_if_ours(&path, "127.0.0.1:6161", "other"));
+        assert!(path.exists() && adoption.exists());
+        // Exact match removes both records.
+        assert!(remove_discovery_if_ours(&path, "127.0.0.1:6161", "abc123"));
+        assert!(remove_adoption_if_ours(&path, "127.0.0.1:6161", "abc123"));
+        assert!(!path.exists() && !adoption.exists());
+        assert!(!remove_discovery_if_ours(&path, "127.0.0.1:6161", "abc123"));
         let _ = std::fs::remove_dir(&dir);
     }
 

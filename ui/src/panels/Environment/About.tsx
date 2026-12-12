@@ -24,17 +24,13 @@
 // Callers: SettingsCategoryContent (Settings > About). Deps: lib/doctor,
 // lib/tauri (bridge), lib/updateState (pure model).
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useUpdateState } from '../../app/UpdateStateContext'
 import { Button } from '../../ds/controls'
 import { useControl } from '../../lib/availability'
 import type { DoctorReport } from '../../lib/doctor'
 import {
-  checkForUpdatesNow,
-  getShellUpdateState,
   getLaunchUpdatePreference,
-  installUpdateNow,
-  isTauri,
-  onShellUpdateState,
   type AboutLinkDestination,
 } from '../../lib/tauri'
 import { handleAboutLinkClick } from './aboutLinkClick'
@@ -46,7 +42,6 @@ import {
   releaseNotesUrl,
   safeUpdateError,
   shouldShowUpdateButton,
-  type ShellUpdateState,
 } from '../../lib/updateState'
 import { updateChecksView } from '../../lib/updateChecks'
 import './about-update.css'
@@ -54,75 +49,50 @@ import './about-update.css'
 export default function About({ report }: { report: DoctorReport | null }) {
   const version = report?.app_version ?? '—'
   const [automaticChecks, setAutomaticChecks] = useState<boolean | null>(null)
-  const [snapshot, setSnapshot] = useState<ShellUpdateState | null>(null)
+  const { snapshot, refresh, checkNow, installUpdateNow, requestingInstall } = useUpdateState()
   // Local honest feedback when the BRIDGE itself fails (distinct from the
   // shell reporting a failed check inside a valid snapshot).
   const [bridgeError, setBridgeError] = useState<string | null>(null)
   const [linkError, setLinkError] = useState<string | null>(null)
   const [requestingCheck, setRequestingCheck] = useState(false)
-  const [requestingInstall, setRequestingInstall] = useState(false)
   // Re-render tick so "Checked N ago" stays truthful while the panel is open.
   const [nowMs, setNowMs] = useState(() => Date.now())
   const live = useRef(true)
 
-  const refresh = useCallback(() => {
-    // Re-checks isTauri() each call — a test fixture that installs a bridge
-    // then dispatches 'cut:refresh-update-state' (the 'cut:refresh-doctor'
-    // idiom) gets a read; a removed bridge clears the surface entirely (no
-    // bridge ⇒ no controls, matching the browser build).
-    if (!isTauri()) {
-      setSnapshot(null)
-      setBridgeError(null)
-      return
-    }
-    void getLaunchUpdatePreference().then((preference) => { if (live.current) setAutomaticChecks(preference?.check_on_launch ?? null) })
-    void getShellUpdateState().then((state) => {
-      if (live.current && state) setSnapshot(state)
-    })
-  }, [])
-
   useEffect(() => {
     live.current = true
-    refresh()
-    const off = onShellUpdateState((state) => {
-      if (live.current) setSnapshot(state)
+    let current = true
+    void getLaunchUpdatePreference().then((preference) => {
+      if (current) setAutomaticChecks(preference?.check_on_launch ?? null)
     })
-    const onRefresh = () => refresh()
-    document.addEventListener('cut:refresh-update-state', onRefresh)
-    document.addEventListener('cut:refresh-update-preference', onRefresh)
     const tick = setInterval(() => setNowMs(Date.now()), 30_000)
     return () => {
+      current = false
       live.current = false
-      off()
-      document.removeEventListener('cut:refresh-update-state', onRefresh)
-      document.removeEventListener('cut:refresh-update-preference', onRefresh)
       clearInterval(tick)
     }
-  }, [refresh])
+  }, [])
 
-  const checkNow = async () => {
+  const requestCheck = async () => {
     if (requestingCheck) return
     setRequestingCheck(true)
     setBridgeError(null)
     // Manual check: the shell command ignores the automatic-check preference,
     // so this button keeps working when Storage & privacy turns auto off.
-    const state = await checkForUpdatesNow()
+    const answered = await checkNow()
     if (!live.current) return
     setRequestingCheck(false)
-    if (state) setSnapshot(state)
-    else setBridgeError('The desktop shell did not answer the update check request.')
+    if (!answered) setBridgeError('The desktop shell did not answer the update check request.')
   }
 
   const installNow = async () => {
     if (requestingInstall) return
-    setRequestingInstall(true)
     setBridgeError(null)
     // Shell-owned flow: native confirm → verified install → restart. On
     // success this never resolves; decline/failure resolves honestly and the
     // snapshot broadcast carries the error text for the status line.
     const reply = await installUpdateNow()
     if (!live.current) return
-    setRequestingInstall(false)
     if (reply && !reply.ok && !reply.cancelled) refresh()
   }
 
@@ -130,15 +100,14 @@ export default function About({ report }: { report: DoctorReport | null }) {
   // render prose only (no dead controls — nothing here can act there).
   const desktop = snapshot !== null
   const status = describeUpdateStatus(snapshot)
-  // Linux (deb/rpm) makes no update request: no "automatic checks are on" line and its own paragraph below.
   const checksView = updateChecksView(snapshot, automaticChecks)
   const checkedAgo = snapshot ? formatCheckedAgo(snapshot.checked_at, nowMs) : null
   const installable = shouldShowUpdateButton(snapshot) && !isLinkOnly(snapshot)
   const releasePageOffer = shouldShowUpdateButton(snapshot) && isLinkOnly(snapshot)
   const checking = requestingCheck || !!snapshot?.checking
-  const installing = requestingInstall || !!snapshot?.installing
+  const installing = !!snapshot?.installing
   // Own work is shown busy by the button itself; the other button waits (one update job at a time).
-  const checkControl = useControl('about-check-updates', { 'operation.running': installing })
+  const checkControl = useControl('about-check-updates', { 'operation.running': requestingInstall || installing })
   const installControl = useControl('about-install-update', { 'operation.running': checking })
 
   const openLink = (destination: AboutLinkDestination, version?: string) => (event: MouseEvent<HTMLAnchorElement>) => {
@@ -206,7 +175,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
                 availability={checkControl}
                 busy={checking}
                 tooltip="Contact GitHub once now to read the signed release feed. Works even when automatic checks are off."
-                onClick={() => void checkNow()}
+                onClick={() => void requestCheck()}
               >
                 {checking ? 'Checking…' : 'Check for updates'}
               </Button>
@@ -217,7 +186,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
                   data-cut-about-install-update
                   data-cut-action="about-install-update"
                   availability={installControl}
-                  busy={installing}
+                  busy={installing || (requestingInstall && 'quiet')}
                   tooltip="Asks for confirmation, then restarts the app."
                   onClick={() => void installNow()}
                 >
@@ -230,9 +199,7 @@ export default function About({ report }: { report: DoctorReport | null }) {
         </div>
       )}
 
-      {checksView.aboutNote ? (
-        <p className="env-about-update" data-cut-about-update>{checksView.aboutNote}</p>
-      ) : (
+      {checksView.available && (
         <p className="env-about-update" data-cut-about-update>
           The installed app checks GitHub for signed releases at launch and every 6 hours while it stays open. You can turn automatic checks off under Storage &amp; privacy; the manual check here still works, and installing always asks before restart. A Linux AppImage updates itself the same way; a Linux deb or rpm install shows the new version with its release page, and your package manager installs it.
         </p>
